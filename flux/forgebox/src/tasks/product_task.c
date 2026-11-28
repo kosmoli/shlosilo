@@ -738,6 +738,12 @@ static uint8_t *g_gen_blob;
 
 static void gencache_prepare(void)
 {
+#if !defined(SHLOSILO_CHAIN_XMR)
+    /* The generator cache exists to feed BP+ / CLSAG: it has nothing to serve in a build without
+     * XMR, and the two entries that fill it are not in the archive at all. Announcing that on the
+     * console keeps the boot log honest instead of looking like a provisioning failure. */
+    printf("gencache: not built (no xmr chain)\r\n");
+#else
     uint32_t g_sz = 0, h_sz = 0, b_sz = 0;
 
     if (g_gen_g != NULL) {
@@ -771,6 +777,7 @@ static void gencache_prepare(void)
                                                  g_gen_blob, &b_sz);
     printf("gencache: provide rc=%d (g=%u h=%u blob=%u)\r\n",
            (int)rc, (unsigned)g_sz, (unsigned)h_sz, (unsigned)b_sz);
+#endif /* SHLOSILO_CHAIN_XMR */
 }
 
 /* ---------------- sign session (product XMR sign, A) ---------------- */
@@ -1770,6 +1777,13 @@ static void sign_run(const char *uri, const char *type,
  * Failure (any kind) = prompt + KEEP SCANNING: the frames cycle, so the next
  * animation round retries. There is NO fixture-key fallback on this leg (unlike
  * the sign face) -- a keyless device must not answer Cake at all. */
+/* The Cake pairing leg is XMR's own exchange: it turns an `xmr-output` request into an
+ * `xmr-keyimage` container through an entry point that a build without `chain-xmr` does not
+ * carry. Compiled out here rather than stubbed, because "XMR is not in this build" is not a
+ * special case: the routing branches below disappear with it and a scanned XMR request then
+ * takes the same path as any chain this firmware does not implement (report the type, keep
+ * scanning; a sign request is refused by the library with the unsupported-chain class). */
+#if defined(SHLOSILO_CHAIN_XMR)
 static void pairing_run(const uint8_t *payload, unsigned plen)
 {
     char l3[40];
@@ -1919,6 +1933,7 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
      * marker). */
     crash_bb_phase_clear();
 }
+#endif /* SHLOSILO_CHAIN_XMR */
 
 /* Decode a single-frame `ur:` into (g_ur_type, g_ur_payload). Returns 0 on
  * success (payload length through plen_out), non-zero on failure (nothing is
@@ -2444,7 +2459,13 @@ static void scan_ur_hit(const char *text)
         if (ur_single_decode(text, &plen) == 0) {
             printf("ur: single-frame type=%s payload=%u (pairing)\r\n",
                    g_ur_type, plen);
+#if defined(SHLOSILO_CHAIN_XMR)
             pairing_run(g_ur_payload, plen);
+#else
+            /* No XMR in this build: an exchange leg is just an unimplemented type, so fall through
+             * to the same page every other unknown type gets (see the guard on pairing_run). */
+            UiSetLast("request type not supported");
+#endif
         }
         return;
     }
@@ -2680,8 +2701,14 @@ static void scan_ur_hit(const char *text)
             /* T5 beat 1: Cake's output export -- the device answers the
              * pairing leg directly (xmr-keyimage QR out). Session check and
              * every failure prompt live inside pairing_run. */
+#if defined(SHLOSILO_CHAIN_XMR)
             pairing_run(g_ur_payload, plen);
             return;
+#else
+            /* Same as above: without XMR this request is not a leg we implement. Fall through to
+             * the generic "not a sign request" report and keep scanning. */
+            printf("ur: xmr leg requested but not built\r\n");
+#endif
         }
         if (!ur_type_is_sign(g_ur_type)) {
             /* Real-wallet flows animate exchange legs first (xmr-output,

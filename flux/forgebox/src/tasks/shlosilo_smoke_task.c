@@ -552,6 +552,7 @@ static int run_checks(void)
     /* Z5.2b: decompressed generator table storage (BP+ set). Provided ONCE
        and never freed — the buffers must outlive every generator use
        (shlosilo.h contract). Subsequent runs skip (slot is CONSUMED). */
+#if defined(SHLOSILO_CHAIN_XMR)
     {
         static uint8_t *gen_g = NULL;
         static uint8_t *gen_h = NULL;
@@ -626,6 +627,9 @@ static int run_checks(void)
             }
         }
     }
+#else
+        log_line("gencache: not built (no xmr chain)");
+#endif /* SHLOSILO_CHAIN_XMR */
 
     diag_prog(10); /* sign workspace */
     unsigned ws_need = shlosilo_sign_ws_len();

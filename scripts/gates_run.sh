@@ -97,6 +97,11 @@ if grep -q 'SHLOSILO_SIGN_FAIL_HEX' flux/forgebox/build/CMakeFiles/mh1903.elf.di
 else
     echo "FORGEBOXFLAVOR=0"
 fi
+# The C host has to compile against a header that hides chain-specific declarations (pool #99):
+# a carrier that declares fewer chains must not reach for the others' entry points. This is the
+# cheap half of building a subset firmware - the sources are compiled with no chain macro at all,
+# in seconds, instead of only finding out during a five-minute BTC-only build (pool #100).
+bash scripts/check_c_chain_subset.sh > /tmp/g_cchainsubset.log 2>&1; echo "CCHAINSUBSET=$?"
 # A4-15 (2026-11-21): the forgebox device image must not be able to reach the allocator from any
 # product face, and the instrument must be able to see allocations at all (it re-measures the pico2
 # image, which allocates, as a sensitivity control). Runs after FORGEBOX (builds the ELF) and PICO2.

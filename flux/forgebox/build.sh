@@ -88,35 +88,6 @@ case "$SHLOSILO_WITH_SE" in
 esac
 echo "key supply: $( [[ "$SE_CMAKE" == ON ]] && echo "plate + SE (SHLOSILO_WITH_SE=1)" || echo "plate only (SHLOSILO_WITH_SE=0)" )"
 
-# ---- chain set (pool #99) ----
-# Same one-variable-drives-both-halves rule as the key-supply switch above: the staticlib's
-# cargo features AND the C host's `-DSHLOSILO_CHAIN_*` declaration come from here, because a host
-# that declares a different set than the archive carries either cannot call what it links
-# (harmless) or fails at the link (loud) - but only if the two halves are derived together.
-# Default = the three-chain product face, so a plain `build.sh` is unchanged.
-if [[ "${build_options[btc_only]}" == true ]]; then
-    SHLOSILO_CHAINS="btc"
-else
-    SHLOSILO_CHAINS="${SHLOSILO_CHAINS:-btc,eth,xmr}"
-fi
-case "$SHLOSILO_CHAINS" in
-    btc|eth|xmr|btc,eth|xmr,btc|btc,eth,xmr) ;;
-    *) echo "SHLOSILO_CHAINS must be a comma list of btc/eth/xmr (got '$SHLOSILO_CHAINS')" >&2; exit 1 ;;
-esac
-CHAIN_CARGO_FLAGS=()
-if [[ "$SHLOSILO_CHAINS" != "btc,eth,xmr" || "$SHLOSILO_WITH_SE" != 1 ]]; then
-    _feats=()
-    [[ "$SHLOSILO_WITH_SE" == 1 ]] && _feats+=("se")
-    IFS=',' read -r -a _chain_list <<< "$SHLOSILO_CHAINS"
-    for _c in "${_chain_list[@]}"; do _feats+=("chain-$_c"); done
-    # The XMR-only diagnostic faces follow XMR in the chain set, so the plate-only flavour
-    # (--no-default-features without a chain list of its own) cannot silently lose them, and a
-    # BTC-only carrier cannot silently keep them.
-    case ",$SHLOSILO_CHAINS," in *",xmr,"*) _feats+=("xmr-diagnostics") ;; esac
-    _feat_str="$(IFS=,; echo "${_feats[*]}")"
-    CHAIN_CARGO_FLAGS=(--no-default-features --features "$_feat_str")
-fi
-echo "chain axis: declaring ${SHLOSILO_CHAINS} (staticlib features: ${CHAIN_CARGO_FLAGS[*]:-default})"
 
 # forgebox CLI (firmware signing) lives in the Hermes node bin on the dev box.
 if [[ -d "$HOME/.hermes/node/bin" ]]; then
@@ -154,6 +125,36 @@ for arg in "$@"; do
 done
 
 echo "Building with options: ${build_options[@]}"
+
+# ---- chain set (pool #99) ----
+# Same one-variable-drives-both-halves rule as the key-supply switch above: the staticlib's
+# cargo features AND the C host's `-DSHLOSILO_CHAIN_*` declaration come from here, because a host
+# that declares a different set than the archive carries either cannot call what it links
+# (harmless) or fails at the link (loud) - but only if the two halves are derived together.
+# Default = the three-chain product face, so a plain `build.sh` is unchanged.
+if [[ "${build_options[btc_only]}" == true ]]; then
+    SHLOSILO_CHAINS="btc"
+else
+    SHLOSILO_CHAINS="${SHLOSILO_CHAINS:-btc,eth,xmr}"
+fi
+case "$SHLOSILO_CHAINS" in
+    btc|eth|xmr|btc,eth|xmr,btc|btc,eth,xmr) ;;
+    *) echo "SHLOSILO_CHAINS must be a comma list of btc/eth/xmr (got '$SHLOSILO_CHAINS')" >&2; exit 1 ;;
+esac
+CHAIN_CARGO_FLAGS=()
+if [[ "$SHLOSILO_CHAINS" != "btc,eth,xmr" || "$SHLOSILO_WITH_SE" != 1 ]]; then
+    _feats=()
+    [[ "$SHLOSILO_WITH_SE" == 1 ]] && _feats+=("se")
+    IFS=',' read -r -a _chain_list <<< "$SHLOSILO_CHAINS"
+    for _c in "${_chain_list[@]}"; do _feats+=("chain-$_c"); done
+    # The XMR-only diagnostic faces follow XMR in the chain set, so the plate-only flavour
+    # (--no-default-features without a chain list of its own) cannot silently lose them, and a
+    # BTC-only carrier cannot silently keep them.
+    case ",$SHLOSILO_CHAINS," in *",xmr,"*) _feats+=("xmr-diagnostics") ;; esac
+    _feat_str="$(IFS=,; echo "${_feats[*]}")"
+    CHAIN_CARGO_FLAGS=(--no-default-features --features "$_feat_str")
+fi
+echo "chain axis: declaring ${SHLOSILO_CHAINS} (staticlib features: ${CHAIN_CARGO_FLAGS[*]:-default})"
 
 # -----------------------------------------------------------------------------
 # shlosilo (forms) staticlib + header
