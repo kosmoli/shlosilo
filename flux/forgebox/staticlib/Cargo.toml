@@ -36,8 +36,19 @@ crate-type = ["staticlib"]
 # unchanged; a carrier that wants one chain turns `default` off and names it. Keeping the
 # switch here rather than as a literal on the `shlosilo` line is what makes the keep-table
 # entries for a chain-gated FFI symbol follow the build instead of assuming all three.
-default = ["se", "chain-btc", "chain-eth", "chain-xmr"]
+default = ["se", "chain-btc", "chain-eth", "chain-xmr", "xmr-diagnostics"]
 se = ["shlosilo-flux-keysource/se"]
+# The diagnostic faces that measure or serve XMR-only machinery: ed25519/Curve25519 benchmarks
+# (`perf-bench-ffi`), the decompressed generator cache, and CryptoNight timing. None of them has
+# anything to say about a build without `chain-xmr`, and `perf-bench-ffi` cannot even compile
+# without it (see the note on the core crate's feature). Naming them as one switch means a
+# BTC-only carrier drops them with a single word instead of remembering three, and that "which
+# faces pull XMR" is answerable by reading this file (pool #100).
+xmr-diagnostics = [
+    "shlosilo/generator-cache-ffi",
+    "shlosilo/cn-timing-ffi",
+    "shlosilo/perf-bench-ffi",
+]
 chain-btc = ["shlosilo/chain-btc", "shlosilo-flux-keysource/chain-btc"]
 chain-eth = ["shlosilo/chain-eth", "shlosilo-flux-keysource/chain-eth"]
 chain-xmr = ["shlosilo/chain-xmr", "shlosilo-flux-keysource/chain-xmr"]
@@ -59,11 +70,13 @@ shlosilo-flux-keysource = { path = "../../keysource", default-features = false }
 shlosilo = { path = "../../..", default-features = false, features = [
     # Chain features arrive through this package's own `chain-*` features (see [features]);
     # a literal list here is what made a subset build unreachable from the carrier side.
-    "generator-cache-ffi",
-    "cn-timing-ffi",
+    # The XMR-only diagnostic faces are NOT here any more: they ride `xmr-diagnostics` above,
+    # so "the shim carries XMR" and "the shim carries the XMR diagnostics" are one decision.
+    #
+    # Chain-neutral faces stay unconditional: transaction-phase and device timing apply to any
+    # chain, and the Keystone profile supplies the Keyed wire view that BTC and ETH both use.
     "tx-phase-timing-ffi",
     "device-timing",
-    "perf-bench-ffi",
     # WP4 (2026-11-02): the Keyed wire view (keystone-ecosystem shape).
     # REQUIRED for shlosilo_sign_session_view_ffi wire_view=1 to materialize;
     # without it the Keystone arm is cfg'd out (FeatureNotImplemented).

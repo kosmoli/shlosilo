@@ -109,6 +109,10 @@ if [[ "$SHLOSILO_CHAINS" != "btc,eth,xmr" || "$SHLOSILO_WITH_SE" != 1 ]]; then
     [[ "$SHLOSILO_WITH_SE" == 1 ]] && _feats+=("se")
     IFS=',' read -r -a _chain_list <<< "$SHLOSILO_CHAINS"
     for _c in "${_chain_list[@]}"; do _feats+=("chain-$_c"); done
+    # The XMR-only diagnostic faces follow XMR in the chain set, so the plate-only flavour
+    # (--no-default-features without a chain list of its own) cannot silently lose them, and a
+    # BTC-only carrier cannot silently keep them.
+    case ",$SHLOSILO_CHAINS," in *",xmr,"*) _feats+=("xmr-diagnostics") ;; esac
     _feat_str="$(IFS=,; echo "${_feats[*]}")"
     CHAIN_CARGO_FLAGS=(--no-default-features --features "$_feat_str")
 fi
