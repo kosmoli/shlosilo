@@ -393,13 +393,19 @@ for combo in "${COMBOS[@]}"; do
     log="$TMP_DIR/test-${combo//,/-}.log"
     case "$combo" in
         *,*)
-            if cargo test $CARGO_FLAGS --no-default-features --features "$feats" --no-run \
+            # `-- --list` instead of `--no-run`: it compiles AND launches every test binary, then
+            # asks each one what it holds. That makes the guard measure ARTIFACTS rather than build
+            # output. Counting `Executable ` lines from `--no-run` looks equivalent and is not: when
+            # the binaries are already fresh (which is exactly the CI case, where the Tests steps ran
+            # first) cargo prints no such lines, and the guard reports "0 binaries" for a perfectly
+            # good build. Measured in CI as four false reds before this changed.
+            if cargo test $CARGO_FLAGS --no-default-features --features "$feats" -- --list \
                     > "$log" 2>&1; then
-                bins=$(grep -c 'Executable ' "$log" || true)
+                bins=$(grep -cE '^[0-9]+ tests?, ' "$log" || true)
                 if [ "${bins:-0}" -lt 20 ]; then
-                    bad "tests $combo: only ${bins:-0} test binaries built — instrument blind"
+                    bad "tests $combo: only ${bins:-0} test binaries listed — instrument blind"
                 else
-                    note "   $combo: ${bins} test binaries compile (run face covered by the singles)"
+                    note "   $combo: ${bins} test binaries compile and enumerate (run face covered by the singles)"
                 fi
             else
                 bad "tests $combo: the integration test surface does not COMPILE (log: $log)"
