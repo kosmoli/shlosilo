@@ -33,9 +33,16 @@ embassy-usb = "0.6"
 embassy-usb-logger = "0.6"
 log = "0.4"
 
-# Optional direct dependency for the `codegen-compact` experiment: lets
-# this host enable an out-of-line codegen feature on the patched dalek
-# (see the bp5 attribution). Inactive unless the feature is on.
+# Optional direct dependency for the `codegen-compact` experiment: lets this host enable an
+# out-of-line codegen feature on the patched dalek (see the bp5 attribution). Inactive unless the
+# feature is on.
+#
+# It is an ed25519/Straus experiment, i.e. XMR-side machinery, so `codegen-compact` also turns
+# `chain-xmr` on (see [features]). Without that, the knob could be combined with a BTC-only chain
+# set and the build would carry a curve25519 backend while claiming no XMR - and the trimming
+# claim "btc-only has no dalek" would quietly stop being true (pool #103). With it, "no XMR means
+# no dalek" holds unconditionally, and a bench build that wants the experiment says so by
+# reporting two chains instead of one.
 curve25519-dalek = { version = "4", default-features = false, optional = true }
 
 # QR encoder for the UI (Nayuki's library, no-heap fork, MIT, no_std).
@@ -116,4 +123,6 @@ perf-bench = ["shlosilo/perf-bench-ffi"]
 # bp5 wrapper-tax experiment: force the dalek CT-Straus core out-of-line
 # for this host. Feature sets are per-build; forgebox builds never
 # activate it (verify via the forgebox .a size when promoting).
-codegen-compact = ["dep:curve25519-dalek", "curve25519-dalek/straus-compact-codegen"]
+# The experiment is XMR-side machinery (ed25519 Straus codegen), so it implies the chain that
+# makes the vendored dalek compile at all. See the note on the optional dependency above.
+codegen-compact = ["chain-xmr", "dep:curve25519-dalek", "curve25519-dalek/straus-compact-codegen"]

@@ -35,6 +35,14 @@ fn the_dedup_key_is_fixed_width() {
     );
 }
 
+/// `chain-xmr`-gated: the assertion is a *lifecycle* claim — "decode only has to stay
+/// under the sign peak" — and `ur_decode_ws_len()` is a platform constant while
+/// `SignWsLayout::compute()` follows the compiled-in chains (measured: 1,271,103 B
+/// decode against a 111,119 B BTC-only / 120,135 B BTC+ETH sign peak; the XMR sign
+/// surface is what pushes the peak above the decode pool). On a chain subset without
+/// XMR the decode workspace IS the lifecycle peak, so the comparison has no meaning
+/// there — this is scope, not a regression.
+#[cfg(feature = "chain-xmr")]
 #[test]
 fn the_decode_workspace_ratchet_only_moves_down() {
     // Phase 6 raised the source-fragment ceiling to 1,024 so a real 61 KB request at

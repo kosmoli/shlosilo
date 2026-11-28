@@ -1,3 +1,4 @@
+#![cfg(feature = "chain-xmr")]
 //! BP+ non-pow2 acceptance (pin 3 companion, 2026-10-21).
 //!
 //! The Z5.3 scratch refactor of the vendored bulletproofs+ aggregate prover

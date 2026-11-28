@@ -1,3 +1,4 @@
+#![cfg(feature = "chain-xmr")]
 //! Prefix key-collapse pin (2026-10-09): both compiled-in generator sets in
 //! ONE process must live on SEPARATE cache slots.
 //!

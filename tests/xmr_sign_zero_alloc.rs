@@ -167,6 +167,10 @@ fn measure_serial() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// `chain-btc`-gated: the fixture is a `crypto-psbt` Sparrow PSBT signed through the
+/// typed entry. On a face without that chain the same call correctly answers
+/// `ChainKindUnsupported` (-10), so there is no allocation window to measure.
+#[cfg(feature = "chain-btc")]
 #[test]
 fn bt_typed_sign_zero_alloc() {
     let _serial = measure_serial();

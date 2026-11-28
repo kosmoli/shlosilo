@@ -17,12 +17,17 @@
 
 use shlosilo::business;
 use shlosilo::derivation::path::DerivationPath;
-use shlosilo::encoding::{cbor, sha256};
+#[cfg(feature = "chain-btc")]
+use shlosilo::encoding::cbor;
+use shlosilo::encoding::sha256;
 use shlosilo::entropy::mnemonic::{Mnemonic, WordCount};
 use shlosilo::network::Network;
+#[cfg(feature = "chain-eth")]
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::UrTypeTag;
-use shlosilo::ur::ur_multipart::{UrMultipartDecoder, UrMultipartEncoder};
+#[cfg(feature = "chain-btc")]
+use shlosilo::ur::ur_multipart::UrMultipartDecoder;
+use shlosilo::ur::ur_multipart::UrMultipartEncoder;
 
 /// Fixed dice-roll fixture (matches flux/host-sim/sim_l3.c and the pico2 smoke).
 fn fixture_rolls() -> [u8; 64] {
@@ -34,6 +39,8 @@ fn fixture_rolls() -> [u8; 64] {
 }
 
 /// ETH sign-request fixture UR (matches flux/host-sim/sim_l3.c and the pico2 smoke).
+/// `chain-eth`-only: `eth_signed_output` is its single consumer.
+#[cfg(feature = "chain-eth")]
 const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
 
 /// The crypto-hdkey UR the host-sim prints for the fixture mnemonic at
@@ -58,6 +65,8 @@ const EXPECTED_EXPORT_UR: &str = "ur:crypto-hdkey/onaxhdclaxisyagdbdhsvarersbyke
 /// map {1: tag(37) UUID request_id echoed from the request, 2: r‖s‖v (65 B,
 /// v = yParity for EIP-1559)}. This fixture carries no `origin`, so the map has
 /// two entries: `a2 01 d82550 <16 B id> 02 5841 <65 B sig>`.
+/// `chain-eth`-only: asserted by the ETH-smoke half of `pico2_smoke_fixture_parity`.
+#[cfg(feature = "chain-eth")]
 const EXPECTED_SIGNED_HEX: &str = "a201d825509b1deb4d3b7d4bad9bdd2b0d7b3dcb6d025841231db6acdbb8e2b9ce1c7c38f0eaea8520dd327b4c7b9f24627459d57a4548a9444004dd6f14355354be998067ad1cc1d467bb9e3d73175c5b2b1215eeba1a7200";
 
 /// The Sparrow signet PSBT fixture (12,437 bytes; see tests/fixtures/README).
@@ -82,7 +91,10 @@ const SPARROW_FRAGMENT_LEN: usize = 256;
 /// two compact-size prefixes (1 + 79 + 1 + 16 = 97). The old pin was measuring data loss.
 /// Both hosts run the same writer, so board and host stay byte-identical; the on-device
 /// re-measurement is the usual hardware pass, not a separate expectation.
+/// `chain-btc`: pinned by `pico2_sparrow_multipart_parity` (the `crypto-psbt` half).
+#[cfg(feature = "chain-btc")]
 const SPARROW_SIGNED_LEN: usize = 12544;
+#[cfg(feature = "chain-btc")]
 const SPARROW_SIGNED_SHA256: &str =
     "c38a970073dc6c26bc4f1d6eafe9f8a2c45e28cd04fa42b89dc73ac3238bc3cc";
 
@@ -212,6 +224,7 @@ fn pico2_smoke_fixture_parity() {
     }
 }
 
+#[cfg(feature = "chain-btc")]
 #[test]
 fn pico2_sparrow_multipart_parity() {
     let (psbt_payload, frames) = sparrow_frames();

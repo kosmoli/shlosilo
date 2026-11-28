@@ -33,13 +33,23 @@
 
 use core::mem::MaybeUninit;
 
+// Chain axis (`chain-eth`): this file's fixture is the shared ETH sign request, so
+// the items below are the ones that actually *sign* it. On a face without that switch
+// the sign face answers `ChainKindUnsupported` (-10) before it looks at buffers or
+// lengths, which is the designed behaviour - so the four signing tests (and the
+// helpers only they use) are gated on `chain-eth`. The lifecycle / NULL-argument /
+// workspace-probe tests stay ungated on purpose: they are rejected before dispatch and
+// are exactly the surface a non-ETH carrier also runs.
+#[cfg(feature = "chain-eth")]
 use shlosilo::business;
+#[cfg(feature = "chain-eth")]
 use shlosilo::business::sign::SignInput;
+#[cfg(feature = "chain-eth")]
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloErrorCode;
-use shlosilo::ffi::c_abi::r3::{
-    shlosilo_session_free_ffi, shlosilo_sign_session_ffi, shlosilo_sign_typed_ffi,
-};
+#[cfg(feature = "chain-eth")]
+use shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi;
+use shlosilo::ffi::c_abi::r3::{shlosilo_session_free_ffi, shlosilo_sign_session_ffi};
 use shlosilo::ffi::c_abi::shlosilo_sign_ws_len;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_decode;
@@ -62,6 +72,7 @@ const FIXTURE_ENTROPY_24: [u8; 32] = [0x11u8; 32];
 
 /// Network value for the ETH fixture: EthereumMainnet maps to EIP-155 chain
 /// id 1, which matches the fixture tx (see forms/network.rs + check_network).
+#[cfg(feature = "chain-eth")]
 const ETHEREUM_MAINNET: u32 = 10;
 
 /// Z6/R3 caller-workspace handle contract: construct the session IN PLACE in
@@ -83,6 +94,7 @@ fn eth_fixture_payload() -> std::vec::Vec<u8> {
 
 /// Deprecated typed entry wrapper: allocates the sign workspace per contract
 /// (ws == NULL is the pure probe), returns (rc, output bytes, actual_len).
+#[cfg(feature = "chain-eth")]
 fn sign_via_typed(indices: &[u16], network: u32, payload: &[u8]) -> (i32, std::vec::Vec<u8>, u32) {
     let mut out = std::vec![0u8; 512];
     let mut actual: u32 = 0;
@@ -113,6 +125,7 @@ fn sign_via_typed(indices: &[u16], network: u32, payload: &[u8]) -> (i32, std::v
 }
 
 /// Session entry wrapper (same buffer discipline as the typed wrapper).
+#[cfg(feature = "chain-eth")]
 fn sign_via_session(session: *const KeySession, payload: &[u8]) -> (i32, std::vec::Vec<u8>, u32) {
     let mut out = std::vec![0u8; 512];
     let mut actual: u32 = 0;
@@ -138,6 +151,7 @@ fn sign_via_session(session: *const KeySession, payload: &[u8]) -> (i32, std::ve
     (rc, out, actual)
 }
 
+#[cfg(feature = "chain-eth")]
 fn indices_for(entropy: &[u8]) -> std::vec::Vec<u16> {
     Mnemonic::from_entropy(entropy)
         .expect("mnemonic")
@@ -147,6 +161,7 @@ fn indices_for(entropy: &[u8]) -> std::vec::Vec<u16> {
 
 //-- 1. Session FFI round-trip: session output == typed entry output, byte for byte --
 
+#[cfg(feature = "chain-eth")]
 #[test]
 fn session_sign_matches_typed_entry_byte_for_byte() {
     let payload = eth_fixture_payload();
@@ -213,6 +228,7 @@ fn session_free_lifecycle_contract() {
 //-- 3. Old entry behavior: old entry output == session path, byte-identical
 //       (separate assertion, 24-word fixture) --
 
+#[cfg(feature = "chain-eth")]
 #[test]
 fn typed_entry_output_matches_session_byte_for_byte_24_word() {
     let payload = eth_fixture_payload();
@@ -239,6 +255,7 @@ fn typed_entry_output_matches_session_byte_for_byte_24_word() {
 //-- 3b. Behavior preservation: the typed entry is byte-for-byte unchanged vs the
 //       pre-session business path (SignInput::Mnemonic → sign_with_entropy). --
 
+#[cfg(feature = "chain-eth")]
 #[test]
 fn typed_entry_output_unchanged_vs_business_path() {
     let payload = eth_fixture_payload();
@@ -333,6 +350,11 @@ fn session_sign_ws_probe_reports_requirement() {
 
 /// Undersized output buffer → BufferTooSmall, `actual_len` zeroed (Gate4 #2:
 /// zero on every failure path — a partial write is never reported as success).
+///
+/// `chain-eth`-gated: the output-size verdict is only reached *after* the type
+/// dispatch, so on a face without that chain the entry answers -10 first — the
+/// documented order, not a buffer-code regression.
+#[cfg(feature = "chain-eth")]
 #[test]
 fn session_sign_output_buf_too_small_reports_buffer_too_small() {
     let payload = eth_fixture_payload();

@@ -1,3 +1,8 @@
+#![cfg(all(
+    feature = "prim-ed25519",
+    feature = "prim-scalar-reduce",
+    feature = "prim-base58-monero"
+))]
 //! KeySession derivation chain — absolute-value KAT pins (pool §21a).
 //!
 //! tests/key_session_ffi.rs only has a *differential* pin (session path vs

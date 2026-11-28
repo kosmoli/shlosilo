@@ -26,7 +26,14 @@
 // alloc-backed CBOR encoders (and the Vec-based workspaces this test builds) do not exist. The
 // property under test is about the two faces' verdicts, not about the allocator seam, so the
 // whole file rides the same feature every other alloc-using test target rides.
-#![cfg(feature = "alloc-fallback")]
+// The matrix spans BTC-shaped and ETH-shaped requests (legacy, BIP-143, taproot, the four ETH
+// data_types), so both chain faces must be compiled; skipping the whole file on a face that has
+// only one of them is the honest alternative to writing half a matrix.
+#![cfg(all(
+    feature = "alloc-fallback",
+    feature = "chain-btc",
+    feature = "chain-eth"
+))]
 
 use shlosilo::business::review;
 use shlosilo::business::sign::SignInput;

@@ -21,12 +21,20 @@
 //! (a `debug_assert!` disappears in release).
 #![cfg(feature = "alloc-fallback")]
 
+// Chain axis: the items marked `chain-xmr` below (`MaybeUninit`, the session-sign
+// entry, `KeySession`, `FIXTURE_ENTROPY`) are used only by the `chain-xmr`-gated
+// `place_session` helper and the two live-session tests, so they follow that switch
+// (otherwise a BTC/ETH-only face carries them as dead code).
+#[cfg(feature = "chain-xmr")]
 use core::mem::MaybeUninit;
 
 use shlosilo::error::ShlosiloErrorCode;
 use shlosilo::ffi::c_abi;
-use shlosilo::ffi::c_abi::r3::{shlosilo_sign_session_ffi, shlosilo_ur_decode_new};
+#[cfg(feature = "chain-xmr")]
+use shlosilo::ffi::c_abi::r3::shlosilo_sign_session_ffi;
+use shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_new;
 use shlosilo::ffi::error_code::ERR_UNKNOWN;
+#[cfg(feature = "chain-xmr")]
 use shlosilo::types::key_session::KeySession;
 
 const OK: i32 = 0;
@@ -34,6 +42,7 @@ const ERR_BUFFER_TOO_SMALL: i32 = ShlosiloErrorCode::BufferTooSmall as i32;
 const ERR_INVALID_FORMAT: i32 = ShlosiloErrorCode::EncodingError as i32;
 
 /// Wallet entropy (same fixture family as tests/key_session_ffi.rs).
+#[cfg(feature = "chain-xmr")]
 const FIXTURE_ENTROPY: [u8; 16] = [
     0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2, 0x29, 0x16,
 ];
@@ -50,6 +59,11 @@ fn empty_record() -> shlosilo::business::sign::WalletKiRecord {
     }
 }
 
+// A live session needs the derivation path, which exists only where `prim-scalar-reduce` does
+// (today: `chain-xmr`). The length-ceiling contract is about the FFI's argument checks, not about
+// which chains are compiled, so on a subset face these two cases are simply not representable -
+// the rest of this file keeps running.
+#[cfg(feature = "chain-xmr")]
 fn place_session(slot: &mut MaybeUninit<KeySession>, entropy: &[u8]) -> *mut KeySession {
     let session = KeySession::from_entropy(entropy, b"").expect("session");
     let handle = slot.as_mut_ptr();
@@ -139,6 +153,7 @@ fn ur_decode_payload_absurd_capacity_keeps_the_normal_error_path() {
     assert_eq!(actual, 0);
 }
 
+#[cfg(feature = "chain-xmr")]
 #[test]
 fn export_payload_rejects_absurd_capacity() {
     let mut slot = MaybeUninit::<KeySession>::uninit();
@@ -200,6 +215,7 @@ fn export_payload_rejects_absurd_capacity() {
     unsafe { core::ptr::drop_in_place(session) };
 }
 
+#[cfg(feature = "chain-xmr")]
 #[test]
 fn sign_session_rejects_absurd_ki_records_count() {
     // T1-15 (2026-11-19 audit, closed 2026-11-20): the old version asserted only "not OK", and its
@@ -289,6 +305,12 @@ fn ki_store_merge_rejects_absurd_counts() {
 /// aligned at runtime. A deliberately odd base address must still produce a
 /// view (before the fix the record span was carved straight off that base, which
 /// a `debug_assert!` caught only in debug builds).
+///
+/// `chain-btc`-gated: the fixture is a Sparrow PSBT and the entry is asked for a
+/// `crypto-psbt` review; without that chain switch the review face answers
+/// `ChainKindUnsupported` (-10) instead of producing a view, so there is nothing
+/// to compare aligned against misaligned.
+#[cfg(feature = "chain-btc")]
 #[test]
 fn review_ffi_accepts_misaligned_workspace() {
     use shlosilo::ffi::c_abi::shlosilo_review_ws_len;

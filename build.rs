@@ -90,7 +90,12 @@ const ROLES: &[&str] = &["delivery", "development", "test", "benchmark"];
 
 /// Version of the [`canonical_build_encoding`] layout. Bump it when the field
 /// set or its order changes: a fingerprint is only comparable inside one schema.
-const BUILD_FINGERPRINT_SCHEMA: u32 = 1;
+///
+/// History: 1 = the original field set. 2 = `prims` and `capabilities_sha256` added (S9 batch C).
+/// The bump was missed when those fields landed, which left fingerprints from either side of that
+/// batch claiming the same schema while being incomparable - the exact failure this constant
+/// exists to prevent. See `shlosilo-设计-版本号体系-2026-11-29`.
+const BUILD_FINGERPRINT_SCHEMA: u32 = 2;
 
 fn main() {
     let git_hash =
@@ -1009,10 +1014,9 @@ fn emit_limits(identity: &str, dirty_list: &str) {
         csv(&compiled),
         prims.join(",")
     );
-    // `capabilities_fingerprint` is recorded here but is NOT yet an input to
-    // BUILD_FINGERPRINT: the table declares what the product path uses while the build still
-    // compiles the whole primitive library, so folding it in now would claim an identity the
-    // binary does not have. C3 does that once `prim-*` features exist.
+    // `capabilities_fingerprint` IS an input to BUILD_FINGERPRINT (schema 2): the capability
+    // table and the compiled primitive closure are enforced to agree, so the digest describes
+    // the binary rather than a claim about a table.
     std::fs::write(format!("{out_dir}/build_identity.txt"), &identity_txt)
         .expect("write build_identity.txt");
     std::fs::write(format!("{stable_dir}/build_identity.txt"), &identity_txt)

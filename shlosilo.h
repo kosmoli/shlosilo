@@ -1160,7 +1160,7 @@ unsigned int shlosilo_build_chain_mask_ffi(void);
  * read the compile-time constant `BUILD_FINGERPRINT_SHA256` (Rust) or
  * `SHLOSILO_BUILD_FINGERPRINT_SHA256` (C header).
  *
- * What it commits to (versioned canonical encoding, `schema_version = 1`): the
+ * What it commits to (versioned canonical encoding, `schema_version = 2`): the
  * normalized limits content, the ACTUAL chain set, the target triple, `HEAD`,
  * `Cargo.lock`'s digest, the rustc version, the build role and `build.rs`'s own digest.
  * It does NOT contain the FNV limits fingerprint.

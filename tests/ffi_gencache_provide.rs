@@ -1,3 +1,4 @@
+#![cfg(feature = "chain-xmr")]
 //! Z5.2b: C-side generator table storage provisioning — the four ABI
 //! invariants, each with its own regression test (contract text in
 //! forms/ffi/c_abi.rs above `shlosilo_gencache_table_sizes`).

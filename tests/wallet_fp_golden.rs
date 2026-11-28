@@ -1,3 +1,4 @@
+#![cfg(feature = "prim-scalar-reduce")]
 //! `wallet_fp` absolute-value golden pins (fix37 binding + 10-19 length fix).
 //!
 //! `WalletKiRecord.wallet_fp = keccak256(spend_pub || view_pub)[..8]`

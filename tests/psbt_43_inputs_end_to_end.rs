@@ -18,7 +18,11 @@
 //!   of the production caps. That is why the first three fixes looked ineffective.
 //!
 //! All of them are derived from the platform profile now.
-#![cfg(feature = "alloc-fallback")]
+//!
+//! Chain axis: every stage here is the `crypto-psbt` path (multipart decode → PSBT
+//! sign), so a build without `chain-btc` cannot run it — it answers
+//! `ChainKindUnsupported` at the sign face, which is the designed behaviour.
+#![cfg(all(feature = "alloc-fallback", feature = "chain-btc"))]
 
 const REAL_PSBT: &[u8] = include_bytes!("fixtures/psbt_43_inputs_signet.psbt");
 

@@ -57,6 +57,9 @@ const CAKE_LEGACY_PSBT: &[u8] = &[
 const LEGACY_P2PKH_1IN1OUT: &[u8] = include_bytes!("fixtures/core_regtest_p2pkh_1in1out.psbt");
 
 /// The eth-sign-request UR already verified in the smoke task (EIP-1559 transfer).
+/// `chain-eth`-only: the two tests below are the only consumers, and both drive the
+/// EVM review surface (a chain-less build answers `ChainKindUnsupported` by design).
+#[cfg(feature = "chain-eth")]
 const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
 
 const ARENA: usize = 16 * 1024;
@@ -248,6 +251,7 @@ fn btc_missing_utxo_makes_the_review_refuse() {
     assert_eq!(err.kind, ShlosiloErrorKind::PrevoutMissing);
 }
 
+#[cfg(feature = "chain-eth")]
 #[test]
 fn eth_transaction_review_renders_eip55_destination() {
     let ur = shlosilo::ur::ur_decode::decode(ETH_SIGN_REQUEST_URI).expect("ur decode");
@@ -334,6 +338,10 @@ fn unsupported_types_are_rejected() {
 /// The real-device defect this exists for (2026-11-25): page 1 ended on `spender` and
 /// its address was the first line of page 2, so the operator could confirm an amount
 /// they had never seen next to its label.
+///
+/// `chain-eth`-gated: the fixture is the EVM request (the view with label/value pairs
+/// to glue); a build without that switch has no EVM review surface to page.
+#[cfg(feature = "chain-eth")]
 #[test]
 fn review_ffi_reports_a_glue_mask_and_pages_with_it() {
     use core::ffi::c_uint;

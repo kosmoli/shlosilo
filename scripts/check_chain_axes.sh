@@ -374,27 +374,92 @@ else
 fi
 
 note ""
-note "== combination tests: the lib suite runs under every declaration (host face)"
+note "== combination tests: every declaration runs its face (host, lib + integration)"
 # Compiling a subset is not the same as the subset being correct. Code that assumes another
 # chain's types or fixtures are present still compiles and fails only when exercised, which a
-# matrix of `check`s can never see. Cheap (a lib run per combination); the count guard is there
-# because a filtered-out suite also prints "ok".
+# matrix of `check`s can never see.
+#
+# Two levels, deliberately (pool #101):
+#   * single-chain faces run the FULL suite - lib plus every integration binary. Those are the
+#     faces where a test can quietly assume "the other chains are there"; a compile-only check
+#     would never have caught the ETH review tests failing in a BTC-only build.
+#   * the double-chain faces are compile-only (`--no-run`). The all-on face runs in full under the
+#     TEST/TESTALL gates, and between the three singles and that one every test is exercised
+#     somewhere, so paying for six more full runs would buy coverage that already exists.
+# The count guards exist because a filtered-out suite, or a target that silently produced no
+# binary, also prints "ok".
 for combo in "${COMBOS[@]}"; do
     feats="$(dep_feature_list "$combo")"
     log="$TMP_DIR/test-${combo//,/-}.log"
-    if cargo test $CARGO_FLAGS --lib --no-default-features --features "$feats" > "$log" 2>&1; then
-        line=$(grep -E '^test result:' "$log" | tail -1)
-        passed=$(printf '%s' "$line" | sed -n 's/.* \([0-9]\+\) passed.*/\1/p')
-        if [ -z "$passed" ] || [ "$passed" -eq 0 ]; then
-            bad "tests $combo: no passing test ($line) — a vacuous pass"
-        else
-            note "   $combo: $line"
-        fi
-    else
-        bad "tests $combo: lib suite failed (log: $log)"
-        grep -E '^(test .* FAILED|failures:|error\[)' "$log" | head -6 | sed 's/^/      /'
-    fi
+    case "$combo" in
+        *,*)
+            if cargo test $CARGO_FLAGS --no-default-features --features "$feats" --no-run \
+                    > "$log" 2>&1; then
+                bins=$(grep -c 'Executable ' "$log" || true)
+                if [ "${bins:-0}" -lt 20 ]; then
+                    bad "tests $combo: only ${bins:-0} test binaries built — instrument blind"
+                else
+                    note "   $combo: ${bins} test binaries compile (run face covered by the singles)"
+                fi
+            else
+                bad "tests $combo: the integration test surface does not COMPILE (log: $log)"
+                grep -E '^(error\[|error:)' "$log" | head -6 | sed 's/^/      /'
+            fi
+            ;;
+        *)
+            if cargo test $CARGO_FLAGS --no-default-features --features "$feats" > "$log" 2>&1; then
+                passed=$(grep -E '^test result:' "$log" \
+                    | sed -n 's/.* \([0-9]\+\) passed.*/\1/p' | awk '{s+=$1} END{print s+0}')
+                line=$(grep -E '^test result:' "$log" | tail -1)
+                if [ "${passed:-0}" -eq 0 ]; then
+                    bad "tests $combo: no passing test at all ($line) — a vacuous pass"
+                else
+                    note "   $combo: ${passed} tests passed across $(grep -cE '^test result:' "$log") binaries"
+                fi
+            else
+                bad "tests $combo: suite failed (log: $log)"
+                grep -E '^(test .* FAILED|failures:|error\[)' "$log" | head -6 | sed 's/^/      /'
+            fi
+            ;;
+    esac
 done
+
+note ""
+note "== pico2 codegen-compact: the experiment must not be able to hide a chain (pool #103)"
+# `codegen-compact` is an ed25519/Straus codegen experiment, so it pulls a curve25519 backend. The
+# trimming claim "a BTC-only build carries no dalek" is only honest if that switch cannot be
+# combined with a chain set that excludes XMR - so the feature implies `chain-xmr`, and both
+# directions are asserted here: without the switch the backend is absent, with it the chain
+# appears in the build identity rather than sneaking in.
+{
+    pico_tree_noexp=$(cargo tree $CARGO_FLAGS -p shlosilo-pico2 --no-default-features \
+        --features console,chain-btc 2> "$TMP_DIR/pico-tree-noexp.err" \
+        | grep -c 'curve25519-dalek' || true)
+    if [ "${pico_tree_noexp:-0}" -ne 0 ]; then
+        bad "pico2 chain-btc: ${pico_tree_noexp} curve25519-dalek node(s) resolved without codegen-compact — the trimming claim is broken"
+    else
+        note "   pico2 chain-btc: no curve25519-dalek in the graph"
+    fi
+    pico_tree_exp=$(cargo tree $CARGO_FLAGS -p shlosilo-pico2 --no-default-features \
+        --features console,chain-btc,codegen-compact 2> "$TMP_DIR/pico-tree-exp.err" \
+        | grep -c 'curve25519-dalek' || true)
+    if [ "${pico_tree_exp:-0}" -eq 0 ]; then
+        bad "pico2 codegen-compact: the experiment resolved no curve25519 backend — instrument blind (did the feature stop doing anything?)"
+    else
+        note "   pico2 chain-btc+codegen-compact: ${pico_tree_exp} curve25519-dalek node(s) (experiment pulls its backend, as declared)"
+    fi
+    # The wiring half: the switch must NAME the chain it drags in, so the build identity cannot
+    # report a BTC-only chain set while carrying an ed25519 backend. Asserted structurally (one
+    # grep) rather than by building: the end-to-end pairing was verified by hand
+    # (`cargo check --features console,chain-btc,codegen-compact` reports `chains [btc,xmr]`), and
+    # a build here would double this gate's cost for a fact that only changes when the manifest
+    # does. Stated so the coverage boundary is visible rather than assumed.
+    if ! sed -n '/^codegen-compact *=/p' flux/pico2/Cargo.toml | grep -q '^codegen-compact *= *\[.*"chain-xmr"'; then
+        bad "pico2: codegen-compact does not imply chain-xmr — the experiment can hide a chain it needs"
+    else
+        note "   pico2 codegen-compact names chain-xmr in its feature list"
+    fi
+}
 
 note ""
 note "== carrier matrix: pico2 (thumbv8m.main-none-eabihf) — the DEVICE face of the same declaration"

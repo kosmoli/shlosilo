@@ -1,3 +1,4 @@
+#![cfg(all(feature = "prim-ed25519", feature = "prim-base58-monero"))]
 //! Monero export pins: the address and the exported view key must satisfy Monero's
 //! own `keyValid` check, which is `view_pub(address) == view_priv · G` with the
 //! scalar used **as-is**.
