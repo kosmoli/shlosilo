@@ -46,15 +46,17 @@
 //!   at [`camera::DEFAULT_WIDTH`]x[`camera::DEFAULT_HEIGHT`] through the multiplanar V4L2 API
 //!   (`pix_mp`, one plane), and appends the **bare Y plane**
 //!   of each of `--frames` frames (default 1) to `PATH` — `width * height` bytes per frame,
-//!   no chroma — printing one line per frame on stdout (`frame 0: 518400 bytes y_mean=114`).
+//!   no chroma — printing one line per frame on stdout (`frame 0: 1679616 bytes y_mean=114`).
 //!   `y_mean` is the integer mean luma of that frame: one number that says whether the sensor
 //!   is seeing a lit scene or a lens cap, which a byte count cannot. It needs no seed and no
 //!   request file; `--device` / `--width` / `--height` override the board's defaults.
 //! * `--preview` is the aiming aid: capture a frame, measure it, let the auto-exposure
 //!   controller move the sensor's `exposure`/`analogue_gain` (on `--sensor`, default
-//!   [`camera::DEFAULT_SENSOR`]), take the centre square of the frame, box-average it down to
-//!   128x112, threshold it with the block-adaptive binarizer and put it on the glass, with
-//!   `Y{mean} c{clip}% e{exposure} g{gain}` on the 16 rows underneath. One line per frame goes
+//!   [`camera::DEFAULT_SENSOR`]), box-average the whole 1920x1080 frame down to 128x72 — the same
+//!   16:9 as the capture, so the picture is the field, neither cropped nor stretched — threshold
+//!   it with the block-adaptive binarizer and put it on the glass **centred**, with a 70 % corner
+//!   frame to aim by and `Y{mean} c{clip}% e{exposure} g{gain}` written in its own rows under the
+//!   picture. One line per frame goes
 //!   to stderr (`preview 0: mean=112 clip=3% aim=106 exposure=1600 gain=60000 settle=0`), so a
 //!   board run leaves a log that says what the loop was doing even though the picture is gone;
 //!   `aim` is the target the mean was compared against and `settle` is the frames the
@@ -62,7 +64,7 @@
 //!   Any key exits (0); the panel, the camera and the sensor node are opened **once**, not per
 //!   frame.
 //!   It needs no seed and no request file. The `preview` module says what the numbers mean and
-//!   why the picture is the centre square of the frame rather than the whole frame.
+//!   why the picture is the whole field with an aim frame drawn over it.
 //!
 //! `--rows` is `rows_per_page` for the shell's paginator: review *lines* per page, default 6,
 //! at most 12 (16 px title + 12x8 px body + 8 px footer is what the 128 px glass holds).
@@ -141,9 +143,9 @@ const DEFAULT_FRAMES: usize = 1;
 
 /// Largest `--frames` this carrier accepts.
 ///
-/// Same reasoning as [`DWELL_MS_MAX`]: one frame of 960x540 is 518400 B, so 600 of them is
-/// ~311 MB appended to one file — past that the operator wants a smaller `--width` or their
-/// own loop, and a run that quietly filled the board's flash would be the wrong default.
+/// Same reasoning as [`DWELL_MS_MAX`]: one frame of 1920x1080 is 2073600 B, so 600 of them is
+/// ~1.2 GB appended to one file — past that the operator wants a smaller `--width` or their own
+/// loop, and a run that quietly filled the board's flash would be the wrong default.
 const FRAMES_MAX: usize = 600;
 
 /// What the operator asked for.
@@ -882,8 +884,9 @@ fn capture_frame(options: &Options) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The aiming aid: a live binarized view of the centre of the frame, with the exposure loop
-/// running over the sensor's own controls, until the operator presses a key.
+/// The aiming aid: a live binarized view of the **whole** field — the native 16:9 frame shrunk to
+/// 128x72 and centred on the glass — with the exposure loop running over the sensor's own
+/// controls, until the operator presses a key.
 ///
 /// The three devices are opened once and reused for every frame — a loop that re-opened the
 /// camera would restart the ISP stream 20 times a second, and one that re-opened the sub-device
@@ -920,7 +923,7 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
     };
 
     eprintln!(
-        "preview: {} driver {:?} card {:?} ({}x{}, centre crop {side}x{side} -> {vw}x{vh} 1bpp) \
+        "preview: {} driver {:?} card {:?} ({}x{} full field -> {vw}x{vh} 1bpp) \
          sensor {} exposure {exposure} gain {gain}",
         options.device,
         camera.driver(),
@@ -928,7 +931,6 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
         camera.width(),
         camera.height(),
         options.sensor,
-        side = camera.width().min(camera.height()),
         vw = preview::VIEW_WIDTH,
         vh = preview::VIEW_HEIGHT,
     );
@@ -1179,10 +1181,12 @@ mod tests {
         let plain = parse_args(&["--capture-frame", "/tmp/frames.y"]).expect("a capture run");
         assert_eq!(plain.mode, Mode::CaptureFrame);
         assert_eq!(plain.capture_path, Some(PathBuf::from("/tmp/frames.y")));
-        // The board's measured link, not a guess: `rkisp_mainpath`, 960x540.
+        // The board's measured link, not a guess: `rkisp_mainpath`. 1920x1080 is the sensor's
+        // **native** 16:9 (see `camera::DEFAULT_WIDTH`) — an aspect ratio the ISP does not have to
+        // rescale, which is what makes the frame's geometry the truth.
         assert_eq!(plain.device, camera::DEFAULT_DEVICE);
         assert_eq!(plain.device, "/dev/video11");
-        assert_eq!((plain.width, plain.height), (960, 540));
+        assert_eq!((plain.width, plain.height), (1920, 1080));
         // One frame, and no seed or request file anywhere: this mode reads the sensor.
         assert_eq!(plain.frames, DEFAULT_FRAMES);
         assert_eq!(plain.frames, 1);
@@ -1249,7 +1253,8 @@ mod tests {
         assert_eq!(plain.device, "/dev/video11");
         assert_eq!(plain.sensor, camera::DEFAULT_SENSOR);
         assert_eq!(plain.sensor, "/dev/v4l-subdev2");
-        assert_eq!((plain.width, plain.height), (960, 540));
+        // The preview and the frame dump share the geometry, and it is the sensor's own 16:9.
+        assert_eq!((plain.width, plain.height), (1920, 1080));
         // No seed, no request file: this mode reads the sensor and writes the glass.
         assert!(plain.seed.is_none());
         assert!(plain.input.is_none());

@@ -1,19 +1,43 @@
-//! Camera preview: the centre-cropped square downsample, the 8x8 block-adaptive
-//! binarization, and the auto-exposure controller that keeps the picture readable on the
+//! Camera preview: the whole-field downsample, the 8x8 block-adaptive binarization, the aim
+//! frame drawn into it, and the auto-exposure controller that keeps the picture readable on the
 //! 128x128 glass.
 //!
-//! `--preview` exists for one operator task: aim the board at a phone screen showing a QR
-//! and decide, from the glass, whether it is lined up. That settles three requirements.
+//! `--preview` exists for one operator task: aim the board at a phone screen showing a QR and
+//! decide, from the glass, whether it is close enough to scan. That settles four requirements.
 //!
-//! # 1. The view is a centre-cropped **square**, not a scaled frame
+//! # 1. The view is the **whole field**, shrunk once per axis
 //!
-//! The sensor delivers 960x540 (16:9) and the view is 128x112. Scaling 960x540 into that box
-//! would stretch every pixel ~1.4x horizontally (the two axes have different factors), and a
-//! QR photographed through a non-uniform scale is the failure this project already paid for
-//! once: the ISP's own scaler distorts, which is why nothing here trusts it either. So
-//! [`downsample_square`] takes the `min(w, h)` square at the centre (540x540 of a 960x540
-//! frame, x from 210) and box-averages it into the view. What the operator sees is the shape
-//! that is actually in front of the lens.
+//! The capture is the sensor's own 16:9 — [`crate::camera::DEFAULT_WIDTH`] x
+//! [`crate::camera::DEFAULT_HEIGHT`], 1920x1080 — and the view is [`VIEW_WIDTH`] x
+//! [`VIEW_HEIGHT`], 128x72. Both are exactly 16:9 (128 x 9 = 72 x 16), and both axes shrink by
+//! exactly [`VIEW_SCALE`] = 15 (1920/128 and 1080/72), so every view pixel is the mean of an exact
+//! 15x15 source box. What the glass shows is what is in front of the lens: nothing cropped,
+//! nothing stretched. Every clause of that sentence came off the board, and each one cost a
+//! wrong view:
+//!
+//! * **A non-native aspect ratio is a stretch, not a crop.** Asking the ISP for 1296x1296 — to
+//!   make the frame square, because the symbol is — made the operator say "the picture is
+//!   stretched vertically" on the first look: the sensor is 16:9, so the ISP *rescaled* it into a
+//!   square. That is the second time this carrier has been bitten by the same mechanism (a
+//!   640x480 request once stretched a frame 1.33x vertically), so the capture geometry is the
+//!   sensor's native one and the aspect ratio is not a tuning knob. See
+//!   [`crate::camera::DEFAULT_WIDTH`].
+//! * **A centre crop magnifies.** The first view took the 540x540 centre square of a 960x540
+//!   frame and fitted it to 128x112: a QR filling 47 % of the frame's *width* covered 83 % of the
+//!   glass, 1.78x magnification, and an operator reading "the symbol fills the screen" off those
+//!   pixels spent two board runs learning that 47 % is not enough. A view that misreports the
+//!   proportion it exists to communicate is worse than no view at all.
+//! * **16:9 is wide, so the ceiling has to be raised in resolution.** A square symbol is capped by
+//!   the frame's *short* side: 540 px of a 960x540 frame is 4.32 px per module over a v25
+//!   symbol's 125 modules (117 + a 4-module quiet zone on each side), *under* the measured
+//!   4.4 px/module floor, so no aim could make 960x540 scan. 1920x1080 keeps the native ratio and
+//!   lifts the ceiling to 1080 px, 8.6 px/module. The capture got bigger; the aspect ratio did
+//!   not bend.
+//!
+//! [`downsample_field`] is that mapping and nothing else: two independent proportional
+//! mappings, one box average per output pixel, over the **whole** frame — no crop origin, no
+//! `min(width, height)` square. A source that is not 16:9 still shrinks whole and keeps its
+//! aspect (a 4:3 frame becomes a 4:3 picture between black bands, never a stretched one).
 //!
 //! # 2. Thresholding is **block-adaptive**, not global
 //!
@@ -51,35 +75,75 @@
 //!   possible way to show a dark picture. Darkening now spends the gain first, so the loop
 //!   naturally keeps gain as low as the scene's light allows.
 //!
+//! # 4. The view carries an aim frame, and the status line sits under the picture
+//!
+//! The operator's real question is not "is the symbol centred" but "is it big enough", and that
+//! one has a hard answer: QR sampling needs **>= 4.4 px per module**, and the relationship is not
+//! monotone in symbol size — a board sweep by symbol height failed at 450 px (3.60 px/module) and
+//! 500 px (4.00 px/module), and then, well above that limit, at 575, 625 and 750 while 550, 600,
+//! 650, 675, 700 and 800 passed. Which of two near-identical symbol sizes samples cleanly is a
+//! matter of sampling phase, so the aim has to leave margin instead of sitting on a threshold. So
+//! the frame is a 70 % square ([`TARGET_PCT`]) of the view's **short** side: 72 x 0.7 = 50 view
+//! px, i.e. 750 px of the 1080-row capture, and 750/125 = 6.0 px per module once a v25 symbol's
+//! 117 modules and a 4-module quiet zone on each side are counted — 36 % above the floor. An
+//! operator who brings the symbol inside the frame, slight overflow allowed, has satisfied the
+//! sampler, and that is the whole content of the mark.
+//!
+//! Only the four corners are drawn ([`target_corners`], [`CORNER_ARM`] px per arm, 1 px wide):
+//! a full rectangle would put a line straight through the symbol's own modules, which is exactly
+//! the structure the operator is aiming with. And they are drawn **in inverse**
+//! ([`invert_target_frame`]): the same line then reads dark-on-light over a lit phone screen and
+//! light-on-dark over the symbol's dark modules. A frame in one polarity vanishes into one of the
+//! two, and the operator cannot tell a lost frame from a misaimed one.
+//!
+//! The corners are **view** coordinates, and [`Preview::draw`] blits the view at [`VIEW_TOP`], so
+//! on the glass the arms land on rows 39..88 — inside the picture that occupies rows 28..99.
+//!
+//! The status line has rows of its own. The 128-row glass splits into [`VIEW_TOP`] = 28 rows of
+//! black, the 72-row picture, two rows of black, and [`STATUS_HEIGHT`] = 8 rows for the line
+//! starting at [`STATUS_TOP`] = 102. It used to be an opaque band *over* the bottom of a
+//! full-height picture, which cost the field its last 6 %; the picture is 72 rows now, so that
+//! compromise is gone and the aim frame no longer has to dodge a band. The line keeps the black
+//! backing it had, and needs it — white text over a lit phone screen is unreadable.
+//!
 //! # Cost, and why the shape of the loops is what it is
 //!
-//! Measured on the board, the ISP runs ~19.8 fps (50.5 ms per frame) and the panel takes
-//! 8192 B at 8 MHz per refresh, so the per-frame CPU work here has to disappear inside the
-//! frame period — the budget this module holds itself to is 5 ms, a tenth of it. Three
-//! choices follow from that, all of them measured by construction rather than by a clock,
-//! because a host cannot time an RV1103:
+//! Measured on the board, the ISP ran 25.1 fps in its 960x540 mode, 24.6 fps in the
+//! (stretched) 1296x1296 mode and **23.4 fps — 42.7 ms per frame — at the default 1920x1080**,
+//! and the panel takes 8192 B at 8 MHz per refresh, so the per-frame CPU work here has to
+//! disappear inside the frame period. Three choices follow from that, all of them argued by
+//! construction rather than by a clock, because a host cannot time an RV1103:
 //!
 //! * [`frame_stats`] reads the whole Y plane **once**, accumulating both numbers in the same
-//!   pass (518400 B, two adds per byte).
-//! * [`downsample_square`] touches only the centre 540x540 crop — 291600 B of the plane, not
-//!   all of it — and does **one divide-free multiply-and-shift per output pixel** (14336 of
-//!   them). The divisions it needs (one reciprocal per distinct box size, at most two per
-//!   output row) happen 224 times per frame, not 14336. Naive code would divide per output
-//!   pixel, which on a Cortex-A7 is a library call for the 64-bit case.
-//! * [`binarize_adaptive`] reads its 14336-pixel input twice (block means, then thresholding)
+//!   pass (1920 * 1080 = 2073600 B, two adds per byte).
+//! * [`downsample_field`] reads the whole plane too — 2073600 B, the same bytes a full-field view
+//!   has to look at — and does **one divide-free multiply-and-shift per output pixel** (9216 of
+//!   them). The divisions it needs — two per output column to build the box table (256) and one
+//!   reciprocal per distinct box size, at most two per output row (144) — happen 400 times per
+//!   frame, not 9216. Naive code would divide per output pixel, which on a Cortex-A7 is a library
+//!   call for the 64-bit case.
+//! * [`binarize_adaptive`] reads its 9216-pixel input twice (block means, then thresholding)
 //!   and allocates nothing: the two block-mean planes live in [`BlockMeans`], which the caller
 //!   owns for the life of the process.
 //!
+//! The honest caveat on the numbers above: two passes over the plane are 4.1 MB of reads per
+//! frame against a 42.7 ms frame period. The 23.4 fps figure is this path measured on the board
+//! (it was taken with the 128x128 view, which thresholded 16384 output pixels where this one
+//! thresholds 9216), so the reads do fit — but that is a board receipt, not something a host can
+//! reproduce.
+//!
 //! # Memory
 //!
-//! The view is a **packed 1bpp bitmap** (16 B per 128-pixel row, 1792 B for the view), not one
-//! `bool` per pixel: `bool` is one byte in Rust, so the same view would be 14336 B — eight
-//! times the traffic through the cache for a value that is one bit. The grey view that feeds
-//! it is 14336 B (one `u8` per pixel, which the binarizer needs), and the block scratch is
-//! 2 x 224 x 4 B = 1792 B.
+//! The view is a **packed 1bpp bitmap** (16 B per 128-pixel row, 1152 B for the 72-row view), not
+//! one `bool` per pixel: `bool` is one byte in Rust, so the same view would be 9216 B — eight
+//! times the traffic through the cache for a value that is one bit. The grey view that feeds it
+//! is 9216 B (one `u8` per pixel, which the binarizer needs), and the block scratch is
+//! 2 x 144 x 4 B = 1152 B.
 //!
 //! Nothing on this path allocates per frame: the capture buffer lives in [`Preview`] and the
-//! fixed-size arrays are the whole working set.
+//! fixed-size arrays are the whole working set. [`Preview::draw`] copies the 2048 B view once per
+//! frame so that the aim frame is flipped into the copy and the binarized view itself stays the
+//! binarizer's output and nothing else.
 //!
 //! # Polarity, and what a *uniform* frame looks like
 //!
@@ -103,21 +167,46 @@ use crate::panel::{chars_fit, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
 
 // ---- the view ---------------------------------------------------------------------
 
-/// Rows of picture on the glass. 128 - 16: the status line needs one 8 px text row, and 16
-/// rows is the smallest band that keeps the text off the picture with room above and below it.
-pub const VIEW_HEIGHT: usize = 112;
+/// The factor both axes shrink by at the default capture: 1920/128 and 1080/72 are both 15.
+///
+/// Named, because it is what the picture's honesty rests on: an integer ratio means every view
+/// pixel is the mean of an exact 15x15 box, so no output pixel is a partial sample of a block and
+/// no source pixel is skipped. The compile-time receipts below pin it against
+/// [`crate::camera::DEFAULT_WIDTH`] and `DEFAULT_HEIGHT`, so raising the capture without raising
+/// the view (or the other way round) fails the build instead of quietly leaving the ratio.
+pub const VIEW_SCALE: usize = 15;
+
+/// Rows of picture on the glass: 72, i.e. [`VIEW_WIDTH`] x 1080/1920 — the capture's own aspect
+/// ratio, so the picture is the field and not a stretched or cropped part of it.
+///
+/// The glass has 128 rows and the picture 72, so the picture is **centred**: 28 rows of black
+/// above ([`VIEW_TOP`]), 28 below, and the status line lives under it. That is the opposite of
+/// what this constant used to be — all 128 rows, with the status line painted *over* the bottom
+/// of the picture — because 128x128 is 1:1 and the frame arriving from a 16:9 sensor is not.
+pub const VIEW_HEIGHT: usize = 72;
 /// Columns of picture on the glass: the full panel width. The preview is an *image* screen, so
 /// it uses column 0 and column 127 — [`Panel::edge_touch`]'s ring invariant is a text-page
 /// rule, and a 124 px-wide view would throw away 3 % of the picture to satisfy it.
 pub const VIEW_WIDTH: usize = WIDTH;
+/// First row of the picture: the view is centred vertically, so `(128 - 72) / 2 = 28`.
+///
+/// This is the row [`Preview::draw`] blits the view at, and therefore the whole offset between
+/// the aim frame's *view* coordinates and its rows on the glass.
+pub const VIEW_TOP: usize = (HEIGHT - VIEW_HEIGHT) / 2;
 /// Pixels in the view.
 pub const VIEW_PIXELS: usize = VIEW_WIDTH * VIEW_HEIGHT;
 /// Bytes in one packed row of the view.
 pub const VIEW_STRIDE: usize = packed_row_bytes(VIEW_WIDTH);
-/// Bytes in the whole packed view: 16 B x 112 rows = 1792 B.
+/// Bytes in the whole packed view: 16 B x 72 rows = 1152 B.
 pub const VIEW_BYTES: usize = VIEW_STRIDE * VIEW_HEIGHT;
-/// Rows left for the status line under the picture.
-pub const STATUS_HEIGHT: usize = HEIGHT - VIEW_HEIGHT;
+/// Rows of the status line: one 1x text row, i.e. one [`CELL_H`]-tall cell.
+pub const STATUS_HEIGHT: usize = 8;
+/// First row of the status line: two rows under the picture's last row.
+///
+/// `28 + 72 + 2 = 102`, so the line owns rows 102..109 and every row it draws on is its own —
+/// nothing is drawn over the picture. The two black rows in between are deliberate: text flush
+/// against the picture reads as part of it.
+pub const STATUS_TOP: usize = VIEW_TOP + VIEW_HEIGHT + 2;
 
 /// One 8x8 threshold block (zxing's `HybridBinarizer` block size).
 const BLOCK: usize = 8;
@@ -125,20 +214,95 @@ const BLOCK: usize = 8;
 const BLOCKS_W: usize = VIEW_WIDTH.div_ceil(BLOCK);
 /// Threshold blocks down the largest image this module thresholds.
 const BLOCKS_H: usize = VIEW_HEIGHT.div_ceil(BLOCK);
-/// Entries of [`BlockMeans`]'s two planes: one per block of a 128x112 view (16 x 14 = 224).
+/// Entries of [`BlockMeans`]'s two planes: one per block of a 128x72 view (16 x 9 = 144).
 const MAX_BLOCKS: usize = BLOCKS_W * BLOCKS_H;
 
-/// Widest view [`downsample_square`] writes, in pixels: one column-boundary table entry per
+/// Widest view [`downsample_field`] writes, in pixels: one column-boundary table entry per
 /// glass column, so the frame path needs no allocation. A wider view is refused by name.
 pub const MAX_OUT_WIDTH: usize = VIEW_WIDTH;
 
-/// Largest centre crop, in pixels per side, whose box sums fit the `u32` accumulator.
+/// Largest source box, in pixels per side, whose sum fits the `u32` accumulator.
 ///
 /// A box of all-255 pixels sums to `255 * side^2`, and [`div_round`] takes that sum as a `u32`:
-/// `255 * 4096^2` is 4_278_190_080, just under `u32::MAX`. Nothing this carrier captures comes
-/// near it (a 960x540 frame crops at 540), and a source that did is refused rather than
-/// silently wrapped.
-pub const MAX_CROP_SIDE: usize = 4096;
+/// `255 * 4096^2` is 4_278_190_080, just under `u32::MAX`. The default capture's boxes are 15 px
+/// a side — 225 pixels, so 57375 at worst, 1/74000th of the ceiling — which is why this is a
+/// guard for a future caller asking for a thumbnail of something enormous rather than a limit the
+/// preview approaches. A source past it is refused by name instead of silently wrapped.
+pub const MAX_BOX_SIDE: usize = 4096;
+
+// ---- the aim frame ----------------------------------------------------------------
+
+/// Side of the aim frame, in percent of the view's **short** side.
+///
+/// Not an aesthetic choice, a sampling one: the view's short side is 72 px, so 72 x 0.7 = 50 view
+/// px of symbol, and 50 view px is 50 x 15 = 750 px of the 1080-row capture. Over a v25 symbol's
+/// 125 modules (117 plus a 4-module quiet zone on each side) that is 6.0 px per module against the
+/// 4.4 px/module floor the board measured. The margin is the point — the same sweep showed a
+/// larger symbol can still fail (575, 625 and 750 px failed while 550, 600 and 650 passed, which
+/// is sampling phase, not size), so the aim must not sit on the limit. See the module docs.
+pub const TARGET_PCT: u32 = 70;
+
+/// Length of each corner arm, in pixels.
+///
+/// 12 px is a sixth of the view's 72-row height and a tenth of its 128-column width: long enough
+/// to read as a corner at arm's length on a 25 mm panel, short enough that the four arms together
+/// cover 92 of 9216 view pixels (1.0 %), i.e. the frame barely takes any of the picture away.
+pub const CORNER_ARM: usize = 12;
+
+/// Side of the aim frame in pixels: [`TARGET_PCT`] of the view's **short** side, rounded to the
+/// nearest pixel.
+///
+/// Rounded rather than truncated because 72 x 0.7 is 50.4, and a frame that quietly shrinks by a
+/// pixel is a frame whose margin is a pixel smaller than the one documented. The short side is
+/// what it is a percentage of so the frame stays a square that *fits*: this view is wider than it
+/// is tall (128x72), so a percentage of the width would draw arms off the top and bottom of the
+/// picture — and a frame the operator cannot see all of is not an aim.
+///
+/// `const` so the receipts below can check at compile time that the frame still fits inside the
+/// picture.
+const fn square_side(width: usize, height: usize, pct: u32) -> usize {
+    let short = if width < height { width } else { height };
+    let pct = if pct > 100 { 100 } else { pct } as usize;
+    // Round half up: (short * pct + 50) / 100, saturating at the short side.
+    let side = (short * pct + 50) / 100;
+    if side > short {
+        short
+    } else if side == 0 {
+        1
+    } else {
+        side
+    }
+}
+
+// Compile-time receipts for the geometry above: a status line taller than the glass, a line that
+// is not a whole text row (it would be clipped or float), a view that is not the panel's width, a
+// picture that is not centred, a line that is not clear of the picture, a view that has lost the
+// capture's aspect ratio, or an aim frame of 0 % / 100 % (invisible, or flush with the edge where
+// the inverted arms would be lost in the border) would each be a one-constant edit away from a
+// silent behaviour change.
+const _: () = assert!(STATUS_HEIGHT > 0 && STATUS_HEIGHT < HEIGHT);
+const _: () = assert!(STATUS_HEIGHT as i32 == CELL_H);
+const _: () = assert!(VIEW_WIDTH == WIDTH);
+// Centred: as many black rows above the picture as below it, and they add up to the glass.
+const _: () = assert!(VIEW_TOP + VIEW_HEIGHT + VIEW_TOP == HEIGHT);
+// The line is *under* the picture (with its two rows of black), and it ends above the last row.
+const _: () = assert!(STATUS_TOP >= VIEW_TOP + VIEW_HEIGHT + 2);
+const _: () = assert!(STATUS_TOP + STATUS_HEIGHT < HEIGHT);
+const _: () = assert!(VIEW_BYTES == 1152);
+// The view has the capture's aspect ratio at one integer scale factor — the pair of properties
+// that make `downsample_field` a thumbnail of the field rather than a crop or a stretch. The
+// capture size is decided in `camera`, so pinning the two together here is what stops one of
+// them being changed alone.
+const _: () = assert!(crate::camera::DEFAULT_WIDTH as usize == VIEW_WIDTH * VIEW_SCALE);
+const _: () = assert!(crate::camera::DEFAULT_HEIGHT as usize == VIEW_HEIGHT * VIEW_SCALE);
+const _: () = assert!(TARGET_PCT > 0 && TARGET_PCT < 100);
+const _: () = assert!(CORNER_ARM > 0 && CORNER_ARM * 2 < VIEW_WIDTH);
+const _: () = assert!(CORNER_ARM > 0 && CORNER_ARM * 2 < VIEW_HEIGHT);
+// The aim frame has to fit inside the picture it is drawn in: arms off the top or bottom of a
+// 72-row view would have the operator aiming at something they cannot see.
+const _: () = assert!(square_side(VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT) <= VIEW_HEIGHT);
+// The accumulator guard is an inequality, not a magic number: a full box of 255s must fit a u32.
+const _: () = assert!(255 * MAX_BOX_SIDE * MAX_BOX_SIDE <= u32::MAX as usize);
 
 // ---- auto-exposure tuning ---------------------------------------------------------
 
@@ -232,10 +396,11 @@ pub struct FrameStats {
 
 /// Mean luma and clipped share of a Y plane, in one pass.
 ///
-/// The statistic is over the **whole plane**, not the centre crop the view shows: exposure is
-/// one global sensor setting, so the meter has to be global too. Metering only the crop would
-/// drive the sensor off a quarter of what it can see, and a bright window just outside the
-/// crop would not be visible in the number that decides the exposure.
+/// The statistic is over the **whole plane**, not just the picture the glass shows: exposure is
+/// one global sensor setting, so the meter has to be global too. The view covers the whole field
+/// today, so the two agree — but the meter is written against the plane on purpose, because a
+/// bright window the view could not show must still be visible in the number that decides the
+/// exposure.
 ///
 /// An empty slice answers zeros rather than dividing by zero: this is a pure function on
 /// caller-supplied data, and a zero-length frame has nothing to say about exposure.
@@ -307,17 +472,44 @@ fn div_round(sum: u32, recip: u64) -> u32 {
     (scaled >> RECIP_SHIFT).min(u64::from(u8::MAX)) as u32
 }
 
-/// Box-average the centre square of a `src_w` x `src_h` Y plane down to `out_w` x `out_h`.
+/// Source pixel range `[first, last)` of output index `index` along one axis.
 ///
-/// The square is the largest centred one the frame holds (`min(src_w, src_h)` per side); the
-/// module docs say why the picture is cropped rather than stretched. Each output pixel is the
-/// rounded mean of its whole source box, which is what makes a downsampled QR still readable:
-/// point sampling would drop most of a module's area and alias the finder patterns into noise.
+/// The mapping is proportional over the whole axis: `out` boxes tiling `src` exactly, each
+/// `src / out` pixels wide with the remainder spread over the leading boxes. Both axes use this
+/// one function and there is no crop origin anywhere in it — that is the whole reason
+/// [`downsample_field`] is a thumbnail of the field and not of its middle.
+const fn box_bounds(index: usize, out: usize, src: usize) -> (usize, usize) {
+    (index * src / out, (index + 1) * src / out)
+}
+
+/// Box-average a **whole** `src_w` x `src_h` Y plane down to `out_w` x `out_h`: the full field,
+/// in proportion, with nothing cropped and nothing stretched.
 ///
-/// Cost: one pass over the crop (`side * side` bytes — 291600 for a 960x540 frame into
-/// 128x112), one add per byte, one multiply-and-shift per output pixel, and at most two
-/// reciprocal divisions per output row. No allocation, no per-pixel division.
-pub fn downsample_square(
+/// Each axis is mapped independently and proportionally ([`box_bounds`]), so the output carries
+/// the source's aspect ratio whenever `out_w : out_h` does: 1920x1080 -> 128x72 shrinks both axes
+/// by exactly 15. Two earlier views of this same frame got that wrong in two different ways, and
+/// both cost board runs, which is why there is no crop and no per-axis "fit" left in here:
+///
+/// * **Cropping a square out of the middle magnifies it.** The first view kept the centred
+///   `min(src_w, src_h)` square and fitted it to the glass, so a symbol filling 47 % of the
+///   frame's width filled 83 % of the view — 1.78x — and an operator aimed for the wrong target
+///   for two runs. The view is the thing that has to report proportion; it does not get to change
+///   it.
+/// * **The other way to lose proportion is upstream.** Asking the ISP for a non-native aspect
+///   ratio does not crop it, it *stretches* it (a 1296x1296 request out of a 16:9 sensor came back
+///   with the picture pulled vertically, and once, on an earlier mode, 1.33x). This function
+///   cannot undo that, so its caller keeps the capture at the sensor's own ratio — see
+///   [`crate::camera::DEFAULT_WIDTH`] — and this function shrinks whole.
+///
+/// Each output pixel is the rounded mean of its whole source box, which is what makes a
+/// downsampled QR still readable: point sampling would drop most of a module's area and alias the
+/// finder patterns into noise.
+///
+/// Cost: one pass over the plane (`src_w * src_h` bytes — 2073600 for the default capture into
+/// 128x72, and that *is* the whole frame), one add per byte, one multiply-and-shift per output
+/// pixel, and at most two reciprocal divisions per output row. No allocation, no per-pixel
+/// division.
+pub fn downsample_field(
     y: &[u8],
     src_w: usize,
     src_h: usize,
@@ -328,6 +520,30 @@ pub fn downsample_square(
     if src_w == 0 || src_h == 0 || out_w == 0 || out_h == 0 {
         return Err(io::Error::other(format!(
             "a downsample from {src_w}x{src_h} to {out_w}x{out_h} has no pixels"
+        )));
+    }
+    if out_w > MAX_OUT_WIDTH {
+        return Err(io::Error::other(format!(
+            "a {out_w}-pixel-wide view is past the {MAX_OUT_WIDTH} columns this downsample is \
+             sized for (one boundary-table entry per glass column)"
+        )));
+    }
+    if out_w > src_w || out_h > src_h {
+        return Err(io::Error::other(format!(
+            "a {out_w}x{out_h} view asks for more pixels than the {src_w}x{src_h} frame has on at \
+             least one axis; this mapping shrinks, it never invents source pixels"
+        )));
+    }
+    // The largest box either axis produces, `ceil(src / out)`: an all-255 box that size is the
+    // biggest sum the accumulator has to hold, so this is the only ceiling on how much larger a
+    // source may be than its view.
+    let max_col = src_w.div_ceil(out_w);
+    let max_row = src_h.div_ceil(out_h);
+    if max_col > MAX_BOX_SIDE || max_row > MAX_BOX_SIDE {
+        return Err(io::Error::other(format!(
+            "a {src_w}x{src_h} frame into a {out_w}x{out_h} view needs {max_col}x{max_row} px \
+             boxes, past the {MAX_BOX_SIDE} px a u32 box sum holds (255 x {MAX_BOX_SIDE}^2 is \
+             just under u32::MAX)"
         )));
     }
     if y.len() < src_w * src_h {
@@ -344,31 +560,9 @@ pub fn downsample_square(
             out_w * out_h
         )));
     }
-    if out_w > MAX_OUT_WIDTH {
-        return Err(io::Error::other(format!(
-            "a {out_w}-pixel-wide view is past the {MAX_OUT_WIDTH} columns this downsample is \
-             sized for (one boundary-table entry per glass column)"
-        )));
-    }
-    let side = src_w.min(src_h);
-    if out_w > side || out_h > side {
-        return Err(io::Error::other(format!(
-            "a {out_w}x{out_h} view asks for more pixels than the {side}x{side} centre crop of \
-             a {src_w}x{src_h} frame holds"
-        )));
-    }
-    if side > MAX_CROP_SIDE {
-        return Err(io::Error::other(format!(
-            "the centre crop of a {src_w}x{src_h} frame is {side} px per side, past the \
-             {MAX_CROP_SIDE} px a u32 box sum holds (255 x {MAX_CROP_SIDE}^2 is just under \
-             u32::MAX)"
-        )));
-    }
-    // The crop origin: equal margins on both sides of the square.
-    let x0 = (src_w - side) / 2;
-    let y0 = (src_h - side) / 2;
 
-    // Source column range of every output column, computed once (out_w divisions per frame).
+    // Source column range of every output column, computed once: two divisions per column, i.e.
+    // 256 for the default 128-column view, and none inside the pixel loops below.
     let mut col_begin = [0usize; MAX_OUT_WIDTH];
     let mut col_end = [0usize; MAX_OUT_WIDTH];
     for (ox, (begin, end)) in col_begin[..out_w]
@@ -376,10 +570,9 @@ pub fn downsample_square(
         .zip(col_end[..out_w].iter_mut())
         .enumerate()
     {
-        *begin = x0 + ox * side / out_w;
-        *end = x0 + (ox + 1) * side / out_w;
+        (*begin, *end) = box_bounds(ox, out_w, src_w);
     }
-    // A box is `side / out_w` or one more, so two distinct column widths cover the whole row.
+    // A box is `src_w / out_w` or one more, so two distinct column widths cover the whole row.
     // Knowing both bounds is what lets one row of output need two reciprocals instead of
     // `out_w` of them.
     let mut col_min = usize::MAX;
@@ -389,16 +582,15 @@ pub fn downsample_square(
         col_max = col_max.max(end - begin);
     }
     if col_min == 0 {
-        // Unreachable while out_w <= side (the check above); refused instead of dividing by 0.
+        // Unreachable while out_w <= src_w (the check above); refused instead of dividing by 0.
         return Err(io::Error::other(format!(
-            "a {out_w}-column view of a {side}-pixel crop has an empty source column"
+            "a {out_w}-column view of a {src_w}-pixel frame has an empty source column"
         )));
     }
 
     let mut col_acc = [0u32; MAX_OUT_WIDTH];
     for oy in 0..out_h {
-        let sy0 = y0 + oy * side / out_h;
-        let sy1 = y0 + (oy + 1) * side / out_h;
+        let (sy0, sy1) = box_bounds(oy, out_h, src_h);
         let rows = sy1 - sy0;
         let inv_short = recip((rows * col_min) as u32);
         let inv_long = recip((rows * col_max) as u32);
@@ -435,14 +627,100 @@ pub fn downsample_square(
     Ok(())
 }
 
+// ---- the aim frame ----------------------------------------------------------------
+
+/// The four corner marks of the aim frame, as inclusive `(x0, y0, x1, y1)` boxes in view pixels.
+///
+/// Ordered top-left, top-right, bottom-left, bottom-right. Each box is the corner's own 12x12
+/// square and the **mark** is the two of its edges that face away from the centre — the box's
+/// other edges stay clear, which is what makes it an L rather than a small square. Drawing a full
+/// rectangle instead would put a 1 px line across the symbol's own modules, and those modules are
+/// the structure the operator aims with.
+///
+/// The frame is a centred square of [`square_side`] pixels, i.e. [`TARGET_PCT`] of the view's
+/// short side. Why 70 % and not "as big as it looks": see the module docs — it is the margin over
+/// the measured 4.4 px/module sampling floor, not a proportion anyone liked the look of.
+///
+/// These are **view** coordinates, not glass rows: the frame is a mark *in the picture*, and
+/// [`Preview::draw`] is what puts the picture at [`VIEW_TOP`]. Keeping the offset out of this
+/// function is what lets [`invert_target_frame`] work on the packed view — the same 9216-byte
+/// array the binarizer wrote — with no row arithmetic of its own.
+///
+/// A degenerate view (0 in either axis) answers four zero boxes instead of underflowing; the
+/// arms are clamped to at most half the frame so a tiny frame cannot draw a mark wider than
+/// itself.
+pub fn target_corners(width: usize, height: usize, pct: u32) -> [(usize, usize, usize, usize); 4] {
+    if width == 0 || height == 0 {
+        return [(0, 0, 0, 0); 4];
+    }
+    let side = square_side(width, height, pct);
+    let x0 = (width - side) / 2;
+    let y0 = (height - side) / 2;
+    // The last pixel of the frame, not one past it: the arms have to land *on* the square's
+    // outline, and a frame drawn one pixel outside it would overstate the aim by 2 px.
+    let x1 = x0 + side - 1;
+    let y1 = y0 + side - 1;
+    let arm = CORNER_ARM.min(side.div_ceil(2).max(1));
+    let arm_end = arm - 1;
+    [
+        (x0, y0, x0 + arm_end, y0 + arm_end),
+        (x1 - arm_end, y0, x1, y0 + arm_end),
+        (x0, y1 - arm_end, x0 + arm_end, y1),
+        (x1 - arm_end, y1 - arm_end, x1, y1),
+    ]
+}
+
+/// Flip the aim frame into a packed 1bpp bitmap: every pixel of a corner mark is **inverted**.
+///
+/// Inverted, not set: the view is blitted to the glass inverted (a marked bit means "dark", and
+/// the panel lights what is bright), so flipping the mark here makes it the opposite of whatever
+/// is under it — dark over a lit phone screen, lit over the symbol's black modules. A frame drawn
+/// in one polarity disappears into one of them, and an operator who cannot see the frame cannot
+/// tell it from a bad aim.
+///
+/// `bits` is expected to hold [`packed_row_bytes`]`(width) * height` bytes; a shorter slice, or a
+/// coordinate past the geometry, is dropped rather than read or written out of bounds.
+pub fn invert_target_frame(bits: &mut [u8], width: usize, height: usize, pct: u32) {
+    for (index, (x0, y0, x1, y1)) in target_corners(width, height, pct).into_iter().enumerate() {
+        // The corner's own pixel, and so the row and column of its two arms: the outer ones.
+        let (row, column) = match index {
+            0 => (y0, x0),
+            1 => (y0, x1),
+            2 => (y1, x0),
+            _ => (y1, x1),
+        };
+        // The corner pixel sits on both arms, so the test below has to be `||`, not two loops:
+        // two loops would flip it twice and leave a hole exactly at the corner.
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if y == row || x == column {
+                    flip_packed(bits, width, height, x, y);
+                }
+            }
+        }
+    }
+}
+
+/// Invert one pixel of a packed bitmap; out-of-range coordinates are dropped.
+fn flip_packed(bits: &mut [u8], width: usize, height: usize, x: usize, y: usize) {
+    if x >= width || y >= height {
+        return;
+    }
+    let stride = packed_row_bytes(width);
+    if let Some(byte) = bits.get_mut(y * stride + x / 8) {
+        *byte ^= 0x80 >> (x % 8);
+    }
+}
+
 // ---- adaptive binarization --------------------------------------------------------
 
 /// Scratch for [`binarize_adaptive`]: one `u32` mean per 8x8 block, then the same plane again
 /// smoothed over each block's 5x5 neighbourhood.
 ///
-/// 2 x [`MAX_BLOCKS`] x 4 B = 1792 B, sized for the largest image this carrier thresholds (a
-/// 128x112 view). The alternative — allocating the two planes per frame — is what the Pico 2
-/// version does, and it is exactly what a 64 MB board running a 50 ms frame loop should not do.
+/// 2 x [`MAX_BLOCKS`] x 4 B = 1152 B, sized for the largest image this carrier thresholds (a
+/// 128x72 view, i.e. 16 x 9 blocks). The alternative — allocating the two planes per frame — is
+/// what the Pico 2 version does, and it is exactly what a 64 MB board running a 43 ms frame loop
+/// should not do.
 #[derive(Clone, Copy)]
 pub struct BlockMeans {
     means: [u32; MAX_BLOCKS],
@@ -877,19 +1155,21 @@ impl Preview {
     /// Size the working set for a `src_w` x `src_h` capture that starts at `exposure`/`gain`.
     ///
     /// A source that cannot fill the view is refused here rather than at the first frame: the
-    /// centre crop of a capture narrower than 112 px has fewer pixels than the view needs, and
-    /// an operator who asked for `--width 64` wants to know that before the loop starts.
+    /// view is a shrink of the whole frame, so a capture with fewer than [`VIEW_WIDTH`] columns or
+    /// [`VIEW_HEIGHT`] rows has fewer pixels than the view and would have to be invented. An
+    /// operator who asked for `--width 64` wants to know that before the loop starts. The default
+    /// capture (1920x1080) is fifteen times the view on both axes.
     pub fn new(src_w: usize, src_h: usize, exposure: u32, gain: u32) -> io::Result<Preview> {
         if src_w == 0 || src_h == 0 {
             return Err(io::Error::other(format!(
                 "a {src_w}x{src_h} capture has no pixels"
             )));
         }
-        let side = src_w.min(src_h);
-        if VIEW_WIDTH > side || VIEW_HEIGHT > side {
+        if src_w < VIEW_WIDTH || src_h < VIEW_HEIGHT {
             return Err(io::Error::other(format!(
-                "a {src_w}x{src_h} capture has a {side}x{side} centre crop, which is smaller \
-                 than the {VIEW_WIDTH}x{VIEW_HEIGHT} view"
+                "a {src_w}x{src_h} capture is smaller than the {VIEW_WIDTH}x{VIEW_HEIGHT} view on \
+                 at least one axis; the view is a shrink of the whole field, so a smaller frame \
+                 cannot fill it"
             )));
         }
         Ok(Preview {
@@ -916,7 +1196,7 @@ impl Preview {
     pub fn analyze(&mut self) -> io::Result<FrameReport> {
         let stats = frame_stats(&self.frame);
         let change = self.ae.update(stats.mean, stats.clip_pct);
-        downsample_square(
+        downsample_field(
             &self.frame,
             self.src_w,
             self.src_h,
@@ -949,33 +1229,52 @@ impl Preview {
         &self.bits
     }
 
-    /// Put the view and the status line on the glass.
+    /// Put the view, the aim frame and the status line on the glass.
     ///
     /// The picture is drawn inverted (a mark means "dark" here, and the panel lights what is
-    /// bright — see the module docs), and the status line goes in the 16 rows under the
-    /// picture, so it never covers a pixel the operator is aiming with.
+    /// bright — see the module docs), the aim frame is flipped into a copy of that picture so its
+    /// corners are the opposite of what is under them, and the status line is written white into
+    /// its own black rows under the picture.
+    ///
+    /// The layout is [`VIEW_TOP`] rows of black, the [`VIEW_HEIGHT`]-row picture, two black rows,
+    /// and [`STATUS_HEIGHT`] rows of status text — 28 + 72 + 2 + 8 = 110 rows used, 18 to spare.
+    /// The picture is **centred**, so the black margins above and below it are equal, and nothing
+    /// is drawn over the picture: the aim frame and the symbols inside it are never occluded.
+    ///
+    /// The order is the requirement: clear, then the picture, then the frame (which is part of the
+    /// picture and must be under nothing), then the status rows, then the text.
+    ///
+    /// The copy of the view is 2048 B once per frame, and it is what keeps [`Preview::bits`] the
+    /// binarizer's output: flipping the aim frame into the live bitmap would make every caller of
+    /// this type reason about when the view stopped being a view.
     ///
     /// Split from [`Preview::paint`] so a host test can check every drawn pixel without a
     /// `SPI_IOC_MESSAGE` behind it: the transfer is the only part that needs the bus.
     pub fn draw(&mut self, panel: &mut Panel, report: &FrameReport) {
         panel.clear();
+        let mut view = self.bits;
+        invert_target_frame(&mut view, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
+        // The picture at VIEW_TOP: the rows above it stay black from the clear, which is what
+        // "centred" means on the glass.
         for y in 0..VIEW_HEIGHT {
             for x in 0..VIEW_WIDTH {
                 panel.set_pixel(
                     x as i32,
-                    y as i32,
-                    !packed_get(&self.bits, VIEW_WIDTH, x, y),
+                    (VIEW_TOP + y) as i32,
+                    !packed_get(&view, VIEW_WIDTH, x, y),
                 );
+            }
+        }
+        // The line's own rows. Black first, then white text into them: white text needs something
+        // dark under it to be readable at arm's length, and these rows hold no picture to lose.
+        for y in STATUS_TOP..STATUS_TOP + STATUS_HEIGHT {
+            for x in 0..WIDTH {
+                panel.set_pixel(x as i32, y as i32, false);
             }
         }
         let budget = chars_fit(WIDTH as i32 - 2 * TEXT_MARGIN, 1);
         let line = status_line(report.stats, report.setting, budget);
-        panel.draw_text(
-            TEXT_MARGIN,
-            VIEW_HEIGHT as i32 + (STATUS_HEIGHT as i32 - CELL_H) / 2,
-            &line,
-            1,
-        );
+        panel.draw_text(TEXT_MARGIN, STATUS_TOP as i32, &line, 1);
     }
 
     /// [`Preview::draw`] and then one 8192 B frame out to the panel.
@@ -1018,7 +1317,11 @@ mod tests {
     }
 
     /// The definition of the output pixel, written the slow obvious way: the rounded mean of
-    /// every source pixel of its box. The fast path is compared against this.
+    /// every source pixel of its box, where the box is the proportional slice of that axis. The
+    /// fast path is compared against this.
+    ///
+    /// No crop origin appears here either, which is the point: if the fast path ever grew one
+    /// back, this reference would disagree with it at the frame's corners.
     fn reference_downsample(
         y: &[u8],
         src_w: usize,
@@ -1026,16 +1329,13 @@ mod tests {
         out_w: usize,
         out_h: usize,
     ) -> Vec<u8> {
-        let side = src_w.min(src_h);
-        let x0 = (src_w - side) / 2;
-        let y0 = (src_h - side) / 2;
         let mut out = Vec::with_capacity(out_w * out_h);
         for oy in 0..out_h {
-            let sy0 = y0 + oy * side / out_h;
-            let sy1 = y0 + (oy + 1) * side / out_h;
+            let sy0 = src_h * oy / out_h;
+            let sy1 = src_h * (oy + 1) / out_h;
             for ox in 0..out_w {
-                let sx0 = x0 + ox * side / out_w;
-                let sx1 = x0 + (ox + 1) * side / out_w;
+                let sx0 = src_w * ox / out_w;
+                let sx1 = src_w * (ox + 1) / out_w;
                 let mut sum = 0u32;
                 let mut n = 0u32;
                 for sy in sy0..sy1 {
@@ -1050,110 +1350,236 @@ mod tests {
         out
     }
 
-    /// The three claims about the downsample at once, on a plane with no structure to hide
-    /// behind: the box average is the definition, the crop is the centre square, and 128x112
-    /// out of a 960x540 frame is 14336 bytes whatever the source does elsewhere.
+    /// The definition, at the size that matters: a 1920x1080 frame into a 128x72 view is the box
+    /// average of every one of its 2073600 pixels, and the sizes on the way down are the same rule
+    /// with boxes of two different widths.
     #[test]
-    fn the_downsample_is_the_box_average_of_the_centre_square() {
-        let (src_w, src_h) = (96, 60);
+    fn the_downsample_is_the_box_average_of_the_whole_field() {
+        let (src_w, src_h) = (1920, 1080);
         let plane = noise(src_w * src_h, 0x5eed);
-        for (out_w, out_h) in [(128, 112), (2, 2), (7, 3), (1, 1)] {
-            // 128x112 is taller than a 60x60 crop; the refusal is checked separately.
-            if out_h > src_h.min(src_w) {
-                continue;
-            }
+        for (out_w, out_h) in [(128, 72), (2, 2), (7, 3), (1, 1)] {
             let mut out = vec![0u8; out_w * out_h];
-            downsample_square(&plane, src_w, src_h, &mut out, out_w, out_h).expect("a downsample");
+            downsample_field(&plane, src_w, src_h, &mut out, out_w, out_h).expect("a downsample");
             assert_eq!(
                 out,
                 reference_downsample(&plane, src_w, src_h, out_w, out_h),
                 "{out_w}x{out_h} out of {src_w}x{src_h}"
             );
         }
+        // A non-integer ratio as well — 10.125:1, the pairing this view had in its square-capture
+        // incarnation — where the boxes are 10 or 11 px wide and the mapping still tiles the whole
+        // frame rather than a square inside it.
+        let (odd_w, odd_h) = (1296, 729);
+        let mut out = vec![0u8; VIEW_PIXELS];
+        downsample_field(&plane, odd_w, odd_h, &mut out, VIEW_WIDTH, VIEW_HEIGHT)
+            .expect("a 128x72 view of a 1296x729 frame");
+        assert_eq!(
+            out,
+            reference_downsample(
+                &plane[..odd_w * odd_h],
+                odd_w,
+                odd_h,
+                VIEW_WIDTH,
+                VIEW_HEIGHT
+            )
+        );
+        assert_eq!(VIEW_PIXELS, 9216, "the view is 128 x 72");
     }
 
-    /// The crop is the centre square and nothing else: three bands of known value, and the
-    /// answer is the middle band's, not the whole plane's mean.
+    /// **The guardrail: the view is the whole field, at the frame's own aspect ratio.**
+    ///
+    /// This is the property two board runs paid for, and it has two halves. A view that shows the
+    /// centre of the frame at a larger scale makes a symbol filling half the picture look like it
+    /// fills the glass — the 540-of-960 crop did that by 1.78x — and a view that fits a 16:9 frame
+    /// into a square glass *stretches* it, which is what the 1296x1296 capture did to the frame
+    /// before this one (the operator saw it at a glance).
+    ///
+    /// The scene cannot be passed by either mistake: four corners hold four different values, the
+    /// centre holds a fifth, and the four **view** corners are asserted against the four *source*
+    /// corners while the view's centre pixel is asserted against the source centre patch. A centre
+    /// crop answers the centre value at all four corners; a stretch moves each corner out of its
+    /// patch. Each corner patch is ten view pixels wide, so a whole band of the view — not one
+    /// lucky sample — has to carry its value.
     #[test]
-    fn the_crop_takes_the_centre_and_discards_the_sides() {
-        let (src_w, src_h) = (960, 540);
-        let mut plane = vec![0u8; src_w * src_h];
+    fn the_view_is_the_whole_field_at_the_frames_aspect_ratio() {
+        let (src_w, src_h) = (1920, 1080);
+        // 15 x 15 boxes: 150 source px is 10 view px at every end of both axes.
+        let patch = 150usize;
+        let (tl, tr, bl, br, mid) = (0u8, 40, 200, 250, 180);
+        let field = 100u8;
+        let mut plane = vec![field; src_w * src_h];
+        let (mid_x0, mid_y0) = ((src_w - patch) / 2, (src_h - patch) / 2);
         for y in 0..src_h {
             for x in 0..src_w {
-                // x < 210 or x >= 750 is outside the 540-pixel centre square.
-                plane[y * src_w + x] = if x < 210 {
-                    0
-                } else if x < 750 {
-                    100
-                } else {
-                    250
+                let at_left = x < patch;
+                let at_right = x >= src_w - patch;
+                let at_top = y < patch;
+                let at_bottom = y >= src_h - patch;
+                let in_centre =
+                    (mid_x0..mid_x0 + patch).contains(&x) && (mid_y0..mid_y0 + patch).contains(&y);
+                plane[y * src_w + x] = match (at_top, at_bottom, at_left, at_right) {
+                    (true, _, true, _) => tl,
+                    (true, _, _, true) => tr,
+                    (_, true, true, _) => bl,
+                    (_, true, _, true) => br,
+                    _ if in_centre => mid,
+                    _ => field,
                 };
             }
         }
-        let mut out = [0u8; 1];
-        downsample_square(&plane, src_w, src_h, &mut out, 1, 1).expect("a 1x1 view");
-        // The whole plane averages to 110 ((540 wide at 100 between two 210-wide bands at 0 and
-        // 250), the crop to 100: the answer is the crop's.
-        assert_eq!(out[0], 100, "the crop, not the whole-plane mean");
-        let whole_plane_mean = (540 * 100 + 210 * 250) / 960;
-        assert_eq!(whole_plane_mean, 110);
-        assert_ne!(usize::from(out[0]), whole_plane_mean);
+        let mut view = vec![0u8; VIEW_PIXELS];
+        downsample_field(&plane, src_w, src_h, &mut view, VIEW_WIDTH, VIEW_HEIGHT)
+            .expect("a 128x72 view of a 1920x1080 frame");
 
-        // The same construction along the vertical axis, where the crop is 540 of 540 rows and
-        // nothing is dropped: the top band must reach the output.
-        let mut tall = vec![0u8; src_w * src_h];
-        for y in 0..src_h {
-            for x in 0..src_w {
-                tall[y * src_w + x] = if y < 270 { 10 } else { 250 };
-            }
+        let at = |x: usize, y: usize| view[y * VIEW_WIDTH + x];
+        let (last, last_row) = (VIEW_WIDTH - 1, VIEW_HEIGHT - 1);
+        assert_eq!(at(0, 0), tl, "the view's top-left is the frame's top-left");
+        assert_eq!(at(last, 0), tr, "top-right");
+        assert_eq!(at(0, last_row), bl, "bottom-left");
+        assert_eq!(at(last, last_row), br, "bottom-right");
+        // ... and the centre pixel is the centre patch, so the mapping is not merely "wildly
+        // different values somewhere": every corner and the middle are each right.
+        assert_eq!(at(VIEW_WIDTH / 2, VIEW_HEIGHT / 2), mid, "the centre");
+        for (name, x, y, want) in [
+            ("top-left", 0, 0, tl),
+            ("top-right", last, 0, tr),
+            ("bottom-left", 0, last_row, bl),
+            ("bottom-right", last, last_row, br),
+        ] {
+            assert_ne!(
+                at(x, y),
+                mid,
+                "{name} of the view holds the centre patch's value, i.e. the view is cropped"
+            );
+            assert_eq!(at(x, y), want, "{name}");
         }
-        let mut view = vec![0u8; 16 * 16];
-        downsample_square(&tall, src_w, src_h, &mut view, 16, 16).expect("a 16x16 view");
-        // Rows 0..270 at 10, 270..540 at 250: the square crop keeps the full 540 rows, so the
-        // top of the view is the top band and the bottom is the bottom band. (A 16x1 view would
-        // answer 130 everywhere — one row box spanning both bands — which is why the view has
-        // rows here.)
-        assert!(
-            view[..16].iter().all(|value| *value < 40),
-            "{:?}",
-            &view[..16]
+        // Ten view pixels of each corner patch, and the band ends where the patch does.
+        let band = patch / VIEW_SCALE;
+        assert_eq!(band, 10);
+        for x in 0..band {
+            assert_eq!(at(x, 0), tl, "column {x} of the top-left band");
+            assert_eq!(
+                at(last - x, last_row),
+                br,
+                "column {x} of the bottom-right band"
+            );
+        }
+        assert_eq!(at(band, 0), field, "just past the corner patch");
+
+        // **The mapping**, as the box table: 15 px boxes at both ends of both axes, which is what
+        // makes the corner bands come from the frame's corners and not from somewhere inside it.
+        assert_eq!(box_bounds(0, VIEW_WIDTH, src_w), (0, 15));
+        assert_eq!(box_bounds(VIEW_WIDTH - 1, VIEW_WIDTH, src_w), (1905, 1920));
+        assert_eq!(box_bounds(0, VIEW_HEIGHT, src_h), (0, 15));
+        assert_eq!(
+            box_bounds(VIEW_HEIGHT - 1, VIEW_HEIGHT, src_h),
+            (1065, 1080)
         );
-        assert!(
-            view[15 * 16..].iter().all(|value| *value > 200),
-            "{:?}",
-            &view[15 * 16..]
-        );
+
+        // **The integer ratio**: 128 x 15 = 1920 and 72 x 15 = 1080, so every box is exact and no
+        // source pixel is dropped or counted twice.
+        assert_eq!(VIEW_WIDTH * 15, 1920);
+        assert_eq!(VIEW_HEIGHT * 15, 1080);
+        assert_eq!(VIEW_WIDTH * VIEW_SCALE, src_w);
+        assert_eq!(VIEW_HEIGHT * VIEW_SCALE, src_h);
+        // And the two aspect ratios agree exactly — the property a stretch would break, and the
+        // one the ISP broke when it was asked for a square capture.
+        assert_eq!(VIEW_WIDTH * src_h, src_w * VIEW_HEIGHT);
     }
 
-    /// A square source is not cropped at all, and a 4:3 one loses its side bands: the check is
-    /// that the *factor* is the same on both axes, which is the property the ISP got wrong.
+    /// The box table itself: proportional, gap-free, complete, and integer when the geometry is.
+    ///
+    /// The mapping's arithmetic, pinned where a reviewer can read it instead of inferred from a
+    /// picture. The first and last boxes are the ones the guardrail test reads at the corners:
+    /// `(0, 15)` and `(1905, 1920)` on x, `(0, 15)` and `(1065, 1080)` on y.
     #[test]
-    fn the_two_axes_scale_by_the_same_factor() {
-        let (src_w, src_h) = (800, 600);
-        // A 100-pixel-wide, 400-pixel-tall bright bar whose left edge is 50 px into the crop;
-        // after the crop (side 600, x0 = 100) it is 50..150 of a 600-wide square, so in a
-        // 60x60 view it must land in columns 5..15 and stay 10 columns wide — and 10 rows
-        // wide vertically whatever the source was.
+    fn the_box_table_tiles_each_axis_with_the_ratio_it_claims() {
+        for (out, src, first_size) in [
+            (128usize, 1920usize, 15usize),
+            (72, 1080, 15),
+            // Non-integer ratios: 10 or 11 px boxes (and 274 or 275), still tiling the whole axis.
+            (128, 1296, 10),
+            (72, 720, 10),
+            (7, 1920, 274),
+            (1, 1920, 1920),
+        ] {
+            let mut covered = 0usize;
+            let mut widest = 0usize;
+            let mut first = None;
+            for index in 0..out {
+                let (begin, end) = box_bounds(index, out, src);
+                if first.is_none() {
+                    first = Some((begin, end));
+                }
+                assert_eq!(
+                    begin, covered,
+                    "box {index} of {out} must start where the previous one ended"
+                );
+                assert!(end > begin, "box {index} of {out} is empty");
+                widest = widest.max(end - begin);
+                covered = end;
+            }
+            assert_eq!(covered, src, "{out} boxes must cover all {src} pixels");
+            assert_eq!(
+                first,
+                Some((0, first_size)),
+                "the first box of {out} out of {src}"
+            );
+            assert_eq!(
+                widest,
+                src.div_ceil(out),
+                "the widest box of {out} over {src} is ceil(src/out)"
+            );
+            let (begin, end) = box_bounds(out - 1, out, src);
+            assert_eq!(end, src, "the last box must reach the end of the axis");
+            assert!(
+                end - begin >= src / out && end - begin <= widest,
+                "the last box is {} px, between floor and ceil of {src}/{out}",
+                end - begin
+            );
+        }
+        // The default pair, spelled out box by box at both ends.
+        assert_eq!(box_bounds(0, VIEW_WIDTH, 1920), (0, 15));
+        assert_eq!(box_bounds(1, VIEW_WIDTH, 1920), (15, 30));
+        assert_eq!(box_bounds(VIEW_WIDTH - 1, VIEW_WIDTH, 1920), (1905, 1920));
+        assert_eq!(box_bounds(0, VIEW_HEIGHT, 1080), (0, 15));
+        assert_eq!(box_bounds(VIEW_HEIGHT - 1, VIEW_HEIGHT, 1080), (1065, 1080));
+    }
+
+    /// **Aspect ratio**: a square in the field is a square in the view, at the same factor on both
+    /// axes. This is the property the ISP got wrong when the capture was square, and the property
+    /// a naive "fit the whole frame into 128x72" implementation would get wrong the other way (it
+    /// would squeeze 1080 rows into 72 without squeezing the columns by the same 15).
+    ///
+    /// The mark is a 300x300 bright square, i.e. 20x20 view pixels: 300/15 = 20 on either axis.
+    #[test]
+    fn a_square_in_the_field_stays_square_in_the_view() {
+        let (src_w, src_h) = (1920, 1080);
+        let (side, x0, y0) = (300usize, 810usize, 390usize);
         let mut plane = vec![0u8; src_w * src_h];
-        for y in 200..600 {
-            for x in 150..250 {
+        for y in y0..y0 + side {
+            for x in x0..x0 + side {
                 plane[y * src_w + x] = 255;
             }
         }
-        let mut out = vec![0u8; 60 * 60];
-        downsample_square(&plane, src_w, src_h, &mut out, 60, 60).expect("a 60x60 view");
-        let lit_columns = (0..60)
-            .filter(|x| out[30 * 60 + x] == 255)
+        let mut view = vec![0u8; VIEW_PIXELS];
+        downsample_field(&plane, src_w, src_h, &mut view, VIEW_WIDTH, VIEW_HEIGHT)
+            .expect("a 128x72 view");
+        let lit_columns = (0..VIEW_WIDTH)
+            .filter(|x| view[40 * VIEW_WIDTH + x] == 255)
             .collect::<Vec<_>>();
-        let lit_rows = (0..60)
-            .filter(|y| out[y * 60 + 10] == 255)
+        let lit_rows = (0..VIEW_HEIGHT)
+            .filter(|y| view[y * VIEW_WIDTH + 60] == 255)
             .collect::<Vec<_>>();
-        assert_eq!(lit_columns.first(), Some(&5), "columns {lit_columns:?}");
-        assert_eq!(lit_columns.last(), Some(&14), "columns {lit_columns:?}");
-        // The bar spans source rows 200..600 of the 600-row crop, i.e. 60 -> 60 rows: the same
-        // factor as the columns (10 source pixels per view pixel, both axes).
-        assert_eq!(lit_rows.first(), Some(&20), "rows {lit_rows:?}");
-        assert_eq!(lit_rows.last(), Some(&59), "rows {lit_rows:?}");
+        assert_eq!(lit_columns.first(), Some(&54), "columns {lit_columns:?}");
+        assert_eq!(lit_columns.last(), Some(&73), "columns {lit_columns:?}");
+        assert_eq!(lit_rows.first(), Some(&26), "rows {lit_rows:?}");
+        assert_eq!(lit_rows.last(), Some(&45), "rows {lit_rows:?}");
+        // The same count on both axes: the square arrives as a square, and it is exactly
+        // side/15 of each axis.
+        assert_eq!(lit_columns.len(), lit_rows.len());
+        assert_eq!(lit_columns.len(), side / VIEW_SCALE);
+        assert_eq!(lit_columns.len(), 20);
     }
 
     /// Everything a caller can get wrong is an error line, never a panic and never a wrong
@@ -1162,41 +1588,219 @@ mod tests {
     fn the_downsample_refuses_what_it_cannot_do() {
         let plane = vec![0u8; 32 * 32];
         let mut out = [0u8; 16 * 16];
-        // A view bigger than the crop.
-        let error = downsample_square(&plane, 32, 32, &mut out, 17, 17)
-            .expect_err("17x17 is past the 32x32 crop");
-        assert!(error.to_string().contains("17x17"), "{error}");
+        // A view with more pixels than the frame on one axis: this mapping only shrinks, so
+        // there is no source pixel to read for the extra output column.
+        let error = downsample_field(&plane, 32, 32, &mut out, 33, 16)
+            .expect_err("33 columns out of a 32-pixel frame");
+        assert!(error.to_string().contains("33x16"), "{error}");
+        assert!(error.to_string().contains("never invents"), "{error}");
+        let error = downsample_field(&plane, 32, 32, &mut out, 16, 33)
+            .expect_err("33 rows out of a 32-pixel frame");
+        assert!(error.to_string().contains("16x33"), "{error}");
         // A source plane shorter than the geometry claims.
-        let error = downsample_square(&plane[..100], 32, 32, &mut out, 16, 16)
+        let error = downsample_field(&plane[..100], 32, 32, &mut out, 16, 16)
             .expect_err("100 B is not a 32x32 frame");
         assert!(error.to_string().contains("100 B"), "{error}");
         // An output slice shorter than the view.
-        let error = downsample_square(&plane, 32, 32, &mut out[..10], 16, 16)
+        let error = downsample_field(&plane, 32, 32, &mut out[..10], 16, 16)
             .expect_err("10 B is not a 16x16 view");
         assert!(error.to_string().contains("10 B"), "{error}");
         // A zero dimension anywhere.
-        assert!(downsample_square(&plane, 0, 32, &mut out, 16, 16).is_err());
-        assert!(downsample_square(&plane, 32, 32, &mut out, 0, 16).is_err());
+        assert!(downsample_field(&plane, 0, 32, &mut out, 16, 16).is_err());
+        assert!(downsample_field(&plane, 32, 0, &mut out, 16, 16).is_err());
+        assert!(downsample_field(&plane, 32, 32, &mut out, 0, 16).is_err());
+        assert!(downsample_field(&plane, 32, 32, &mut out, 16, 0).is_err());
         // A view wider than the boundary table.
         let wide = vec![0u8; 256 * 256];
         let mut wide_out = vec![0u8; 200 * 8];
-        let error = downsample_square(&wide, 256, 256, &mut wide_out, 200, 8)
+        let error = downsample_field(&wide, 256, 256, &mut wide_out, 200, 8)
             .expect_err("200 columns is past MAX_OUT_WIDTH");
         assert!(error.to_string().contains("200"), "{error}");
-        // A crop whose box sums would not fit the u32 accumulator (the guard is about the sum,
-        // not the view: 4097^2 x 255 is past u32::MAX).
-        let big = vec![0u8; (MAX_CROP_SIDE + 1) * (MAX_CROP_SIDE + 1)];
+        // A box whose all-255 sum would not fit the u32 accumulator. The guard is about the box,
+        // not the view or the plane: one output pixel of a 4097-pixel axis is a 4097x4097 box, and
+        // the geometry is refused before the (empty) plane is ever looked at.
         let mut small_out = [0u8; 1];
-        let error = downsample_square(
-            &big,
-            MAX_CROP_SIDE + 1,
-            MAX_CROP_SIDE + 1,
+        let error = downsample_field(
+            &[],
+            MAX_BOX_SIDE + 1,
+            MAX_BOX_SIDE + 1,
             &mut small_out,
             1,
             1,
         )
-        .expect_err("a 4097-pixel crop is past the accumulator");
-        assert!(error.to_string().contains("4097"), "{error}");
+        .expect_err("a 4097-pixel box is past the accumulator");
+        assert!(error.to_string().contains("4097x4097"), "{error}");
+        assert!(error.to_string().contains("4096"), "{error}");
+        // The ceiling itself is a box the accumulator holds — the guard is `>`, not `>=` — so the
+        // refusal that comes back is the empty plane's, not the box's.
+        let error = downsample_field(&[], MAX_BOX_SIDE, MAX_BOX_SIDE, &mut small_out, 1, 1)
+            .expect_err("the plane is still empty");
+        assert!(error.to_string().contains("source plane"), "{error}");
+    }
+
+    /// The aim frame's **geometry**, with no panel and no preview in sight: a centred square of
+    /// 70 % of the view's short side, and four arms of [`CORNER_ARM`] pixels whose outer ends land
+    /// exactly on that square.
+    ///
+    /// The numbers are pinned literally because they are the ones the README, the module docs and
+    /// the operator's instruction all quote. The view is 128x72, so its short side is 72 and
+    /// 72 x 0.7 = 50.4 -> **50 px** per side; centred means 39 px of horizontal margin and 11 px
+    /// of vertical, so the frame runs (39, 11) to (89, 61) exclusive, i.e. its last drawn pixel is
+    /// (88, 60). On the glass — [`Preview::draw`] blits the view at [`VIEW_TOP`] = 28 — the four
+    /// corners are (39, 39) .. (88, 88).
+    #[test]
+    fn the_aim_frame_is_a_centred_square_of_seventy_percent_of_the_short_side() {
+        let corners = target_corners(VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
+        assert_eq!(
+            corners,
+            [
+                (39, 11, 50, 22),
+                (77, 11, 88, 22),
+                (39, 49, 50, 60),
+                (77, 49, 88, 60),
+            ],
+            "four 12x12 corner boxes at the corners of a 50 px centred square"
+        );
+
+        // The same four boxes in glass rows, which is what the operator actually sees: the only
+        // difference is the view's vertical offset.
+        assert_eq!(VIEW_TOP, 28, "(128 - 72) / 2");
+        let on_glass: Vec<(usize, usize, usize, usize)> = corners
+            .iter()
+            .map(|(x0, y0, x1, y1)| (*x0, y0 + VIEW_TOP, *x1, y1 + VIEW_TOP))
+            .collect();
+        assert_eq!(
+            on_glass,
+            vec![
+                (39, 39, 50, 50),
+                (77, 39, 88, 50),
+                (39, 77, 50, 88),
+                (77, 77, 88, 88),
+            ],
+            "VIEW_TOP = 28 moves the frame to rows 39..88 of the picture, which is 28..99"
+        );
+        for (x0, y0, x1, y1) in on_glass {
+            assert!(
+                (VIEW_TOP..VIEW_TOP + VIEW_HEIGHT).contains(&y0)
+                    && (VIEW_TOP..VIEW_TOP + VIEW_HEIGHT).contains(&y1),
+                "({x0}, {y0})..({x1}, {y1}) must be inside the picture"
+            );
+        }
+
+        // The three numbers, read back out of that: the side, the centring, and the arm length.
+        let side = 60 - 11 + 1;
+        assert_eq!(side, 50, "72 x 0.7 = 50.4, rounded to 50");
+        assert_eq!(
+            (VIEW_WIDTH - side) / 2,
+            39,
+            "the left margin is the right margin"
+        );
+        assert_eq!(
+            (VIEW_HEIGHT - side) / 2,
+            11,
+            "and the top margin is the bottom margin"
+        );
+        for (x0, y0, x1, y1) in corners {
+            assert_eq!(x1 - x0 + 1, CORNER_ARM, "arm length in x");
+            assert_eq!(y1 - y0 + 1, CORNER_ARM, "arm length in y");
+        }
+        // Square, not "70 % of each axis", and sized by the *short* side: 70 % of a 200-px width
+        // in a 100-row view would put the arms off the top and bottom.
+        let wide = target_corners(200, 100, TARGET_PCT);
+        let (left, top, _, _) = wide[0];
+        let (_, _, right, bottom) = wide[3];
+        assert_eq!(
+            (left, top, right, bottom),
+            (65, 15, 134, 84),
+            "a 70 px square centred in a 200x100 view"
+        );
+        assert_eq!(right - left, bottom - top, "the aim is a square");
+
+        // And the percentage is really a percentage of the short side: 50 % of 72 is 36, 90 % 65.
+        for (pct, want) in [(50u32, 36usize), (70, 50), (90, 65)] {
+            let corners = target_corners(VIEW_WIDTH, VIEW_HEIGHT, pct);
+            let (x0, _, x1, _) = corners[0];
+            let (_, _, far_x, _) = corners[1];
+            assert_eq!(far_x - x0 + 1, want, "{pct} % of 72");
+            assert_eq!(x1 - x0 + 1, CORNER_ARM, "{pct} %: the arm is still 12 px");
+        }
+        // Degenerate inputs answer zeroes rather than underflowing.
+        assert_eq!(target_corners(0, 72, 70), [(0, 0, 0, 0); 4]);
+        assert_eq!(target_corners(128, 0, 70), [(0, 0, 0, 0); 4]);
+    }
+
+    /// The aim frame's **shape and polarity**, also with no panel: only the two outer arms of each
+    /// corner are marked, and marking means *inverting* the pixel — the same call on an all-clear
+    /// bitmap and on an all-marked one leaves the arms the opposite of what they were.
+    ///
+    /// "Only the arms" is the property that matters: a filled 12x12 corner, or a closed rectangle,
+    /// would put 1 px lines across the symbol's own modules, and those modules are what the
+    /// operator aims with.
+    #[test]
+    fn the_aim_frame_is_four_inverted_corners_and_nothing_else() {
+        let mut clear = [0u8; VIEW_BYTES];
+        invert_target_frame(&mut clear, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
+        // The arms are marked: both ends of both arms of the top-left corner, and its junction.
+        for (x, y) in [(39, 11), (50, 11), (39, 22), (45, 11), (39, 17)] {
+            assert!(
+                packed_get(&clear, VIEW_WIDTH, x, y),
+                "({x}, {y}) is on an arm of the top-left corner"
+            );
+        }
+        // The inside of the corner box is *not* marked, which is what makes it an L.
+        for (x, y) in [(45, 17), (40, 17), (45, 12)] {
+            assert!(
+                !packed_get(&clear, VIEW_WIDTH, x, y),
+                "({x}, {y}) is inside the corner box, off the arms"
+            );
+        }
+        // The middle of the frame, the frame's own edges between the corners, and the outer margin
+        // are all clear: no line across the symbol, and nothing on the edge of the picture.
+        for (x, y) in [(64, 36), (39, 36), (64, 11), (0, 0), (127, 71), (38, 11)] {
+            assert!(
+                !packed_get(&clear, VIEW_WIDTH, x, y),
+                "({x}, {y}) must not be marked"
+            );
+        }
+        // 4 corners x (12 + 12 - 1) pixels: the corner pixel is on both arms and is flipped once.
+        let marked = (0..VIEW_HEIGHT)
+            .flat_map(|y| (0..VIEW_WIDTH).map(move |x| (x, y)))
+            .filter(|(x, y)| packed_get(&clear, VIEW_WIDTH, *x, *y))
+            .count();
+        assert_eq!(
+            marked,
+            4 * (CORNER_ARM * 2 - 1),
+            "the arms and nothing else"
+        );
+
+        // The same call on an all-marked bitmap clears exactly those pixels and nothing else:
+        // that is "inverse", and it is why the frame shows up on a white screen and on a black
+        // one alike.
+        let mut marked_all = [0xFFu8; VIEW_BYTES];
+        invert_target_frame(&mut marked_all, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
+        for (x, y) in [(39, 11), (88, 60), (39, 60), (88, 11), (50, 11)] {
+            assert!(
+                !packed_get(&marked_all, VIEW_WIDTH, x, y),
+                "({x}, {y}) must be cleared on an all-marked view"
+            );
+        }
+        assert!(
+            packed_get(&marked_all, VIEW_WIDTH, 45, 17),
+            "and the inside of the corner box must stay marked"
+        );
+        // Inverting twice is the identity, which is what lets the caller flip a copy and throw it
+        // away without ever having to undo anything.
+        invert_target_frame(&mut marked_all, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
+        assert_eq!(marked_all, [0xFFu8; VIEW_BYTES], "flipping twice restores");
+
+        // A slice shorter than the geometry claims is written nowhere, never past its end: the
+        // arms of the real view start at row 11, and 64 B holds only rows 0..3.
+        let mut truncated = [0u8; 64];
+        invert_target_frame(&mut truncated, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
+        assert_eq!(
+            truncated, [0u8; 64],
+            "coordinates past the end of the buffer are dropped"
+        );
     }
 
     /// The reciprocal table is not an approximation for the divisors this module uses: for
@@ -1257,7 +1861,10 @@ mod tests {
         binarize_adaptive(&gray, VIEW_WIDTH, VIEW_HEIGHT, &mut bits, &mut blocks).expect("a view");
         assert!(packed_get(&bits, VIEW_WIDTH, 48, 48), "inside the block");
         assert!(!packed_get(&bits, VIEW_WIDTH, 0, 0), "far from the block");
-        assert!(!packed_get(&bits, VIEW_WIDTH, 127, 111), "the far corner");
+        assert!(
+            !packed_get(&bits, VIEW_WIDTH, VIEW_WIDTH - 1, VIEW_HEIGHT - 1),
+            "the far corner"
+        );
         // The corner of the block: still inside its own 8x8 blocks, so still marked.
         assert!(packed_get(&bits, VIEW_WIDTH, 40, 40));
         assert!(packed_get(&bits, VIEW_WIDTH, 55, 55));
@@ -1318,16 +1925,17 @@ mod tests {
         let mut blocks = BlockMeans::new();
         let mut bits = [0u8; VIEW_BYTES];
         let gray = vec![0u8; VIEW_PIXELS];
-        // A view one block too wide in each direction.
-        let error = binarize_adaptive(
-            &gray,
-            VIEW_WIDTH + 8,
-            VIEW_HEIGHT + 8,
-            &mut bits,
-            &mut blocks,
-        )
-        .expect_err("a 136x120 image needs more block scratch");
-        assert!(error.to_string().contains("136x120"), "{error}");
+        // An image one block too wide and one too tall, with buffers that hold it: what refuses it
+        // is then the block scratch itself (136x80 px is 17x10 blocks of the 16x9 this module is
+        // sized for), named by the geometry, not an incidental short-slice check.
+        let (wide_w, wide_h) = (VIEW_WIDTH + BLOCK, VIEW_HEIGHT + BLOCK);
+        let oversized = vec![0u8; wide_w * wide_h];
+        let mut big_bits = vec![0u8; packed_row_bytes(wide_w) * wide_h];
+        let error = binarize_adaptive(&oversized, wide_w, wide_h, &mut big_bits, &mut blocks)
+            .expect_err("a 136x80 image needs more block scratch");
+        assert!(error.to_string().contains("136x80"), "{error}");
+        assert!(error.to_string().contains("17x10"), "{error}");
+        assert!(error.to_string().contains("16x9"), "{error}");
         // Short inputs, and the zero case.
         assert!(
             binarize_adaptive(&gray[..10], VIEW_WIDTH, VIEW_HEIGHT, &mut bits, &mut blocks)
@@ -1363,7 +1971,7 @@ mod tests {
         );
         assert_eq!(packed_row_bytes(VIEW_WIDTH), 16);
         assert_eq!(packed_row_bytes(9), 2);
-        assert_eq!(VIEW_BYTES, 1792);
+        assert_eq!(VIEW_BYTES, 1152, "16 B x 72 rows");
     }
 
     /// `frame_stats` on known planes: the mean is rounded, and clipping is a share of the
@@ -1747,7 +2355,8 @@ mod tests {
 
     /// The whole per-frame pipeline on a synthetic scene, drawn on a panel with no SPI bus
     /// behind it: a dark patch on a bright field reaches the glass as an unlit patch on a lit
-    /// field, and the status line lands in the 16 rows under the picture.
+    /// field, the aim frame is drawn over it in inverse, the picture sits in the glass's middle
+    /// 72 rows, and the status line lands white in its **own** black rows under the picture.
     ///
     /// The scene is a *contrast* pattern and not "left half dark, right half bright" on purpose:
     /// this binarizer marks what is darker than its neighbourhood, so a uniform region marks
@@ -1755,23 +2364,26 @@ mod tests {
     /// aims with is exactly this — structure — and the status line's `Y` is what says how bright
     /// the frame is.
     #[test]
-    fn the_frame_reaches_the_glass_with_the_status_line_under_it() {
-        // 128x128 is the smallest capture whose centre crop fills the 128x112 view, so the
-        // horizontal mapping is 1:1 and the vertical one is 128 -> 112.
-        let mut preview =
-            Preview::new(128, 128, 800, 128).expect("a 128x128 capture fills the view");
+    fn the_frame_reaches_the_glass_centred_with_the_status_line_under_it() {
+        // 128x72 is exactly the view, so the mapping is 1:1 on both axes: this test reads view
+        // pixels as source pixels, which is also a receipt that the picture is not scaled on one
+        // axis only (a stretch would move every one of these rows).
+        let mut preview = Preview::new(VIEW_WIDTH, VIEW_HEIGHT, 800, 128)
+            .expect("a 128x72 capture is exactly the view");
         {
             let frame = preview.frame_mut();
-            for y in 0..128 {
-                for x in 0..128 {
-                    // A 16x18 patch at 58 inside a field of 113. Two things about that size:
-                    // the mean lands on 112 (inside the deadband, so this frame asks the sensor
-                    // for nothing), and the patch is small enough that the binarizer's 5x5 block
-                    // neighbourhood around it is field-dominated, which is what makes the patch
-                    // read as "dark" — a patch wider than five threshold blocks would have a
-                    // uniform interior that marks nothing (see `a_uniform_image_marks_nothing`).
-                    let patch = (60..78).contains(&y) && (56..72).contains(&x);
-                    frame[y * 128 + x] = if patch { 58 } else { 113 };
+            for y in 0..VIEW_HEIGHT {
+                for x in 0..VIEW_WIDTH {
+                    // A 14x14 patch at 58 inside a field of 113. Two things about that size:
+                    // the mean lands on 112 (196 of 9216 pixels is 2.1 % of the frame, and 2.1 %
+                    // of the 55-count gap is the 1.2 counts that round 113 down to 112), which is
+                    // inside the deadband, so this frame asks the sensor for nothing; and the
+                    // patch is small enough that the binarizer's 5x5 block neighbourhood around
+                    // it is field-dominated, which is what makes the patch read as "dark" — a
+                    // patch wider than five threshold blocks would have a uniform interior that
+                    // marks nothing (see `a_uniform_image_marks_nothing`).
+                    let patch = (30..44).contains(&y) && (56..70).contains(&x);
+                    frame[y * VIEW_WIDTH + x] = if patch { 58 } else { 113 };
                 }
             }
         }
@@ -1795,38 +2407,115 @@ mod tests {
         );
         assert_eq!(report.settle, 0, "this frame was judged, not skipped");
 
-        // The packed view: the patch is marked, the field is not. The view is 128 columns of the
-        // 128-pixel crop and 112 rows of its 128, so view (60, 58) is source (60, 66) — inside
-        // the patch either way.
+        // The packed view: the patch is marked, the field is not — and the view is 1:1 with the
+        // frame, so these are the same coordinates on both sides.
         let bits = *preview.bits();
-        assert!(packed_get(&bits, VIEW_WIDTH, 60, 58), "the patch is dark");
+        assert!(packed_get(&bits, VIEW_WIDTH, 60, 36), "the patch is dark");
         assert!(
-            packed_get(&bits, VIEW_WIDTH, 64, 62),
+            packed_get(&bits, VIEW_WIDTH, 64, 40),
             "and so is the rest of it"
         );
         assert!(!packed_get(&bits, VIEW_WIDTH, 8, 8), "the field is bright");
         assert!(
-            !packed_get(&bits, VIEW_WIDTH, 120, 108),
+            !packed_get(&bits, VIEW_WIDTH, VIEW_WIDTH - 1, VIEW_HEIGHT - 1),
             "the far corner is bright"
+        );
+        // The binarized view is the binarizer's alone: the aim frame is drawn at blit time, not
+        // stored here, so a caller can never see the view with a frame in it.
+        assert!(
+            !packed_get(&bits, VIEW_WIDTH, 39, 11),
+            "the aim frame must not be baked into the view"
         );
 
         let mut panel = Panel::detached();
         preview.draw(&mut panel, &report);
-        // On the glass the polarity is inverted: the bright field is lit, the dark patch is not.
-        assert!(panel.pixel(8, 8), "the bright field must be lit");
-        assert!(!panel.pixel(60, 58), "the dark patch must stay dark");
+        // On the glass the polarity is inverted, and the picture is at VIEW_TOP: the bright field
+        // is lit 28 rows down from where the view has it.
+        assert_eq!(VIEW_TOP, 28);
         assert!(
-            panel.pixel(120, 108),
+            panel.pixel(8, (VIEW_TOP + 8) as i32),
+            "the bright field must be lit"
+        );
+        assert!(
+            !panel.pixel(60, (VIEW_TOP + 36) as i32),
+            "the dark patch must stay dark"
+        );
+        assert!(
+            panel.pixel(120, (VIEW_TOP + 68) as i32),
             "and the far corner of the field is lit too"
         );
-        // The status line is somewhere in rows 112..128, and row 111 is still picture.
-        let status_lit = (VIEW_HEIGHT as i32..HEIGHT as i32)
-            .any(|y| (0..WIDTH as i32).any(|x| panel.pixel(x, y)));
+
+        // **The margins are black**: nothing is drawn above the picture, in the two rows under it,
+        // or below the status line. This is the property the overlay used to break — the picture
+        // owned all 128 rows, so there was no such row.
+        for y in 0..VIEW_TOP {
+            assert!(
+                (0..WIDTH).all(|x| !panel.pixel(x as i32, y as i32)),
+                "row {y} is above the picture and must be black"
+            );
+        }
+        for y in VIEW_TOP + VIEW_HEIGHT..STATUS_TOP {
+            assert!(
+                (0..WIDTH).all(|x| !panel.pixel(x as i32, y as i32)),
+                "row {y} is between the picture and the line and must be black"
+            );
+        }
+        for y in STATUS_TOP + STATUS_HEIGHT..HEIGHT {
+            assert!(
+                (0..WIDTH).all(|x| !panel.pixel(x as i32, y as i32)),
+                "row {y} is below the line and must be black"
+            );
+        }
+        // The picture's first and last rows are picture, and the rows just outside them are not:
+        // the 72-row band is exactly where the view is, which is what "centred" means here.
+        assert_eq!(VIEW_TOP + VIEW_HEIGHT, 100);
+        assert!(panel.pixel(8, VIEW_TOP as i32), "the picture's first row");
+        assert!(panel.pixel(8, 99), "the picture's last row");
+        assert!(!panel.pixel(8, 100), "and the row under it is black");
+        assert!(!panel.pixel(8, 101), "and the next one too");
+
+        // The aim frame is the *inverse* of the picture under it: every one of these glass pixels
+        // is over the lit field and is drawn dark. The rows are the view's corners + VIEW_TOP.
+        for (x, y) in [(39, 39), (50, 39), (39, 50), (88, 88), (39, 88), (88, 39)] {
+            assert!(
+                !panel.pixel(x, y),
+                "the aim frame pixel ({x}, {y}) must be inverted over a lit field"
+            );
+        }
+        // ... but only the arms: the inside of a corner box and the frame's edges between its
+        // corners are untouched picture, which is what keeps the frame from covering the symbol's
+        // own modules.
         assert!(
-            status_lit,
-            "the status line must be drawn under the picture"
+            panel.pixel(45, 45),
+            "the inside of a corner box is picture, not frame"
         );
-        assert!(panel.pixel(WIDTH as i32 - 1, VIEW_HEIGHT as i32 - 1));
+        assert!(
+            panel.pixel(64, (VIEW_TOP + 11) as i32),
+            "the interior of the frame is picture, not frame"
+        );
+
+        // The status line: its own rows are blacked out before the text goes in, so column 127
+        // holds no text and must be dark while the picture above is lit.
+        assert_eq!(STATUS_TOP, 102);
+        assert_eq!(STATUS_TOP + STATUS_HEIGHT, HEIGHT - 18, "18 rows to spare");
+        assert!(panel.pixel(8, 99), "the row above the line is picture");
+        assert!(
+            !panel.pixel(WIDTH as i32 - 1, STATUS_TOP as i32),
+            "the line's rows are its own, and column 127 holds no text"
+        );
+        // The line itself is white on those black rows: some pixel is lit, and the first cell of
+        // `Y112 ...` starts at the text margin.
+        assert!(
+            (STATUS_TOP as i32..STATUS_TOP as i32 + STATUS_HEIGHT as i32)
+                .any(|y| (0..WIDTH as i32).any(|x| panel.pixel(x, y))),
+            "the status line must be drawn into its rows"
+        );
+        assert!(
+            (STATUS_TOP as i32..STATUS_TOP as i32 + STATUS_HEIGHT as i32).any(|y| {
+                (TEXT_MARGIN..TEXT_MARGIN + crate::panel::CELL_W).any(|x| panel.pixel(x, y))
+            }),
+            "the first glyph cell starts at the text margin"
+        );
     }
 
     /// The settle window, through the whole pipeline: `analyze` asks for a write once, then
@@ -1933,18 +2622,47 @@ mod tests {
     }
 
     /// A capture smaller than the view is refused when the preview is built, not at the first
-    /// frame — the operator asking for `--width 64` should hear about it before the loop.
+    /// frame — the operator asking for `--width 64` should hear about it before the loop. And the
+    /// default capture is the sensor's native 16:9, fifteen times the view on both axes.
     #[test]
     fn a_capture_too_small_for_the_view_is_refused() {
-        let error = Preview::new(64, 48, 800, 128).expect_err("64x48 cannot fill 128x112");
+        let error = Preview::new(64, 48, 800, 128).expect_err("64x48 cannot fill a 128x72 view");
         assert!(error.to_string().contains("64x48"), "{error}");
-        assert!(error.to_string().contains("48x48"), "{error}");
-        assert!(Preview::new(0, 540, 800, 128).is_err());
-        // A 16:9 capture narrower than the view is refused by the *crop*, not by its width:
-        // 128x112 has a 112x112 centre crop, which is past a 128-pixel-wide view.
-        let error = Preview::new(128, 112, 800, 128).expect_err("the crop is 112 px");
-        assert!(error.to_string().contains("112x112"), "{error}");
-        // Exactly big enough is enough: a 128x128 capture has a 128x128 crop.
-        assert!(Preview::new(128, 128, 800, 128).is_ok());
+        assert!(error.to_string().contains("128x72"), "{error}");
+        assert!(Preview::new(0, 72, 800, 128).is_err());
+        assert!(Preview::new(128, 0, 800, 128).is_err());
+        // A capture that is wide enough but one row short is refused by its height: the view is a
+        // shrink of the whole frame, so there is no crop to fall back on.
+        let error = Preview::new(128, VIEW_HEIGHT - 1, 800, 128).expect_err("one row short");
+        assert!(error.to_string().contains("128x71"), "{error}");
+        // Exactly the view's geometry is enough, and any 16:9 capture at least that big is fine.
+        assert!(Preview::new(VIEW_WIDTH, VIEW_HEIGHT, 800, 128).is_ok());
+        assert!(Preview::new(1280, 720, 800, 128).is_ok());
+        // The default pair: native 16:9, at 15x the view on both axes. `camera`'s own test pins
+        // the same two numbers from its side, so neither can move alone.
+        assert_eq!(
+            (
+                crate::camera::DEFAULT_WIDTH as usize,
+                crate::camera::DEFAULT_HEIGHT as usize
+            ),
+            (1920, 1080),
+            "the default capture is native 16:9 and 15x the view"
+        );
+        assert_eq!(
+            crate::camera::DEFAULT_WIDTH as usize,
+            VIEW_WIDTH * VIEW_SCALE
+        );
+        assert_eq!(
+            crate::camera::DEFAULT_HEIGHT as usize,
+            VIEW_HEIGHT * VIEW_SCALE
+        );
+        let mut preview = Preview::new(
+            crate::camera::DEFAULT_WIDTH as usize,
+            crate::camera::DEFAULT_HEIGHT as usize,
+            800,
+            128,
+        )
+        .expect("the default capture fills the view");
+        assert_eq!(preview.frame_mut().len(), 1920 * 1080, "the Y plane");
     }
 }

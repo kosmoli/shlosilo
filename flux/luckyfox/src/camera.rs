@@ -46,13 +46,14 @@
 //!
 //! # Why the Y plane is a straight `width * height` copy
 //!
-//! `rkisp` reports `num_planes = 1` for NV12 at 960x540 — `Plane 0: bytesperline 960,
-//! sizeimage 777600` — i.e. one contiguous allocation holding Y immediately followed by the
-//! interleaved CbCr (518400 + 259200). So the first `width * height` bytes of the mapping
-//! *are* the luma plane, and a linear copy is correct, but only while three things hold, each
-//! of which [`set_format`] refuses rather than assumes: exactly one plane (a split format puts
-//! chroma in a different allocation), `bytesperline == width` (a padded stride makes the luma
-//! rows non-contiguous), and no geometry/pixelformat substitution by the driver.
+//! `rkisp` reports `num_planes = 1` for NV12 — for the 960x540 mode the bring-up measured,
+//! `Plane 0: bytesperline 960, sizeimage 777600`, i.e. one contiguous allocation holding Y
+//! immediately followed by the interleaved CbCr (518400 + 259200); the default 1920x1080 comes
+//! back the same shape, with a 2073600 B luma plane inside a 3110400 B plane 0. So the first
+//! `width * height` bytes of the mapping *are* the luma plane, and a linear copy is correct, but only while three things
+//! hold, each of which [`set_format`] refuses rather than assumes: exactly one plane (a split
+//! format puts chroma in a different allocation), `bytesperline == width` (a padded stride makes
+//! the luma rows non-contiguous), and no geometry/pixelformat substitution by the driver.
 //!
 //! # Why the structs are the 32-bit kernel's layout, spelled field by field
 //!
@@ -121,10 +122,24 @@ const VIDEO_MAX_PLANES: usize = 8;
 /// `video11` is what the bring-up found; `v4l2-ctl --list-devices` on the board is the
 /// authority if it moves.
 pub const DEFAULT_DEVICE: &str = "/dev/video11";
-/// Capture width the bring-up measured at 1:1 (960x540 is `rkisp`'s 16:9 mode).
-pub const DEFAULT_WIDTH: u32 = 960;
-/// Capture height, see [`DEFAULT_WIDTH`].
-pub const DEFAULT_HEIGHT: u32 = 540;
+/// Capture **width**: 1920, the sensor's own 16:9 with [`DEFAULT_HEIGHT`].
+///
+/// The aspect ratio is the sensor's, and that is not a preference — it was bought twice. The
+/// SC3336 is a 16:9 imager, and asking the ISP for a different ratio does not crop the frame: it
+/// **rescales** it. A 1296x1296 request came back with the operator's first sentence being "the
+/// picture is stretched vertically", and a square QR arrived as a tall rectangle — bad for aiming
+/// and bad for decoding at the same time. The same mechanism once stretched a 640x480 request
+/// 1.33x vertically, which is why the rule is now a comment on the constant instead of a lesson.
+///
+/// So the ratio stays native and **resolution** is the knob that raises a square symbol's
+/// ceiling: a square QR is capped by the frame's *short* side, so 960x540 capped it at 540 px
+/// (4.32 px/module over a v25 symbol's 125 modules with quiet zones — under the measured
+/// 4.4 px/module floor, i.e. unscannable whatever the operator did), while 1920x1080 keeps 16:9
+/// and lifts the ceiling to 1080 px, 8.6 px/module. The board measured 23.4 fps and a 2073600 B
+/// luma plane for it, against 25.1 fps for 960x540.
+pub const DEFAULT_WIDTH: u32 = 1920;
+/// Capture height, see [`DEFAULT_WIDTH`]: 16:9, so `1920 x 9 / 16`.
+pub const DEFAULT_HEIGHT: u32 = 1080;
 
 /// The sub-device node the sensor's controls live on. `v4l2-ctl --list-ctrls -d /dev/v4l-subdev2`
 /// on the board is the authority: `rkisp` puts `exposure` and `analogue_gain` there, not on the
@@ -1090,8 +1105,9 @@ fn set_format(fd: c_int, device: &str, width: u32, height: u32) -> io::Result<V4
             plane.bytesperline
         )));
     }
-    // Plane 0 has to hold at least the luma it claims to: 518400 B here, inside the 777600 B
-    // the board reports for 960x540 NV12.
+    // Plane 0 has to hold at least the luma it claims to: 2073600 B for the default 1920x1080
+    // capture (inside the 3110400 B an NV12 plane of that geometry needs), 518400 B for the
+    // 960x540 mode (inside the 777600 B the board reports for it).
     let y_bytes = width as usize * height as usize;
     if plane.sizeimage != 0 && (plane.sizeimage as usize) < y_bytes {
         return Err(io::Error::other(format!(
@@ -1327,6 +1343,23 @@ mod tests {
         assert_eq!(y_bytes + y_bytes / 2, 777_600);
         assert_eq!(777_600usize, 960 * 540 * 3 / 2);
         // One plane, one 960-byte row, no padding.
+        assert_eq!(PLANES, 1);
+    }
+
+    /// The default capture is the **sensor's own aspect ratio**, and the numbers the bring-up
+    /// measured for it. Nothing here touches a device: this is the constant pair the preview, the
+    /// frame dump and the driver request all read, so a change to it has to be deliberate.
+    #[test]
+    fn the_default_capture_keeps_the_sensors_native_16_by_9() {
+        assert_eq!((DEFAULT_WIDTH, DEFAULT_HEIGHT), (1920, 1080));
+        // Exactly 16:9, which is what makes it native — not an approximation of it.
+        assert_eq!(DEFAULT_WIDTH * 9, DEFAULT_HEIGHT * 16);
+        // The Y plane the frame dump allocates, and the NV12 plane 0 that holds it.
+        let y_bytes = DEFAULT_WIDTH as usize * DEFAULT_HEIGHT as usize;
+        assert_eq!(y_bytes, 2_073_600);
+        assert_eq!(y_bytes + y_bytes / 2, 3_110_400);
+        // One row is one `bytesperline`, with no padding to reconcile: the linear copy of the
+        // first `width * height` bytes depends on it.
         assert_eq!(PLANES, 1);
     }
 

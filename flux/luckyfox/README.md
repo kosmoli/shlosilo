@@ -408,7 +408,7 @@ adb shell "/root/luckyfox --keys"           # live K1/K2 page + an event per key
 adb shell "/root/luckyfox --carrier-demo"   # one synthetic Page through the Carrier seam
 adb push tests/fixtures/sparrow_frames.txt /root/request.ur
 adb shell "/root/luckyfox --review --in /root/request.ur --seed-hex <128 hex digits> --rows 6"
-# aiming aid: live binarized view of the centre of the frame, any key exits
+# aiming aid: live binarized view of the whole field + a 70 % aim frame, any key exits
 adb shell "/root/luckyfox --preview"
 ```
 
@@ -424,10 +424,43 @@ missing bus or an unexportable pin, because both are normal on a board.
 adb shell "/root/luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]"
 ```
 
-One frame per pass: the centre square of the 960x540 frame (540x540, not a stretched copy — the
-ISP's own non-uniform scaling is what made that a rule), box-averaged down to 128x112,
-thresholded per 8x8 block, drawn on the top 112 rows with `Y{mean} c{clip}% e{exposure} g{gain}`
-under it.
+One frame per pass: the **whole** 1920x1080 frame box-averaged down to 128x72 — the same 16:9 as
+the capture, 15:1 on both axes, so the picture is the field — thresholded per 8x8 block, and drawn
+**centred** on the glass (rows 28..99) with a **70 % aim frame** over it and
+`Y{mean} c{clip}% e{exposure} g{gain}` written white into its own black rows below the picture.
+
+Three numbers here are board measurements, and each one replaced a wrong one:
+
+* **The capture keeps the sensor's native 16:9.** Asking the ISP for a square 1296x1296 frame did
+  not crop it — it *stretched* it, and the operator's first look said "the picture is stretched
+  vertically": a fake viewfinder and a square QR arriving as a tall rectangle, at once. It is the
+  second time this carrier has been caught by that mechanism (a 640x480 request once stretched a
+  frame 1.33x vertically), so the aspect ratio is fixed and the **resolution** is the knob.
+* **1920x1080 is what a square symbol needs.** A square QR is capped by the frame's short side:
+  960x540 capped it at 540 px = 4.32 px/module over a v25 symbol's 125 modules, *under* the
+  measured 4.4 px/module floor, i.e. unscannable however the operator aimed. 1920x1080 keeps 16:9
+  and lifts the ceiling to 1080 px = 8.6 px/module, at 23.4 fps and a 2.07 MB Y plane (960x540:
+  25.1 fps, 518 KB; the stretched square: 24.6 fps).
+* **A cropped view lies about proportions.** The first view took the 540x540 centre square and
+  fitted it to 128x112, so a QR covering 47 % of the frame's width covered 83 % of the glass —
+  1.78x magnification — and two board runs went into an operator believing the symbol was big
+  enough when it was not. Whole frame, one factor per axis, nothing cropped and nothing stretched.
+
+**The aim frame**: four L-shaped corner marks (12 px arms, 1 px wide) on a centred square of 70 %
+of the view's *short* side — 50 px, i.e. (39, 11) to (89, 61) in view pixels, rows 39..88 on the
+glass — drawn in **inverse** (each mark pixel is flipped relative to the picture under it) so one
+line is visible over a lit phone screen and over the symbol's dark modules alike. Bring the symbol
+inside the frame, slight overflow allowed, and the sampler's **>= 4.4 px/module** floor is met with
+margin: 50 view px is 750 capture px, and 750 over the 125 modules of a v25 symbol plus its quiet
+zones is 6.0 px/module. The margin is deliberate — the sweep showed a *larger* symbol can still
+fail (575, 625 and 750 px failed while 550, 600 and 650 passed), because which size samples cleanly
+is a matter of phase, not of size. One rectangle instead of four corners would draw a line across
+the modules the operator aims with, which is why it is corners.
+
+The status line has rows of its own: 28 rows of black, the 72-row picture, two rows, then 8 rows of
+`Y…` starting at row 102. It used to be an opaque band *over* the bottom of a full-height picture,
+which cost the field its last 6 %; the picture is 72 rows now, so nothing is drawn over it and the
+aim frame has no band to dodge.
 
 The exposure loop moves `V4L2_CID_EXPOSURE` (1..=1624) and `V4L2_CID_ANALOGUE_GAIN`
 (128..=99614) on the sub-device node. Its rules are the second design, and every one of them
@@ -460,7 +493,7 @@ number on the glass is what says how bright the frame actually is.
 ## Not implemented yet
 
 - **The camera's decode half (M3b-2)**: `--capture-frame` opens `/dev/video11`, negotiates
-  960x540 NV12 over V4L2 multiplanar and writes raw Y planes, so frames can now be *read* off
+  1920x1080 NV12 over V4L2 multiplanar and writes raw Y planes, so frames can now be *read* off
   the camera, and `--preview` binarizes them on the glass. What is still missing is turning a
   frame into a request: the binarizer exists (`preview::binarize_adaptive`), but there is no QR
   detector, no locator/grid fit and no fountain reassembly, so `--in` still stands in for the
