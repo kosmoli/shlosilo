@@ -28,6 +28,22 @@
 //! buffer ioctls, `buffer.length` = *number of planes*, and `buffer.m.planes` = a pointer to a
 //! `struct v4l2_plane` array the caller owns for the duration of each ioctl.
 //!
+//! # Why the exposure controls are read and written here too
+//!
+//! The sensor's exposure and gain are not on the video node: they are `v4l2` controls on the
+//! ISP's sub-device node (`/dev/v4l-subdev2` on this board), reached with `VIDIOC_G_CTRL` /
+//! `VIDIOC_S_CTRL` and a `struct v4l2_control` (`__u32 id; __s32 value;`, 8 B). [`SensorControls`]
+//! is that pair of ioctls and nothing else — the alternative is shelling out to `v4l2-ctl` from
+//! the preview loop, i.e. spawning a process 20 times a second to set two integers.
+//!
+//! Both request numbers are `_IOWR('V', 27|28, struct v4l2_control)`, so they carry the struct's
+//! 8 B size and are *derived* from `size_of` here, then pinned against the values the compile
+//! probe read out of the real header (`0xC008561B` / `0xC008561C`, armv7 and x86-64 alike — the
+//! struct has no pointer, so ILP32 and LP64 agree). The two ids are derived from their control
+//! classes the same way: `V4L2_CID_EXPOSURE` is `V4L2_CID_BASE + 17` (the user class) and
+//! `V4L2_CID_ANALOGUE_GAIN` is `V4L2_CID_IMAGE_SOURCE_CLASS_BASE + 3`, which is why they look
+//! nothing alike despite being the two knobs the same sensor exposes.
+//!
 //! # Why the Y plane is a straight `width * height` copy
 //!
 //! `rkisp` reports `num_planes = 1` for NV12 at 960x540 — `Plane 0: bytesperline 960,
@@ -74,6 +90,7 @@
 //! | `struct v4l2_requestbuffers` | 20 | — |
 //! | `struct v4l2_plane` | 60 | `length` 4, `m` 8, `data_offset` 12, `reserved` 16 |
 //! | `struct v4l2_buffer` | 68 | `timestamp` 20, `timecode` 28, `memory` 48, `m` 52, `length` 56 |
+//! | `struct v4l2_control` | 8 | `id` 0, `value` 4 |
 //!
 //! Note what the plane count does *not* change: `v4l2_pix_format_mplane` is 192 B, still under
 //! the union's `raw_data[200]`, and `v4l2_plane`'s pointer member is still 4 B — so
@@ -108,6 +125,24 @@ pub const DEFAULT_DEVICE: &str = "/dev/video11";
 pub const DEFAULT_WIDTH: u32 = 960;
 /// Capture height, see [`DEFAULT_WIDTH`].
 pub const DEFAULT_HEIGHT: u32 = 540;
+
+/// The sub-device node the sensor's controls live on. `v4l2-ctl --list-ctrls -d /dev/v4l-subdev2`
+/// on the board is the authority: `rkisp` puts `exposure` and `analogue_gain` there, not on the
+/// video node.
+pub const DEFAULT_SENSOR: &str = "/dev/v4l-subdev2";
+
+/// Smallest `V4L2_CID_EXPOSURE` the sensor accepts, as its control reports it.
+pub const EXPOSURE_MIN: u32 = 1;
+/// Largest `V4L2_CID_EXPOSURE` the sensor accepts.
+///
+/// The range is the sensor's, read out of the control on the board (`min=1 max=1624`), not a
+/// number this carrier invented: it is the total exposure budget the driver divides between
+/// the lines and the frame, so 1624 is "as long as this sensor can stare".
+pub const EXPOSURE_MAX: u32 = 1624;
+/// Smallest `V4L2_CID_ANALOGUE_GAIN`, i.e. 1x.
+pub const GAIN_MIN: u32 = 128;
+/// Largest `V4L2_CID_ANALOGUE_GAIN` the sensor accepts (~778x).
+pub const GAIN_MAX: u32 = 99_614;
 
 // ---- include/uapi/asm-generic/ioctl.h --------------------------------------------
 //
@@ -163,6 +198,10 @@ const VIDIOC_DQBUF: c_ulong = iowr(V4L2_TYPE, 17, size_of::<V4l2Buffer>());
 const VIDIOC_STREAMON: c_ulong = iow(V4L2_TYPE, 18, size_of::<c_int>());
 /// `_IOW('V', 19, int)`.
 const VIDIOC_STREAMOFF: c_ulong = iow(V4L2_TYPE, 19, size_of::<c_int>());
+/// `_IOWR('V', 27, struct v4l2_control)`.
+const VIDIOC_G_CTRL: c_ulong = iowr(V4L2_TYPE, 27, size_of::<V4l2Control>());
+/// `_IOWR('V', 28, struct v4l2_control)`.
+const VIDIOC_S_CTRL: c_ulong = iowr(V4L2_TYPE, 28, size_of::<V4l2Control>());
 
 // The eight numbers the derivation above must produce on a 32-bit kernel. These are the
 // values the probe read out of the header for the armv7 EABI; asserting them here means a
@@ -182,6 +221,10 @@ const _: () = assert!(VIDIOC_QBUF == 0xC044_560F);
 const _: () = assert!(VIDIOC_DQBUF == 0xC044_5611);
 const _: () = assert!(VIDIOC_STREAMON == 0x4004_5612);
 const _: () = assert!(VIDIOC_STREAMOFF == 0x4004_5613);
+// The two control ioctls: same encoding, 8-byte argument. Unlike `v4l2_buffer` these numbers do
+// not move between 32- and 64-bit kernels, because `v4l2_control` holds no pointer and no long.
+const _: () = assert!(VIDIOC_G_CTRL == 0xC008_561B);
+const _: () = assert!(VIDIOC_S_CTRL == 0xC008_561C);
 
 // ---- include/uapi/linux/videodev2.h ----------------------------------------------
 
@@ -207,6 +250,32 @@ const V4L2_FIELD_ANY: u32 = 0;
 /// `v4l2_fourcc('N', 'V', '1', '2')`, little-endian: `'N' | 'V' << 8 | '1' << 16 | '2' << 24`.
 const V4L2_PIX_FMT_NV12: u32 =
     (b'N' as u32) | ((b'V' as u32) << 8) | ((b'1' as u32) << 16) | ((b'2' as u32) << 24);
+
+// ---- control ids ------------------------------------------------------------------
+//
+// A control id is `V4L2_CTRL_CLASS_<CLASS> | 0x900 | index`, so the two knobs of one sensor sit
+// in two different classes and look nothing alike. Deriving them here (rather than pasting the
+// two literals out of the header) is the same rule the ioctl numbers follow: the class base and
+// the index are the facts, the id is arithmetic.
+
+/// `V4L2_CID_BASE`: the user class's first control id (`V4L2_CTRL_CLASS_USER` | 0x900).
+const V4L2_CID_BASE: u32 = 0x0098_0900;
+/// `V4L2_CID_EXPOSURE` = `V4L2_CID_BASE + 17`. Range on this sensor: 1..=1624.
+const V4L2_CID_EXPOSURE: u32 = V4L2_CID_BASE + 17;
+/// `V4L2_CID_IMAGE_SOURCE_CLASS_BASE`: the image-source class's first control id
+/// (`V4L2_CTRL_CLASS_IMAGE_SOURCE` | 0x900).
+const V4L2_CID_IMAGE_SOURCE_CLASS_BASE: u32 = 0x009E_0900;
+/// `V4L2_CID_ANALOGUE_GAIN` = `V4L2_CID_IMAGE_SOURCE_CLASS_BASE + 3`. 128 is 1x; range on this
+/// sensor is 128..=99614.
+const V4L2_CID_ANALOGUE_GAIN: u32 = V4L2_CID_IMAGE_SOURCE_CLASS_BASE + 3;
+
+// The ids the compile probe read out of the real header, and the class each one belongs to: a
+// wrong index or a wrong class base moves one of these numbers, and pinning both the id and the
+// class makes the failure name which half was wrong.
+const _: () = assert!(V4L2_CID_EXPOSURE == 0x0098_0911);
+const _: () = assert!(V4L2_CID_ANALOGUE_GAIN == 0x009E_0903);
+const _: () = assert!(V4L2_CID_EXPOSURE & 0xFFFF_0000 == 0x0098_0000);
+const _: () = assert!(V4L2_CID_ANALOGUE_GAIN & 0xFFFF_0000 == 0x009E_0000);
 
 // ---- include/uapi/asm-generic/mman-common.h --------------------------------------
 //
@@ -419,9 +488,20 @@ struct V4l2Buffer {
     request_fd: i32,
 }
 
-// Layout receipts for the 32-bit target, checked at compile time. Sizes fix the ioctl numbers
-// asserted above; the offsets are the ones a wrong `reserved` width, a wrong `m` width or a
-// stray field would move first.
+/// `struct v4l2_control`: one control's id and value.
+///
+/// `__u32 id; __s32 value;` — 8 B, no padding, no pointer: the same layout on armv7 and on a
+/// 64-bit host, which is why the tests below can assert it in both builds. `value` is signed in
+/// the header (a control may be negative); neither control this carrier touches is, so
+/// [`SensorControls`] refuses a negative answer instead of casting it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct V4l2Control {
+    id: u32,
+    value: i32,
+}
+
+// Layout receipts for the 32-bit target, checked at compile time.
 const _: () = assert!(size_of::<Timeval>() == 8);
 const _: () = assert!(size_of::<V4l2Timecode>() == 16);
 const _: () = assert!(size_of::<V4l2Capability>() == 104);
@@ -431,6 +511,7 @@ const _: () = assert!(size_of::<V4l2Format>() == 204);
 const _: () = assert!(size_of::<V4l2Requestbuffers>() == 20);
 const _: () = assert!(size_of::<V4l2Plane>() == 60);
 const _: () = assert!(size_of::<V4l2Buffer>() == 68);
+const _: () = assert!(size_of::<V4l2Control>() == 8);
 const _: () = assert!(VIDEO_MAX_PLANES == 8);
 const _: () = assert!(offset_of!(V4l2Format, pix_mp) == 4);
 const _: () = assert!(offset_of!(V4l2PixFormatMplane, plane_fmt) == 20);
@@ -448,6 +529,8 @@ const _: () = assert!(offset_of!(V4l2Buffer, memory) == 48);
 const _: () = assert!(offset_of!(V4l2Buffer, m) == 52);
 const _: () = assert!(offset_of!(V4l2Buffer, length) == 56);
 const _: () = assert!(offset_of!(V4l2Buffer, request_fd) == 64);
+const _: () = assert!(offset_of!(V4l2Control, id) == 0);
+const _: () = assert!(offset_of!(V4l2Control, value) == 4);
 
 /// The plane array's address as the `m` union's `planes` member.
 ///
@@ -585,6 +668,17 @@ impl Camera {
         self.width as usize * self.height as usize
     }
 
+    /// The capture width the driver settled on (which [`Camera::open`] has already refused to
+    /// let differ from the requested one, so this is the operator's `--width`).
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// The capture height, see [`Camera::width`].
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
     /// Dequeue one frame, copy its Y plane into `out`, and hand the buffer straight back to
     /// the driver.
     ///
@@ -705,6 +799,154 @@ impl Drop for Camera {
         // Then the fields drop in declaration order: the mappings unmap themselves, and the
         // fd (`file`, declared last) closes after them — a mapping must not outlive its fd
         // by more than it has to, and none of this may happen before STREAMOFF.
+    }
+}
+
+/// The sensor's exposure and gain, through the `subdev` node they live on.
+///
+/// Not `Camera`'s method on purpose: the controls are on a *different* file (`/dev/v4l-subdev2`,
+/// a sub-device node), and a camera run that never touches exposure — `--capture-frame` — must
+/// not need it to exist. Opening the two is therefore two calls, and each reports its own node in
+/// its own error line.
+pub struct SensorControls {
+    /// The path as the operator gave it, for error messages only.
+    device: String,
+    /// Owns the sub-device fd.
+    file: File,
+}
+
+impl SensorControls {
+    /// Open `device` and prove both controls are there.
+    ///
+    /// Both are read once at open time so that a node without them fails here, naming the node
+    /// and the id, instead of failing inside the preview loop's first adjustment — "this subdev
+    /// has no `analogue_gain`" is a startup fact, not a per-frame one.
+    pub fn open(device: &str) -> io::Result<SensorControls> {
+        // Read-only would be enough for `G_CTRL` but not for `S_CTRL`, and the node is the same
+        // file: one open, both directions.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(device)
+            .map_err(|e| io::Error::new(e.kind(), format!("{device}: cannot open: {e}")))?;
+        let mut controls = SensorControls {
+            device: String::from(device),
+            file,
+        };
+        controls.exposure()?;
+        controls.gain()?;
+        Ok(controls)
+    }
+
+    /// `VIDIOC_G_CTRL` on `V4L2_CID_EXPOSURE`.
+    pub fn exposure(&mut self) -> io::Result<u32> {
+        self.get(
+            V4L2_CID_EXPOSURE,
+            "V4L2_CID_EXPOSURE",
+            EXPOSURE_MIN,
+            EXPOSURE_MAX,
+        )
+    }
+
+    /// `VIDIOC_G_CTRL` on `V4L2_CID_ANALOGUE_GAIN`.
+    pub fn gain(&mut self) -> io::Result<u32> {
+        self.get(
+            V4L2_CID_ANALOGUE_GAIN,
+            "V4L2_CID_ANALOGUE_GAIN",
+            GAIN_MIN,
+            GAIN_MAX,
+        )
+    }
+
+    /// `VIDIOC_S_CTRL` on `V4L2_CID_EXPOSURE`.
+    pub fn set_exposure(&mut self, value: u32) -> io::Result<()> {
+        self.set(
+            V4L2_CID_EXPOSURE,
+            "V4L2_CID_EXPOSURE",
+            value,
+            EXPOSURE_MIN,
+            EXPOSURE_MAX,
+        )
+    }
+
+    /// `VIDIOC_S_CTRL` on `V4L2_CID_ANALOGUE_GAIN`.
+    pub fn set_gain(&mut self, value: u32) -> io::Result<()> {
+        self.set(
+            V4L2_CID_ANALOGUE_GAIN,
+            "V4L2_CID_ANALOGUE_GAIN",
+            value,
+            GAIN_MIN,
+            GAIN_MAX,
+        )
+    }
+
+    /// Read one control and check the answer is the unsigned range this carrier expects.
+    ///
+    /// The driver answers in `__s32`; a negative or out-of-range answer means the id is not the
+    /// control believed to be here (or the sensor reports a different range than the one the
+    /// bring-up measured), and either way the honest answer is a line naming the id rather than a
+    /// value the auto-exposure loop would then act on.
+    fn get(&mut self, id: u32, name: &str, min: u32, max: u32) -> io::Result<u32> {
+        let mut control = V4l2Control { id, value: 0 };
+        ioctl_rw(
+            self.file.as_raw_fd(),
+            VIDIOC_G_CTRL,
+            "VIDIOC_G_CTRL",
+            &self.device,
+            &mut control,
+        )
+        .map_err(|e| io::Error::new(e.kind(), format!("{e} ({name})")))?;
+        let value = u32::try_from(control.value).map_err(|_| {
+            io::Error::other(format!(
+                "{}: {name} answered {} which is negative; this carrier reads it as an unsigned \
+                 count in {min}..={max}",
+                self.device, control.value
+            ))
+        })?;
+        if !(min..=max).contains(&value) {
+            return Err(io::Error::other(format!(
+                "{}: {name} answered {value}, outside the measured range {min}..={max}; is this \
+                 the sensor the bring-up measured?",
+                self.device
+            )));
+        }
+        Ok(value)
+    }
+
+    /// Write one control, refusing a value outside the measured range before the ioctl runs.
+    ///
+    /// The refusal is local so that a bug in a controller shows up as "asked for 2000, past the
+    /// 1..=1624 this sensor accepts" instead of as an `EINVAL` that looks like a broken node.
+    fn set(&mut self, id: u32, name: &str, value: u32, min: u32, max: u32) -> io::Result<()> {
+        if !(min..=max).contains(&value) {
+            return Err(io::Error::other(format!(
+                "{}: {name} = {value} is outside the measured range {min}..={max}",
+                self.device
+            )));
+        }
+        let mut control = V4l2Control {
+            id,
+            // In range and bounded by 99614, so this cannot lose a value.
+            value: value as i32,
+        };
+        ioctl_rw(
+            self.file.as_raw_fd(),
+            VIDIOC_S_CTRL,
+            "VIDIOC_S_CTRL",
+            &self.device,
+            &mut control,
+        )
+        .map_err(|e| io::Error::new(e.kind(), format!("{e} ({name})")))
+    }
+}
+
+/// Not derived, for the same reason as [`Camera`]'s: a diagnostic wants the node, not the fd.
+impl core::fmt::Debug for SensorControls {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("SensorControls")
+            .field("device", &self.device)
+            .finish()
     }
 }
 
@@ -1127,5 +1369,83 @@ mod tests {
         assert_eq!(c_string(&driver), "rkisp_v7");
         assert_eq!(c_string(b"rkisp\0spi"), "rkisp");
         assert_eq!(c_string(&[]), "");
+    }
+
+    /// The two control ioctls, as `_IOWR('V', 27|28, struct v4l2_control)` computes them and as
+    /// the compile probe read them out of the real `<linux/videodev2.h>` — for armv7 and for
+    /// x86-64, which agree here because the struct holds no pointer and no `long`.
+    #[test]
+    fn the_control_ioctls_are_the_ones_the_header_defines() {
+        assert_eq!(VIDIOC_G_CTRL, 0xC008_561B);
+        assert_eq!(VIDIOC_S_CTRL, 0xC008_561C);
+        assert_eq!(size_of::<V4l2Control>(), 8);
+        // The size really is in the number: an 8-byte argument is `_IOC_SIZEBITS << 16`.
+        assert_eq!((VIDIOC_G_CTRL >> 16) & 0x3FFF, 8);
+        // And the direction pair is read|write (`_IOWR`), not read-only: the kernel answers
+        // in the same struct it takes the id from.
+        assert_eq!(VIDIOC_G_CTRL >> 30, 3);
+        assert_eq!(VIDIOC_S_CTRL >> 30, 3);
+        assert_ne!(VIDIOC_G_CTRL, VIDIOC_S_CTRL);
+    }
+
+    /// The two control ids are the classes' own arithmetic, and they are not the numbers a
+    /// guess would produce: exposure is the 18th user-class control, analogue gain the 4th of
+    /// the image-source class.
+    #[test]
+    fn the_control_ids_are_the_ones_the_header_defines() {
+        assert_eq!(V4L2_CID_EXPOSURE, 0x0098_0911);
+        assert_eq!(V4L2_CID_ANALOGUE_GAIN, 0x009E_0903);
+        assert_eq!(V4L2_CID_EXPOSURE, V4L2_CID_BASE + 17);
+        assert_eq!(V4L2_CID_ANALOGUE_GAIN, V4L2_CID_IMAGE_SOURCE_CLASS_BASE + 3);
+        // The ranges the board's control reports, and the shape they have: 128 is 1x gain.
+        assert_eq!((EXPOSURE_MIN, EXPOSURE_MAX), (1, 1624));
+        assert_eq!((GAIN_MIN, GAIN_MAX), (128, 99_614));
+        assert_eq!(GAIN_MIN, 128);
+    }
+
+    /// A subdev node that is not there is one line naming the path, like every other node this
+    /// carrier opens, and a host has none.
+    #[test]
+    fn a_missing_sensor_node_is_one_line_of_error() {
+        let error = SensorControls::open("/dev/shlosilo-no-such-subdev")
+            .expect_err("there is no such subdev node");
+        let message = error.to_string();
+        assert!(
+            message.contains("/dev/shlosilo-no-such-subdev"),
+            "{message}"
+        );
+        assert!(message.contains("cannot open"), "{message}");
+    }
+
+    /// The range check runs before the ioctl, so a controller bug is a message about the value
+    /// instead of an `EINVAL` from a node that never saw it. `/dev/null` accepts the open, so
+    /// this proves the refusal happens on the value, not on the device.
+    #[test]
+    fn an_out_of_range_control_value_is_refused_by_name() {
+        let mut controls = SensorControls {
+            device: String::from("/dev/null"),
+            file: OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open("/dev/null")
+                .expect("/dev/null"),
+        };
+        let error = controls
+            .set_exposure(EXPOSURE_MAX + 1)
+            .expect_err("1625 is past the sensor's ceiling");
+        assert!(error.to_string().contains("V4L2_CID_EXPOSURE"), "{error}");
+        assert!(error.to_string().contains("1625"), "{error}");
+        assert!(error.to_string().contains("1..=1624"), "{error}");
+        let error = controls
+            .set_gain(GAIN_MIN - 1)
+            .expect_err("127 is below 1x");
+        assert!(
+            error.to_string().contains("V4L2_CID_ANALOGUE_GAIN"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("128..=99614"), "{error}");
+        // Zero is out of range too: the sensor's exposure starts at 1, not 0.
+        assert!(controls.set_exposure(0).is_err());
+        assert!(controls.set_gain(0).is_err());
     }
 }

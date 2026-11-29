@@ -15,6 +15,8 @@
 //! shlosilo-flux-luckyfox --carrier-demo        # one synthetic Page through the Carrier seam
 //! shlosilo-flux-luckyfox --capture-frame PATH  # N frames of raw NV12 luma from the camera
 //!                        [--frames N] [--device P] [--width W] [--height H]
+//! shlosilo-flux-luckyfox --preview             # live binarized camera view + exposure status
+//!                        [--device P] [--sensor S] [--width W] [--height H]
 //!
 //! shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
 //!                        [--dwell-ms MS] [--cycles N]
@@ -48,6 +50,19 @@
 //!   `y_mean` is the integer mean luma of that frame: one number that says whether the sensor
 //!   is seeing a lit scene or a lens cap, which a byte count cannot. It needs no seed and no
 //!   request file; `--device` / `--width` / `--height` override the board's defaults.
+//! * `--preview` is the aiming aid: capture a frame, measure it, let the auto-exposure
+//!   controller move the sensor's `exposure`/`analogue_gain` (on `--sensor`, default
+//!   [`camera::DEFAULT_SENSOR`]), take the centre square of the frame, box-average it down to
+//!   128x112, threshold it with the block-adaptive binarizer and put it on the glass, with
+//!   `Y{mean} c{clip}% e{exposure} g{gain}` on the 16 rows underneath. One line per frame goes
+//!   to stderr (`preview 0: mean=112 clip=3% aim=106 exposure=1600 gain=60000 settle=0`), so a
+//!   board run leaves a log that says what the loop was doing even though the picture is gone;
+//!   `aim` is the target the mean was compared against and `settle` is the frames the
+//!   controller is still skipping after a write, which is what tells "settled" from "waiting".
+//!   Any key exits (0); the panel, the camera and the sensor node are opened **once**, not per
+//!   frame.
+//!   It needs no seed and no request file. The `preview` module says what the numbers mean and
+//!   why the picture is the centre square of the frame rather than the whole frame.
 //!
 //! `--rows` is `rows_per_page` for the shell's paginator: review *lines* per page, default 6,
 //! at most 12 (16 px title + 12x8 px body + 8 px footer is what the 128 px glass holds).
@@ -61,7 +76,7 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the mode did what it says (`--dump-pages`: the pages were printed; `--dump-frames`: the artifact was signed and its frames printed) |
+//! | 0 | the mode did what it says (`--dump-pages`: the pages were printed; `--dump-frames`: the artifact was signed and its frames printed; `--preview`: a key ended the loop) |
 //! | 1 | bad arguments, or a device was unavailable (no `/dev/spidev0.0`, an unexportable GPIO, a refused ioctl) |
 //! | 2 | unknown argument, or a second mode |
 //! | 3 | cancelled (K1 held, a dead key device) |
@@ -81,6 +96,7 @@ mod keys;
 mod layout;
 mod memory;
 mod panel;
+mod preview;
 mod qr;
 mod request;
 
@@ -94,17 +110,20 @@ use std::time::Duration;
 use shlosilo::network::Network;
 use shlosilo_flux_shell::{run_once, Carrier as _, ShellConfig, ShellError};
 
-use crate::camera::Camera;
+use crate::camera::{Camera, SensorControls};
 use crate::carrier::LuckyFoxCarrier;
 use crate::keys::{KeyId, KeyState, Keys};
 use crate::layout::ROWS_MAX;
 use crate::memory::ShellMemory;
 use crate::panel::{chars_fit, clip_chars, text_width, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
+use crate::preview::Preview;
 use crate::request::RequestSource;
 
 /// One line, printed for `--help` and for anything unrecognised.
 const USAGE: &str = "usage: shlosilo-flux-luckyfox [--identity|--panel-test|--keys|--carrier-demo]
        shlosilo-flux-luckyfox --capture-frame PATH [--frames N] [--device /dev/video11]
+                              [--width W] [--height H]
+       shlosilo-flux-luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]
                               [--width W] [--height H]
        shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
                               [--dwell-ms MS] [--cycles N]
@@ -146,6 +165,8 @@ enum Mode {
     DumpFrames,
     /// N frames straight off the camera, Y plane appended to a file; panel and keys unused.
     CaptureFrame,
+    /// Live binarized camera view with the exposure status under it, until a key is pressed.
+    Preview,
 }
 
 impl Mode {
@@ -159,6 +180,7 @@ impl Mode {
             "--review" => Mode::Review,
             "--dump-pages" => Mode::DumpPages,
             "--dump-frames" => Mode::DumpFrames,
+            "--preview" => Mode::Preview,
             _ => return None,
         })
     }
@@ -206,6 +228,8 @@ struct Options {
     frames: usize,
     /// `--device`: the V4L2 node the camera is on.
     device: String,
+    /// `--sensor`: the V4L2 sub-device node the sensor's exposure/gain controls live on.
+    sensor: String,
     /// `--width` / `--height`: the capture geometry to negotiate with the driver.
     width: u32,
     height: u32,
@@ -226,6 +250,7 @@ impl core::fmt::Debug for Options {
             .field("capture_path", &self.capture_path)
             .field("frames", &self.frames)
             .field("device", &self.device)
+            .field("sensor", &self.sensor)
             .field("width", &self.width)
             .field("height", &self.height)
             .finish()
@@ -270,6 +295,7 @@ fn main() -> ExitCode {
         Mode::DumpPages => dump_pages(&options),
         Mode::DumpFrames => dump_frames(&options),
         Mode::CaptureFrame => capture_frame(&options),
+        Mode::Preview => preview_mode(&options),
     };
     match result {
         Ok(code) => code,
@@ -296,6 +322,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut capture_path: Option<PathBuf> = None;
     let mut frames = DEFAULT_FRAMES;
     let mut device = String::from(camera::DEFAULT_DEVICE);
+    let mut sensor = String::from(camera::DEFAULT_SENSOR);
     let mut width = camera::DEFAULT_WIDTH;
     let mut height = camera::DEFAULT_HEIGHT;
 
@@ -330,6 +357,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
                 frames = count;
             }
             "--device" => device = value(&mut arguments, "--device")?,
+            "--sensor" => sensor = value(&mut arguments, "--sensor")?,
             "--width" => width = parse_dimension(&mut arguments, "--width")?,
             "--height" => height = parse_dimension(&mut arguments, "--height")?,
             "--in" => input = Some(PathBuf::from(value(&mut arguments, "--in")?)),
@@ -432,6 +460,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
         capture_path,
         frames,
         device,
+        sensor,
         width,
         height,
     })
@@ -853,6 +882,108 @@ fn capture_frame(options: &Options) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The aiming aid: a live binarized view of the centre of the frame, with the exposure loop
+/// running over the sensor's own controls, until the operator presses a key.
+///
+/// The three devices are opened once and reused for every frame — a loop that re-opened the
+/// camera would restart the ISP stream 20 times a second, and one that re-opened the sub-device
+/// would pay the same ioctl cost twice per frame. The order is camera, sensor, panel: the ISP
+/// starts streaming on its own (it fills its own buffers), so the panel's 150 ms reset happens
+/// while frames are already arriving, and the first thing the operator sees is a picture rather
+/// than an empty screen.
+///
+/// Both key pads are optional in the sense that matters: a key device that will not open is one
+/// warning line and the loop keeps running (Ctrl-C still ends it), because a preview nobody can
+/// stop is worse than one that needs a signal to stop and says so.
+fn preview_mode(options: &Options) -> Result<ExitCode, String> {
+    let mut camera = Camera::open(&options.device, options.width, options.height)
+        .map_err(|e| format!("camera: {e}"))?;
+    let mut sensor = SensorControls::open(&options.sensor).map_err(|e| format!("sensor: {e}"))?;
+    // The controller starts from what the sensor is set to now, so the first adjustment is
+    // relative to the real thing — not to a guess that would be a jump on the first frame.
+    let exposure = sensor.exposure().map_err(|e| format!("sensor: {e}"))?;
+    let gain = sensor.gain().map_err(|e| format!("sensor: {e}"))?;
+    let mut preview = Preview::new(
+        camera.width() as usize,
+        camera.height() as usize,
+        exposure,
+        gain,
+    )
+    .map_err(|e| format!("preview: {e}"))?;
+    let mut panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
+    let mut keys = match Keys::open() {
+        Ok(keys) => Some(keys),
+        Err(error) => {
+            eprintln!("keys: {error} (ctrl-c stops the preview)");
+            None
+        }
+    };
+
+    eprintln!(
+        "preview: {} driver {:?} card {:?} ({}x{}, centre crop {side}x{side} -> {vw}x{vh} 1bpp) \
+         sensor {} exposure {exposure} gain {gain}",
+        options.device,
+        camera.driver(),
+        camera.card(),
+        camera.width(),
+        camera.height(),
+        options.sensor,
+        side = camera.width().min(camera.height()),
+        vw = preview::VIEW_WIDTH,
+        vh = preview::VIEW_HEIGHT,
+    );
+
+    let mut index = 0usize;
+    loop {
+        camera
+            .capture_y(preview.frame_mut())
+            .map_err(|e| format!("camera: {e}"))?;
+        let report = preview.analyze().map_err(|e| format!("preview: {e}"))?;
+        // Apply before the next capture: the sensor must be settled when the frame that judges
+        // it arrives, otherwise every frame is measured against the previous setting.
+        if let Some(change) = report.change {
+            sensor
+                .set_exposure(change.exposure)
+                .map_err(|e| format!("sensor: {e}"))?;
+            sensor
+                .set_gain(change.gain)
+                .map_err(|e| format!("sensor: {e}"))?;
+        }
+        preview
+            .paint(&mut panel, &report)
+            .map_err(|e| format!("panel: {e}"))?;
+        // One line per frame on stderr: the picture is gone when the run is over, this is not.
+        // `aim` is what the mean was compared against (the clipping soft constraint lowers it)
+        // and `settle` is how many frames the controller is still skipping, so a reader can tell
+        // "the loop is happy" from "the loop is waiting for the sensor to catch up".
+        eprintln!(
+            "preview {index}: mean={} clip={}% aim={} exposure={} gain={} settle={}",
+            report.stats.mean,
+            report.stats.clip_pct,
+            report.aim,
+            report.setting.exposure,
+            report.setting.gain,
+            report.settle
+        );
+        index += 1;
+
+        // The same non-blocking sample the carousel's dwell uses: one read of both pins per
+        // frame (every ~50 ms on this sensor), which is well inside the chord window and costs
+        // two sysfs reads, so it cannot slow the loop down.
+        let Some(keys) = keys.as_mut() else {
+            continue;
+        };
+        keys.sample().map_err(|e| format!("keys: {e}"))?;
+        let state = keys.state();
+        if state.k1_down || state.k2_down {
+            break;
+        }
+    }
+
+    eprintln!("preview: stopped after {index} frame(s)");
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Map the flow's ending onto this carrier's documented exit codes.
 fn flow_exit_code(result: &Result<(), ShellError>, emitted: Option<&carrier::Emitted>) -> ExitCode {
     match result {
@@ -1105,5 +1236,47 @@ mod tests {
                 .frames,
             FRAMES_MAX
         );
+    }
+
+    /// `--preview` is a mode with no value of its own, so it parses like `--keys` — but it takes
+    /// the two device paths, and its default sensor node is the sub-device the controls live on,
+    /// not the capture node.
+    #[test]
+    fn the_preview_mode_takes_the_camera_and_the_sensor_node() {
+        let plain = parse_args(&["--preview"]).expect("a preview run");
+        assert_eq!(plain.mode, Mode::Preview);
+        assert_eq!(plain.device, camera::DEFAULT_DEVICE);
+        assert_eq!(plain.device, "/dev/video11");
+        assert_eq!(plain.sensor, camera::DEFAULT_SENSOR);
+        assert_eq!(plain.sensor, "/dev/v4l-subdev2");
+        assert_eq!((plain.width, plain.height), (960, 540));
+        // No seed, no request file: this mode reads the sensor and writes the glass.
+        assert!(plain.seed.is_none());
+        assert!(plain.input.is_none());
+        assert!(plain.capture_path.is_none());
+
+        let tuned = parse_args(&[
+            "--preview",
+            "--device",
+            "/dev/video12",
+            "--sensor",
+            "/dev/v4l-subdev0",
+            "--width",
+            "640",
+            "--height",
+            "480",
+        ])
+        .expect("a tuned preview");
+        assert_eq!(tuned.device, "/dev/video12");
+        assert_eq!(tuned.sensor, "/dev/v4l-subdev0");
+        assert_eq!((tuned.width, tuned.height), (640, 480));
+
+        // A flag that needs a value does not get one from the next flag name.
+        assert!(parse_args(&["--preview", "--sensor"]).is_err());
+        // And the second mode is refused exactly as for every other mode.
+        assert!(parse_args(&["--keys", "--preview"]).is_err());
+        assert!(parse_args(&["--preview", "--capture-frame", "f.y"]).is_err());
+        // The preview's own geometry still refuses a zero side.
+        assert!(parse_args(&["--preview", "--width", "0"]).is_err());
     }
 }

@@ -408,6 +408,8 @@ adb shell "/root/luckyfox --keys"           # live K1/K2 page + an event per key
 adb shell "/root/luckyfox --carrier-demo"   # one synthetic Page through the Carrier seam
 adb push tests/fixtures/sparrow_frames.txt /root/request.ur
 adb shell "/root/luckyfox --review --in /root/request.ur --seed-hex <128 hex digits> --rows 6"
+# aiming aid: live binarized view of the centre of the frame, any key exits
+adb shell "/root/luckyfox --preview"
 ```
 
 Exit codes: 0 ok, 1 a device was unavailable or an argument value was wrong, 2 unknown
@@ -416,12 +418,53 @@ page), 5 the flow finished without an artifact. Failures print one ASCII line on
 (`panel: /dev/spidev0.0: cannot open: No such file or directory`) — no panic path exists for a
 missing bus or an unexportable pin, because both are normal on a board.
 
+### `--preview`: aiming the camera
+
+```bash
+adb shell "/root/luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]"
+```
+
+One frame per pass: the centre square of the 960x540 frame (540x540, not a stretched copy — the
+ISP's own non-uniform scaling is what made that a rule), box-averaged down to 128x112,
+thresholded per 8x8 block, drawn on the top 112 rows with `Y{mean} c{clip}% e{exposure} g{gain}`
+under it.
+
+The exposure loop moves `V4L2_CID_EXPOSURE` (1..=1624) and `V4L2_CID_ANALOGUE_GAIN`
+(128..=99614) on the sub-device node. Its rules are the second design, and every one of them
+comes from the first board run:
+
+* **One error.** The mean is compared against an aim of 110 ±12; the clipped share does not issue
+  commands of its own, it *lowers the aim* — 4 points per point of clipping past 8 %, floored at
+  70. Two independent triggers (mean says brighten, clip says cut) is what made the first version
+  fight itself.
+* **Settle window.** After a write the sensor needs one to two frames to show it, so the next two
+  frames are measured and drawn but **not judged**. Without that, every command was computed from
+  a frame that still carried the previous one: `mean 126 → 1063`, `mean 92 → 1624`, round and
+  round.
+* **Knob priority.** Darken: gain first, down to 1x, then exposure. Brighten: exposure first, up
+  to 1624, then gain. Gain is pure noise amplification, so it is always the knob to give up first
+  and the last one to spend — the first version never lowered it and ended at `exposure=4,
+  gain=60389`.
+* **Step.** `knob × aim / mean`, capped at ±50 % of the current value per frame, at least one
+  unit, halved when a correction reverses direction.
+
+One line per frame goes to stderr
+(`preview 0: mean=112 clip=3% aim=110 exposure=1600 gain=60000 settle=0`) — `aim` is what the
+mean was compared against and `settle` is how many frames the controller is still skipping, so
+"settled" and "waiting for the sensor" are distinguishable in a log. Any key exits with 0.
+
+The picture is a **contrast** view: a frame with nothing in it (lens cap, blank wall) marks
+nothing and shows a blank lit screen. That is the binarizer working, not a dead camera — the `Y`
+number on the glass is what says how bright the frame actually is.
+
 ## Not implemented yet
 
 - **The camera's decode half (M3b-2)**: `--capture-frame` opens `/dev/video11`, negotiates
   960x540 NV12 over V4L2 multiplanar and writes raw Y planes, so frames can now be *read* off
-  the camera. What is missing is turning a frame into a request: no binarizer, no QR decoder,
-  no fountain reassembly, so `--in` still stands in for the camera's other half.
+  the camera, and `--preview` binarizes them on the glass. What is still missing is turning a
+  frame into a request: the binarizer exists (`preview::binarize_adaptive`), but there is no QR
+  detector, no locator/grid fit and no fountain reassembly, so `--in` still stands in for the
+  camera's other half.
 - **Fountain redundancy in the carousel**: `frames()` is `encoder.fragment_count()`, i.e. the
   source fragments only, and each pass rebuilds the encoder. A frame the peer misses costs a
   wait for the next pass; a frame that is *systematically* unreadable is not recoverable at all.
