@@ -15,10 +15,14 @@
 
 use shlosilo::ur::ur_multipart::{UrMultipartEncoder, DEFAULT_FRAGMENT_LEN};
 
-/// A payload whose shell and padding both matter: 1000 bytes is not a multiple of the
-/// fragment length, and the CBOR head adds bytes the naive formula never sees.
+/// A payload whose shell and padding both matter: two whole fragments, so the CBOR shell
+/// pushes the encoder's real count one past the naive formula. The size is derived from the
+/// profile value on purpose -- the previous hard-coded 1000 stopped exposing any difference
+/// once the fragment grew to 480 (both formulas then said 3), which is exactly the silent
+/// loss of meaning the pin's own comment warns about.
 fn sample_payload() -> Vec<u8> {
-    (0..1000u32).map(|i| (i * 7 % 251) as u8).collect()
+    let n = 2 * DEFAULT_FRAGMENT_LEN;
+    (0..n as u32).map(|i| (i * 7 % 251) as u8).collect()
 }
 
 #[test]
