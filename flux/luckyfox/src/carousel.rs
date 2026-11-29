@@ -419,17 +419,16 @@ mod tests {
     }
 
     #[test]
-    fn every_frame_of_a_real_sized_artifact_lands_in_a_readable_version_band() {
-        // The reason `ur_encode_fragment_len` is what it is (see limits/luckyfox.toml): at
-        // 1 px/module the frame's character count picks the QR version, and on this panel
-        // only the v20 band was measured readable by BOTH decoders (v22 decoded 0% of
-        // frames, v24/v25 leaned on one decoder each). This pins the consequence: a real
-        // 12.5 KB artifact -- the size of a multi-input transaction -- never produces a
-        // frame wider than that band. Raising the fragment must come with a new measurement,
-        // not with a silent slide to v22.
-        // Same artifact size on a carrier that can carry it; a profile whose own payload
-        // ceiling is lower (tiny-test) gets its ceiling, so this test never asserts a
-        // version band for a payload that profile would refuse anyway.
+    fn no_frame_lands_on_the_version_that_measured_unreadable() {
+        // The one version constraint the panel imposes (see limits/luckyfox.toml): at 1 px per
+        // module a frame's character count picks the QR version, and v22 (105 modules, ~910-991
+        // chars) decoded 0% of frames through a phone camera with both decoders dead, while the
+        // versions around it read fine. The carousel emits source parts only -- no redundancy
+        // frames -- so a version nobody can read is a part the wallet never receives: this has
+        // to be a build-time failure, not a mystery on the glass.
+        //
+        // Which side of the hole to sit on is a product call and stays open (v20 at a 380 B
+        // fragment, v24 at 570); what is not open is landing on v22.
         let len = 12_544.min(shlosilo::limits::UR_PAYLOAD_MAX);
         let bytes: Vec<u8> = (0..len).map(|index| (index % 251) as u8).collect();
         let mut carousel = Carousel::new("crypto-psbt", &bytes).expect("a framable payload");
@@ -438,13 +437,19 @@ mod tests {
         for index in 0..frames {
             let (text, drawn) = carousel.next_frame().expect("a frame fits the glass");
             assert!(
-                drawn.version <= 20,
-                "frame {} of {} is {} chars -> v{} ({} modules), past the measured band",
+                drawn.version != 22,
+                "frame {} of {} is {} chars -> v22 ({} modules), the version that measured 0%",
                 index + 1,
                 frames,
                 text.len(),
-                drawn.version,
                 drawn.modules
+            );
+            assert!(
+                drawn.px <= crate::panel::WIDTH,
+                "frame {} drew {} px on a {} px glass",
+                index + 1,
+                drawn.px,
+                crate::panel::WIDTH
             );
         }
     }

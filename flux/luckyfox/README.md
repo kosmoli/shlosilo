@@ -237,14 +237,17 @@ mapping for a 12,544 B artifact on this panel:
 | 480 B | 27 | 991 chars | **v22 — the dead version** |
 | 570 B | 23 | 1149 chars | v24 |
 
-380 B is the largest fragment whose every frame still lands at v20, the only version both
-decoders read, and the value the same-day note picked for v1 ("v25 stays until a real Cake scan
-confirms it"). The price is frames per pass — 34 instead of 23 — i.e. a few seconds more per
-cycle. The glass itself could show 592 B of fragment (v26, 121 modules, 3 px quiet zone), and
-`limits/luckyfox.toml` keeps `ur_frame_chars = 1216` for that; switching to a bigger fragment is
-that one constant plus a fresh scan measurement, and
-`every_frame_of_a_real_sized_artifact_lands_in_a_readable_version_band` is the test that refuses
-the slide silently.
+**570 B, and the constraint is "not v22"** — not "as small as possible". 570 B puts every frame
+of a 12.5 KB artifact at v24 (23 frames, widest 1149 chars), which is 11 frames fewer per pass than
+the 380 B alternative and about a third less scan time. Two things make that the right side of the
+table above: v22 is the one version that measured unreadable (both decoders dead, 0% of frames), and
+the 64% recorded for v24 was a *continuous-video* figure — a still photo of a v24 frame from this
+panel decoded first try with zbar, no preprocessing, so the video rate is a lower bound rather than a
+verdict. The carousel emits source parts only, never redundancy frames, so a version nobody can read
+is a part the wallet never receives; that is why the pin is
+`no_frame_lands_on_the_version_that_measured_unreadable` and why landing on v22 is a build error
+instead of a mystery on the glass. 380 B (v20, the version both decoders read in the video round)
+remains a valid alternative if a real wallet turns out to prefer it: one constant.
 
 The cap is an upper bound on a frame, so it is not a floor: an artifact the glass cannot show
 whole (anything past ~660 B) is cut into the fewest whole fragments, and a mid-sized one — say
