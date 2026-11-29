@@ -349,26 +349,33 @@ impl LuckyFoxCarrier {
 
         let mut passes = 0usize;
         loop {
+            let first_pass = passes == 0;
+            // A one-frame set looks the same on every pass, so re-drawing and re-logging it is
+            // just noise in the log and traffic on the SPI bus; a set with more than one frame
+            // has to keep cycling.
+            let repaint = first_pass || frames > 1;
             for _ in 0..frames {
-                if let Err(error) = carousel.next_frame() {
-                    eprintln!("{}", error.message());
-                    return None;
-                }
-                let drawn = match carousel.draw(panel) {
-                    Ok(drawn) => drawn,
-                    Err(error) => {
-                        eprintln!("{}", error.message());
+                if repaint {
+                    // `draw` advances the carousel itself: one call, one frame.
+                    let drawn = match carousel.draw(panel) {
+                        Ok(drawn) => drawn,
+                        Err(error) => {
+                            eprintln!("{}", error.message());
+                            return None;
+                        }
+                    };
+                    if first_pass {
+                        // Exactly what went to the glass, by number -- once per frame, on the
+                        // pass that reports the set.
+                        println!(
+                            "frame {}/{frames} chars={} version={} modules={} px={}",
+                            drawn.index, drawn.chars, drawn.version, drawn.modules, drawn.px
+                        );
+                    }
+                    if let Err(error) = panel.show() {
+                        eprintln!("panel: {error}");
                         return None;
                     }
-                };
-                // Exactly what went to the glass, by number.
-                println!(
-                    "frame {}/{frames} chars={} version={} modules={} px={}",
-                    drawn.index, drawn.chars, drawn.version, drawn.modules, drawn.px
-                );
-                if let Err(error) = panel.show() {
-                    eprintln!("panel: {error}");
-                    return None;
                 }
                 // `--cycles 0` ends on a key press, so only that run watches the keys while
                 // the frame is up; a fixed run spends the dwell in one sleep.

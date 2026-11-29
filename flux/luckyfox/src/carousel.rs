@@ -525,6 +525,25 @@ mod tests {
     }
 
     #[test]
+    fn one_draw_is_one_frame_and_the_set_runs_in_order() {
+        // The carrier's loop draws once per frame, so `draw` must advance exactly once. It
+        // used to be paired with a `next_frame()` call in the same iteration, which advanced
+        // twice: every other frame was skipped and the set came out as 2, 1, 3 on the glass.
+        let Some(bytes) = un_drawable_payload() else {
+            return;
+        };
+        let mut carousel = Carousel::new("crypto-psbt", &bytes).expect("a framable payload");
+        let frames = carousel.frames();
+        let mut panel = Panel::detached();
+        let mut seen = Vec::new();
+        for _ in 0..frames {
+            let drawn = carousel.draw(&mut panel).expect("a frame fits the glass");
+            seen.push(drawn.index);
+        }
+        assert_eq!(seen, (1..=frames).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn drawing_a_frame_reports_the_numbers_the_log_prints() {
         // Fragmented, so drawing after a `next_frame` advances within the pass instead of
         // wrapping to the next one.
