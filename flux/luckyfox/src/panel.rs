@@ -148,6 +148,25 @@ pub const CELL_H: i32 = 8;
 /// Columns of a cell that carry glyph pixels; column 5 is the spacing column.
 const GLYPH_COLS: usize = 5;
 
+/// Characters one text row holds at `scale` without lighting the outer ring.
+///
+/// The count is derived from the glass, not chosen: the last lit pixel of the last cell
+/// must stay left of column 127, i.e.
+/// `TEXT_MARGIN + (n-1)*CELL_W*scale + (GLYPH_COLS-1)*scale <= WIDTH-2`. At 1x that is
+/// **21** characters (the 22nd cell's only pixel inside the glass would be its spacing
+/// column, which is never drawn, so 21 is the honest maximum); at 2x it is **10**.
+///
+/// This is the number a review row is wrapped at, which is why it lives next to the
+/// ring invariant instead of in the caller.
+pub const fn row_cols(scale: usize) -> usize {
+    let s = if scale == 0 { 1 } else { scale } as i32;
+    let budget = WIDTH as i32 - 2 - TEXT_MARGIN - (GLYPH_COLS as i32 - 1) * s;
+    if budget < 0 {
+        return 0;
+    }
+    (budget / (CELL_W * s)) as usize + 1
+}
+
 /// Margin a text page keeps from the glass edge, in pixels.
 ///
 /// 2 px, not 1: the font's leftmost glyph column can be lit (`!`, `|`, the box-drawing
@@ -473,23 +492,6 @@ impl Panel {
             self.draw_text(x, top + index as i32 * step, line, scale);
         }
     }
-
-    /// Draw a text page and verify the outer ring stayed dark.
-    ///
-    /// The drawing itself is [`Panel::draw_lines_at`]; what this adds is the refusal: a
-    /// page whose layout overflows the glass answers `Err` naming the edge it lit, so the
-    /// caller can show a failure line instead of a page that is silently clipped. The frame
-    /// buffer keeps what was drawn — this reports, it does not roll back.
-    pub fn draw_text_page(
-        &mut self,
-        x: i32,
-        y: i32,
-        lines: &[&str],
-        scale: usize,
-    ) -> Result<(), &'static str> {
-        self.draw_lines_at(x, y, lines, scale);
-        self.edge_touch().map_or(Ok(()), Err)
-    }
 }
 
 /// Pixels one line of `text` occupies at `scale` (6 per character at 1x).
@@ -627,33 +629,48 @@ mod tests {
     #[test]
     fn a_normal_text_page_keeps_the_outer_ring_dark() {
         let mut panel = dark();
-        panel
-            .draw_text_page(
-                TEXT_MARGIN,
-                TEXT_MARGIN,
-                &["SHLOSILO", "luckyfox", "128x128 ssd1327"],
-                1,
-            )
-            .expect("a short page fits");
+        panel.draw_lines_at(
+            TEXT_MARGIN,
+            TEXT_MARGIN,
+            &["SHLOSILO", "luckyfox", "128x128 ssd1327"],
+            1,
+        );
         assert_eq!(panel.edge_touch(), None);
     }
 
     #[test]
     fn a_page_that_touches_the_edge_is_reported() {
         let mut panel = dark();
-        // Column 0 on purpose: the leftmost glyph column of `!` is lit (0xF8 row), so a
-        // page drawn at x=0 must be refused rather than shown.
-        let error = panel
-            .draw_text_page(0, 0, &["!"], 1)
-            .expect_err("a page at x=0 lights column 0");
-        assert!(error.contains("column 0"), "{error}");
-        // The ring is what is checked, not the whole frame: a page inside the margin is
-        // accepted even though it drew pixels.
+        // Column 0 on purpose: the leftmost glyph column of `!` is lit (0xF8 row), so a page
+        // drawn at x=0 lights the ring and `edge_touch` must say which part.
+        panel.draw_text(0, 0, "!", 1);
+        assert_eq!(panel.edge_touch(), Some("column 0"));
+        // The ring is what is checked, not the whole frame: the same page inside the margin
+        // is clean even though it drew pixels.
         let mut panel = dark();
-        panel
-            .draw_text_page(TEXT_MARGIN, TEXT_MARGIN, &["!"], 1)
-            .expect("the margin keeps column 0 dark");
+        panel.draw_text(TEXT_MARGIN, TEXT_MARGIN, "!", 1);
+        assert_eq!(panel.edge_touch(), None);
         assert!(panel.frame().iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
+    fn a_row_is_twenty_one_characters_wide_and_a_title_ten() {
+        // The wrap width is derived from the glass, not chosen: the last lit pixel of the
+        // last cell must stay left of column 127.
+        assert_eq!(row_cols(1), 21);
+        assert_eq!(row_cols(2), 10);
+        let mut panel = dark();
+        let row = "x".repeat(row_cols(1));
+        panel.draw_text(TEXT_MARGIN, TEXT_MARGIN, &row, 1);
+        assert_eq!(panel.edge_touch(), None, "21 characters must fit at 1x");
+        // The 22nd cell would start at column 128, i.e. past the glass: `draw_text` stops
+        // there, which is exactly why the wrap width is 21 and not 22 characters.
+        assert!(TEXT_MARGIN + row_cols(1) as i32 * CELL_W >= WIDTH as i32);
+        let mut panel = dark();
+        let row = "x".repeat(row_cols(1) + 1);
+        panel.draw_text(TEXT_MARGIN, TEXT_MARGIN, &row, 1);
+        assert_eq!(panel.edge_touch(), None);
+        assert!(!panel.pixel(WIDTH as i32 - 1, TEXT_MARGIN));
     }
 
     #[test]
