@@ -13,6 +13,8 @@
 //! shlosilo-flux-luckyfox --panel-test          # white / black / checkerboard / border, 1 s each
 //! shlosilo-flux-luckyfox --keys                # live K1/K2 page + every key event with hold time
 //! shlosilo-flux-luckyfox --carrier-demo        # one synthetic Page through the Carrier seam
+//! shlosilo-flux-luckyfox --capture-frame PATH  # N frames of raw NV12 luma from the camera
+//!                        [--frames N] [--device P] [--width W] [--height H]
 //!
 //! shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
 //!                        [--dwell-ms MS] [--cycles N]
@@ -37,6 +39,15 @@
 //!   Nothing else reaches stdout, so the stream can be diffed character for character against
 //!   another carrier's frames on the same request and the same seed. It signs, so it needs
 //!   `--seed-hex`.
+//! * `--capture-frame PATH` is the inbound leg: it opens the camera
+//!   ([`camera::DEFAULT_DEVICE`], driver `rkisp_v7` / card `rkisp_mainpath`), negotiates NV12
+//!   at [`camera::DEFAULT_WIDTH`]x[`camera::DEFAULT_HEIGHT`] through the multiplanar V4L2 API
+//!   (`pix_mp`, one plane), and appends the **bare Y plane**
+//!   of each of `--frames` frames (default 1) to `PATH` — `width * height` bytes per frame,
+//!   no chroma — printing one line per frame on stdout (`frame 0: 518400 bytes y_mean=114`).
+//!   `y_mean` is the integer mean luma of that frame: one number that says whether the sensor
+//!   is seeing a lit scene or a lens cap, which a byte count cannot. It needs no seed and no
+//!   request file; `--device` / `--width` / `--height` override the board's defaults.
 //!
 //! `--rows` is `rows_per_page` for the shell's paginator: review *lines* per page, default 6,
 //! at most 12 (16 px title + 12x8 px body + 8 px footer is what the 128 px glass holds).
@@ -61,6 +72,7 @@
 //! here (SPI0 disabled in the device tree, a pin the kernel will not export, a request file
 //! that does not assemble) are messages, not crashes.
 
+mod camera;
 mod carousel;
 mod carrier;
 mod font;
@@ -72,6 +84,8 @@ mod panel;
 mod qr;
 mod request;
 
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
@@ -80,6 +94,7 @@ use std::time::Duration;
 use shlosilo::network::Network;
 use shlosilo_flux_shell::{run_once, Carrier as _, ShellConfig, ShellError};
 
+use crate::camera::Camera;
 use crate::carrier::LuckyFoxCarrier;
 use crate::keys::{KeyId, KeyState, Keys};
 use crate::layout::ROWS_MAX;
@@ -89,6 +104,8 @@ use crate::request::RequestSource;
 
 /// One line, printed for `--help` and for anything unrecognised.
 const USAGE: &str = "usage: shlosilo-flux-luckyfox [--identity|--panel-test|--keys|--carrier-demo]
+       shlosilo-flux-luckyfox --capture-frame PATH [--frames N] [--device /dev/video11]
+                              [--width W] [--height H]
        shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
                               [--dwell-ms MS] [--cycles N]
        shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
@@ -99,6 +116,16 @@ const USAGE: &str = "usage: shlosilo-flux-luckyfox [--identity|--panel-test|--ke
 /// Not a protocol number: 60 s per frame is already far past "let the camera lock on", and a
 /// carousel held longer than that is a hang the operator did not ask for. Refused by name.
 const DWELL_MS_MAX: u64 = 60_000;
+
+/// Frames `--capture-frame` takes when `--frames` is not given.
+const DEFAULT_FRAMES: usize = 1;
+
+/// Largest `--frames` this carrier accepts.
+///
+/// Same reasoning as [`DWELL_MS_MAX`]: one frame of 960x540 is 518400 B, so 600 of them is
+/// ~311 MB appended to one file — past that the operator wants a smaller `--width` or their
+/// own loop, and a run that quietly filled the board's flash would be the wrong default.
+const FRAMES_MAX: usize = 600;
 
 /// What the operator asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +144,8 @@ enum Mode {
     DumpPages,
     /// The signed artifact's UR frames, printed instead of shown; no hardware, no keys.
     DumpFrames,
+    /// N frames straight off the camera, Y plane appended to a file; panel and keys unused.
+    CaptureFrame,
 }
 
 impl Mode {
@@ -133,6 +162,21 @@ impl Mode {
             _ => return None,
         })
     }
+}
+
+/// Record `parsed` as the run's mode, refusing a second, different one.
+///
+/// A mode flag that takes a value (`--capture-frame PATH`) has to be matched by hand in
+/// `parse`, so the rule lives here and both callers share it — a duplicated refusal is a
+/// refusal that drifts.
+fn select_mode(mode: &mut Option<Mode>, parsed: Mode, argument: &str) -> Result<(), ParseError> {
+    if mode.is_some_and(|already| already != parsed) {
+        return Err(ParseError::Usage(format!(
+            "only one mode per run, but {argument:?} came second"
+        )));
+    }
+    *mode = Some(parsed);
+    Ok(())
 }
 
 /// A parsed command line: one mode plus the review-flow inputs.
@@ -156,6 +200,15 @@ struct Options {
     dwell_ms: u64,
     /// `--cycles`: passes over the frame set; 0 = until a key is pressed.
     cycles: usize,
+    /// `--capture-frame`: the file the raw Y planes are appended to.
+    capture_path: Option<PathBuf>,
+    /// `--frames`: how many frames that file gets.
+    frames: usize,
+    /// `--device`: the V4L2 node the camera is on.
+    device: String,
+    /// `--width` / `--height`: the capture geometry to negotiate with the driver.
+    width: u32,
+    height: u32,
 }
 
 impl core::fmt::Debug for Options {
@@ -170,6 +223,11 @@ impl core::fmt::Debug for Options {
             .field("master_fingerprint", &self.master_fingerprint)
             .field("dwell_ms", &self.dwell_ms)
             .field("cycles", &self.cycles)
+            .field("capture_path", &self.capture_path)
+            .field("frames", &self.frames)
+            .field("device", &self.device)
+            .field("width", &self.width)
+            .field("height", &self.height)
             .finish()
     }
 }
@@ -211,6 +269,7 @@ fn main() -> ExitCode {
         Mode::Review => review(&options),
         Mode::DumpPages => dump_pages(&options),
         Mode::DumpFrames => dump_frames(&options),
+        Mode::CaptureFrame => capture_frame(&options),
     };
     match result {
         Ok(code) => code,
@@ -234,6 +293,11 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut master_fingerprint: Option<[u8; 4]> = None;
     let mut dwell_ms = carrier::DEFAULT_DWELL_MS;
     let mut cycles = carrier::DEFAULT_CYCLES;
+    let mut capture_path: Option<PathBuf> = None;
+    let mut frames = DEFAULT_FRAMES;
+    let mut device = String::from(camera::DEFAULT_DEVICE);
+    let mut width = camera::DEFAULT_WIDTH;
+    let mut height = camera::DEFAULT_HEIGHT;
 
     let mut arguments = argv.peekable();
     while let Some(argument) = arguments.next() {
@@ -243,15 +307,31 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
             return Err(ParseError::Help);
         }
         if let Some(parsed) = Mode::from_flag(&argument) {
-            if mode.is_some_and(|already| already != parsed) {
-                return Err(ParseError::Usage(format!(
-                    "only one mode per run, but {argument:?} came second"
-                )));
-            }
-            mode = Some(parsed);
+            select_mode(&mut mode, parsed, &argument)?;
             continue;
         }
         match argument.as_str() {
+            // The one mode flag that carries a value: `--capture-frame PATH`.
+            "--capture-frame" => {
+                select_mode(&mut mode, Mode::CaptureFrame, &argument)?;
+                capture_path = Some(PathBuf::from(value(&mut arguments, "--capture-frame")?));
+            }
+            "--frames" => {
+                let raw = value(&mut arguments, "--frames")?;
+                let count = raw.parse::<usize>().map_err(|_| {
+                    ParseError::Message(format!("--frames: {raw:?} is not a count"))
+                })?;
+                if count == 0 || count > FRAMES_MAX {
+                    return Err(ParseError::Message(format!(
+                        "--frames: {count} is outside 1..={FRAMES_MAX}; every frame appends \
+                         width*height bytes to the file"
+                    )));
+                }
+                frames = count;
+            }
+            "--device" => device = value(&mut arguments, "--device")?,
+            "--width" => width = parse_dimension(&mut arguments, "--width")?,
+            "--height" => height = parse_dimension(&mut arguments, "--height")?,
             "--in" => input = Some(PathBuf::from(value(&mut arguments, "--in")?)),
             "--seed-hex" => {
                 seed = Some(parse_fixed_hex::<64>(&value(
@@ -349,6 +429,11 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
         master_fingerprint,
         dwell_ms,
         cycles,
+        capture_path,
+        frames,
+        device,
+        width,
+        height,
     })
 }
 
@@ -356,6 +441,25 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
 fn value<I: Iterator<Item = String>>(argv: &mut I, name: &str) -> Result<String, ParseError> {
     argv.next()
         .ok_or_else(|| ParseError::Message(format!("{name} needs a value")))
+}
+
+/// `--width` / `--height`: a pixel count the driver can be asked for.
+///
+/// Only zero is refused here. Whether the sensor can do the size is the driver's answer to
+/// `VIDIOC_S_FMT`, and [`camera::Camera::open`] reports that as one line — a second, invented
+/// ceiling in the parser would only hide the driver's own.
+fn parse_dimension<I: Iterator<Item = String>>(
+    argv: &mut I,
+    name: &str,
+) -> Result<u32, ParseError> {
+    let raw = value(argv, name)?;
+    let pixels = raw
+        .parse::<u32>()
+        .map_err(|_| ParseError::Message(format!("{name}: {raw:?} is not a pixel count")))?;
+    if pixels == 0 {
+        return Err(ParseError::Message(format!("{name}: 0 has no pixels")));
+    }
+    Ok(pixels)
 }
 
 /// Fixed-width hex (the only hex shapes this carrier takes: a 64-byte seed, a 4-byte
@@ -686,6 +790,69 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
     }
 }
 
+/// The inbound leg: `--frames` frames off the camera, each one's Y plane appended to `PATH`.
+///
+/// This is the M3b floor — it proves the capture path in Rust against the same link the
+/// `v4l2-ctl` bring-up measured, and it leaves the frames on disk so a decoder can be
+/// developed against real bytes without the camera in the loop. One buffer is allocated for
+/// the whole run (the plane is caller-owned, the way the panel's frame buffer is), and the
+/// only per-frame output is one line naming the byte count and the mean luma: a count alone
+/// would not distinguish a lit scene from a lens cap.
+fn capture_frame(options: &Options) -> Result<ExitCode, String> {
+    let path = options
+        .capture_path
+        .clone()
+        .ok_or_else(|| String::from("--capture-frame needs a path"))?;
+    let mut camera = Camera::open(&options.device, options.width, options.height)
+        .map_err(|e| format!("camera: {e}"))?;
+    // The negotiated geometry, which `Camera::open` has already refused to let the driver
+    // substitute: this is the same `width * height` the operator sized the run with.
+    let y_bytes = camera.y_bytes();
+    let mut frame = vec![0u8; y_bytes];
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("{}: cannot open: {e}", path.display()))?;
+
+    eprintln!(
+        "capture-frame: {} driver {:?} card {:?} ({}x{} NV12, {y_bytes} B of Y per frame, \
+         {} frame(s)) -> {}",
+        options.device,
+        camera.driver(),
+        camera.card(),
+        options.width,
+        options.height,
+        options.frames,
+        path.display()
+    );
+
+    for index in 0..options.frames {
+        let copied = camera
+            .capture_y(&mut frame)
+            .map_err(|e| format!("camera: {e}"))?;
+        let plane = &frame[..copied];
+        file.write_all(plane)
+            .map_err(|e| format!("{}: cannot append {copied} B: {e}", path.display()))?;
+        // Integer mean, no floating point: luma is 0..=255 and the number only has to say
+        // "light" or "dark", so a truncated integer mean is the honest precision.
+        let sum: u64 = plane.iter().map(|byte| u64::from(*byte)).sum();
+        let mean = sum / copied as u64;
+        println!("frame {index}: {copied} bytes y_mean={mean}");
+    }
+
+    // The file is the evidence: push it out of the page cache before reporting success, so a
+    // pull straight after this process exits cannot race a writeback.
+    file.sync_all()
+        .map_err(|e| format!("{}: cannot sync: {e}", path.display()))?;
+    eprintln!(
+        "capture-frame: done ({} frame(s) appended to {})",
+        options.frames,
+        path.display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Map the flow's ending onto this carrier's documented exit codes.
 fn flow_exit_code(result: &Result<(), ShellError>, emitted: Option<&carrier::Emitted>) -> ExitCode {
     match result {
@@ -874,5 +1041,69 @@ mod tests {
         assert_eq!(options.rows, 9);
         assert!(parse_args(&["--dump-pages", "--in", "x.ur", "--network", "signet"]).is_err());
         assert!(parse_args(&["--dump-pages", "--in", "x.ur", "--mfp", "0b1e2d"]).is_err());
+    }
+
+    #[test]
+    fn the_capture_mode_takes_a_path_and_defaults_to_the_board_camera() {
+        let plain = parse_args(&["--capture-frame", "/tmp/frames.y"]).expect("a capture run");
+        assert_eq!(plain.mode, Mode::CaptureFrame);
+        assert_eq!(plain.capture_path, Some(PathBuf::from("/tmp/frames.y")));
+        // The board's measured link, not a guess: `rkisp_mainpath`, 960x540.
+        assert_eq!(plain.device, camera::DEFAULT_DEVICE);
+        assert_eq!(plain.device, "/dev/video11");
+        assert_eq!((plain.width, plain.height), (960, 540));
+        // One frame, and no seed or request file anywhere: this mode reads the sensor.
+        assert_eq!(plain.frames, DEFAULT_FRAMES);
+        assert_eq!(plain.frames, 1);
+        assert!(plain.seed.is_none());
+        assert!(plain.input.is_none());
+
+        let tuned = parse_args(&[
+            "--capture-frame",
+            "f.y",
+            "--frames",
+            "3",
+            "--device",
+            "/dev/video10",
+            "--width",
+            "640",
+            "--height",
+            "480",
+        ])
+        .expect("a tuned capture");
+        assert_eq!(tuned.frames, 3);
+        assert_eq!(tuned.device, "/dev/video10");
+        assert_eq!((tuned.width, tuned.height), (640, 480));
+        // No file was created and no device was opened by any of the above.
+
+        // The path is this mode flag's own value, so the flag without one is not a run.
+        assert!(parse_args(&["--capture-frame"]).is_err());
+        // A second mode is refused here exactly as it is for every other mode.
+        assert!(parse_args(&["--keys", "--capture-frame", "f.y"]).is_err());
+        assert!(parse_args(&["--capture-frame", "f.y", "--panel-test"]).is_err());
+
+        // 0 frames would append nothing and report success; a 0-pixel side is not a frame;
+        // and the frame ceiling is this carrier's own, like `--dwell-ms`'s.
+        for bad in [
+            ["--frames", "0"],
+            ["--frames", "601"],
+            ["--width", "0"],
+            ["--height", "0"],
+            ["--width", "wide"],
+        ] {
+            assert!(
+                parse_args(&["--capture-frame", "f.y", bad[0], bad[1]]).is_err(),
+                "{} {} must be refused",
+                bad[0],
+                bad[1]
+            );
+        }
+        // The ceiling itself is legal.
+        assert_eq!(
+            parse_args(&["--capture-frame", "f.y", "--frames", "600"])
+                .unwrap()
+                .frames,
+            FRAMES_MAX
+        );
     }
 }
