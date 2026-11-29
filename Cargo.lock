@@ -2396,6 +2396,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "shlosilo-flux-luckyfox"
+version = "0.5.0"
+dependencies = [
+ "shlosilo",
+ "shlosilo-flux-shell",
+]
+
+[[package]]
 name = "shlosilo-flux-shell"
 version = "0.5.0"
 dependencies = [

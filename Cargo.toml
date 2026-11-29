@@ -47,6 +47,9 @@ members = [
     # First no-hardware carrier (files + stdin/stdout): the shell's host TDD loop and
     # the chain-axis acceptance executor.
     "flux/desktop",
+    # First real-hardware carrier of the shell: Luckfox Pico Mini B (RV1103, Linux) with a
+    # 128x128 SSD1327 panel on SPI0, two keys and a MIPI camera. Design 2026-11-29.
+    "flux/luckyfox",
 ]
 exclude = [
     "fuzz",

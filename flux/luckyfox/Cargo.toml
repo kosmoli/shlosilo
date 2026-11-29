@@ -1,0 +1,35 @@
+[package]
+name = "shlosilo-flux-luckyfox"
+version = "0.5.0"
+edition = "2021"
+publish = false
+
+# LuckyFox carrier (design 2026-11-29, vault `shlosilo/todo/shlosilo-设计-LuckyFox双键UX与OLED-bringup-*`).
+#
+# What it is: the first real user of `flux/shell`. Luckfox Pico Mini B (RV1103, Linux, armv7l):
+# a 128x128 monochrome SSD1327 panel on SPI0, two physical keys, a SC3336 camera on MIPI.
+# The carrier owns exactly its own I/O -- pixels, keys, camera frames, persistence, entropy,
+# clock -- and links forms directly (no C-ABI hop), so nothing about review, signing or UR
+# framing lives here.
+#
+# Deliberate dependency choices:
+#   * `shlosilo` and `shlosilo-flux-shell` are path dependencies.
+#   * NO third-party crates. SPI is the kernel's spidev ioctl ABI (`SPI_IOC_MESSAGE(1)` with a
+#     32-byte `spi_ioc_transfer`), GPIO is `/sys/class/gpio`, so argument parsing and I/O are
+#     all std. This keeps the board-side binary auditable and the cross-build dependency-free.
+#
+# Panel facts that shape the code (measured on the real panel, see the bring-up receipts):
+#   * SSD1327, 128x128, 4 bits per pixel => one frame is 64 B x 128 rows = 8192 B.
+#   * GDDRAM nibble order: even column = LOW nibble, odd column = HIGH nibble.
+#   * column address is in BYTES (`0x15` takes pixel_col >> 1), row address in rows (`0x75`).
+#   * the panel must be drawn light-on-dark ("positive polarity"): an inverted QR is not
+#     readable by standard scanners.
+#   * QR must be blitted 1:1 with no scaling -- at 1 px/module any interpolation destroys it.
+
+[[bin]]
+name = "shlosilo-flux-luckyfox"
+path = "src/main.rs"
+
+[dependencies]
+shlosilo = { path = "../.." }
+shlosilo-flux-shell = { path = "../shell" }
