@@ -22,17 +22,32 @@ c_header = 0  # 1 = also emit the C projection header (only the C-driven carrier
 psram_budget_bytes = 67108864  # heap the workspaces may use at peak
 stack_budget_bytes = 8388608  # task/thread stack the carrier grants
 xmr_inputs_max = 16  # XMR inputs the signer's fixed tables hold (stack-sized until phase 4a lands)
-ur_encode_fragment_len = 480  # outbound UR fragment (bytes of payload per frame).
-# Measured on this panel (2026-11-29, receipts in ~/works/shlosilo-acceptance/luckyfox-bringup-2026-11-29):
-# a QR at 1 px/module, v25 (117 modules = 117 of 128 px) carries 1164 bytewords chars and
-# decoded 100% of frames through a phone camera, so the frame budget is 480 B of fragment
-# (960 chars) plus the `ur:<type>/<n>-<m>/` wrapper. 480 is the build-enforced ceiling here
-# (build.rs: 1..=480 inside the carrier's 1024-char frame buffer); the panel itself would
-# allow ~560, which would need that buffer raised first.
-ur_inbound_fragment_max = 480  # arena slot width; must cover our own outbound fragment (the same
+ur_frame_chars = 1216  # chars a rendered frame may occupy. The SSD1327 glass could hold 592 B of
+# fragment (v26, 121 modules, 3 px quiet); the fragment is pinned lower on purpose -- see below.
+ur_encode_fragment_len = 380  # outbound UR fragment (bytes of payload per frame) -- the CAP on a
+# fragmented frame's size. Artifacts the glass can draw whole are sent single-frame instead
+# (nothing to reassemble, and the larger symbol samples better through a phone camera).
+# Chosen from the panel's measured decode ladder, not from the largest frame that fits
+# (receipts: ~/works/shlosilo-acceptance/luckyfox-bringup-2026-11-29, README 2.2.3/2.2.5).
+# Constant-size round at 1 px/module, phone camera, raw decode -> with the rescue ladder:
+#   v20  97 modules  779 chars  67% raw (cv2 38 / zbar 3)  -> 100% rescued   both decoders read
+#   v22 105 modules  910 chars   0% raw  (both dead)       ->   0%           the hole
+#   v24 113 modules 1062 chars  64% raw (cv2 9 / zbar 30)  -> 100% rescued
+#   v25 117 modules 1164 chars 100% raw (zbar 48 / cv2 0)  -> 100%           only zbar reads it
+# A QR at 1 px/module costs one pixel per module, so the frame's character count decides the
+# version. Measured mapping for a 12,544 B artifact (frames widen with the fragment, and the
+# fountain codec divides evenly, so the fragment is an upper bound on the part size):
+#   frag 200 -> 63 frames, 459 chars, v14   | frag 400 -> 32 frames, 847 chars, v20
+#   frag 380 -> 34 frames, 801 chars, v20   | frag 480 -> 27 frames, 991 chars, v22  <-- dead
+#   frag 360 -> 35 frames, 779 chars, v19   | frag 570 -> 23 frames, 1149 chars, v24
+# 380 is the largest fragment whose every frame still lands at v20 -- the only version both
+# decoders read, and the one the same-day note picked for v1 ("v25 stays until a real Cake scan
+# confirms it"). Bigger values buy fewer frames (23 vs 34 at 570) and pay with frames in the
+# v22..v24 band. Switching to 570 is this one constant once Cake reads v25 on the glass.
+ur_inbound_fragment_max = 380  # arena slot width; must cover our own outbound fragment (the same
 # `Part` wire type carries both directions, and build.rs enforces inbound >= outbound). Measured
 # peer values stay small (Sparrow 80 B, Keystone 200), so this ceiling only ever widens what we
-# accept; it costs 256 slots x (480-256) B ~= 56 KiB of equation arena, trivial on this board.
+# accept; it costs 256 slots x (380-256) B ~= 32 KiB of equation arena, trivial on this board.
 ur_source_fragments_max = 1024  # source fragments per session (u16 domain)
 review_lines_max = 48  # review-page rows (paging budget; a 43-input PSBT needs > 16)
 eip712_types_max = 8  # EIP-712 type-table entries a request may declare (measured peak 4, Seaport)

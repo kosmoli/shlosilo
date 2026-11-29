@@ -31,12 +31,14 @@ fn the_rust_default_is_the_profile_value() {
         DEFAULT_FRAGMENT_LEN,
         shlosilo::limits::UR_ENCODE_FRAGMENT_LEN
     );
-    // The carrier renders a frame as `ur:<type>/<n>-<m>/<bytewords>` inside a
-    // 1024-char buffer; bytewords cost 2 chars per byte. build.rs enforces the same
-    // bound, this keeps the reason next to the number.
+    // The carrier renders a frame as `ur:<type>/<n>-<m>/<bytewords>` inside the buffer
+    // its profile declares (`ur_frame_chars`); bytewords cost 2 chars per byte. build.rs
+    // enforces the same bound, this keeps the reason next to the number. The ceiling is
+    // derived (`UR_ENCODE_FRAGMENT_MAX`) rather than a literal: pinning 480 here silently
+    // stopped asserting anything the moment a carrier's frame buffer changed.
     const {
         assert!(DEFAULT_FRAGMENT_LEN > 0);
-        assert!(DEFAULT_FRAGMENT_LEN <= 480);
+        assert!(DEFAULT_FRAGMENT_LEN <= shlosilo::limits::UR_ENCODE_FRAGMENT_MAX);
     }
 }
 

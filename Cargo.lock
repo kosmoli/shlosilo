@@ -2399,6 +2399,7 @@ dependencies = [
 name = "shlosilo-flux-luckyfox"
 version = "0.5.0"
 dependencies = [
+ "qrcodegen-no-heap",
  "shlosilo",
  "shlosilo-flux-shell",
 ]

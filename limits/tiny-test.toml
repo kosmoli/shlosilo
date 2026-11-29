@@ -22,6 +22,8 @@ c_header = 0  # 1 = also emit the C projection header (only the C-driven carrier
 psram_budget_bytes = 262144  # heap the workspaces may use at peak
 stack_budget_bytes = 32768  # task/thread stack the carrier grants
 xmr_inputs_max = 4  # XMR inputs the signer's fixed tables hold (stack-sized until phase 4a lands)
+ur_frame_chars = 160  # chars a rendered frame may occupy: test profile: no carrier; the minimum that holds ur_encode_fragment_len as
+# bytewords + wrapper
 ur_encode_fragment_len = 64  # outbound UR fragment (bytes of payload per frame)
 ur_inbound_fragment_max = 64  # arena slot width; measured peer value = 80 B (Sparrow, 2026-11-17), Keystone default 200
 ur_source_fragments_max = 32  # source fragments per session (u16 domain)

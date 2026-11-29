@@ -1,9 +1,9 @@
 # `shlosilo-flux-luckyfox` — the LuckyFox carrier
 
 The first real-hardware carrier of `flux/shell`: a Luckfox Pico Mini B (RV1103, Linux,
-armv7l), a 128x128 SSD1327 OLED on SPI0, two keys. **Status: M2** — pixels, keys and the
-whole review flow on a fixture request are real; the camera transport and QR framing are not
-(see the last section).
+armv7l), a 128x128 SSD1327 OLED on SPI0, two keys. **Status: M3a** — pixels, keys, the whole
+review flow on a fixture request, and the outbound leg (UR framing + a QR carousel on the
+glass) are real; the camera transport is not (see the last section).
 
 ## Who owns what
 
@@ -14,7 +14,7 @@ The carrier seam is four calls (`flux/shell/src/surface.rs`): `next_request`, `d
 |---|---|---|
 | **forms** (`shlosilo`) | what a request *means*: UR codecs, PSBT / EIP-712 parsing, the review policy, the failure vocabulary | pixels, keys, framing |
 | **shell** (`flux/shell`) | *order*: take a request, ask forms for the review, hand pages to the carrier, take an action, ask forms to sign, hand the artifact back | parse a request, paginate geometry, decide a security rule |
-| **this carrier** | *its own I/O*: the SPI panel, the two keys, the frame buffer, the text rendering, the request transport (`--in` until the camera), (later) QR framing | review text, page breaks, signing, UR text |
+| **this carrier** | *its own I/O*: the SPI panel, the two keys, the frame buffer, the text rendering, the request transport (`--in` until the camera), the QR carousel (dwell, order, module blitting) | review text, page breaks, signing, UR framing |
 
 Concretely, `layout.rs` chooses the *vertical geometry* (one 2x title row, up to twelve 1x
 body rows, `n/m` on the footer row) because the glass is its hardware; which review *lines*
@@ -31,19 +31,25 @@ because it is a pixel fact, not a pagination decision.
    shell: forms review::build  ->  page_count / page_span (rows_per_page)
    carrier: layout::compose    ->  wrapped rows + footer, fitted to the 12-row glass
    draw (panel) or --dump-pages (stdout)      K2 = next, K1 = prev, both = confirm, K1 held = cancel
-   confirm -> forms sign_reviewed_ws -> carrier emit: receipt line + 2x "signed" page
+   confirm -> forms sign_reviewed_ws -> carrier emit: receipt line
+                                    -> carousel: forms' UR frames -> QR at 1 px/module, n times
 ```
 
 Two commands drive it:
 
 ```bash
-# on the board: decode, review, sign on the key chord, hold a "signed" page
+# on the board: decode, review, sign on the key chord, then run the QR carousel
 ./luckyfox --review --in /root/request.ur --seed-hex <128 hex digits> \
-           [--rows 6] [--network testnet|mainnet|regtest] [--mfp <8 hex>]
+           [--rows 6] [--network testnet|mainnet|regtest] [--mfp <8 hex>] \
+           [--dwell-ms 120] [--cycles 3]
 
 # on any host, no panel and no keys: print exactly the rows the glass would get
 cargo run --offline -p shlosilo-flux-luckyfox -- \
            --dump-pages --in tests/fixtures/sparrow_frames.txt --rows 6
+
+# on any host, no panel and no keys: sign the fixture and print the UR frames it would show
+cargo run --offline -p shlosilo-flux-luckyfox -- \
+           --dump-frames --in tests/fixtures/sparrow_frames.txt --seed-hex <128 hex digits> --rows 6
 ```
 
 `--dump-pages` needs no `/dev/spidev0.0`, opens no key device, pages through every page and
@@ -128,6 +134,195 @@ page 2/3: 60 wrapped rows exceed the 12 the glass holds; drawing the first 12
 ```
 
 — which is the *only* permitted degradation. Nothing is silently clipped.
+
+## The outbound leg (M3a): UR frames as a QR carousel
+
+Before M3a the artifact left as a receipt line and a two-line "signed" page — nothing a wallet
+could scan. It now leaves as a QR carousel:
+
+```text
+stdout  emit: crypto-psbt 551 bytes sha256=ec4f4329b2369b91
+stderr  carousel: 2 frame(s) of <= 480 B (ur:crypto-psbt), dwell 120 ms, 3 cycles
+stdout  frame 1/2 chars=609 version=17 modules=85 px=85
+stdout  frame 2/2 chars=609 version=17 modules=85 px=85
+stdout  frame 1/2 chars=609 version=17 modules=85 px=85     <- cycle 2: same frames, same order
+stdout  frame 2/2 chars=609 version=17 modules=85 px=85
+...
+```
+
+(The `frame` lines are the frames the luckyfox profile produces for that fixture — measured by
+running the same carousel headlessly, which encodes every frame exactly as the board does and
+reports the same numbers; on the board each one is followed by `Panel::show()` and a
+`--dwell-ms` pause. The host profile's 200 B fragment splits the same artifact into three
+423-char frames at v13/69 modules instead.)
+
+Three pieces, each in its own file:
+
+| file | owns | never does |
+|---|---|---|
+| `src/carousel.rs` | how many frames there are, their order, how long each is shown | the UR wire format (forms frames it) |
+| `src/qr.rs` | text -> 128x128 pixels at 1 px/module: version, quiet zone, polarity | the QR algorithm (Nayuki's `qrcodegen-no-heap` encodes it) |
+| `carrier.rs::emit` | running the carousel (dwell, cycles, the log line) | anything about framing or pixels |
+
+**Framing** is `shlosilo::ur::ur_multipart::UrMultipartEncoder::new(type_name, bytes,
+fragment_len)` + `next_frame_into(scratch, out)`: forms' own encoder, bytewords, CBOR part
+wrapper and fountain codec, so the peer decodes exactly the stream it was written to decode.
+The fragment length is **not** a number in this carrier — it is
+`shlosilo::limits::UR_ENCODE_FRAGMENT_LEN`, i.e. whatever the limits profile compiled in
+(**380 B** on `limits/luckyfox.toml`, **200 B** on the host profile), so a frame can never be
+wider than the buffer that carries it without a build-time error saying so. Both buffers are
+caller-owned fields of `Carousel`: the device path allocates nothing.
+
+**One frame or a set?** The glass decides. An artifact whose single-frame text still encodes at
+1 px/module goes out as one symbol (`ur:<type>/<body>`), and only an artifact that cannot be
+drawn whole is fragmented into a fountain set. Drawing it whole is worth it because the phone
+camera samples the panel at a fixed resolution: fewer pixels of symbol means fewer sensor samples
+per module, so the 551-byte fixture as one 113 px symbol (v24) measures better than the same
+bytes split into two 85 px ones (v17) — and the frame stream for it is then character-identical
+to `flux/desktop`'s, which is how the two carriers are compared. The payload is the same either
+way: forms' decoder reassembles `--dump-frames` output into the byte-identical artifact (sha256
+`ec4f4329…` for the fixture).
+
+A carousel has to be **repeatable**: a fountain encoder asked for more frames than it has
+fragments keeps going with *redundancy* parts, so cycle 2 would show different text than cycle
+1. `Carousel` rebuilds the encoder at the start of every pass instead, which is why the log's
+frame texts match across cycles.
+
+### 1 px/module, positive polarity, and why both are hard rules
+
+- **1 px/module, no scaling ever.** The camera reads this panel at one pixel per module. The
+  bring-up measured it: a v25 (117-module) frame at 1 px/module decoded 100% of 48 recorded
+  frames (though only zbar could, cv2 0/48), while the same symbol rendered at 2 px/module and
+  resampled down decoded nothing.
+  `qr::MODULE_PX` is therefore 1 and there is no scale parameter to get wrong.
+- **Positive polarity.** The glass is an emissive monochrome panel, so "a dark module" means
+  "that pixel is off": the background, the quiet zone and the light modules are *lit*, only the
+  dark modules are cleared. An inverted symbol is not decoded by standard scanners — which is
+  also why the frame fills the whole 128x128 glass with light instead of drawing a dark card
+  with a light square on it.
+- **The quiet zone is the margin.** The symbol is centred in the lit glass, so its distance to
+  the glass edge *is* the quiet zone: 4 modules is what the spec prefers, **3 is the measured
+  acceptable floor** (v26 = 121 modules leaves exactly 3), and a symbol that would leave fewer
+  than 3 is refused with an error naming its version and module count — never squeezed.
+
+### The version is printed because legibility is not monotonic in it
+
+Measured on this panel through a phone camera at a constant 1 px/module, one clip per version
+(receipts: `~/works/shlosilo-acceptance/luckyfox-bringup-2026-11-29`, README 2.2.5):
+
+| version | modules | chars | raw decode | decoder split |
+|---|---|---|---|---|
+| v20 | 97 | 779 | 67% | cv2 38 / zbar 3 — **both read it** |
+| v22 | 105 | 910 | **0%** | both dead |
+| v24 | 113 | 1062 | 64% | cv2 9 / zbar 30 |
+| v25 | 117 | 1164 | 100% | zbar 48 / cv2 0 — **one decoder only** |
+
+So a frame that is "only" 8 modules wider can go from usable to unreadable, and the widest
+symbol is not the most robust one. The frame log line therefore reports `version=`, `modules=`
+and `px=` for every frame — the log says what actually went to the glass, and a frame landing on
+a bad module count is visible there instead of being a mystery on the screen.
+
+### Why the fragment is 380 B (and not the largest that fits)
+
+At 1 px/module the module count is decided by the frame's character count, and the fountain codec
+divides the message evenly, so the fragment is an **upper bound on every frame's size**. Measured
+mapping for a 12,544 B artifact on this panel:
+
+| fragment | frames/pass | widest frame | version |
+|---|---|---|---|
+| 300 B | 42 | 659 chars | v18 |
+| 360 B | 35 | 779 chars | v19 |
+| **380 B** | **34** | **801 chars** | **v20** |
+| 400 B | 32 | 847 chars | v20 |
+| 480 B | 27 | 991 chars | **v22 — the dead version** |
+| 570 B | 23 | 1149 chars | v24 |
+
+380 B is the largest fragment whose every frame still lands at v20, the only version both
+decoders read, and the value the same-day note picked for v1 ("v25 stays until a real Cake scan
+confirms it"). The price is frames per pass — 34 instead of 23 — i.e. a few seconds more per
+cycle. The glass itself could show 592 B of fragment (v26, 121 modules, 3 px quiet zone), and
+`limits/luckyfox.toml` keeps `ur_frame_chars = 1216` for that; switching to a bigger fragment is
+that one constant plus a fresh scan measurement, and
+`every_frame_of_a_real_sized_artifact_lands_in_a_readable_version_band` is the test that refuses
+the slide silently.
+
+The cap is an upper bound on a frame, so it is not a floor: an artifact the glass cannot show
+whole (anything past ~660 B) is cut into the fewest whole fragments, and a mid-sized one — say
+800 B into three 270 B parts — lands on *smaller* symbols (v17, 85 px) than the cap allows. Both
+sit under v20, which is the property the test pins; the measurement that says larger symbols
+sample better is about preferring the single-symbol shape, not about fragmenting more finely.
+
+### `--dump-frames`: the same artifact, headless
+
+```bash
+cargo run --offline -p shlosilo-flux-luckyfox -- --dump-frames \
+  --in tests/fixtures/sparrow_frames.txt --seed-hex <128 hex digits> --rows 6
+```
+
+It walks request -> review -> sign exactly like `--review` (auto-confirm, because its subject is
+the artifact and not the pages), opens **no panel and no key device**, and prints the frame
+texts one per line, then `frames: N`. Nothing else reaches stdout — the receipt line goes to
+stderr in this mode — so the stream can be diffed against another carrier's frames on the same
+request and the same seed.
+
+```text
+ur:crypto-psbt/hkaodijojkidjyzmadaejsaoaeaeaeadronncxdschdstlclvyimrehnpehyuyzemk...
+frames: 1
+```
+
+and on stderr, what that frame became on this glass (`luckyfox` profile, 380 B fragment):
+
+```text
+dump-frames: tests/fixtures/sparrow_frames.txt (6 rows/page, ur fragment 380 B from the limits profile, no panel opened)
+emit: crypto-psbt 551 bytes sha256=ec4f4329b2369b91
+frame 1/1 chars=1131 version=24 modules=113 px=113
+```
+
+That line is character-identical to `flux/desktop --out` for the same fixture and seed. An
+artifact too big to draw whole comes out as `/1-N/` … `/N-N/` frames instead, and then the
+fragment cap decides their size.
+
+and on stderr, the same per-frame line the board prints, so a dump also says which QR version
+each frame became (`--dump-frames` on the host profile):
+
+```text
+dump-frames: tests/fixtures/sparrow_frames.txt (6 rows/page, ur fragment 200 B from the limits profile, no panel opened)
+emit: crypto-psbt 551 bytes sha256=ec4f4329b2369b91
+frame 1/3 chars=423 version=13 modules=69 px=69
+frame 2/3 chars=423 version=13 modules=69 px=69
+frame 3/3 chars=423 version=13 modules=69 px=69
+```
+
+On `tests/fixtures/sparrow_frames.txt` with the seed used in the M3a run, both carriers sign the
+**same 551-byte artifact** (`sha256=ec4f4329b2369b9138d28959cce065e97693954a8aaee7dd4ee8a9aea38aa50c`
+either way; `flux/desktop --decode-only` reads this carrier's three frames back to exactly that
+payload). The **frame text is not identical** to `flux/desktop --out`, and the reason is a
+choice on the other side: desktop writes a *single-frame* URI for any artifact up to
+`ur_encode::UR_PAYLOAD_MAX_LEN` (2176 B, one 1131-character line here) and only falls back to
+multipart above it, while this carrier always frames through the multipart encoder (three
+423-character frames here). Same payload, same encoder, same bytewords — one frame shape apart.
+That single 1131-character frame would still be drawable here (v24, 113 modules, a 7-module
+quiet zone, i.e. inside the measured-readable band), so the difference is about keeping every
+frame's length bounded by a build-time constant, not about readability.
+
+### `--dwell-ms` and `--cycles`
+
+| flag | default | meaning |
+|---|---|---|
+| `--dwell-ms MS` | 120 | how long one frame stays on the glass. 0 is refused (a frame no camera can catch); the ceiling is 60000 |
+| `--cycles N` | 3 | passes over the frame set; **0 = until a key is pressed** (any key; a key device that fails also stops the run) |
+
+The last frame stays on the glass when the run ends, so what the operator is left looking at is
+the artifact itself rather than a status page. Every frame line is printed once per pass, so a
+three-cycle run prints three times "frame 1/3 ... frame 3/3".
+
+### Memory
+
+The carousel is a stack-resident struct in `emit`: two fixed buffers (`fragment + 512` bytes of
+part-CBOR scratch and `2 x fragment + 64` bytes of frame text — 892 B + 824 B on the luckyfox
+profile) plus, per frame, `qr::QrFrame`'s 2048-byte 1bpp frame and the encoder's two
+`Version::MAX.buffer_len()` scratch arrays (3918 B each). Nothing is allocated on the heap: the
+whole outbound leg runs inside the `emit` call.
 
 ## Panel facts (SSD1327, measured on this module)
 
@@ -220,12 +415,16 @@ missing bus or an unexportable pin, because both are normal on a board.
 
 ## Not implemented yet
 
-- **Camera transport (M3)**: there is no `/dev/video11` capture and no QR decode. `--in`
-  stands in for the camera, so a request can be reviewed and signed end to end, but nothing
-  can be scanned yet.
-- **QR framing (M3)**: `emit` prints `emit: <type> <n> bytes sha256=<first 16 hex>` and paints
-  a two-line "signed" page. There is no UR text output, no fountain frame carousel, no module
-  blitting — the artifact leaves as a receipt and a digest, not as something a wallet can scan.
+- **Camera transport (M3b)**: there is no `/dev/video11` capture and no QR decode. `--in`
+  stands in for the camera, so a request can be reviewed and signed end to end and its reply
+  can be scanned by a wallet, but nothing can be *read* off the camera yet.
+- **The carousel's scan feedback**: the carousel runs a fixed number of passes and then stops
+  (`--cycles`, or any key when it is 0). There is no progress display, no per-frame retry, and
+  no "the peer has the artifact" acknowledgement — the protocol for that is the peer's.
+- **The single-frame UR shape**: this carrier always frames through the multipart encoder, so a
+  small artifact still leaves as `ur:<type>/1-n/...` frames. `flux/desktop` uses a single-frame
+  URI below 2176 B; matching that here is a two-line change in `carousel.rs`, deliberately not
+  made (M3a specifies the multipart encoder).
 - **Persistence**: nothing is written to flash; no wallet, no settings store. The seed comes
   from `--seed-hex` every run.
 - **Entropy**: no TRNG source is read, so nothing can be generated (only reviewed/signed), and

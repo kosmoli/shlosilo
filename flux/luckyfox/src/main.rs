@@ -15,18 +15,28 @@
 //! shlosilo-flux-luckyfox --carrier-demo        # one synthetic Page through the Carrier seam
 //!
 //! shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
-//! shlosilo-flux-luckyfox --dump-pages --in F --rows N [--seed-hex H] [--network X] [--mfp M]
+//!                        [--dwell-ms MS] [--cycles N]
+//! shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
+//! shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]
 //! ```
 //!
-//! * `--review` runs the whole M2 flow on the board: decode the request in `--in`, show its
+//! * `--review` runs the whole flow on the board: decode the request in `--in`, show its
 //!   review pages (K2 = next, K1 = previous, both = confirm, K1 held = cancel), sign on
-//!   confirm, then report the artifact in [`carrier::LuckyFoxCarrier::emit`] and hold a
-//!   two-line "signed" page on the glass.
+//!   confirm, then hand the artifact to the QR carousel
+//!   ([`carrier::LuckyFoxCarrier::emit`]): forms frames it into UR frames, each frame is drawn
+//!   at 1 px/module for `--dwell-ms` (default 120), the set is repeated `--cycles` times
+//!   (default 3, 0 = until a key is pressed), and every frame prints one line naming the
+//!   version and module count it landed on.
 //! * `--dump-pages` builds *the same pages* and prints them instead of drawing them, with no
 //!   panel, no keys and no `/dev/spidev0.0` — how the review text this carrier would show is
 //!   compared against `flux/desktop` on one fixture. It pages through every page and then
 //!   stops before signing, so it needs no seed (a zero seed is lent to the flow, which never
 //!   confirms).
+//! * `--dump-frames` runs the same request -> review -> sign path headlessly (auto-confirm, no
+//!   panel, no keys) and prints the artifact's frame texts, one per line, then `frames: N`.
+//!   Nothing else reaches stdout, so the stream can be diffed character for character against
+//!   another carrier's frames on the same request and the same seed. It signs, so it needs
+//!   `--seed-hex`.
 //!
 //! `--rows` is `rows_per_page` for the shell's paginator: review *lines* per page, default 6,
 //! at most 12 (16 px title + 12x8 px body + 8 px footer is what the 128 px glass holds).
@@ -40,7 +50,7 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the mode did what it says (for `--dump-pages`: the pages were printed) |
+//! | 0 | the mode did what it says (`--dump-pages`: the pages were printed; `--dump-frames`: the artifact was signed and its frames printed) |
 //! | 1 | bad arguments, or a device was unavailable (no `/dev/spidev0.0`, an unexportable GPIO, a refused ioctl) |
 //! | 2 | unknown argument, or a second mode |
 //! | 3 | cancelled (K1 held, a dead key device) |
@@ -51,6 +61,7 @@
 //! here (SPI0 disabled in the device tree, a pin the kernel will not export, a request file
 //! that does not assemble) are messages, not crashes.
 
+mod carousel;
 mod carrier;
 mod font;
 mod gpio;
@@ -58,6 +69,7 @@ mod keys;
 mod layout;
 mod memory;
 mod panel;
+mod qr;
 mod request;
 
 use std::path::PathBuf;
@@ -78,7 +90,15 @@ use crate::request::RequestSource;
 /// One line, printed for `--help` and for anything unrecognised.
 const USAGE: &str = "usage: shlosilo-flux-luckyfox [--identity|--panel-test|--keys|--carrier-demo]
        shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
-       shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]";
+                              [--dwell-ms MS] [--cycles N]
+       shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
+       shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]";
+
+/// Largest `--dwell-ms` this carrier accepts.
+///
+/// Not a protocol number: 60 s per frame is already far past "let the camera lock on", and a
+/// carousel held longer than that is a hang the operator did not ask for. Refused by name.
+const DWELL_MS_MAX: u64 = 60_000;
 
 /// What the operator asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,6 +115,8 @@ enum Mode {
     Review,
     /// The same pages, printed instead of drawn; no hardware, no signing.
     DumpPages,
+    /// The signed artifact's UR frames, printed instead of shown; no hardware, no keys.
+    DumpFrames,
 }
 
 impl Mode {
@@ -107,6 +129,7 @@ impl Mode {
             "--carrier-demo" => Mode::CarrierDemo,
             "--review" => Mode::Review,
             "--dump-pages" => Mode::DumpPages,
+            "--dump-frames" => Mode::DumpFrames,
             _ => return None,
         })
     }
@@ -129,6 +152,10 @@ struct Options {
     network: Network,
     /// `--mfp`: wallet master fingerprint, for change-output marking.
     master_fingerprint: Option<[u8; 4]>,
+    /// `--dwell-ms`: how long one carousel frame stays on the glass.
+    dwell_ms: u64,
+    /// `--cycles`: passes over the frame set; 0 = until a key is pressed.
+    cycles: usize,
 }
 
 impl core::fmt::Debug for Options {
@@ -141,6 +168,8 @@ impl core::fmt::Debug for Options {
             .field("rows", &self.rows)
             .field("network", &self.network)
             .field("master_fingerprint", &self.master_fingerprint)
+            .field("dwell_ms", &self.dwell_ms)
+            .field("cycles", &self.cycles)
             .finish()
     }
 }
@@ -181,6 +210,7 @@ fn main() -> ExitCode {
         Mode::CarrierDemo => carrier_demo(),
         Mode::Review => review(&options),
         Mode::DumpPages => dump_pages(&options),
+        Mode::DumpFrames => dump_frames(&options),
     };
     match result {
         Ok(code) => code,
@@ -202,6 +232,8 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut rows = layout::DEFAULT_ROWS;
     let mut network = Network::BitcoinTestnet;
     let mut master_fingerprint: Option<[u8; 4]> = None;
+    let mut dwell_ms = carrier::DEFAULT_DWELL_MS;
+    let mut cycles = carrier::DEFAULT_CYCLES;
 
     let mut arguments = argv.peekable();
     while let Some(argument) = arguments.next() {
@@ -256,6 +288,28 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
             "--mfp" => {
                 master_fingerprint = Some(parse_fixed_hex::<4>(&value(&mut arguments, "--mfp")?)?)
             }
+            "--dwell-ms" => {
+                let raw = value(&mut arguments, "--dwell-ms")?;
+                let millis = raw.parse::<u64>().map_err(|_| {
+                    ParseError::Message(format!("--dwell-ms: {raw:?} is not a duration in ms"))
+                })?;
+                // 0 would flash a frame nobody can photograph; a minute is already absurd.
+                if millis == 0 || millis > DWELL_MS_MAX {
+                    return Err(ParseError::Message(format!(
+                        "--dwell-ms: {millis} is outside 1..={DWELL_MS_MAX}; a frame has to stay \
+                         on the glass long enough for a camera to see it"
+                    )));
+                }
+                dwell_ms = millis;
+            }
+            "--cycles" => {
+                let raw = value(&mut arguments, "--cycles")?;
+                cycles = raw.parse::<usize>().map_err(|_| {
+                    ParseError::Message(format!(
+                        "--cycles: {raw:?} is not a count (0 = until a key is pressed)"
+                    ))
+                })?;
+            }
             other => return Err(ParseError::Usage(format!("unknown argument {other:?}"))),
         }
     }
@@ -264,20 +318,25 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     // The flow modes are the only ones that read a request, and `--review` is the only one
     // that signs, so the requirements are per mode rather than global: the bring-up pages
     // must keep working with no arguments at all.
-    if matches!(mode, Mode::Review | Mode::DumpPages) && input.is_none() {
+    if matches!(mode, Mode::Review | Mode::DumpPages | Mode::DumpFrames) && input.is_none() {
         return Err(ParseError::Message(format!(
             "--in is required with {}",
             match mode {
                 Mode::Review => "--review",
+                Mode::DumpFrames => "--dump-frames",
                 _ => "--dump-pages",
             }
         )));
     }
-    if mode == Mode::Review && seed.is_none() {
-        // No default on purpose: a carrier that ships a built-in seed is a carrier that signs
-        // with it.
-        return Err(ParseError::Message(String::from(
-            "--seed-hex is required with --review",
+    // The two modes that sign need a seed, and neither has a default: a carrier that ships a
+    // built-in seed is a carrier that signs with it.
+    if matches!(mode, Mode::Review | Mode::DumpFrames) && seed.is_none() {
+        return Err(ParseError::Message(format!(
+            "--seed-hex is required with {}",
+            match mode {
+                Mode::Review => "--review",
+                _ => "--dump-frames",
+            }
         )));
     }
 
@@ -288,6 +347,8 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
         rows,
         network,
         master_fingerprint,
+        dwell_ms,
+        cycles,
     })
 }
 
@@ -523,7 +584,10 @@ fn review(options: &Options) -> Result<ExitCode, String> {
 
     let panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
     let keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
-    let mut carrier = LuckyFoxCarrier::new(panel, keys, source);
+    let mut carrier = LuckyFoxCarrier::new(panel, keys, source).with_playback(carrier::Playback {
+        dwell_ms: options.dwell_ms,
+        cycles: options.cycles,
+    });
     let config = ShellConfig {
         seed: &seed,
         network: options.network,
@@ -570,6 +634,55 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         other => Ok(flow_exit_code(&other, carrier.emitted())),
+    }
+}
+
+/// The same request -> review -> sign path headless, printing the artifact's UR frames.
+///
+/// This is the outbound mirror image of `--dump-pages`: no panel is opened, no key device is
+/// read, the review pages are walked and auto-confirmed, and stdout carries only the frame
+/// texts (one per line) and the final `frames: N`. That is what makes the stream diffable
+/// against another carrier's frames on the same request and the same seed — the receipt line
+/// goes to stderr here for exactly that reason.
+fn dump_frames(options: &Options) -> Result<ExitCode, String> {
+    let input = options
+        .input
+        .clone()
+        .ok_or_else(|| String::from("--in is required with --dump-frames"))?;
+    let seed = options
+        .seed
+        .ok_or_else(|| String::from("--seed-hex is required with --dump-frames"))?;
+
+    let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(input.clone()));
+    let mut memory = ShellMemory::new();
+    // The framing numbers on stderr, before any frame is printed: which fragment length the
+    // platform profile compiled in decided the frame count, and a reader of the stream needs
+    // that number to make sense of it.
+    eprintln!(
+        "dump-frames: {} ({} rows/page, ur fragment {} B from the limits profile, no panel \
+         opened)",
+        input.display(),
+        options.rows,
+        shlosilo::limits::UR_ENCODE_FRAGMENT_LEN
+    );
+    let config = ShellConfig {
+        seed: &seed,
+        network: options.network,
+        master_fingerprint: options.master_fingerprint,
+        rows_per_page: options.rows,
+    };
+    let result = run_once(&mut carrier, &config, &mut memory.borrow());
+    let code = flow_exit_code(&result, carrier.emitted());
+    if result.is_err() || carrier.emitted().is_none() {
+        return Ok(code);
+    }
+    // A signature that never became a frame is not a dump: the operator would diff an empty
+    // stream against a full one and learn nothing.
+    match carrier.frames() {
+        Some(_) => Ok(code),
+        None => Err(String::from(
+            "the artifact was signed but no UR frame was produced (see the lines above)",
+        )),
     }
 }
 
@@ -673,6 +786,73 @@ mod tests {
     /// The mode a flag selects, for the table above.
     fn flag_mode(flag: &str) -> Mode {
         Mode::from_flag(flag).expect("a mode flag")
+    }
+
+    #[test]
+    fn the_frame_dump_needs_an_input_and_a_seed() {
+        let seed = "11".repeat(64);
+        // It signs, so it needs both -- unlike --dump-pages, which stops before signing.
+        assert!(parse_args(&["--dump-frames", "--in", "x.ur"]).is_err());
+        assert!(parse_args(&["--dump-frames", "--seed-hex", seed.as_str()]).is_err());
+        let dump = parse_args(&["--dump-frames", "--in", "x.ur", "--seed-hex", seed.as_str()])
+            .expect("--dump-frames needs --in and --seed-hex");
+        assert_eq!(dump.mode, Mode::DumpFrames);
+        assert!(dump.seed.is_some());
+        assert_eq!(dump.rows, layout::DEFAULT_ROWS);
+    }
+
+    #[test]
+    fn the_playback_flags_carry_the_defaults_and_refuse_a_zero_dwell() {
+        let seed = "11".repeat(64);
+        let plain = parse_args(&["--dump-pages", "--in", "x.ur"]).expect("a plain dump");
+        assert_eq!(plain.dwell_ms, carrier::DEFAULT_DWELL_MS);
+        assert_eq!(plain.dwell_ms, 120);
+        assert_eq!(plain.cycles, carrier::DEFAULT_CYCLES);
+        assert_eq!(plain.cycles, 3);
+
+        let tuned = parse_args(&[
+            "--review",
+            "--in",
+            "x.ur",
+            "--seed-hex",
+            seed.as_str(),
+            "--dwell-ms",
+            "250",
+            "--cycles",
+            "0",
+        ])
+        .expect("a tuned review");
+        assert_eq!(tuned.dwell_ms, 250);
+        // 0 is a legal cycle count: it means "until a key is pressed".
+        assert_eq!(tuned.cycles, 0);
+
+        // A dwell of 0 would flash a frame no camera can catch, and one over a minute is a
+        // hang: both are refused by name, as is a value that is not a number.
+        for bad in ["0", "60001", "soon", "-1"] {
+            assert!(
+                parse_args(&[
+                    "--review",
+                    "--in",
+                    "x.ur",
+                    "--seed-hex",
+                    seed.as_str(),
+                    "--dwell-ms",
+                    bad,
+                ])
+                .is_err(),
+                "--dwell-ms {bad} must be refused"
+            );
+        }
+        assert!(parse_args(&[
+            "--review",
+            "--in",
+            "x.ur",
+            "--seed-hex",
+            seed.as_str(),
+            "--cycles",
+            "-1",
+        ])
+        .is_err());
     }
 
     #[test]

@@ -19,7 +19,7 @@
 //!   owned next to the carrier (the borrow rule of `run_once` is why it cannot be *inside*
 //!   it).
 //!
-//! # Two platforms, one flow
+//! # Three platforms, one flow
 //!
 //! [`Platform::Board`] paints the glass and reads the two keys. [`Platform::Dump`] prints the
 //! rows the glass would get — same [`crate::layout::compose`], no panel, no keys — and pages
@@ -27,20 +27,62 @@
 //! same fixture with no hardware in the loop. The dump is not a second renderer: it is the
 //! same rows, written to stdout instead of painted.
 //!
-//! # What is deliberately absent (M2)
+//! [`Platform::DumpFrames`] is the outbound mirror image: it walks the same review, confirms
+//! it (auto-confirm, because its subject is the artifact, not the pages), signs, and prints
+//! the artifact's UR frames one per line — no panel opens, no key is read. That is what makes
+//! the frame stream comparable against another carrier on the same request and the same seed.
 //!
-//! QR framing: [`Carrier::emit`] says what arrived (type, length, digest) and paints a
-//! two-line "signed" page. The camera transport, UR text output, fountain frames and module
-//! blitting are M3's, and persistence / entropy / settings are still deferred seams.
+//! # The outbound leg (M3a)
+//!
+//! [`Carrier::emit`] still says what arrived (type, byte count, digest of the payload), and
+//! then hands the artifact over: [`crate::carousel::Carousel`] has forms frame it into a UR
+//! frame set, each frame becomes a QR at 1 px/module (positive polarity, lit quiet zone) and
+//! goes on the glass for `dwell_ms`, the set repeated `cycles` times (0 = until a key is
+//! pressed). One line per frame says exactly what went to the glass, **including the QR
+//! version and module count the frame landed on**: legibility on this panel is not monotonic
+//! in version (measured: v20 reads, v22 does not, v24/v25 read again), so that number must be
+//! in the log rather than hidden behind "a QR was drawn".
 
 use std::io::{self, Write};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
 
+use crate::carousel::Carousel;
 use crate::keys::{Input, KeyEdge, Keys};
-use crate::layout::{self, Composed, BODY_COLS, BODY_SCALE};
-use crate::panel::{clip_chars, Panel, TEXT_MARGIN};
+use crate::layout::{self, Composed, BODY_SCALE};
+use crate::panel::{Panel, TEXT_MARGIN};
 use crate::request::RequestSource;
+
+/// How the panel carousel runs.
+///
+/// The two numbers are the operator's, not the protocol's: `--dwell-ms` is how long one frame
+/// stays on the glass (a phone camera needs a moment to lock on, and a frame that changes
+/// faster than the camera's frame time is a frame nobody scans), and `--cycles` is how many
+/// times the set is repeated (0 = until a key is pressed, for an operator who wants to scan at
+/// their own pace).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Playback {
+    /// Milliseconds each frame stays on the glass.
+    pub dwell_ms: u64,
+    /// Repeats of the whole frame set; 0 = until a key is pressed.
+    pub cycles: usize,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Playback {
+            dwell_ms: DEFAULT_DWELL_MS,
+            cycles: DEFAULT_CYCLES,
+        }
+    }
+}
+
+/// Default dwell per frame: 120 ms.
+pub const DEFAULT_DWELL_MS: u64 = 120;
+/// Default number of passes over the frame set.
+pub const DEFAULT_CYCLES: usize = 3;
 
 /// Where a run's pages go, and who answers the actions.
 pub enum Platform {
@@ -55,6 +97,11 @@ pub enum Platform {
     /// The number in the header is `ShellConfig::rows_per_page` (the shell's line count), so
     /// a dump says which pagination produced it.
     Dump { rows_per_page: usize },
+    /// No hardware either, and no pages: stdout belongs to the artifact's UR frame stream.
+    ///
+    /// Nothing here opens a panel or a key device, and no page text is printed, so a run of
+    /// this platform produces exactly one thing: the frames, one per line, then `frames: N`.
+    DumpFrames,
 }
 
 /// Why a page could not be shown.
@@ -88,6 +135,10 @@ pub struct LuckyFoxCarrier {
     /// The page last drawn, for [`Platform::Dump`]'s scripted paging.
     last_page: Option<(usize, usize)>,
     emitted: Option<Emitted>,
+    /// Frames the carousel put on the glass (or printed), `None` when it did not run.
+    frames: Option<usize>,
+    /// How the panel carousel runs (`--dwell-ms` / `--cycles`).
+    playback: Playback,
 }
 
 impl LuckyFoxCarrier {
@@ -101,6 +152,8 @@ impl LuckyFoxCarrier {
             source,
             last_page: None,
             emitted: None,
+            frames: None,
+            playback: Playback::default(),
         }
     }
 
@@ -114,12 +167,40 @@ impl LuckyFoxCarrier {
             source,
             last_page: None,
             emitted: None,
+            frames: None,
+            playback: Playback::default(),
         }
+    }
+
+    /// A carrier with no hardware and no pages: it signs and prints the artifact's UR frames.
+    ///
+    /// Used by `--dump-frames`. No panel is opened and no key device is read, which is what
+    /// lets a host run this and diff the frame stream against `flux/desktop`'s `--out`.
+    pub fn dump_frames(source: RequestSource) -> LuckyFoxCarrier {
+        LuckyFoxCarrier {
+            platform: Platform::DumpFrames,
+            source,
+            last_page: None,
+            emitted: None,
+            frames: None,
+            playback: Playback::default(),
+        }
+    }
+
+    /// Set how the panel carousel runs (`--dwell-ms`, `--cycles`).
+    pub fn with_playback(mut self, playback: Playback) -> LuckyFoxCarrier {
+        self.playback = playback;
+        self
     }
 
     /// What was emitted, if anything (`None` = the flow ended without signing).
     pub fn emitted(&self) -> Option<&Emitted> {
         self.emitted.as_ref()
+    }
+
+    /// Frames that reached the glass (or the dump), if the carousel ran.
+    pub fn frames(&self) -> Option<usize> {
+        self.frames
     }
 
     /// Bytes the UR decode pools hold (the memory a device build would put in statics).
@@ -184,11 +265,163 @@ impl LuckyFoxCarrier {
         out.flush()
     }
 
-    /// The 2x "signed" page: the artifact type and length, two ASCII lines.
-    fn signed_page(out: &OutPiece<'_>) -> (String, String) {
-        let title = String::from("SIGNED");
-        let detail = format!("{} {}B", out.type_name, out.bytes.len());
-        (title, detail)
+    /// Print the frame texts, one per line, then `frames: N`.
+    ///
+    /// This is the stream `--dump-frames` exists for: the same frames the board would show,
+    /// in the same order, with nothing else on stdout -- so it can be diffed character for
+    /// character against another carrier's `--out`. Every frame is encoded on the way (that is
+    /// how [`Drawn`] gets its numbers), so a dumped frame is also known to be drawable, and the
+    /// same `frame i/n chars=.. version=.. modules=.. px=..` line the board prints goes to
+    /// stderr: on stdout it would be a sixth shape a diff has to understand.
+    ///
+    /// Returns the frame count, or `None` when the artifact could not be framed (the reason is
+    /// already one ASCII line on stderr).
+    fn print_frames(out: &OutPiece<'_>) -> Option<usize> {
+        let mut carousel = match Carousel::new(out.type_name, out.bytes) {
+            Ok(carousel) => carousel,
+            Err(error) => {
+                eprintln!("{}", error.message());
+                return None;
+            }
+        };
+        let frames = carousel.frames();
+        let stdout = io::stdout();
+        let mut sink = stdout.lock();
+        for _ in 0..frames {
+            // The text borrows the carousel's own buffer: ask for it, write it, ask again.
+            let (text, drawn) = match carousel.next_frame() {
+                Ok(frame) => frame,
+                Err(error) => {
+                    eprintln!("{}", error.message());
+                    return None;
+                }
+            };
+            eprintln!(
+                "frame {}/{frames} chars={} version={} modules={} px={}",
+                drawn.index, drawn.chars, drawn.version, drawn.modules, drawn.px
+            );
+            if let Err(error) = writeln!(sink, "{text}") {
+                eprintln!("dump-frames: {error}");
+                return None;
+            }
+        }
+        // The count last: a comparison script can read it instead of counting lines.
+        let closed = writeln!(sink, "frames: {frames}").and_then(|()| sink.flush());
+        if let Err(error) = closed {
+            eprintln!("dump-frames: {error}");
+            return None;
+        }
+        Some(frames)
+    }
+
+    /// Run the frame set on the glass: each frame drawn for `playback.dwell_ms`, the set
+    /// repeated `playback.cycles` times (0 = until a key is pressed), one log line per frame.
+    ///
+    /// Every line names the frame and the numbers of the symbol that was actually drawn
+    /// (`version=`, `modules=`, `px=`) -- a version that reads badly through a phone camera is
+    /// then visible in the log instead of being a mystery on the glass. Returns the frame
+    /// count once the whole set has been shown, `None` if any frame failed.
+    fn run_carousel(
+        panel: &mut Panel,
+        keys: &mut Keys,
+        out: &OutPiece<'_>,
+        playback: Playback,
+    ) -> Option<usize> {
+        let mut carousel = match Carousel::new(out.type_name, out.bytes) {
+            Ok(carousel) => carousel,
+            Err(error) => {
+                eprintln!("{}", error.message());
+                return None;
+            }
+        };
+        let frames = carousel.frames();
+        eprintln!(
+            "carousel: {frames} frame(s) of <= {} B (ur:{}), dwell {} ms, {}",
+            carousel.fragment_len(),
+            out.type_name,
+            playback.dwell_ms,
+            match playback.cycles {
+                0 => String::from("until a key is pressed"),
+                1 => String::from("1 cycle"),
+                cycles => format!("{cycles} cycles"),
+            }
+        );
+
+        let mut passes = 0usize;
+        loop {
+            for _ in 0..frames {
+                if let Err(error) = carousel.next_frame() {
+                    eprintln!("{}", error.message());
+                    return None;
+                }
+                let drawn = match carousel.draw(panel) {
+                    Ok(drawn) => drawn,
+                    Err(error) => {
+                        eprintln!("{}", error.message());
+                        return None;
+                    }
+                };
+                // Exactly what went to the glass, by number.
+                println!(
+                    "frame {}/{frames} chars={} version={} modules={} px={}",
+                    drawn.index, drawn.chars, drawn.version, drawn.modules, drawn.px
+                );
+                if let Err(error) = panel.show() {
+                    eprintln!("panel: {error}");
+                    return None;
+                }
+                // `--cycles 0` ends on a key press, so only that run watches the keys while
+                // the frame is up; a fixed run spends the dwell in one sleep.
+                let watch = match playback.cycles {
+                    0 => Some(&mut *keys),
+                    _ => None,
+                };
+                if Self::dwell(playback.dwell_ms, watch) {
+                    return Some(frames);
+                }
+            }
+            passes += 1;
+            if playback.cycles != 0 && passes >= playback.cycles {
+                return Some(frames);
+            }
+        }
+    }
+
+    /// Spend one frame's dwell on the glass.
+    ///
+    /// With `watch` the wait is sampled every 10 ms and `true` means the operator pressed a
+    /// key (the `--cycles 0` stop condition); a key device that fails also stops the run,
+    /// because a carousel nobody can stop is worse than a carousel that stopped early.
+    fn dwell(dwell_ms: u64, watch: Option<&mut Keys>) -> bool {
+        let Some(keys) = watch else {
+            thread::sleep(Duration::from_millis(dwell_ms));
+            return false;
+        };
+        let deadline = Instant::now() + Duration::from_millis(dwell_ms);
+        while Instant::now() < deadline {
+            if let Err(error) = keys.sample() {
+                eprintln!("keys: {error}");
+                return true;
+            }
+            let state = keys.state();
+            if state.k1_down || state.k2_down {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The headless answer: turn the page while there is one, then `then`.
+    ///
+    /// `--dump-pages` ends with [`Action::Cancel`] (it never signs) and `--dump-frames` with
+    /// [`Action::Confirm`] (its subject is the artifact). Both must make progress, which is
+    /// what the seam requires of any action source without an operator.
+    fn scripted(last_page: Option<(usize, usize)>, then: Action) -> Action {
+        match last_page {
+            Some((page, pages)) if page < pages => Action::Next,
+            _ => then,
+        }
     }
 }
 
@@ -230,6 +463,11 @@ impl Carrier for LuckyFoxCarrier {
                 if let Err(error) = Self::print(*rows_per_page, &composed, page) {
                     eprintln!("dump: {error}");
                 }
+            }
+            Platform::DumpFrames => {
+                // stdout belongs to the frame stream in this platform, so the pages a signing
+                // operator would have seen are walked but not printed: `--dump-frames` is
+                // about the artifact, `--dump-pages` is about the rows.
             }
             Platform::Board { panel, .. } => {
                 if let Err(error) = Self::paint(panel, &composed) {
@@ -280,13 +518,14 @@ impl Carrier for LuckyFoxCarrier {
     ///
     /// [`Platform::Dump`] has no operator: it turns the page until the last one and then
     /// answers [`Action::Cancel`], so `--dump-pages` prints every page and signs nothing.
+    /// [`Platform::DumpFrames`] turns the pages the same way and then answers
+    /// [`Action::Confirm`]: its subject is the artifact, so it must reach the signature.
     fn action(&mut self) -> Action {
         let last_page = self.last_page;
-        let Platform::Board { keys, .. } = &mut self.platform else {
-            return match last_page {
-                Some((page, pages)) if page < pages => Action::Next,
-                _ => Action::Cancel,
-            };
+        let keys = match &mut self.platform {
+            Platform::Board { keys, .. } => keys,
+            Platform::Dump { .. } => return Self::scripted(last_page, Action::Cancel),
+            Platform::DumpFrames => return Self::scripted(last_page, Action::Confirm),
         };
         loop {
             match keys.next() {
@@ -306,11 +545,22 @@ impl Carrier for LuckyFoxCarrier {
         }
     }
 
-    /// Take the artifact: say what arrived, and put a signed page on the glass.
+    /// Take the artifact: say what arrived, then put it on the glass as a QR carousel.
     ///
-    /// The line on stdout is the checkable receipt (`type`, byte count, first 16 hex of the
-    /// payload digest) and the page is the operator's half. Framing the artifact — UR text,
-    /// fountain frames, modules at one pixel each — is M3's: nothing here produces a QR.
+    /// The first line is the checkable receipt (`type`, byte count, first 16 hex of the
+    /// payload digest). It goes to stdout, except in [`Platform::DumpFrames`] where stdout is
+    /// the frame stream that gets diffed and the receipt therefore goes to stderr.
+    ///
+    /// Then the artifact leaves as what a wallet can actually scan:
+    ///
+    /// * [`Platform::Board`] runs [`crate::carousel::Carousel`] on the panel -- every frame
+    ///   drawn for `dwell_ms`, the set repeated `cycles` times (0 = until a key is pressed),
+    ///   one log line per frame. The last frame stays on the glass, so what the operator is
+    ///   left looking at is the artifact itself.
+    /// * [`Platform::DumpFrames`] prints the frame texts, one per line, then `frames: N`.
+    /// * [`Platform::Dump`] has no panel to run anything on, and `--dump-pages` stops before
+    ///   signing, so this cannot be reached by construction; it says so instead of inventing
+    ///   a carousel.
     fn emit(&mut self, out: &OutPiece<'_>) {
         // `fmt::Write` (not `io::Write`) is what formats into a String; both traits are in
         // scope under their own names, so this one is imported anonymously.
@@ -329,28 +579,30 @@ impl Carrier for LuckyFoxCarrier {
                 hex.push('-');
             }
         }
-        println!(
+        let receipt = format!(
             "emit: {} {} bytes sha256={hex}",
             out.type_name,
             out.bytes.len()
         );
+        match &self.platform {
+            Platform::DumpFrames => eprintln!("{receipt}"),
+            _ => println!("{receipt}"),
+        }
         self.emitted = Some(Emitted {
             type_name: out.type_name.to_owned(),
             bytes: out.bytes.len(),
         });
 
-        if let Platform::Board { panel, .. } = &mut self.platform {
-            let (title, detail) = Self::signed_page(out);
-            let detail = clip_chars(&detail, BODY_COLS);
-            let rows = [title.as_str(), detail];
-            panel.clear();
-            panel.draw_block_centred(&rows, BODY_SCALE);
-            if let Some(edge) = panel.edge_touch() {
-                eprintln!("panel: signed page lit the panel's {edge}");
-            } else if let Err(error) = panel.show() {
-                eprintln!("panel: {error}");
+        let playback = self.playback;
+        let frames = match &mut self.platform {
+            Platform::Dump { .. } => {
+                eprintln!("emit: no panel here (--dump-pages never signs, so this is a bug)");
+                None
             }
-        }
+            Platform::DumpFrames => Self::print_frames(out),
+            Platform::Board { panel, keys } => Self::run_carousel(panel, keys, out, playback),
+        };
+        self.frames = frames;
     }
 }
 
@@ -369,7 +621,7 @@ mod tests {
     #[test]
     fn a_full_page_keeps_the_outer_ring_dark() {
         let mut carrier = detached();
-        let widest = "x".repeat(BODY_COLS);
+        let widest = "x".repeat(layout::BODY_COLS);
         let owned = vec![widest; layout::ROWS_MAX];
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
         let page = Page {
@@ -415,22 +667,32 @@ mod tests {
     }
 
     #[test]
-    fn the_signed_page_is_two_short_ascii_lines() {
-        let carrier = detached();
-        let bytes = [0u8; 33];
-        let out = OutPiece {
-            type_name: "crypto-psbt",
-            bytes: &bytes,
+    fn the_frame_dump_confirms_where_the_page_dump_cancels() {
+        let lines = ["a", "b"];
+        let page = Page {
+            lines: &lines,
+            page: 1,
+            pages: 3,
+            status: None,
         };
-        let (title, detail) = LuckyFoxCarrier::signed_page(&out);
-        assert_eq!(title, "SIGNED");
-        assert_eq!(detail, "crypto-psbt 33B");
-        // Both rows fit one 1x row with the type name forms actually replies with.
-        assert!(title.chars().count() <= BODY_COLS);
-        assert!(detail.chars().count() <= BODY_COLS);
-        assert!(title.is_ascii() && detail.is_ascii());
-        // Nothing was painted by composing them, and the carrier has emitted nothing yet.
-        assert!(carrier.emitted().is_none());
+        let last = Page {
+            lines: &lines,
+            page: 3,
+            pages: 3,
+            status: None,
+        };
+        let mut frames = LuckyFoxCarrier::dump_frames(RequestSource::none());
+        assert!(frames.next_request().is_none());
+        // The review is walked first (its pages go nowhere: stdout is the frame stream) ...
+        frames.draw(&page);
+        assert_eq!(frames.action(), Action::Next);
+        // ... and the last page confirms, because `--dump-frames` exists to reach the artifact.
+        frames.draw(&last);
+        assert_eq!(frames.action(), Action::Confirm);
+        // The page dump, on the same pages, stops one step earlier.
+        let mut pages = LuckyFoxCarrier::dump(6, RequestSource::none());
+        pages.draw(&last);
+        assert_eq!(pages.action(), Action::Cancel);
     }
 
     #[test]

@@ -33,3 +33,10 @@ path = "src/main.rs"
 [dependencies]
 shlosilo = { path = "../.." }
 shlosilo-flux-shell = { path = "../shell" }
+# QR encoding, the one third-party crate this carrier takes (same declaration as the
+# root Cargo.toml's dev-dependency, so the workspace lock already carries 1.8.1).
+# Why this crate: it is Nayuki's reference generator, `#![no_std]` + `#![forbid(unsafe_code)]`,
+# and it encodes into caller-owned buffers instead of returning a Vec -- which is the whole
+# requirement for the outbound leg (M3a): a UR frame becomes modules on the glass with no
+# allocation on the device path.
+qrcodegen-no-heap = "1.8.1"

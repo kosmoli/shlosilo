@@ -417,6 +417,12 @@ fn canonical_build_encoding(
     out
 }
 
+/// Characters a UR wrapper may occupy in a frame: `ur:` (3) + the longest type name we emit
+/// (16, `eth-sign-request`) + `/` + a sequence segment up to `1000-1023` (9) + `/` = 30, with
+/// room to spare. One definition, used by the `ur_encode_fragment_len` check below and emitted
+/// into the generated constants so tests derive the same ceiling instead of pinning a literal.
+const UR_FRAME_WRAPPER_CHARS: u64 = 32;
+
 /// Platform resource profiles (`limits/<profile>.toml`) -> `$OUT_DIR/limits_generated.rs`.
 ///
 /// Selection: `SHLOSILO_LIMITS=<profile>`. A build for a bare-metal target MUST name
@@ -435,6 +441,7 @@ fn emit_limits(identity: &str, dirty_list: &str) {
         "ur_ws_queue_slots",
         "ur_ws_received_slots",
         "ur_payload_max",
+        "ur_frame_chars",
         "ur_encode_fragment_len",
         "ur_inbound_fragment_max",
         "ur_source_fragments_max",
@@ -719,12 +726,17 @@ fn emit_limits(identity: &str, dirty_list: &str) {
     // Getting this wrong is how a device ends up collecting a payload it can never
     // assemble (B-7, 2026-11-15).
     // The outbound frame is spelled as bytewords (2 chars per byte) inside a
-    // `ur:<type>/<n>-<m>/<text>` wrapper; the carrier's frame buffer is 1024 chars.
-    // A fragment that cannot render is a device-side truncation, so refuse it here.
+    // `ur:<type>/<n>-<m>/<text>` wrapper, and the buffer it lands in belongs to the carrier
+    // (`ur_frame_chars`). A fragment that cannot render is a device-side truncation, so refuse
+    // it here. The ceiling is DERIVED from the profile's own buffer rather than spelled out:
+    // a carrier with a bigger glass is allowed a bigger fragment without editing this check,
+    // and no profile can declare a fragment its carrier cannot draw.
+    let frame_chars = get("ur_frame_chars");
     let encode_fragment_len = get("ur_encode_fragment_len");
-    if encode_fragment_len == 0 || encode_fragment_len > 480 {
+    let fragment_ceiling = frame_chars.saturating_sub(UR_FRAME_WRAPPER_CHARS) / 2;
+    if encode_fragment_len == 0 || encode_fragment_len > fragment_ceiling {
         panic!(
-            "{path}: ur_encode_fragment_len ({encode_fragment_len}) must be 1..=480 (bytewords at 2 chars/byte inside the carrier's 1024-char frame buffer)"
+            "{path}: ur_encode_fragment_len ({encode_fragment_len}) must be 1..={fragment_ceiling} (bytewords at 2 chars/byte inside ur_frame_chars = {frame_chars}, less a {UR_FRAME_WRAPPER_CHARS}-char wrapper)"
         );
     }
     // Inbound fragment ceiling: the equation arena is buffer_slots x this, and an
@@ -890,7 +902,12 @@ fn emit_limits(identity: &str, dirty_list: &str) {
     // Derived, never configured twice.
     out.push_str(
         "pub const PSBT_MAPS_MIN: usize = 1 + BT_TX_INPUTS_MAX + BT_TX_OUTPUTS_MAX;\n\
-         pub const ASSEMBLED_PAYLOAD_MAX: usize = UR_WS_DECODED_SLOTS * 240;\n",
+         pub const ASSEMBLED_PAYLOAD_MAX: usize = UR_WS_DECODED_SLOTS * 240;\n\
+         /// Characters a UR wrapper may occupy in a frame (budget, see build.rs).\n\
+         pub const UR_FRAME_WRAPPER_CHARS: usize = 32;\n\
+         /// The widest fragment a frame can carry in this profile's buffer (the same\n\
+         /// derivation `emit_limits` enforces on `ur_encode_fragment_len`).\n\
+         pub const UR_ENCODE_FRAGMENT_MAX: usize = (UR_FRAME_CHARS - UR_FRAME_WRAPPER_CHARS) / 2;\n",
     );
 
     // Identity of the effective configuration: FNV-1a 64 over the canonical
