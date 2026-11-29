@@ -418,16 +418,18 @@ missing bus or an unexportable pin, because both are normal on a board.
 
 ## Not implemented yet
 
-- **Camera transport (M3b)**: there is no `/dev/video11` capture and no QR decode. `--in`
-  stands in for the camera, so a request can be reviewed and signed end to end and its reply
-  can be scanned by a wallet, but nothing can be *read* off the camera yet.
+- **The camera's decode half (M3b-2)**: `--capture-frame` opens `/dev/video11`, negotiates
+  960x540 NV12 over V4L2 multiplanar and writes raw Y planes, so frames can now be *read* off
+  the camera. What is missing is turning a frame into a request: no binarizer, no QR decoder,
+  no fountain reassembly, so `--in` still stands in for the camera's other half.
+- **Fountain redundancy in the carousel**: `frames()` is `encoder.fragment_count()`, i.e. the
+  source fragments only, and each pass rebuilds the encoder. A frame the peer misses costs a
+  wait for the next pass; a frame that is *systematically* unreadable is not recoverable at all.
+  Redundancy parts are the fix (reuse one encoder across passes instead of rebuilding it), and
+  that is a deliberate open decision rather than an oversight.
 - **The carousel's scan feedback**: the carousel runs a fixed number of passes and then stops
   (`--cycles`, or any key when it is 0). There is no progress display, no per-frame retry, and
   no "the peer has the artifact" acknowledgement — the protocol for that is the peer's.
-- **The single-frame UR shape**: this carrier always frames through the multipart encoder, so a
-  small artifact still leaves as `ur:<type>/1-n/...` frames. `flux/desktop` uses a single-frame
-  URI below 2176 B; matching that here is a two-line change in `carousel.rs`, deliberately not
-  made (M3a specifies the multipart encoder).
 - **Persistence**: nothing is written to flash; no wallet, no settings store. The seed comes
   from `--seed-hex` every run.
 - **Entropy**: no TRNG source is read, so nothing can be generated (only reviewed/signed), and
