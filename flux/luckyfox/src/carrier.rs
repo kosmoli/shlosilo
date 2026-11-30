@@ -93,7 +93,7 @@ use crate::carousel::Carousel;
 use crate::keys::{Input, KeyEdge, KeyId, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
 use crate::panel::{Panel, CELL_H, TEXT_MARGIN};
-use crate::preview::AutoExposure;
+use crate::preview::{self, Preview};
 use crate::request::RequestSource;
 use crate::scan::{self, Frames, Outcome, Pools, Progress, Step};
 
@@ -176,19 +176,32 @@ pub struct Emitted {
 const SCAN_PROMPT: &str = "scan request";
 /// The scan page's footer row: the one gesture this page has.
 const SCAN_FOOTER: &str = "home: cancel";
-/// Pixel row the status block starts at: the same body top review rows start at.
-const SCAN_STATUS_TOP: i32 = layout::BODY_TOP;
-/// Rows the status block may use — everything between the body top and the footer row.
+/// Where the live view sits: the very top of the glass, so the rows it needs come off the top
+/// rather than out of the middle. `--preview` centres the same picture because its status line is
+/// one row; a scan has a prompt, a count and a footer underneath.
+const SCAN_VIEW_TOP: usize = 0;
+/// Rows the view occupies: preview's own 128x72 — the whole 16:9 field, downsampled 15x.
+const SCAN_VIEW_HEIGHT: usize = preview::VIEW_HEIGHT;
+/// Pixel row the count sits at when the view is up (one blank row under the picture).
+const SCAN_STATUS_TOP: i32 = (SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT) as i32 + 2;
+/// Rows the count block may use with the view up — everything between it and the footer.
+const SCAN_STATUS_ROWS: usize = ((layout::FOOTER_TOP - SCAN_STATUS_TOP) / CELL_H) as usize;
+/// Rows a *failure* may use: the whole body, because a failure page drops the view.
 ///
-/// Derived, not chosen: a failure's words are 2-5 rows of ASCII, and the one thing the block
-/// must never do is reach the row that says how to leave the page.
-const SCAN_STATUS_ROWS: usize = ((layout::FOOTER_TOP - layout::BODY_TOP) / CELL_H) as usize;
+/// A failure's words are 2-5 rows of ASCII, and the one thing the block must never do is reach
+/// the row that says how to leave the page. Keeping the picture up would leave four rows and cut
+/// the five-row entries in half, so the picture goes and the words get the page.
+const SCAN_WORDS_ROWS: usize = layout::ROWS_MAX;
 
-// Compile-time receipts for the page above: an empty status block would draw no count at all,
-// and a block whose last row landed on (or past) the footer row would let a failure's words
-// collide with `home: cancel` — the one line that gets the operator off this screen.
-const _: () = assert!(SCAN_STATUS_ROWS > 0);
-const _: () = assert!(layout::BODY_TOP + SCAN_STATUS_ROWS as i32 * CELL_H <= layout::FOOTER_TOP);
+// Compile-time receipts for the page above: the count block always has at least its own row, and
+// neither block can reach the footer row — the one line that gets the operator off this screen.
+const _: () = assert!(SCAN_STATUS_ROWS >= 2);
+const _: () = assert!(SCAN_STATUS_TOP + SCAN_STATUS_ROWS as i32 * CELL_H <= layout::FOOTER_TOP);
+const _: () = assert!(SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT <= SCAN_STATUS_TOP as usize);
+// The prompt row and the count row both fit under the picture, and a failure page has strictly
+// more rows than a scanning one (the view is what the difference buys).
+const _: () = assert!(SCAN_STATUS_TOP + 2 * CELL_H <= layout::FOOTER_TOP);
+const _: () = assert!(SCAN_WORDS_ROWS > SCAN_STATUS_ROWS);
 
 /// The scan page's state that has to outlive one session: the failure, once there is one.
 ///
@@ -215,7 +228,11 @@ struct ScanPage {
 ///
 /// Nothing decoded can reach this function: it takes counts and forms' `&'static str`, so the
 /// UR type name, the QR text and the payload bytes have no path here at all.
-fn scan_status_lines(failure: Option<&'static str>, accepted: usize) -> Vec<String> {
+fn scan_status_lines(
+    failure: Option<&'static str>,
+    accepted: usize,
+    rows_cap: usize,
+) -> Vec<String> {
     let mut rows = Vec::new();
     match failure {
         Some(words) => {
@@ -230,35 +247,72 @@ fn scan_status_lines(failure: Option<&'static str>, accepted: usize) -> Vec<Stri
     // A vocabulary entry taller than the block is a bug in forms' own table rather than
     // something to show half of; the cut is a guard so the glass cannot be overrun, and
     // `the_scan_page_says_only_counts_and_forms_words` pins the entries this path can reach.
-    rows.truncate(SCAN_STATUS_ROWS);
+    rows.truncate(rows_cap);
     rows
 }
 
-/// Paint the scan page: the prompt, the status block, the footer, each on rows of its own.
+/// Paint the scan page: the live view, the count or the failure's words, and the footer.
 ///
 /// Split from [`draw_scan`] the way [`LuckyFoxCarrier::paint`] is split from `compose_into`:
 /// this half needs a bus, the other half needs nothing, so the page's geometry is testable on a
 /// host.
-fn paint_scan(panel: &mut Panel, failure: Option<&'static str>, accepted: usize) -> io::Result<()> {
-    draw_scan(panel, failure, accepted);
+fn paint_scan(
+    panel: &mut Panel,
+    view: Option<&mut Preview>,
+    failure: Option<&'static str>,
+    accepted: usize,
+) -> io::Result<()> {
+    draw_scan(panel, view, failure, accepted);
     panel.show()
 }
 
 /// Draw the scan page into the panel's frame buffer and check its outer ring.
 ///
+/// Two layouts, and which one is up is the session's state rather than a style choice:
+///
+/// * scanning — the live view on top, then the prompt, then the count. The operator is aiming a
+///   camera at a symbol they cannot see otherwise; without the picture "have I got it in frame"
+///   is a guess, and a guess is what makes an operator give up on a working scanner.
+/// * failed — the view goes and the words get the whole body, because forms' vocabulary for a
+///   broken set runs to five rows and the point of that page is to be read.
+///
 /// All of it is 1x ASCII drawn inside [`TEXT_MARGIN`], which is what keeps the ring dark; the
 /// check is this carrier's habit of proving its own invariant instead of trusting it (a lit ring
 /// is reported on stderr and the page is still shown — a scan is not worth stopping over a
 /// pixel).
-fn draw_scan(panel: &mut Panel, failure: Option<&'static str>, accepted: usize) {
+fn draw_scan(
+    panel: &mut Panel,
+    view: Option<&mut Preview>,
+    failure: Option<&'static str>,
+    accepted: usize,
+) {
     panel.clear();
-    panel.draw_text(TEXT_MARGIN, TEXT_MARGIN, SCAN_PROMPT, BODY_SCALE);
-    let status = scan_status_lines(failure, accepted);
-    let rows: Vec<&str> = status.iter().map(String::as_str).collect();
-    panel.draw_lines_at(TEXT_MARGIN, SCAN_STATUS_TOP, &rows, BODY_SCALE);
+    match failure {
+        None => {
+            if let Some(preview) = view {
+                preview.draw_view_at(panel, SCAN_VIEW_TOP);
+            }
+            panel.draw_text(TEXT_MARGIN, SCAN_STATUS_TOP, SCAN_PROMPT, BODY_SCALE);
+            let status = scan_status_lines(failure, accepted, SCAN_STATUS_ROWS);
+            let rows: Vec<&str> = status.iter().map(String::as_str).collect();
+            panel.draw_lines_at(TEXT_MARGIN, SCAN_STATUS_TOP + CELL_H, &rows, BODY_SCALE);
+        }
+        Some(words) => {
+            let status = scan_status_lines(Some(words), accepted, SCAN_WORDS_ROWS);
+            let rows: Vec<&str> = status.iter().map(String::as_str).collect();
+            panel.draw_lines_at(TEXT_MARGIN, layout::BODY_TOP, &rows, BODY_SCALE);
+        }
+    }
     panel.draw_text(TEXT_MARGIN, layout::FOOTER_TOP, SCAN_FOOTER, BODY_SCALE);
-    if let Some(edge) = panel.edge_touch() {
-        eprintln!("scan: page lit the panel's {edge} (outer ring must stay dark)");
+    // The dark outer ring is a *text* rule: a page whose words ran to the edge would be a layout
+    // bug, and a QR needs its quiet zone. A viewfinder is a picture of the sensor's whole field
+    // and is deliberately full-bleed — cropping it to keep two rows of border black would show
+    // an operator a field the camera does not have, which is the mistake that once turned 47%
+    // into what looked like 83%. So the check runs on the words-only page only.
+    if failure.is_some() {
+        if let Some(edge) = panel.edge_touch() {
+            eprintln!("scan: page lit the panel's {edge} (outer ring must stay dark)");
+        }
     }
 }
 
@@ -305,9 +359,15 @@ enum Transport {
         camera: Camera,
         /// The sub-device the auto-exposure loop writes `exposure`/`analogue_gain` on.
         sensor: SensorControls,
-        /// The auto-exposure controller — `--preview`'s own, started from the sensor's
-        /// current setting so its first decision is relative to the real thing.
-        exposure: AutoExposure,
+        /// The viewfinder *and* the exposure controller in one: `--preview`'s own type. A scan
+        /// needs the live picture as much as the aiming mode does (an operator aiming a camera
+        /// has no other way to know where this board is pointing), and both pages must make the
+        /// same exposure decision, so this is that type rather than a second one beside it.
+        ///
+        /// Boxed for the reason `Platform::Board` boxes its panel: `Preview` carries the
+        /// downsample and binarize arrays inline (~10 KB), and an enum whose other variant is a
+        /// `PathBuf` would otherwise be sized by the picture.
+        preview: Box<Preview>,
         /// The fountain decoder's pools, allocated once (they are the bulk of a scan's memory).
         pools: Pools,
         /// The scan page's state, which outlives a session.
@@ -326,13 +386,11 @@ struct BoardScan<'a> {
     sensor: &'a mut SensorControls,
     panel: &'a mut Panel,
     keys: &'a mut Keys,
-    /// The exposure loop's state, carried across captures (and across sessions: a second scan
-    /// starts from where the first one left the sensor).
-    exposure: &'a mut AutoExposure,
+    /// The viewfinder and exposure controller, carried across captures (and across sessions: a
+    /// second scan starts from where the first one left the sensor).
+    preview: &'a mut Preview,
     /// The scan page's sticky failure.
     page: &'a mut ScanPage,
-    /// The captured Y plane: `width * height` bytes, no chroma.
-    frame: Vec<u8>,
     /// Captures taken this session — the log line's ordinal, not the page's count (that one is
     /// the assembler's `accepted`, and the two numbers differ on purpose).
     captures: usize,
@@ -350,25 +408,22 @@ struct BoardScan<'a> {
 }
 
 impl<'a> BoardScan<'a> {
-    /// Wrap the board's handles and allocate the one capture buffer this session needs.
-    ///
-    /// Six handles and no session state: everything the assembler keeps (counts, shape,
-    /// decoder) belongs to [`crate::scan`].
+    /// Wrap the board's handles. The capture buffer belongs to [`Preview`], which is also what
+    /// turns it into the picture on the glass, so there is no second allocation here.
     fn new(
         camera: &'a mut Camera,
         sensor: &'a mut SensorControls,
         panel: &'a mut Panel,
         keys: &'a mut Keys,
-        exposure: &'a mut AutoExposure,
+        preview: &'a mut Preview,
         page: &'a mut ScanPage,
     ) -> BoardScan<'a> {
         BoardScan {
-            frame: vec![0u8; camera.y_bytes()],
             camera,
             sensor,
             panel,
             keys,
-            exposure,
+            preview,
             page,
             captures: 0,
             decode_ms: 0,
@@ -383,7 +438,12 @@ impl<'a> BoardScan<'a> {
         if !self.panel_ok {
             return;
         }
-        if let Err(error) = paint_scan(self.panel, self.page.failure, accepted) {
+        if let Err(error) = paint_scan(
+            self.panel,
+            Some(&mut *self.preview),
+            self.page.failure,
+            accepted,
+        ) {
             eprintln!("scan: panel: {error}");
             self.panel_ok = false;
         }
@@ -408,24 +468,29 @@ impl Frames for BoardScan<'_> {
     /// sensor that refuses a control, is not "this frame held no symbol", and answering `None`
     /// as if it were would leave the operator aiming at a picture that is not coming.
     fn next_text(&mut self) -> Option<String> {
-        let copied = match self.camera.capture_y(&mut self.frame) {
-            Ok(copied) => copied,
+        let width = self.camera.width();
+        let height = self.camera.height();
+        if let Err(error) = self.camera.capture_y(self.preview.frame_mut()) {
+            eprintln!("scan: camera: {error}");
+            self.dead = true;
+            return None;
+        }
+        // One call does the metering, the exposure decision, and the downsample + binarize that
+        // becomes the picture on the glass. The scan page and `--preview` therefore look at the
+        // same pixels and make the same decision by construction rather than by two
+        // implementations that agree today.
+        let report = match self.preview.analyze() {
+            Ok(report) => report,
             Err(error) => {
-                eprintln!("scan: camera: {error}");
+                eprintln!("scan: preview: {error}");
                 self.dead = true;
                 return None;
             }
         };
-        let width = self.camera.width();
-        let height = self.camera.height();
-        let plane = &self.frame[..copied];
-
-        // The exposure loop runs on every frame, before the decode: the write has to reach the
-        // sensor before the *next* capture, and doing it here is what keeps the sensor settled
-        // by the time the frame that judges it arrives. Same controller, same numbers as
-        // `--preview` (`preview::AutoExposure`), so the two modes cannot drift.
-        let stats = crate::preview::frame_stats(plane);
-        if let Some(change) = self.exposure.update(stats.mean, stats.clip_pct) {
+        // The write has to reach the sensor before the *next* capture, so it happens here rather
+        // than after the page is painted: the sensor must be settled by the time the frame that
+        // judges it arrives.
+        if let Some(change) = report.change {
             if let Err(error) = self
                 .sensor
                 .set_exposure(change.exposure)
@@ -438,7 +503,7 @@ impl Frames for BoardScan<'_> {
         }
 
         let started = Instant::now();
-        let text = decode_symbol(plane, width, height);
+        let text = decode_symbol(self.preview.frame(), width, height);
         self.decode_ms = started.elapsed().as_millis();
         self.decoded = text.is_some();
         self.captures += 1;
@@ -607,7 +672,18 @@ impl LuckyFoxCarrier {
         );
 
         let mut panel = panel;
-        paint_scan(&mut panel, None, 0)?;
+        // The viewfinder (and its exposure controller) owns the capture buffer, so it has to be
+        // built here: `Preview` sizes itself from the geometry the camera just negotiated.
+        let mut preview = Preview::new(
+            camera.width() as usize,
+            camera.height() as usize,
+            exposure,
+            gain,
+        )
+        .map_err(|error| io::Error::new(error.kind(), format!("preview: {error}")))?;
+        // The page goes up before the first capture, picture area still blank: an operator
+        // looking at a dark screen cannot tell "starting" from "crashed".
+        paint_scan(&mut panel, Some(&mut preview), None, 0)?;
 
         Ok(LuckyFoxCarrier {
             platform: Platform::Board {
@@ -617,9 +693,7 @@ impl LuckyFoxCarrier {
             transport: Transport::Camera {
                 camera,
                 sensor: controls,
-                // The loop starts from what the sensor is set to now, so its first decision is
-                // relative to the real thing instead of a guess that would jump on frame one.
-                exposure: AutoExposure::new(exposure, gain),
+                preview: Box::new(preview),
                 pools: Pools::new(),
                 page: ScanPage::default(),
             },
@@ -712,7 +786,7 @@ impl LuckyFoxCarrier {
         let Transport::Camera {
             camera,
             sensor,
-            exposure,
+            preview,
             pools,
             page,
         } = &mut self.transport
@@ -727,7 +801,7 @@ impl LuckyFoxCarrier {
         };
 
         let outcome = {
-            let mut frames = BoardScan::new(camera, sensor, panel, keys, exposure, page);
+            let mut frames = BoardScan::new(camera, sensor, panel, keys, preview.as_mut(), page);
             let outcome = scan::assemble(pools, &mut frames);
             // The session's last act, while it still holds the glass: a failure stays on the
             // page, with its reason, after the loop that produced it is gone.
@@ -1297,14 +1371,20 @@ mod tests {
         // Counting: one word and one integer. The number is the *accepted* count, not `seen`:
         // a `seen` that ticked on every empty capture would tell the operator their aim was
         // working when it was not.
-        assert_eq!(scan_status_lines(None, 0), vec![String::from("frames 0")]);
-        assert_eq!(scan_status_lines(None, 3), vec![String::from("frames 3")]);
         assert_eq!(
-            scan_status_lines(None, 1234),
+            scan_status_lines(None, 0, SCAN_STATUS_ROWS),
+            vec![String::from("frames 0")]
+        );
+        assert_eq!(
+            scan_status_lines(None, 3, SCAN_STATUS_ROWS),
+            vec![String::from("frames 3")]
+        );
+        assert_eq!(
+            scan_status_lines(None, 1234, SCAN_STATUS_ROWS),
             vec![String::from("frames 1234")]
         );
         for accepted in [0usize, 7, 999] {
-            let lines = scan_status_lines(None, accepted);
+            let lines = scan_status_lines(None, accepted, SCAN_STATUS_ROWS);
             let text = lines.join(" ");
             // Exactly one integer, and it is the count.
             assert_eq!(
@@ -1334,7 +1414,7 @@ mod tests {
             shlosilo::error::ShlosiloErrorKind::BufferTooSmall,
         ] {
             let words = scan::words(kind);
-            let lines = scan_status_lines(Some(words), 0);
+            let lines = scan_status_lines(Some(words), 0, SCAN_WORDS_ROWS);
             assert!(
                 lines.len() <= SCAN_STATUS_ROWS,
                 "{} rows of {words:?}",
@@ -1363,9 +1443,87 @@ mod tests {
                 Some(scan::words(
                     shlosilo::error::ShlosiloErrorKind::UrPayloadInvalidCbor
                 )),
-                0
+                0,
+                SCAN_WORDS_ROWS
             )[0],
             String::from("sign failed")
+        );
+        // The two layouts, and the row budget each one gets: with the picture up the count gets
+        // whatever is left under it (the prompt row and the count row must both fit), without it
+        // (a failure) the whole body — because the five-row vocabulary entry must be readable,
+        // not clipped to fit around a viewfinder.
+        // Whatever a failure's words are, the failure page shows all of them.
+        for kind in [
+            shlosilo::error::ShlosiloErrorKind::UrPayloadInvalidCbor,
+            shlosilo::error::ShlosiloErrorKind::BufferTooSmall,
+        ] {
+            let words = scan::words(kind);
+            let unclipped: usize = words
+                .lines()
+                .map(|line| layout::wrap_line(line, layout::BODY_COLS).len())
+                .sum();
+            assert!(
+                unclipped <= SCAN_WORDS_ROWS,
+                "{words:?} needs {unclipped} rows"
+            );
+            assert_eq!(
+                scan_status_lines(Some(words), 0, SCAN_WORDS_ROWS).len(),
+                unclipped,
+                "the failure page loses none of {words:?}"
+            );
+        }
+    }
+
+    /// The scan page has to show where the camera is pointing: aiming a camera at a symbol is not
+    /// something an operator can do blind, and a scan that cannot be aimed reads as a scan that
+    /// does not work.
+    #[test]
+    fn the_scan_page_has_a_view_and_the_failure_page_does_not() {
+        // The picture is the top of the glass and the text starts under it, so the two can never
+        // overlap however long the words get.
+        assert_eq!(SCAN_VIEW_TOP, 0);
+        assert_eq!(SCAN_VIEW_HEIGHT, preview::VIEW_HEIGHT);
+        assert!(SCAN_STATUS_TOP as usize >= SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT);
+        // A failed set drops the picture: its words are the whole point of that page, so they
+        // get the body and never a count.
+        let words = scan::words(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);
+        let rows = scan_status_lines(Some(words), 0, SCAN_WORDS_ROWS);
+        assert!(!rows.iter().any(|row| row.contains("frames")));
+        assert!(layout::BODY_TOP + rows.len() as i32 * CELL_H <= layout::FOOTER_TOP);
+    }
+
+    /// The viewfinder has to reach the glass, and the failure page has to clear it: an operator
+    /// aiming a camera can only aim at what they can see, and a dead scan's words are worth more
+    /// than a stale picture.
+    #[test]
+    fn the_scan_page_paints_the_camera_picture() {
+        let mut preview = Preview::new(1920, 1080, 1000, 60000).expect("a preview over 1080p");
+        // A plane with a hard vertical edge, so the downsample carries contrast into the view: a
+        // blank buffer would satisfy "something was drawn" for the wrong reason.
+        for (index, pixel) in preview.frame_mut().iter_mut().enumerate() {
+            *pixel = if index % 1920 < 960 { 20 } else { 235 };
+        }
+        preview.analyze().expect("a frame analyses");
+
+        let mut panel = Panel::detached();
+        draw_scan(&mut panel, Some(&mut preview), None, 2);
+        let lit = (SCAN_VIEW_TOP..SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT)
+            .flat_map(|y| (0..preview::VIEW_WIDTH).map(move |x| (x as i32, y as i32)))
+            .filter(|&(x, y)| panel.pixel(x, y))
+            .count();
+        assert!(lit > 0, "the picture reached the glass");
+
+        // The failure page drops the picture: its frame is byte-identical to one drawn with no
+        // view at all, which is exact rather than "mostly empty".
+        let words = scan::words(shlosilo::error::ShlosiloErrorKind::UrPayloadInvalidCbor);
+        let mut with_view = Panel::detached();
+        draw_scan(&mut with_view, Some(&mut preview), Some(words), 0);
+        let mut without_view = Panel::detached();
+        draw_scan(&mut without_view, None, Some(words), 0);
+        assert_eq!(
+            with_view.frame(),
+            without_view.frame(),
+            "a failure page shows words, never a picture"
         );
     }
 
@@ -1376,7 +1534,7 @@ mod tests {
         let mut panel = Panel::detached();
         // The drawing half, not the paint: a detached panel has no DC pin to drive, which is
         // exactly how the review pages' geometry is tested (`compose_into`, not `paint`).
-        draw_scan(&mut panel, None, 0);
+        draw_scan(&mut panel, None, None, 0);
         assert_eq!(
             panel.edge_touch(),
             None,
@@ -1386,14 +1544,14 @@ mod tests {
         // The longest entry this path can show, wrapped into the status block: still inside the
         // ring, and its last row is above the footer's row.
         let words = scan::words(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);
-        let rows = scan_status_lines(Some(words), 0);
+        let rows = scan_status_lines(Some(words), 0, SCAN_WORDS_ROWS);
         assert!(rows.len() > 1, "these words wrap: {rows:?}");
         let last_top = SCAN_STATUS_TOP + (rows.len() as i32 - 1) * CELL_H;
         assert!(
             last_top + CELL_H <= layout::FOOTER_TOP,
             "status block reaches the footer"
         );
-        draw_scan(&mut panel, Some(words), 0);
+        draw_scan(&mut panel, None, Some(words), 0);
         assert_eq!(panel.edge_touch(), None);
 
         // The page is drawn at 1x inside the margin, so 21 characters is the widest row that
@@ -1449,7 +1607,7 @@ mod tests {
         page.failure = Some(words);
         assert_eq!(page.failure, Some(words));
         // What the page shows afterwards is still the failure, whatever count arrives next.
-        let after = scan_status_lines(page.failure, 9);
+        let after = scan_status_lines(page.failure, 9, SCAN_WORDS_ROWS);
         assert!(!after.join(" ").contains("frames 9"), "{after:?}");
         assert_eq!(after[0], String::from("sign failed"));
     }

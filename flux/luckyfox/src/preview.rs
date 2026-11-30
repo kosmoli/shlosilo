@@ -1811,19 +1811,7 @@ impl Preview {
     /// `SPI_IOC_MESSAGE` behind it: the transfer is the only part that needs the bus.
     pub fn draw(&mut self, panel: &mut Panel, report: &FrameReport) {
         panel.clear();
-        let mut view = self.bits;
-        invert_target_frame(&mut view, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
-        // The picture at VIEW_TOP: the rows above it stay black from the clear, which is what
-        // "centred" means on the glass.
-        for y in 0..VIEW_HEIGHT {
-            for x in 0..VIEW_WIDTH {
-                panel.set_pixel(
-                    x as i32,
-                    (VIEW_TOP + y) as i32,
-                    !packed_get(&view, VIEW_WIDTH, x, y),
-                );
-            }
-        }
+        self.draw_view_at(panel, VIEW_TOP);
         // The line's own rows. Black first, then white text into them: white text needs something
         // dark under it to be readable at arm's length, and these rows hold no picture to lose.
         for y in STATUS_TOP..STATUS_TOP + STATUS_HEIGHT {
@@ -1840,6 +1828,30 @@ impl Preview {
             None => status_line(report.stats, report.focus, budget),
         };
         panel.draw_text(TEXT_MARGIN, STATUS_TOP as i32, &line, 1);
+    }
+
+    /// Paint the live view into rows `top..top + VIEW_HEIGHT`, and nothing else.
+    ///
+    /// The live picture is not a diagnostic: `--scan` shows it for the same reason `--preview`
+    /// does — an operator aiming a camera at a symbol has no other way to know where this board
+    /// is pointing. Both pages need exactly these pixels and nothing more, so the picture is a
+    /// method of its own and the rows below it belong to whoever called.
+    ///
+    /// It is the **full field** at 15x, never a centre crop: a cropped view shows a larger image
+    /// than the sensor sees, which once turned "the symbol fills 47% of the frame" into what
+    /// looked like 83% and cost two rounds of misdiagnosis.
+    pub fn draw_view_at(&mut self, panel: &mut Panel, top: usize) {
+        let mut view = self.bits;
+        invert_target_frame(&mut view, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
+        for y in 0..VIEW_HEIGHT {
+            for x in 0..VIEW_WIDTH {
+                panel.set_pixel(
+                    x as i32,
+                    (top + y) as i32,
+                    !packed_get(&view, VIEW_WIDTH, x, y),
+                );
+            }
+        }
     }
 
     /// [`Preview::draw`] and then one 8192 B frame out to the panel.
