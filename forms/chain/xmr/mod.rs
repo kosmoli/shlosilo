@@ -27,6 +27,10 @@ pub mod generator_cache_test_hooks;
 pub mod key_image_export;
 pub mod output_export;
 pub mod rct_sig;
+/// XMR review facts (design 2026-11-30 §9): the operator-facing projection of the signing
+/// path's own unsigned-txset parser. Reads the container through
+/// `unsigned_txset::decrypt_and_parse_unsigned_tx` — there is no second parser.
+pub mod review_facts;
 /// Path alias for the shared ed25519 scalar reduction. The implementation lives in
 /// `curve_primitive::scalar_reduce` (it is a curve operation, not XMR wire semantics,
 /// and the un-gated derivation/session/export faces need it) — see that module's docs

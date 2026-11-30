@@ -8,6 +8,8 @@
 //!       Exchange: carve pairing ws from ws.sign_ws, forms pairing leg over
 //!                 (payload, ws.pairing_ki)   -> carrier.emit(reply)  -> continue
 //!       Sign:     forms review::build   (ws.review_arena / recs / typed) -> lines + break mask
+//!                 | forms review::needs_view_key → XMR: derive view key from the seed,
+//!                 |   forms review::build_xmr_request (ws.sign_ws: pools + CN scratchpad)
 //!                 forms review::page_count/span                        -> this page's rows
 //!                 carrier.draw(page) / carrier.action()
 //!                   Confirm -> forms sign_reviewed_ws (ws.sign_ws, ws.pairing_ki, entropy, ws.out)
@@ -269,18 +271,48 @@ pub fn run_once<C: Carrier>(
         // that ships today does. Inventing a page here, or inventing a refusal, would both
         // be a policy this layer has no business making.
         let tag = UrTypeTag::from_name(type_name.as_str());
-        if type_table::review_gated(type_name.as_str()) {
-            let view = match review::build(
-                tag,
-                payload,
-                config.network,
-                config.master_fingerprint.as_ref(),
-                review_arena,
-                review_recs,
-                review_typed,
-            ) {
-                Ok(view) => view,
-                Err(e) => return Err(refuse(carrier, e)),
+        // Two gates, one question: does this request get a page? A keyless page (PSBT, ETH)
+        // is the table's `review_gated`; an XMR page needs the wallet's view key, which this
+        // shell can derive, so it is reviewed here — while a carrier without a key is not
+        // asked to render something it cannot (`review_needs_key` is that distinction).
+        if type_table::review_gated(type_name.as_str())
+            || type_table::review_needs_key(type_name.as_str())
+        {
+            let view = if review::needs_view_key(tag) {
+                // forms says this page cannot be built from the payload alone: the XMR
+                // container is encrypted with `ChaCha20(CN(view_sk))`. Derive the wallet's
+                // view key here, from the run's seed, through forms' own derivation — the
+                // same one the signing leg uses — and hand it straight into forms' keyed
+                // review entry. The key lives in a zeroizing owner for the length of that
+                // call: it is not cached, not logged, and deliberately not a `ShellConfig`
+                // field (the config already borrows the seed; a key field would be a second
+                // home for it).
+                let keys = match monero_keys(config.seed) {
+                    Ok(keys) => keys,
+                    Err(e) => return Err(refuse(carrier, e)),
+                };
+                // The review carves its pools, CN scratchpad and decrypted transient out of
+                // the sign workspace: it already holds exactly these pools for the signing
+                // leg (same caps, same parser), it is free until step 4, and `carve_sign_ws`
+                // zeroes it before the signature. The PSBT review arena is too small for them
+                // (measured: `chain::xmr::review_facts::pools_bytes()`).
+                match review::build_xmr_request(keys.view.expose(), payload, sign_ws) {
+                    Ok(view) => view,
+                    Err(e) => return Err(refuse(carrier, e)),
+                }
+            } else {
+                match review::build(
+                    tag,
+                    payload,
+                    config.network,
+                    config.master_fingerprint.as_ref(),
+                    review_arena,
+                    review_recs,
+                    review_typed,
+                ) {
+                    Ok(view) => view,
+                    Err(e) => return Err(refuse(carrier, e)),
+                }
             };
 
             // ── 3a. page through the review (forms owns both halves of the geometry) ──

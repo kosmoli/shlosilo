@@ -33,9 +33,14 @@
 //! v0 covers BTC (PSBT: fee, input/output counts, per-output address + amount,
 //! change marking against our master fingerprint, risk flags) and EVM
 //! (chain id, destination, value, calldata size, decoded ERC-20 selector).
-//! XMR keeps the shipped flow: its legs are session-bound and were validated
-//! with a real wallet, so a review page is a separate product decision, not a
-//! by-product of this module.
+//! XMR was the third gap: its container is encrypted with `CN(view_sk)`, so a page cannot be
+//! built from the payload alone and [`build`] (which takes no key material, by design) keeps
+//! answering `ChainKindUnsupported` for it. The keyed entry is
+//! [`build_xmr_request`]: the wallet's view key decrypts the container through the **signing
+//! path's own parser** (`business::review` never parses XMR itself — see
+//! `chain::xmr::review_facts`), and the resulting facts are rendered by [`build_xmr`]. A
+//! carrier that holds the wallet's keys (the product shell) calls the keyed entry; a keyless
+//! caller cannot, and gets the same refusal it got before.
 //!
 //! ## Chain axis (design note §9.3-2, batch 1)
 //!
@@ -47,7 +52,7 @@
 //! `dead_code` allowance below. It is scoped to exactly that combination, so a
 //! build that carries either chain still gets the lint.
 #![cfg_attr(
-    not(any(feature = "chain-btc", feature = "chain-eth")),
+    not(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr")),
     allow(dead_code)
 )]
 
@@ -59,6 +64,8 @@ use crate::address::eth;
 use crate::chain::btc::psbt::{self, KvRec, Psbt};
 #[cfg(feature = "chain-eth")]
 use crate::chain::eth::eip712_pool::{self, Eip712Node, Eip712Pool, KIND_ARRAY, KIND_STRUCT};
+#[cfg(feature = "chain-xmr")]
+use crate::chain::xmr::review_facts::XmrReviewFacts;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
 use crate::ur::ur_encode::UrTypeTag;
@@ -144,7 +151,7 @@ impl ReviewView {
     /// The next pushed line belongs with the one above it (label → value).
     ///
     /// Called right after a label so the paginator cannot open a page between them.
-    #[cfg(feature = "chain-eth")]
+    #[cfg(any(feature = "chain-eth", feature = "chain-xmr"))]
     fn glue_next_line(&mut self) {
         self.glue_next = true;
     }
@@ -190,6 +197,56 @@ impl ReviewView {
             let part = core::str::from_utf8(chunk)
                 .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
             self.push_str(part)?;
+        }
+        Ok(())
+    }
+
+    /// Push `prefix` + `text` as ONE logical line, wrapped at the frame width.
+    ///
+    /// A Monero address is 95 characters, so `to: <address>` cannot fit one 48-column row and
+    /// must not be truncated (the operator verifies the whole string). Splitting it into a
+    /// separate `to:` row and a bare address row would break the label-value pairing the
+    /// glue flag exists for; this keeps them one item that wraps, with the prefix on the first
+    /// row only. **Every** row of the item carries the glue flag, so the paginator can never
+    /// put the first half of an address on one page and the rest on the next — an address read
+    /// across a page turn cannot be compared with the wallet's. (If an item is longer than a
+    /// page, `next_page_end` falls back to one line per page rather than making a page empty.)
+    /// Continuation rows are unindented, exactly like [`Self::push_wrapped`].
+    fn push_prefixed_wrapped(&mut self, prefix: &str, text: &str) -> Result<()> {
+        if prefix.len() >= REVIEW_LINE_MAX {
+            // A label that alone fills a row: push it, then wrap the value under it.
+            self.push_str(prefix)?;
+            return self.push_wrapped(text);
+        }
+        let bytes = text.as_bytes();
+        let mut offset = 0usize;
+        let mut budget = REVIEW_LINE_MAX - prefix.len();
+        let mut first = true;
+        while offset < bytes.len() {
+            let take = core::cmp::min(budget, bytes.len() - offset);
+            let chunk = core::str::from_utf8(&bytes[offset..offset + take])
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+            let mut line = heapless::String::<REVIEW_LINE_MAX>::new();
+            if first {
+                line.push_str(prefix)
+                    .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+            }
+            line.push_str(chunk)
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+            if !first {
+                // A continuation row belongs with the rows above it (see above).
+                self.glue_next_line();
+            }
+            self.push_str(line.as_str())?;
+            offset += take;
+            budget = REVIEW_LINE_MAX;
+            first = false;
+        }
+        if text.is_empty() {
+            // An empty value must still draw the label: a bare `to:` row reads as a truncated
+            // address, while the caller's own degradation ("address unavailable") is not this
+            // helper's decision.
+            self.push_str(prefix)?;
         }
         Ok(())
     }
@@ -1927,6 +1984,187 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
     let calldata = crate::types::wire_bytes::wire_slice(&tx.data);
     push_calldata(&mut view, calldata, tx.destination)?;
     Ok(view)
+}
+
+// ─── XMR unsigned txset (design 2026-11-30 §9) ──────────────────────────────
+//
+// The page is a projection of `chain::xmr::review_facts`, which runs the SIGNING path's
+// parser over the container. Nothing here parses XMR, and nothing here sees a key: the
+// key lives in `build_xmr_request`, one call deep, in a `Zeroizing` owner inside
+// `facts_from_unsigned`.
+
+/// Does the review of this request need the wallet's Monero view key?
+///
+/// Only the XMR unsigned-txset container is encrypted with a key-derived stream
+/// (`ChaCha20(CN(view_sk))`); every other page is built from public bytes. The carrier asks
+/// this before it derives anything, so a BTC/ETH run never touches the wallet's Monero keys.
+#[cfg(feature = "chain-xmr")]
+pub fn needs_view_key(type_tag: UrTypeTag) -> bool {
+    matches!(
+        type_tag,
+        UrTypeTag::XmrTxUnsigned | UrTypeTag::CryptoMoneroTx
+    )
+}
+
+/// A build without the XMR chain can never render an XMR page, so nothing needs a key.
+#[cfg(not(feature = "chain-xmr"))]
+pub fn needs_view_key(type_tag: UrTypeTag) -> bool {
+    let _ = type_tag;
+    false
+}
+
+/// Build the XMR review page from the request container itself — the keyed entry.
+///
+/// An XMR page cannot be built from ciphertext, which is why [`build`] (no key material, by
+/// design) cannot render one: `view_sk` decrypts the container through the signing path's own
+/// parser, and the page is a projection of the model that parser produced. The key is
+/// borrowed, used, and wiped inside that call — it is never stored, never a field of the
+/// facts and never a character on the page.
+///
+/// `ws` is the span the review carves its pools, CryptoNight scratchpad and decrypted
+/// transient from. The session lends the **sign workspace**: it already holds exactly these
+/// pools for the signing leg (same `caps` constants, same parser) and is re-carved and
+/// zeroed right after the review. The PSBT `review_arena` cannot hold them — measured, see
+/// `chain::xmr::review_facts` (`pools_bytes()` alone is 100,864 B against a 77,824 B arena,
+/// before the 2 MiB CN scratchpad).
+#[cfg(feature = "chain-xmr")]
+pub fn build_xmr_request(view_sk: &[u8; 32], payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
+    let workspace = crate::chain::xmr::review_facts::carve(ws, payload.len()).ok_or_else(|| {
+        ShlosiloError::with_context(
+            ShlosiloErrorKind::BufferTooSmall,
+            crate::error::ErrorContext::RequiredLength(crate::chain::xmr::review_facts::ws_bytes(
+                payload.len(),
+            )),
+        )
+    })?;
+    let (facts, addr_used) = crate::chain::xmr::review_facts::facts_from_unsigned(
+        view_sk,
+        payload,
+        workspace.scratch,
+        workspace.pools,
+        &mut workspace.addr[..],
+    )?;
+    build_xmr(&facts, &workspace.addr[..addr_used])
+}
+
+/// Render the XMR page — design §9's table, in that order.
+///
+/// Pure: no key, no parse, no allocation, and every line is either a fixed word or a value
+/// re-rendered from the parsed model:
+///
+/// | line | content |
+/// |---|---|
+/// | 1 | `xmr send` (fixed title; the glass draws row 1 at 2x) |
+/// | 2 | `in <N> / out <M>` |
+/// | 3 | `send <amount> xmr` — the money leaving, change excluded |
+/// | 4 | `change <amount> xmr` — absent exactly when there is no change |
+/// | 5 | `fee <amount> xmr` — absent when it cannot be computed |
+/// | 6 | `unlock <N>` — absent when the wallet set no lock |
+/// | 7.. | `to: <address>` then `amount <n> xmr` (a subaddress adds `sub`) |
+/// | … | `and <N> more` when there are more destinations than the page itemizes |
+///
+/// Amounts always carry the `xmr` unit (a bare number was the topic of the 2026-11-05 review
+/// page review round), and addresses are shown in full, wrapped rather than abbreviated: the
+/// operator's job is to compare the whole string with what their wallet displayed.
+#[cfg(feature = "chain-xmr")]
+pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
+    let mut view = ReviewView::new();
+    view.input_count = u8::try_from(facts.in_count).unwrap_or(u8::MAX);
+    view.output_count = u8::try_from(facts.out_count).unwrap_or(u8::MAX);
+
+    view.push_str("xmr send")?;
+    view.push_fmt(format_args!(
+        "in {} / out {}",
+        facts.in_count, facts.out_count
+    ))?;
+    push_xmr_amount(&mut view, "send", facts.send_total, "")?;
+    if facts.change != 0 {
+        push_xmr_amount(&mut view, "change", facts.change, "")?;
+    }
+    if let Some(fee) = facts.fee {
+        push_xmr_amount(&mut view, "fee", fee, "")?;
+    }
+    if facts.unlock_time != 0 {
+        view.push_fmt(format_args!("unlock {}", facts.unlock_time))?;
+    }
+
+    // Destinations, in wire order. The address texts sit back to back in `addr_text` in the
+    // same order (each destination owns `text_len` bytes).
+    let mut at = 0usize;
+    for dest in facts.dests[..usize::from(facts.dests_listed)].iter() {
+        let end = at.saturating_add(usize::from(dest.text_len));
+        let text = addr_text.get(at..end).unwrap_or(&[]);
+        at = end;
+        let address = core::str::from_utf8(text)
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        if address.is_empty() {
+            // No displayable text (the wallet's `original` was empty or not printable ASCII):
+            // fixed words, never payload bytes. The amount row still rides with it.
+            view.push_str("to: address unavailable")?;
+        } else {
+            view.push_prefixed_wrapped("to: ", address)?;
+        }
+        // The amount belongs to the destination above it: no page break may separate them.
+        view.glue_next_line();
+        push_xmr_amount(
+            &mut view,
+            "amount",
+            dest.amount,
+            if dest.is_subaddress { " sub" } else { "" },
+        )?;
+    }
+    if facts.out_count > facts.dests_listed {
+        // A fold, not a truncation: the number of destinations the page does not itemize is
+        // printed, and the totals above already account for every one of them.
+        view.push_fmt(format_args!(
+            "and {} more",
+            facts.out_count - facts.dests_listed
+        ))?;
+    }
+    Ok(view)
+}
+
+/// `"<label> <amount> xmr<suffix>"` on one line, exact and unit-bearing.
+///
+/// Integer arithmetic only: piconero is the wire unit and 10^12 of them make one XMR, so the
+/// text is the exact value with trailing zeros trimmed (`0.001`, `0.09896958`,
+/// `0.00003042`) — no float, no rounding, and a value that cannot fit the frame fails closed
+/// (`EncodingBufferOverflow`) instead of printing a truncated number on a screen whose only
+/// job is to let someone authorise an exact amount.
+#[cfg(feature = "chain-xmr")]
+fn push_xmr_amount(view: &mut ReviewView, label: &str, piconero: u64, suffix: &str) -> Result<()> {
+    use core::fmt::Write as _;
+    /// Piconero per XMR (Monero's atomic unit; protocol constant).
+    const PICONERO_PER_XMR: u64 = 1_000_000_000_000;
+    let whole = piconero / PICONERO_PER_XMR;
+    let frac = piconero % PICONERO_PER_XMR;
+    let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
+    write!(&mut text, "{} {}", label, whole)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    if frac != 0 {
+        // 12 fractional digits, most significant first, trailing zeros trimmed.
+        let mut digits = [b'0'; 12];
+        let mut rest = frac;
+        for slot in digits.iter_mut().rev() {
+            *slot = b'0' + (rest % 10) as u8;
+            rest /= 10;
+        }
+        let mut end = digits.len();
+        while end > 0 && digits[end - 1] == b'0' {
+            end -= 1;
+        }
+        text.push('.')
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        for digit in &digits[..end] {
+            text.push(*digit as char)
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        }
+    }
+    text.push_str(" xmr")
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    text.push_str(suffix)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    view.push_str(text.as_str())
 }
 
 #[cfg(test)]

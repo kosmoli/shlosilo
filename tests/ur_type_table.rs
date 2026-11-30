@@ -6,8 +6,8 @@
 //! has to change, it is a product decision (and the on-screen wording is part of
 //! the fixed vocabulary — see `failure_text`), not a refactor.
 use shlosilo::ur::type_table::{
-    display, info, is_sign, known_types, reply_goes_to_qr, reply_type, review_gated, static_cstr,
-    unsupported, ALL_PHRASES, ALL_REPLY_TYPES,
+    display, info, is_sign, known_types, reply_goes_to_qr, reply_type, review_gated,
+    review_needs_key, static_cstr, unsupported, ALL_PHRASES, ALL_REPLY_TYPES,
 };
 
 /// Bring a Rust string into the state the product flow always sees: the decoder
@@ -71,14 +71,23 @@ fn sign_whitelist_matches_the_former_c_chain() {
     }
 }
 
+/// Which types the confirm gate covers.
+///
+/// XMR joined the list when `review::build_xmr` landed (design 2026-11-30 §9): an encrypted
+/// Monero container is as much "arbitrary spend authority" as a PSBT, and the only reason it
+/// used to be ungated was that no page could be built without the wallet's view key. The
+/// exchange legs (`xmr-output` / `xmr-keyimage`) stay ungated — they are not spend authority,
+/// they are the pairing handshake — and so does a peer's `xmr-txsigned`.
 #[test]
 fn review_gate_covers_exactly_the_types_we_can_summarize() {
-    let gated = ["crypto-psbt", "psbt", "eth-sign-request"];
+    // Two gates, because the pages differ in what they need: a **keyless** page is built from
+    // the payload alone, an **XMR** page needs the wallet's view key (the container is
+    // encrypted). Keeping them as separate flags is what lets a carrier without a key keep
+    // signing XMR without review, while a carrier with one cannot sign it blind.
+    let keyless_gated = ["crypto-psbt", "psbt", "eth-sign-request"];
+    let needs_key = ["xmr-txunsigned", "crypto-monero-tx"];
     let ungated = [
-        // XMR keeps its shipped session-bound flow (gating it would change a
-        // product path, not close a blind-signing hole)
-        "xmr-txunsigned",
-        "crypto-monero-tx",
+        // Not sign requests at all: exchange legs and a peer's reply container.
         "xmr-txsigned",
         "xmr-output",
         "xmr-keyimage",
@@ -86,16 +95,47 @@ fn review_gate_covers_exactly_the_types_we_can_summarize() {
         "unknown",
         "",
     ];
-    for t in gated {
+    for t in keyless_gated {
         assert!(review_gated(t), "review_gated({t}) must be true");
+        assert!(
+            !review_needs_key(t),
+            "{t} is keyless: no view key may be required"
+        );
         assert!(
             is_sign(t),
             "{t} is review-gated, so it must also be a sign type"
         );
     }
+    for t in needs_key {
+        assert!(review_needs_key(t), "review_needs_key({t}) must be true");
+        assert!(!review_gated(t), "{t} must not also claim the keyless gate");
+        assert!(
+            is_sign(t),
+            "{t} needs a page, so it must also be a sign type"
+        );
+    }
     for t in ungated {
         assert!(!review_gated(t), "review_gated({t}) must be false");
+        assert!(!review_needs_key(t), "review_needs_key({t}) must be false");
     }
+    // No row may claim both: a page either needs a secret or it does not.
+    for t in known_types() {
+        assert!(
+            !(review_gated(t) && review_needs_key(t)),
+            "{t} claims both gates"
+        );
+    }
+    // Every sign type is reviewed by one of the two gates. A sign type with neither is a
+    // request the device would sign blind — the hole the XMR page closed.
+    for t in known_types() {
+        if is_sign(t) {
+            assert!(
+                review_gated(t) || review_needs_key(t),
+                "{t} is signable but has no review page"
+            );
+        }
+    }
+
     // The latent trap the old C had: `ur_type_is_sign` folded case while
     // `review_type_gated` did not, so an upper-cased CRYPTO-PSBT would have signed
     // without review. The table folds case for both, so the two can no longer

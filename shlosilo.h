@@ -309,6 +309,16 @@
 
 #if defined(SHLOSILO_CHAIN_XMR)
 /**
+ * Destinations the page itemizes. Beyond this it prints `and N more` — a fold, not a
+ * truncation: the count of what is hidden is always printed.
+ */
+#define XMR_REVIEW_DESTS_MAX 8
+#endif
+
+
+
+#if defined(SHLOSILO_CHAIN_XMR)
+/**
  * Entropy length lower bound (a misuse guard, not an entropy-quality check — see the module docs).
  */
 #define ENTROPY_MIN_LEN 16

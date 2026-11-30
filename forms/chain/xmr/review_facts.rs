@@ -1,0 +1,460 @@
+//! XMR unsigned-txset review facts — the numbers an operator must approve before an
+//! `xmr-txunsigned` request is signed (design 2026-11-30 §9).
+//!
+//! # One parser, two faces
+//!
+//! An XMR review cannot be built from the payload the way a PSBT page can: the container
+//! is `ChaCha20(CN(view_sk))`-encrypted, so nothing is readable until the wallet's view
+//! key decrypts it. This module therefore calls **the signing path's own parser**,
+//! [`decrypt_and_parse_unsigned_tx`] — zero-allocation, caller `scratch` plus typed pools
+//! ([`UnsignedTxPools`]) — and projects the resulting model into a flat, displayable
+//! [`XmrReviewFacts`].
+//!
+//! Writing a second "just scan the aggregate values" walker over the plaintext was the
+//! obvious shortcut and is deliberately not taken: two plaintext parsers drift, and the
+//! page must show exactly what the signer will read. If a fact cannot be derived from the
+//! parsed model, the page does not show it (see [`XmrReviewFacts::fee`]).
+//!
+//! # Memory (measured, not assumed)
+//!
+//! [`pools_bytes`] answers the memory question the design asks: what the model pools cost.
+//! **Measured on the host profile: 100,864 B, i.e. 23,040 B MORE than the shell's
+//! `review_arena` (`limits::PSBT_ARENA_BYTES` = 77,824 B)** — and the decryption
+//! additionally needs the algorithm-defined 2 MiB CryptoNight-V0 scratchpad
+//! (`caps::SIGN_WS_CN_SCRATCH`), which is 27x the arena on its own. So the review cannot
+//! be carved from the PSBT review arena, as §9 assumed. It is carved from the span that
+//! already holds *exactly these pools* on the signing leg —
+//! `SignWsLayout::compute().total` (2,921,767 B on this profile), which the session lends
+//! here because review ends before signing starts. No capacity is shrunk, and there is no
+//! second, smaller pool: [`ws_bytes`] reports the real requirement and
+//! [`carve`] refuses a span that cannot hold it.
+//!
+//! # Secrets
+//!
+//! `view_sk` never leaves the caller: the ChaCha key is derived inside
+//! [`facts_from_unsigned`] through the sign path's own CN helper, held in a `Zeroizing`
+//! owner, and wiped before the facts are returned. The plaintext transient is wiped by
+//! the parser itself on every return path; the CN scratchpad is wiped by the CN core.
+//! Nothing key-shaped is a field of [`XmrReviewFacts`].
+
+use crate::chain::xmr::unsigned_txset::{
+    chacha_key_from_view_sk, decrypt_and_parse_unsigned_tx, TxConstructionData, TxDestinationEntry,
+    TxSourceEntry, UnsignedTxPools,
+};
+use crate::error::{ErrorContext, Result, ShlosiloError, ShlosiloErrorKind};
+use crate::types::caps;
+
+/// Destinations the page itemizes. Beyond this it prints `and N more` — a fold, not a
+/// truncation: the count of what is hidden is always printed.
+pub const XMR_REVIEW_DESTS_MAX: usize = 8;
+
+/// Longest address text one destination keeps for display (the parser's own leaf cap,
+/// `caps::DEST_ORIGINAL_MAX`) — the buffer region one destination owns.
+pub const XMR_REVIEW_ADDR_BYTES: usize = caps::DEST_ORIGINAL_MAX;
+
+/// One destination, as the page will show it.
+///
+/// `text_len` is how many bytes of the caller's address buffer belong to this
+/// destination; the texts are laid out back to back in destination order, so the renderer
+/// walks them with no offsets of its own. `text_len == 0` means **no displayable text**:
+/// the wallet sent an empty or non-printable `original` string, and the page must say that
+/// instead of drawing payload bytes (see [`XMR_REVIEW_ADDR_BYTES`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct XmrDestFact {
+    /// Piconero, exactly as the wire carried it.
+    pub amount: u64,
+    /// Bytes this destination's address text occupies in the caller's address buffer.
+    pub text_len: u16,
+    /// The wallet flagged this destination as a subaddress (`tx_destination_entry.is_subaddress`).
+    pub is_subaddress: bool,
+}
+
+/// Everything the XMR page may show, derived from the parsed unsigned-txset model.
+///
+/// Amounts are **piconero** (the wire unit) — the renderer converts once, so no rounding
+/// happens anywhere in the derivation. `fee` is `None` when it cannot be computed
+/// (`Σ in < Σ out + change`, or a total that would overflow), and the page then omits the
+/// line rather than printing a guess.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct XmrReviewFacts {
+    /// Transactions in the container (summed: a txset may carry more than one).
+    pub tx_count: u16,
+    /// Inputs (sources) across every transaction.
+    pub in_count: u16,
+    /// `Σ sources[i].amount`.
+    pub in_total: u64,
+    /// Destinations (payments) across every transaction — including ones the page folds.
+    pub out_count: u16,
+    /// `Σ dests[].amount` — the money leaving, change excluded.
+    pub send_total: u64,
+    /// `Σ change_dts.amount` — money coming back to this wallet.
+    pub change: u64,
+    /// `in_total − send_total − change`, or `None` when that does not add up.
+    pub fee: Option<u64>,
+    /// Latest `unlock_time` in the container (0 = no lock).
+    pub unlock_time: u64,
+    /// The first [`XMR_REVIEW_DESTS_MAX`] destinations, in wire order.
+    pub dests: [XmrDestFact; XMR_REVIEW_DESTS_MAX],
+    /// How many of [`XmrReviewFacts::dests`] are filled.
+    pub dests_listed: u16,
+}
+
+impl Default for XmrReviewFacts {
+    fn default() -> Self {
+        XmrReviewFacts {
+            tx_count: 0,
+            in_count: 0,
+            in_total: 0,
+            out_count: 0,
+            send_total: 0,
+            change: 0,
+            fee: Some(0),
+            unlock_time: 0,
+            dests: [XmrDestFact::default(); XMR_REVIEW_DESTS_MAX],
+            dests_listed: 0,
+        }
+    }
+}
+
+// ============ Workspace: what the review needs, and where it comes from ============
+
+fn align_up(off: usize, align: usize) -> usize {
+    (off + align - 1) & !(align - 1)
+}
+
+fn ws_next(off: &mut usize, align: usize, size: usize) -> usize {
+    let start = align_up(*off, align);
+    *off = start + size;
+    start
+}
+
+/// Alignment the workspace **base** must have.
+///
+/// Same rule (and the same 16) as `SignWsLayout` / `PairingWsLayout`: offsets are computed
+/// as if the buffer started here, so the carve aligns the base up and [`ws_bytes`] carries
+/// the worst-case slack. Without it a safe caller passing `&mut raw[1..]` would hand out a
+/// typed span at an odd address — the A2-03 defect the pairing carve already fixed.
+const XMR_REVIEW_WS_BASE_ALIGN: usize = 16;
+
+/// One computation behind both [`ws_bytes`] and [`carve`] (the probe and the carve must
+/// never disagree — same discipline as `PairingWsLayout`).
+struct ReviewWsLayout {
+    cn_scratch: usize,
+    plain: usize,
+    txes: usize,
+    sources: usize,
+    splitted_dsts: usize,
+    selected_transfers: usize,
+    extra: usize,
+    dests: usize,
+    subaddr_indices: usize,
+    /// The seven pool spans added up — the design's §9 "how many bytes do the pools need"
+    /// number, reported by [`pools_bytes`].
+    pools: usize,
+    addr: usize,
+    total: usize,
+}
+
+impl ReviewWsLayout {
+    /// `payload_len` is the whole request container (magic + nonce + ciphertext +
+    /// signature); the decrypted transient is always shorter, so it is a safe upper bound
+    /// for the parser's scratch.
+    fn compute(payload_len: usize) -> Self {
+        let mut off = 0usize;
+        // CryptoNight-V0 scratchpad first, u128-aligned: the CN core validates the slot
+        // (same slot rule as `SignWsLayout`'s CN phase and the pairing workspace).
+        let cn_scratch = ws_next(
+            &mut off,
+            core::mem::align_of::<u128>(),
+            caps::SIGN_WS_CN_SCRATCH,
+        );
+        let plain = ws_next(&mut off, core::mem::align_of::<u8>(), payload_len);
+        let txes = ws_next(
+            &mut off,
+            core::mem::align_of::<Option<TxConstructionData<'static>>>(),
+            core::mem::size_of::<Option<TxConstructionData<'static>>>() * caps::SIGN_WS_TXES,
+        );
+        let sources = ws_next(
+            &mut off,
+            core::mem::align_of::<Option<TxSourceEntry>>(),
+            core::mem::size_of::<Option<TxSourceEntry>>() * caps::SIGN_WS_SOURCES,
+        );
+        let splitted_dsts = ws_next(
+            &mut off,
+            core::mem::align_of::<TxDestinationEntry>(),
+            core::mem::size_of::<TxDestinationEntry>() * caps::SIGN_WS_SPLITS,
+        );
+        let selected_transfers = ws_next(
+            &mut off,
+            core::mem::align_of::<usize>(),
+            core::mem::size_of::<usize>() * caps::SIGN_WS_SEL,
+        );
+        let extra = ws_next(&mut off, core::mem::align_of::<u8>(), caps::SIGN_WS_EXTRA);
+        let dests = ws_next(
+            &mut off,
+            core::mem::align_of::<TxDestinationEntry>(),
+            core::mem::size_of::<TxDestinationEntry>() * caps::SIGN_WS_DESTS,
+        );
+        let subaddr_indices = ws_next(
+            &mut off,
+            core::mem::align_of::<u32>(),
+            core::mem::size_of::<u32>() * caps::SIGN_WS_SUBIDX,
+        );
+        // The demand number, before any alignment padding: what the model itself costs.
+        let pools = core::mem::size_of::<Option<TxConstructionData<'static>>>()
+            * caps::SIGN_WS_TXES
+            + core::mem::size_of::<Option<TxSourceEntry>>() * caps::SIGN_WS_SOURCES
+            + core::mem::size_of::<TxDestinationEntry>() * caps::SIGN_WS_SPLITS
+            + core::mem::size_of::<usize>() * caps::SIGN_WS_SEL
+            + caps::SIGN_WS_EXTRA
+            + core::mem::size_of::<TxDestinationEntry>() * caps::SIGN_WS_DESTS
+            + core::mem::size_of::<u32>() * caps::SIGN_WS_SUBIDX;
+        let addr = ws_next(
+            &mut off,
+            core::mem::align_of::<u8>(),
+            XMR_REVIEW_ADDR_BYTES * XMR_REVIEW_DESTS_MAX,
+        );
+        // Trailing pad to the base alignment plus the worst-case base shift: the length
+        // query has to be a SUFFICIENT number, or a caller that allocates exactly `total`
+        // could fail to carve an unaligned buffer.
+        let total = align_up(off, XMR_REVIEW_WS_BASE_ALIGN) + (XMR_REVIEW_WS_BASE_ALIGN - 1);
+        debug_assert_eq!(cn_scratch, 0, "the CN scratchpad heads the workspace");
+        ReviewWsLayout {
+            cn_scratch,
+            plain,
+            txes,
+            sources,
+            splitted_dsts,
+            selected_transfers,
+            extra,
+            dests,
+            subaddr_indices,
+            pools,
+            addr,
+            total,
+        }
+    }
+}
+
+/// Bytes the parsed-model pools alone need — the design's §9 memory question, answered
+/// from `core::mem::size_of` and the caps constants (never a copied number).
+///
+/// Measured 100,864 B on the host profile against a 77,824 B `review_arena`: the review
+/// pools do **not** fit the PSBT arena. See the module docs.
+pub fn pools_bytes() -> usize {
+    ReviewWsLayout::compute(0).pools
+}
+
+/// Bytes a review workspace needs for one `payload_len`-byte request container.
+///
+/// This is the number the carrier's span must cover: the CryptoNight scratchpad, the
+/// decrypted transient, the model pools and the address text.
+pub fn ws_bytes(payload_len: usize) -> usize {
+    ReviewWsLayout::compute(payload_len).total
+}
+
+/// The carve: everything one review borrows, out of one caller span.
+pub struct XmrReviewWs<'a> {
+    /// `[CryptoNight-V0 scratchpad ‖ decrypted-container transient]` as ONE span, because
+    /// [`facts_from_unsigned`] takes the single `scratch` argument the parser chain needs
+    /// two views of. Secret-bearing while the parse runs; both halves are wiped before the
+    /// call returns.
+    pub scratch: &'a mut [u8],
+    /// The parsed-model pools — the same [`UnsignedTxPools`] the signing leg hands its own
+    /// parser.
+    pub pools: UnsignedTxPools<'a>,
+    /// Address text the facts point into ([`XMR_REVIEW_DESTS_MAX`] ×
+    /// [`XMR_REVIEW_ADDR_BYTES`]).
+    pub addr: &'a mut [u8],
+}
+
+/// Carve a review workspace out of caller bytes. `None` when the span is smaller than
+/// [`ws_bytes`] — the carve never partially succeeds.
+pub fn carve(buf: &mut [u8], payload_len: usize) -> Option<XmrReviewWs<'_>> {
+    let l = ReviewWsLayout::compute(payload_len);
+    if buf.len() < l.total {
+        return None;
+    }
+    buf[..l.total].fill(0);
+    // Align the base up before any offset is applied (see `XMR_REVIEW_WS_BASE_ALIGN`).
+    let base: *mut u8 = {
+        let raw = buf.as_mut_ptr() as usize;
+        let aligned = align_up(raw, XMR_REVIEW_WS_BASE_ALIGN);
+        debug_assert!(aligned + l.total - (XMR_REVIEW_WS_BASE_ALIGN - 1) <= raw + buf.len());
+        aligned as *mut u8
+    };
+    // SAFETY: every offset comes from `ReviewWsLayout::compute` (the same computation
+    // `ws_bytes` reports) and the spans are disjoint by construction and inside `buf`; the
+    // element slices below are handed out only after each slot is explicitly initialised.
+    unsafe fn at<'a, T>(base: *mut u8, off: usize, count: usize) -> &'a mut [T] {
+        // SAFETY: caller (this carve) guarantees `off`/`count` come from the review
+        // workspace layout and stay inside one base allocation.
+        unsafe { core::slice::from_raw_parts_mut(base.add(off) as *mut T, count) }
+    }
+    let txes: &mut [Option<TxConstructionData>] = unsafe { at(base, l.txes, caps::SIGN_WS_TXES) };
+    for slot in txes.iter_mut() {
+        // SAFETY: the slot is inside the span just carved and uninitialised (the fill(0)
+        // above is byte-level); `write` of `None` initialises it with no drop of garbage.
+        unsafe { core::ptr::write(slot, None) };
+    }
+    let sources: &mut [Option<TxSourceEntry>] =
+        unsafe { at(base, l.sources, caps::SIGN_WS_SOURCES) };
+    for slot in sources.iter_mut() {
+        // SAFETY: same as above — plain data with no `Drop` is not the case here, so the
+        // slot must be initialised explicitly before any slice view is handed out.
+        unsafe { core::ptr::write(slot, None) };
+    }
+    let splitted_dsts: &mut [TxDestinationEntry] =
+        unsafe { at(base, l.splitted_dsts, caps::SIGN_WS_SPLITS) };
+    for slot in splitted_dsts.iter_mut() {
+        // SAFETY: as above; `TxDestinationEntry::default()` is the placeholder the parser's
+        // own `SliceVec::new` would write anyway.
+        unsafe { core::ptr::write(slot, TxDestinationEntry::default()) };
+    }
+    let selected_transfers: &mut [usize] =
+        unsafe { at(base, l.selected_transfers, caps::SIGN_WS_SEL) };
+    let extra: &mut [u8] = unsafe { at(base, l.extra, caps::SIGN_WS_EXTRA) };
+    let dests: &mut [TxDestinationEntry] = unsafe { at(base, l.dests, caps::SIGN_WS_DESTS) };
+    for slot in dests.iter_mut() {
+        // SAFETY: as above.
+        unsafe { core::ptr::write(slot, TxDestinationEntry::default()) };
+    }
+    let subaddr_indices: &mut [u32] = unsafe { at(base, l.subaddr_indices, caps::SIGN_WS_SUBIDX) };
+    let addr: &mut [u8] = unsafe { at(base, l.addr, XMR_REVIEW_ADDR_BYTES * XMR_REVIEW_DESTS_MAX) };
+    // `[CN scratchpad ‖ plaintext transient]` as ONE contiguous span, because
+    // `facts_from_unsigned` takes the single `scratch` argument the parser chain needs two
+    // views of. The CN half heads the workspace (offset 0, 16-aligned by construction), so the
+    // span starts at the base and ends where the first pool begins.
+    let scratch: &mut [u8] = unsafe { at(base, 0, l.plain + payload_len) };
+    debug_assert_eq!(l.cn_scratch, 0, "the CN scratchpad heads the workspace");
+    debug_assert!(
+        l.plain + payload_len <= l.txes,
+        "the scratch span must end before the first pool"
+    );
+    Some(XmrReviewWs {
+        scratch,
+        pools: UnsignedTxPools {
+            txes,
+            sources,
+            splitted_dsts,
+            selected_transfers,
+            extra,
+            dests,
+            subaddr_indices,
+        },
+        addr,
+    })
+}
+
+// ============ Facts from the parsed model ============
+
+/// Derive the review facts from an encrypted unsigned-txset container.
+///
+/// `scratch` is `[CN scratchpad ‖ plaintext transient]` (see [`XmrReviewWs::scratch`]);
+/// `pools` and `addr_buf` are the caller's model pools and address text region. Returns the
+/// facts plus how many bytes of `addr_buf` were written — the renderer walks that prefix
+/// destination by destination using [`XmrDestFact::text_len`].
+///
+/// Errors are the parser's own: a wrong view key, a tampered container or an unparseable
+/// one all surface as `EncodingInvalidFormat` / `BufferTooSmall` here, which is what makes
+/// "the page is never built from a request this device would refuse to sign" true.
+pub fn facts_from_unsigned(
+    view_sk: &[u8; 32],
+    payload: &[u8],
+    scratch: &mut [u8],
+    pools: UnsignedTxPools<'_>,
+    addr_buf: &mut [u8],
+) -> Result<(XmrReviewFacts, usize)> {
+    let cn_len = caps::SIGN_WS_CN_SCRATCH;
+    if scratch.len() < cn_len {
+        return Err(ShlosiloError::with_context(
+            ShlosiloErrorKind::BufferTooSmall,
+            ErrorContext::RequiredLength(cn_len),
+        ));
+    }
+    // `view_sk` is used twice by the parser chain (the Schnorr check inside the fused
+    // decrypt and the ChaCha key here); the key itself lives only in this `Zeroizing`
+    // owner and is wiped when this function returns.
+    let (cn_scratch, plain) = scratch.split_at_mut(cn_len);
+    let chacha_key = chacha_key_from_view_sk(view_sk, cn_scratch)?;
+    // The signing path's parser, unmodified — the page is a projection of its model.
+    let unsigned = decrypt_and_parse_unsigned_tx(payload, view_sk, &chacha_key, plain, pools)?;
+    drop(chacha_key);
+
+    let mut facts = XmrReviewFacts::default();
+    let mut addr_used = 0usize;
+    for tx in unsigned.txes.iter().flatten() {
+        facts.tx_count += 1;
+        for source in tx.sources.iter().flatten() {
+            facts.in_count += 1;
+            // A sum above u64 cannot be a Monero transaction (the entire money supply,
+            // 18.4M XMR, fits in u64 piconero with almost no headroom), so an overflow is
+            // a malformed request: fail closed instead of drawing a wrapped total.
+            facts.in_total = facts
+                .in_total
+                .checked_add(source.amount)
+                .ok_or_else(invalid)?;
+        }
+        for dest in tx.dests.iter() {
+            facts.out_count += 1;
+            facts.send_total = facts
+                .send_total
+                .checked_add(dest.amount)
+                .ok_or_else(invalid)?;
+            if usize::from(facts.dests_listed) < XMR_REVIEW_DESTS_MAX {
+                let text_len = copy_address_text(dest, addr_buf, addr_used)?;
+                addr_used += usize::from(text_len);
+                facts.dests[usize::from(facts.dests_listed)] = XmrDestFact {
+                    amount: dest.amount,
+                    text_len,
+                    is_subaddress: dest.is_subaddress,
+                };
+                facts.dests_listed += 1;
+            }
+        }
+        facts.change = facts
+            .change
+            .checked_add(tx.change_dts.amount)
+            .ok_or_else(invalid)?;
+        if tx.unlock_time > facts.unlock_time {
+            facts.unlock_time = tx.unlock_time;
+        }
+    }
+    // Honest fee: only when the three totals really add up. `checked_sub` failing is not a
+    // number we may show as `0`.
+    facts.fee = facts
+        .in_total
+        .checked_sub(facts.send_total)
+        .and_then(|rest| rest.checked_sub(facts.change));
+    Ok((facts, addr_used))
+}
+
+fn invalid() -> ShlosiloError {
+    ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)
+}
+
+/// Copy one destination's address text into `addr` at `used`, returning its length.
+///
+/// The text is the wallet's own `original` string, shown in full (never abbreviated): the
+/// operator's job is to compare the whole address against the one their wallet displayed.
+/// Only printable ASCII is copied — a Monero address is base58, so anything else is not an
+/// address and must not reach a screen; such a destination answers `text_len = 0` and the
+/// page says `address unavailable` instead of drawing payload bytes.
+fn copy_address_text(dest: &TxDestinationEntry, addr: &mut [u8], used: usize) -> Result<u16> {
+    let original = &dest.original[..];
+    if original.is_empty() || original.len() > XMR_REVIEW_ADDR_BYTES {
+        return Ok(0);
+    }
+    if !original.iter().all(|b| (0x21..=0x7e).contains(b)) {
+        return Ok(0);
+    }
+    let end = used + original.len();
+    let slot = addr.get_mut(used..end).ok_or_else(|| {
+        ShlosiloError::with_context(
+            ShlosiloErrorKind::BufferTooSmall,
+            ErrorContext::RequiredLength(end),
+        )
+    })?;
+    slot.copy_from_slice(original);
+    Ok(original.len() as u16)
+}

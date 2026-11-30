@@ -907,9 +907,15 @@ fn review(options: &Options) -> Result<ExitCode, String> {
 ///
 /// Every page goes through [`layout::compose`], which is what the panel paints, so the rows
 /// printed here are the rows that would be drawn. The mode pages forward and stops before
-/// signing — the seam's `Confirm` is never reached — which is why `--seed-hex` is optional:
-/// forms is never asked to sign, and a zero seed is lent only because [`ShellConfig`] has no
-/// absent-seed shape.
+/// signing — the seam's `Confirm` is never reached — which is why `--seed-hex` is optional for
+/// the chains that need no key to be described (BTC, ETH): forms is never asked to sign, and a
+/// zero seed is lent only because [`ShellConfig`] has no absent-seed shape.
+///
+/// An **XMR** request is the exception and always was in substance: its container is encrypted
+/// with `ChaCha20(CN(view_sk))`, so the page itself cannot be built without the wallet's view
+/// key (design 2026-11-30 §9). With no `--seed-hex` the derived key is the wrong one and the run
+/// refuses in forms' fixed words — which is the honest outcome, and the reason a dump of an XMR
+/// request passes the seed.
 fn dump_pages(options: &Options) -> Result<ExitCode, String> {
     let input = options
         .input

@@ -2197,25 +2197,104 @@ mod tests {
         );
     }
 
+    /// The XMR review page changed nothing about what gets signed.
+    ///
+    /// Design §9's requirement in its strongest form: the pages are a *gate*, not an input.
+    /// Fixed seed and fixed entropy, two paths that must agree byte for byte:
+    ///
+    /// * the full session — the lab container is served to `run_once`, which now builds the
+    ///   review page (the gate is on for `xmr-txunsigned`), pages through it, confirms, and signs;
+    /// * `sign_reviewed_ws` called directly on the same container with the same key material
+    ///   and the same entropy, no page built at all.
+    ///
+    /// Equality is the statement that building the page touches nothing the signer reads. (The
+    /// absolute digest is NOT pinned: on a host the entropy comes from `/dev/urandom`, so two
+    /// CLI runs legitimately differ. What is pinned is that the *review* does not contribute.)
+    #[test]
+    fn the_xmr_review_page_does_not_change_the_signed_artifact() {
+        use shlosilo::business::review_binding::ReviewedDigest;
+        use shlosilo::business::sign::{carve_sign_ws, SignInput};
+        use shlosilo::ur::ur_encode::UrTypeTag;
+
+        let unsigned = include_bytes!("../../../tests/fixtures/xmr_stagenet_lab_unsigned.bin");
+        // The recording the session is fed: the container's own UR fountain frames.
+        let mut encoder =
+            shlosilo::ur::ur_multipart::UrMultipartEncoder::new("xmr-txunsigned", unsigned, 200)
+                .expect("encoder");
+        let fragments = encoder.fragment_count();
+        let mut recorded = String::new();
+        for _ in 0..(2 * fragments + 2) {
+            recorded.push_str(&encoder.next_frame().expect("frame"));
+            recorded.push('\n');
+        }
+        let session = multi_message_file("xmr_review_then_sign", &[recorded.as_str()]);
+
+        let seed = cake_lab_seed();
+        let entropy = [0x55u8; 32];
+        let (result, _, carrier) = run_session(&session, &seed, &entropy);
+        result.expect("the lab container reviews and signs");
+        let reviewed = carrier.emitted().expect("a signed artifact").clone();
+        assert_eq!(reviewed.type_name, "xmr-txsigned");
+        assert_eq!(
+            reviewed.bytes, 4046,
+            "the signed container's size is part of the acceptance receipt"
+        );
+
+        // The same signature, straight through forms' entry, with no review on the path.
+        let mut sign_ws_bytes = vec![0u8; shlosilo::business::sign::SignWsLayout::compute().total];
+        let mut out = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+        let written = {
+            let mut sign_ws = carve_sign_ws(&mut sign_ws_bytes).expect("sign workspace");
+            shlosilo::business::sign::sign_reviewed_ws(
+                SignInput::Seed { seed: &seed },
+                UrTypeTag::XmrTxUnsigned,
+                unsigned,
+                ReviewedDigest::of(unsigned).expect("digest"),
+                &[],
+                &entropy,
+                Some(&mut sign_ws),
+                None,
+                &mut out,
+            )
+            .expect("the direct sign entry")
+        };
+        assert_eq!(
+            written, reviewed.bytes,
+            "the review must not add or drop a byte of the artifact"
+        );
+        let direct = shlosilo::encoding::sha256::hash(&out[..written]).expect("sha256");
+        assert_eq!(
+            Some(direct),
+            reviewed.digest,
+            "building the review page must not change a byte of the signature"
+        );
+        let _ = std::fs::remove_file(&session);
+    }
+
     /// **Red pin (blocked).** An XMR pairing leg followed by an XMR signing leg in one session.
     ///
     /// This is the end-to-end shape the design exists for (§4 acceptance 3), and it does not
-    /// pass today for two reasons that are outside this crate:
+    /// pass yet. What changed with the XMR review page (design 2026-11-30 §9) and what is left:
     ///
-    /// 1. `tests/fixtures/tx2_cake_real_unsigned.bin` — the only real Cake XMR signing request
-    ///    we hold — carries additional tx keys on its spent input, which our sign path's
-    ///    selection rejects ("F2", pinned separately in
-    ///    `tests/pin_signed_key_images_wallet_indexed.rs`, where the fixture is stripped before
-    ///    signing). A stripped container is not a recording, so the session path cannot use it:
-    ///    the file transport must hand over the wallet's bytes verbatim.
-    /// 2. forms has no XMR review builder yet (`review::build` has no XMR branch and
-    ///    `type_table` keeps `xmr-txunsigned` `review_gated: false`), so an XMR sign leg today
-    ///    would sign without the pages the design's §3.2 requires.
+    /// * The review gap is **closed**: forms has `review::build_xmr_request` /
+    ///   `review::build_xmr`, `type_table` gates `xmr-txunsigned`, and the shell derives the
+    ///   wallet's view key for exactly that page. `tests/xmr_review_page.rs` and
+    ///   `tests/xmr_review_pages.rs` (this crate, `--dump-pages` on the lab container) are the
+    ///   pins, so the pages the design's §3.2 requires are no longer missing.
+    /// * What remains is the *session* material: this test pairs one recording with a container
+    ///   from a different wallet state — `cake_real_frames.txt` (the Cake wallet's output export,
+    ///   which is what the pairing leg derives key-image records from) and
+    ///   `tx2_cake_real_unsigned.bin` (the tx2 case's unsigned container). Measured: the pairing
+    ///   leg answers `xmr-keyimage` and the sign leg is then **refused** (`ShellError::Refused`),
+    ///   which is forms' key-image retention contract doing its job — a record is positional
+    ///   (`transfer_idx` = the wallet's own transfer index) and the retained set does not cover
+    ///   this container's input.
     ///
-    /// Neither is a session problem: the shell reaches the sign leg and hands over the pairing
-    /// records. Un-ignore it when a strip-free XMR fixture and the review builder both land.
+    /// Un-ignore it when a pairing export and an unsigned container from the SAME wallet state
+    /// exist as one recording. (The old note here blamed an add-keys defect in the sign path;
+    /// design §8 disproved that on 2026-11-30 and the strip is gone.)
     #[test]
-    #[ignore = "needs a strip-free XMR signing fixture (F2 add-keys) and forms' XMR review builder"]
+    #[ignore = "needs a pairing export and an unsigned container from the same wallet state"]
     fn xmr_pairing_then_xmr_signing_in_one_session() {
         let unsigned = include_bytes!("../../../tests/fixtures/tx2_cake_real_unsigned.bin");
         let frame = shlosilo::ur::ur_encode::encode(

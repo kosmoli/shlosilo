@@ -310,3 +310,35 @@
   语义唯一的外部锚点（keystone 树里没有已签名 1559 夹具，见
   `docs/eth-signature-codec.md`）。毒丸：翻转 yParity 必须恢复出**不同**地址。
 - **隐私**: 主网公开链上数据，无密钥材料；可公开提交。
+
+## xmr_stagenet_lab_unsigned.bin
+
+- **来源**: `~/works/xmr-stagenet-lab/artifacts/unsigned_txset.bin`（同一件的别名
+  `artifacts/unsigned_monero_tx`），逐字节拷贝。monero-wallet-cli v0.18.5.1 `--stagenet`
+  **watch-only** `transfer 0.001 XMR 回自己` 产出的 `dump_tx_to_str` 容器
+  （`Monero unsigned tx set\x05` + `encrypt(view_sk)`）；造件脚本 `make_unsigned.py`。
+- **网络**: Monero **stagenet**（真链 faucet 到账 0.1 XMR 后构造；不碰主网）
+- **钱包**: BIP-39 熵 `0x22×32`（stagenet 测试件，可公开）→ 设备同钥派生
+  spend/view；对应 BIP-39 seed hex
+  `70917bed4c059d5cefa8511eb432b7a39cfb96ef6687e72e68f61abb5d038e94c3c8251a7aef75ae2e641c9d6500ab3ac0bcb9e26abfa06a2c62ef77fb1fcb5f`
+  （`flux/luckyfox` 的 `--seed-hex`、root 侧测试的同名常量）；stagenet 地址
+  `59XTb28LSyCW8V1vMQZcfLFNuVUTTm8rp23NRiULyUbdQ8eWa4kNygGdCMjuTF8yHW7kySrSq7qbQLfkaPAycvEBDdVAWtX`
+- **大小**: 2,052 bytes
+- **SHA-256**: `346d8e4ad3be75134aebe14160502db229280d2b57e96bdd4addb25b36feb788`
+- **金标（钱包自己的 `describe_transfer`，本文件所有金额断言的唯一来源）**:
+  **1 输入 0.1 XMR** → 付自己 **0.001 XMR** / **找零 0.09896958 XMR** 回同一地址 /
+  **fee 0.00003042 XMR** / ring 16。`tests/xmr_review_page.rs` 与
+  `flux/luckyfox/tests/xmr_review_pages.rs` 逐字钉这五个数（对不上就是解析或字段取错，
+  **不许改断言**）。
+- **注意**: 与仓里既有的 `unsigned_txset.bin`（`85fd30ae…`）**不是同一件**——那一份是
+  主网 1 入 2 出的另一笔，别的测试在用，不要混用/替换。
+- **用途**:
+  - XMR 审阅面金标（设计 2026-11-30 §9）：`review::build_xmr_request` 出页，
+    `tests/xmr_review_page.rs` 钉行文与金额；
+  - 载体产品面：`flux/luckyfox/tests/xmr_review_pages.rs` 用 `--dump-pages` 驱动真二进制，
+    钉"出页 + 页上无载荷派生字节 + 错 seed 固定词拒签"；
+  - 会话签名腿的端到端材料（`--dump-frames` 同一夹具）。
+- **隐私**: stagenet 实验钱包，无真实资金；容器加密于该钱包 view key 下，密钥由已公开的
+  fixture 熵 `0x22×32` 派生（同 `tests/xmr_subaddr_sign_roundtrip.rs` 政策）。
+- **⚠️ 入库教训**: `.gitignore` 的 `*.bin` 会静默吞掉它——新增后必须 `git add -f` 并用
+  `git ls-files` 核实真在索引里（`tx2_cake_real_unsigned.bin` 的同一个坑）。

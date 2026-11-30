@@ -54,7 +54,23 @@ pub struct TypeInfo {
     pub is_sign: bool,
     /// Goes through the operator review gate before signing (fail-closed: if the
     /// summary cannot be built, the request is not signed).
+    ///
+    /// A **keyless** gate: the page is built from the payload alone, so any carrier can
+    /// render it. Types whose page needs a secret (the XMR container is encrypted with
+    /// `ChaCha20(CN(view_sk))`) are not this flag — see `review_needs_key`.
     pub review_gated: bool,
+    /// Goes through the review gate **only if the carrier holds the wallet's view key**.
+    ///
+    /// The distinction exists because the two carriers differ in what they can do, not in
+    /// what the product wants: a carrier with a key session (or a seed to derive one) can
+    /// build the XMR page and must; one without cannot render it at all, and routing it
+    /// into the keyless review entry would turn "this carrier cannot show this page" into a
+    /// failure page for a request that carrier used to sign. So the table states both
+    /// facts and each carrier acts on the one it can honour.
+    ///
+    /// Invariant: `review_gated && review_needs_key` is a contradiction (pinned in
+    /// `tests/ur_type_table.rs`): a page either needs a secret or it does not.
+    pub review_needs_key: bool,
     /// Known, and **deliberately not supported by this device**.
     ///
     /// Distinct from an unknown type: the operator sees "not supported" (a retry
@@ -75,6 +91,7 @@ pub const UNKNOWN: TypeInfo = TypeInfo {
     display: "unknown code",
     is_sign: false,
     review_gated: false,
+    review_needs_key: false,
     unsupported: false,
 };
 
@@ -94,8 +111,16 @@ const RULES: [Rule; 9] = [
         exact: false,
         info: TypeInfo {
             display: "sign request: xmr",
+            // Design 2026-11-30 §9 (product change): the XMR container IS an arbitrary spend
+            // authority, encrypted or not — once a page can be built for it (forms'
+            // `review::build_xmr`, driven by the wallet's view key), signing it blind was the
+            // remaining hole. A carrier that holds no key for the wallet still cannot render it
+            // and refuses at its own review entry (`review::build` answers
+            // `ChainKindUnsupported`), which is the same refusal it gave before the flip.
             is_sign: true,
-            review_gated: false, // XMR keeps its shipped session-bound flow
+            // Not the keyless gate: the page needs the wallet's view key (third state).
+            review_gated: false,
+            review_needs_key: true,
             unsupported: false,
         },
     },
@@ -104,8 +129,10 @@ const RULES: [Rule; 9] = [
         exact: false,
         info: TypeInfo {
             display: "sign request: xmr",
+            // The registry alias of the row above: same container, same page, same gate.
             is_sign: true,
             review_gated: false,
+            review_needs_key: true,
             unsupported: false,
         },
     },
@@ -116,6 +143,7 @@ const RULES: [Rule; 9] = [
             display: "sign request: btc",
             is_sign: true,
             review_gated: true,
+            review_needs_key: false,
             unsupported: false,
         },
     },
@@ -126,6 +154,7 @@ const RULES: [Rule; 9] = [
             display: "sign request: btc",
             is_sign: true,
             review_gated: true,
+            review_needs_key: false,
             unsupported: false,
         },
     },
@@ -136,6 +165,7 @@ const RULES: [Rule; 9] = [
             display: "sign request: eth",
             is_sign: true,
             review_gated: true,
+            review_needs_key: false,
             unsupported: false,
         },
     },
@@ -157,6 +187,7 @@ const RULES: [Rule; 9] = [
             display: "no batch signing",
             is_sign: false,
             review_gated: false,
+            review_needs_key: false,
             unsupported: true,
         },
     },
@@ -167,6 +198,7 @@ const RULES: [Rule; 9] = [
             display: "signed: xmr",
             is_sign: false,
             review_gated: false,
+            review_needs_key: false,
             unsupported: false,
         },
     },
@@ -177,6 +209,7 @@ const RULES: [Rule; 9] = [
             display: "pairing: outputs",
             is_sign: false,
             review_gated: false,
+            review_needs_key: false,
             unsupported: false,
         },
     },
@@ -187,6 +220,7 @@ const RULES: [Rule; 9] = [
             display: "pairing: key images",
             is_sign: false,
             review_gated: false,
+            review_needs_key: false,
             unsupported: false,
         },
     },
@@ -248,6 +282,16 @@ pub fn is_sign(type_name: &str) -> bool {
 /// Does this type go through the operator review gate?
 pub fn review_gated(type_name: &str) -> bool {
     info(type_name).review_gated
+}
+
+/// Does this type's review page need the wallet's view key?
+///
+/// A carrier that can derive one (a seed, a key session) must review these; one that cannot
+/// skips the page exactly as it did before this state existed. The table states the fact so
+/// neither carrier has to guess it, and so a carrier that *can* render the page cannot
+/// silently keep signing blind.
+pub fn review_needs_key(type_name: &str) -> bool {
+    info(type_name).review_needs_key
 }
 
 /// Is this a type we recognize and deliberately do not support?
