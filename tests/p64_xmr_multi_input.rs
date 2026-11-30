@@ -313,8 +313,13 @@ fn extract_tx_for_broadcast() {
     assert_eq!(plain[2], 0x01, "pending_tx version 1");
     assert_eq!(plain[3], 0x02, "tx version 2 (ringct)");
 
-    // The fee for this fixture (from the parse test): 44,380,000.
-    let fee: u64 = 44_380_000;
+    // The fee is part of the framing, so it has to be named by the caller: this tool serves
+    // whichever signed container it is pointed at, and the one fixture's fee used to be buried
+    // here. `P64_EXPECT_FEE` (piconero) overrides the 2-input fixture's default.
+    let fee: u64 = std::env::var("P64_EXPECT_FEE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(44_380_000);
     let fee_le = fee.to_le_bytes();
     let mut pat = [0u8; 16];
     pat[8..16].copy_from_slice(&fee_le);
@@ -325,9 +330,14 @@ fn extract_tx_for_broadcast() {
         + 3;
     let tx = &plain[3..pos];
     println!("raw tx: {} bytes", tx.len());
-    // Cross-check against the host-side measurement of the same tx shape.
-    if tx.len() != 2219 {
-        println!("NOTE: length {} != host-measured 2219", tx.len());
+    // A length the caller pinned (the 2-input fixture measured 2219) is checked rather than
+    // printed, so a framing mistake cannot pass as "a note".
+    if let Ok(expect) = std::env::var("P64_EXPECT_TX_BYTES") {
+        assert_eq!(
+            tx.len(),
+            expect.parse::<usize>().expect("P64_EXPECT_TX_BYTES"),
+            "raw tx length"
+        );
     }
     let out =
         std::env::var("P64_TX_OUT").unwrap_or_else(|_| "/tmp/p64_tx_from_device.bin".to_string());
