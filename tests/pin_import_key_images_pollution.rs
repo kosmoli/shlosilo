@@ -115,7 +115,7 @@ fn sign_stripped_fixture(
     use shlosilo::ur::ur_encode::UrTypeTag;
 
     let enc = include_bytes!("fixtures/tx2_cake_real_unsigned.bin");
-    let mut plain = decrypt_unsigned_txset(enc, &TX2_LAB_VIEW_SK)
+    let plain = decrypt_unsigned_txset(enc, &TX2_LAB_VIEW_SK)
         .expect("decrypt fixture")
         .to_vec();
     let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(0x22);
