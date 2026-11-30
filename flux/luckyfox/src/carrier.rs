@@ -168,6 +168,12 @@ pub struct Emitted {
     pub type_name: String,
     /// Payload bytes forms produced.
     pub bytes: usize,
+    /// SHA-256 of those bytes, the same value the receipt line prints the first 8 bytes of.
+    ///
+    /// Carried so a test can pin the artifact itself rather than its length: a byte count is
+    /// satisfied by too much, and the whole point of the entries that produce it is that their
+    /// output must not move when the flow around them does.
+    pub digest: Option<[u8; 32]>,
 }
 
 // ---- the scan page -----------------------------------------------------------------
@@ -1318,6 +1324,7 @@ impl Carrier for LuckyFoxCarrier {
         self.emitted = Some(Emitted {
             type_name: out.type_name.to_owned(),
             bytes: out.bytes.len(),
+            digest: digest.ok(),
         });
 
         let playback = self.playback;
@@ -1618,6 +1625,73 @@ mod tests {
             aim.pixel(column, preview::VIEW_TOP as i32 + below),
             "and the preview still draws its aim frame"
         );
+    }
+
+    /// The two chains that already work keep their artifacts byte for byte.
+    ///
+    /// This is the anchor the session refactor is measured against: `flux/shell` gains an
+    /// exchange leg and cross-request state for XMR, and the way to know that did not quietly
+    /// move BTC or ETH is that these two digests are the same before and after. They were taken
+    /// from the tree as it stood (host runs, the seed below): BTC 551 B `ec4f4329…` — the same
+    /// artifact the board signed from a camera scan — and ETH 89 B `46d78438…`.
+    ///
+    /// The seed is `tests/p63_btc_sign.rs`'s test entropy as its BIP-39 seed: test material for a
+    /// signet/regtest fixture, no funds behind it.
+    #[test]
+    fn btc_and_eth_artifacts_are_pinned_before_the_session_refactor() {
+        const SEED: &str = "d25e113e8f7be9936d67de81eb4d4bb94788b48b39f815f48f79dc029feddc918d07f5ac8ffbfb86514c4a0824ad187c5f6fc8b7c43b29356380aaeabc0267dc";
+        let seed: [u8; 64] = {
+            let mut bytes = [0u8; 64];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                *byte =
+                    u8::from_str_radix(&SEED[index * 2..index * 2 + 2], 16).expect("a hex seed");
+            }
+            bytes
+        };
+        let cases = [
+            (
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../tests/fixtures/sparrow_frames.txt"
+                ),
+                "crypto-psbt",
+                551usize,
+                "ec4f4329b2369b9138d28959cce065e97693954a8aaee7dd4ee8a9aea38aa50c",
+            ),
+            (
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../host-sim/fixture_eth_sign_request.txt"
+                ),
+                "eth-signature",
+                89usize,
+                "46d78438c035bc62",
+            ),
+        ];
+        for (fixture, want_type, want_bytes, want_digest) in cases {
+            let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(fixture));
+            let mut memory = crate::memory::ShellMemory::new();
+            let config = shlosilo_flux_shell::ShellConfig {
+                seed: &seed,
+                network: shlosilo::network::Network::BitcoinTestnet,
+                master_fingerprint: None,
+                rows_per_page: 6,
+            };
+            let result = shlosilo_flux_shell::run_once(&mut carrier, &config, &mut memory.borrow());
+            assert!(result.is_ok(), "{fixture}: {result:?}");
+            let emitted = carrier.emitted().expect("an artifact");
+            assert_eq!(emitted.type_name, want_type, "{fixture}");
+            assert_eq!(emitted.bytes, want_bytes, "{fixture}");
+            let digest = emitted.digest.expect("a digest");
+            let mut hex = String::with_capacity(64);
+            for byte in digest {
+                hex.push_str(&format!("{byte:02x}"));
+            }
+            assert!(
+                hex.starts_with(want_digest),
+                "{fixture}: digest {hex} does not start with {want_digest}"
+            );
+        }
     }
 
     /// The viewfinder has to reach the glass, and the failure page has to clear it: an operator
