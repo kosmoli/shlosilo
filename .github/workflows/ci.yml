@@ -431,6 +431,21 @@ jobs:
           SHLOSILO_LIMITS=pico2 cargo clippy --locked -p shlosilo-pico2 --release --target thumbv8m.main-none-eabihf --all-features -- -D warnings
           SHLOSILO_LIMITS=forgebox cargo clippy --locked -p shlosilo-forgebox --release --target thumbv7em-none-eabihf -- -D warnings
           cargo clippy --locked -p shlosilo-host-sim --release -- -D warnings
+          # The host-side members were the other half of the same gap: `cargo clippy` at the
+          # workspace root lints the root package, not its siblings, so shell/desktop/luckyfox
+          # were unlinted here and in the local batch. A dead `use` in flux/luckyfox/src/main.rs
+          # rode two commits with every gate green. They use their own resource profiles: the
+          # carrier's UR caps come from `luckyfox`, so it cannot share an invocation with the
+          # host crates.
+          SHLOSILO_LIMITS=host cargo clippy --locked --all-targets -p shlosilo-flux-shell -p shlosilo-flux-desktop -- -D warnings
+          SHLOSILO_LIMITS=luckyfox cargo clippy --locked --all-targets -p shlosilo-flux-luckyfox -- -D warnings
+      # The same members' tests, which no job ran either (the root `cargo test` is the root
+      # package alone). shell is the flow every carrier compiles against and luckyfox is the
+      # first real carrier, so their suites are the ones a change here has to keep green.
+      - name: "Flux crates: tests (host side)"
+        run: |
+          SHLOSILO_LIMITS=host cargo test --locked -p shlosilo-flux-shell -p shlosilo-flux-desktop
+          SHLOSILO_LIMITS=luckyfox cargo test --locked -p shlosilo-flux-luckyfox
       # `make pico2-uf2` still feeds the ELF through elf2uf2-rs and then rewrites
       # the block family IDs in flux/pico2/pack_uf2.py (elf2uf2-rs tags every
       # block with the RP2040 family, which the RP2350 bootrom rejects, and it

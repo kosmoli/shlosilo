@@ -55,6 +55,20 @@ cargo test --offline --release --no-default-features --features alloc-fallback,c
 # left uncompilable) and `--features se` (the SE face; its se_ffi tests carry required-features).
 ( cargo test --offline -p shlosilo-flux-keysource \
   && cargo test --offline -p shlosilo-flux-keysource --features se ) > /tmp/g_keysrc.log 2>&1; echo "KEYSRC=$?"
+# M3b (2026-11-30): the host-side flux crates had **no** step covering them.
+# `scripts/clippy.sh` names only pico2/forgebox/host-sim, ARM7LINT lints the root package
+# (`cargo clippy` at the workspace root builds the current package, not its siblings), and the
+# root test batch never reaches a workspace member. Both faces of the miss were measured while
+# wiring the camera: a dead `use crate::keys::CANCEL_HOLD_MS` sat in `flux/luckyfox/src/main.rs`
+# for two commits while all 45 steps read zero, and luckyfox's 129 tests were not in the batch at
+# all. `shlosilo-flux-shell` and `shlosilo-flux-desktop` are here for the same reason: they are
+# what the next carrier compiles against. Host profile for the host crates, `luckyfox` for the
+# carrier whose UR caps are that profile's — the two cannot share one cargo invocation.
+( SHLOSILO_LIMITS=host cargo test --offline -p shlosilo-flux-shell -p shlosilo-flux-desktop \
+  && SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox \
+  && SHLOSILO_LIMITS=host cargo clippy --offline --all-targets -p shlosilo-flux-shell -p shlosilo-flux-desktop -- -D warnings \
+  && SHLOSILO_LIMITS=luckyfox cargo clippy --offline --all-targets -p shlosilo-flux-luckyfox -- -D warnings
+) > /tmp/g_fluxhost.log 2>&1; echo "FLUXHOST=$?"
 bash scripts/clippy.sh > /tmp/g_clippy.log 2>&1; echo "CLIPPY=$?"
 cargo check --offline --target armv7-unknown-linux-gnueabihf > /tmp/g_arm.log 2>&1; echo "ARM=$?"
 # The embedded faces are compile-surface checks, not carrier builds: name the smallest
