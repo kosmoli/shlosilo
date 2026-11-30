@@ -148,6 +148,15 @@ impl Drop for TempDir {
 /// `script` is the keystroke stream (one action per line). It is deliberately longer than
 /// any page count either fixture produces: extra `n`s page around the last page, and the
 /// `y` at the end confirms — so the tests do not pin a page count they are not asserting.
+///
+/// # Why `BrokenPipe` is not an error here
+///
+/// A child that refuses the request exits **before** the flow ever reads a key, so writing the
+/// script can find the pipe already closed. That is not the binary failing to run — it is the
+/// outcome the refusal tests are asserting. Treating it as a harness error makes those two tests
+/// depend on the child still being alive when the write lands, which held on a developer machine
+/// and failed on CI (`Broken pipe`, exit 32) the first time these tests were actually run in a
+/// gate. The child's own output is read either way.
 fn run(input: &Path, out: &Path, script: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_shlosilo-flux-desktop"))
         .args(["--in"])
@@ -162,11 +171,18 @@ fn run(input: &Path, out: &Path, script: &str) -> Output {
         .spawn()
         .and_then(|mut child| {
             use std::io::Write;
-            child
+            let write = child
                 .stdin
                 .as_mut()
                 .expect("stdin")
-                .write_all(script.as_bytes())?;
+                .write_all(script.as_bytes());
+            // The pipe closing early is the child saying "nothing to review": keep reading it.
+            if let Err(error) = write {
+                if error.kind() != std::io::ErrorKind::BrokenPipe {
+                    return Err(error);
+                }
+            }
+            drop(child.stdin.take());
             child.wait_with_output()
         })
         .expect("the desktop binary runs")
