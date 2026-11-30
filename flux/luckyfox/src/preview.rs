@@ -1923,7 +1923,7 @@ impl Preview {
     /// `SPI_IOC_MESSAGE` behind it: the transfer is the only part that needs the bus.
     pub fn draw(&mut self, panel: &mut Panel, report: &FrameReport) {
         panel.clear();
-        self.draw_view_at(panel, VIEW_TOP);
+        self.draw_view_with_aim_frame(panel, VIEW_TOP);
         // The line's own rows. Black first, then white text into them: white text needs something
         // dark under it to be readable at arm's length, and these rows hold no picture to lose.
         for y in STATUS_TOP..STATUS_TOP + STATUS_HEIGHT {
@@ -1952,15 +1952,32 @@ impl Preview {
     /// It is the **full field** at 15x, never a centre crop: a cropped view shows a larger image
     /// than the sensor sees, which once turned "the symbol fills 47% of the frame" into what
     /// looked like 83% and cost two rounds of misdiagnosis.
-    pub fn draw_view_at(&mut self, panel: &mut Panel, top: usize) {
+    pub fn draw_view_at(&self, panel: &mut Panel, top: usize) {
+        self.blit_view(panel, top, &self.bits);
+    }
+
+    /// The same picture with `--preview`'s aim frame drawn on it: the outline of the middle
+    /// `TARGET_PCT` rectangle, its pixels flipped in polarity, so an operator can see the box they
+    /// are being told to fill even over a lit phone screen.
+    ///
+    /// It is an overlay, and it is preview-only on purpose. The scan page shows the picture as the
+    /// sensor gives it — no inverted patch, no frame, nothing added — because there the operator is
+    /// judging where the camera points, and a region that changes polarity is one more thing to
+    /// interpret on a screen they read at arm's length while aiming.
+    fn draw_view_with_aim_frame(&self, panel: &mut Panel, top: usize) {
         let mut view = self.bits;
         invert_target_frame(&mut view, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
+        self.blit_view(panel, top, &view);
+    }
+
+    /// Put one packed 128x72 bitmap on the glass at row `top`, lit pixel = module.
+    fn blit_view(&self, panel: &mut Panel, top: usize, view: &[u8]) {
         for y in 0..VIEW_HEIGHT {
             for x in 0..VIEW_WIDTH {
                 panel.set_pixel(
                     x as i32,
                     (top + y) as i32,
-                    !packed_get(&view, VIEW_WIDTH, x, y),
+                    !packed_get(view, VIEW_WIDTH, x, y),
                 );
             }
         }

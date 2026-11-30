@@ -1575,6 +1575,51 @@ mod tests {
         assert!(layout::BODY_TOP + rows.len() as i32 * CELL_H <= layout::FOOTER_TOP);
     }
 
+    /// The scan page shows the picture **as the sensor gives it**: `--preview` draws an aim frame
+    /// over it (the outline of the middle 70 %, flipped in polarity), and that overlay is the
+    /// preview's, not this page's. An operator judging where the camera points should read the
+    /// picture, not a diagram drawn on top of it.
+    #[test]
+    fn the_scan_page_shows_the_picture_without_the_aim_frame() {
+        let mut preview = Preview::new(640, 360, 1000, 60000).expect("a preview over 360p");
+        // A uniform plane: binarizing it has nothing to threshold, so every view pixel comes out
+        // the same and any polarity change in the middle is impossible to miss.
+        for pixel in preview.frame_mut().iter_mut() {
+            *pixel = 128;
+        }
+        let report = preview
+            .analyze(preview::Sampling::Strided)
+            .expect("a frame analyses");
+
+        let mut scan = Panel::detached();
+        draw_scan(&mut scan, Some(&mut preview), None, 0);
+        let mut aim = Panel::detached();
+        preview.draw(&mut aim, &report);
+
+        // The aim frame is an outline, so probe along its top arm and then a few rows below it.
+        // The two pages put the view at different rows (the scan page at the top, the preview
+        // centred under it), so each is read through its own offset.
+        let corners = preview::target_corners(
+            preview::VIEW_WIDTH,
+            preview::VIEW_HEIGHT,
+            preview::TARGET_PCT,
+        );
+        let (x0, y0, _, _) = corners[0];
+        let column = (x0 + 8) as i32;
+        let on_arm = y0 as i32;
+        let below = on_arm + 5;
+        assert_eq!(
+            scan.pixel(column, SCAN_VIEW_TOP as i32 + on_arm),
+            scan.pixel(column, SCAN_VIEW_TOP as i32 + below),
+            "the scan page paints one plain picture: no aim frame, no polarity change"
+        );
+        assert_ne!(
+            aim.pixel(column, preview::VIEW_TOP as i32 + on_arm),
+            aim.pixel(column, preview::VIEW_TOP as i32 + below),
+            "and the preview still draws its aim frame"
+        );
+    }
+
     /// The viewfinder has to reach the glass, and the failure page has to clear it: an operator
     /// aiming a camera can only aim at what they can see, and a dead scan's words are worth more
     /// than a stale picture.
