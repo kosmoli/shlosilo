@@ -124,9 +124,6 @@ sha2 = { version = "0.10", default-features = false }
 # together, feeding the decoder synthetic camera-like frames.
 qrcodegen-no-heap = "1.8.1"
 rqrr = { version = "0.11", default-features = false }
-# The other decoder the board could use (quirc port; pico2 keeps it as the backup).
-# A dev-dependency here only so a host probe can compare both against real captures.
-quircs = { path = "vendor/quircs" }
 # property-based tests (Phase 3)
 proptest = "1.4"
 # P1-03 compile-fail: assert_not_impl_any! const assertion (zero-process equivalent of trybuild)

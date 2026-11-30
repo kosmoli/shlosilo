@@ -116,32 +116,12 @@ fn probe_real_captures() {
             }
         );
 
-        // 3) quircs (quirc port) - pico2's backup decoder, straight on greyscale
-        let mut q = quircs::Quirc::default();
-        let codes = q.identify(w, h, &gray);
-        let mut quircs_out = None;
-        let mut quircs_note = String::from("no grid");
-        let mut grid_count = 0usize;
-        for code in codes {
-            grid_count += 1;
-            match code {
-                Ok(c) => match c.decode() {
-                    Ok(d) => {
-                        quircs_out = Some(String::from_utf8_lossy(&d.payload).into_owned());
-                        break;
-                    }
-                    Err(e) => quircs_note = format!("{e}"),
-                },
-                Err(e) => quircs_note = format!("{e}"),
-            }
-        }
-        println!(
-            "  quircs               : {} grid(s) -> {}",
-            grid_count,
-            match &quircs_out {
-                Some(c) => format!("{} chars: {}...", c.len(), &c[..40.min(c.len())]),
-                None => format!("no decode ({quircs_note})"),
-            }
-        );
+        // 3) quircs lives in `vendor/` but is excluded from the workspace, and
+        // making it a dev-dependency here made `cargo fmt --all` start checking
+        // it -- which put FMT and BASELINE (vendor must stay byte-identical to
+        // its baseline) in direct conflict. rqrr's two paths already answer the
+        // question this probe exists for; quircs is pico2's backup and is
+        // measured where it actually lives.
+        println!("  quircs               : not linked here (would break FMT vs BASELINE)");
     }
 }
