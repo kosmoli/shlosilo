@@ -342,6 +342,11 @@ fn the_review_does_not_fit_the_psbt_review_arena() {
 
 /// The keyless entry stays keyless: `review::build` cannot render XMR, and says so with the
 /// refusal it always gave. This is what keeps the view key out of `review::build`'s signature.
+///
+/// Pinned only where the keyless entry exists: its rec span is BTC's (`KvRec`), because the
+/// only pages that entry can build are PSBT ones. In a build without `chain-btc` the type is
+/// not there to name, and the refusals it asserts are already covered by the eth/xmr arms.
+#[cfg(feature = "chain-btc")]
 #[test]
 fn the_keyless_build_entry_still_refuses_xmr() {
     let mut arena = vec![0u8; shlosilo::limits::PSBT_ARENA_BYTES];

@@ -212,6 +212,12 @@ impl ReviewView {
     /// across a page turn cannot be compared with the wallet's. (If an item is longer than a
     /// page, `next_page_end` falls back to one line per page rather than making a page empty.)
     /// Continuation rows are unindented, exactly like [`Self::push_wrapped`].
+    ///
+    /// Gated with its caller: the only page that needs it is XMR's address row, and
+    /// [`Self::glue_next_line`] is itself chain-gated — leaving this compiled in a BTC-only
+    /// build asks for a helper that build does not have (`CHAINAXES` and `PICO2HEAPLESS` both
+    /// caught exactly that).
+    #[cfg(feature = "chain-xmr")]
     fn push_prefixed_wrapped(&mut self, prefix: &str, text: &str) -> Result<()> {
         if prefix.len() >= REVIEW_LINE_MAX {
             // A label that alone fills a row: push it, then wrap the value under it.
