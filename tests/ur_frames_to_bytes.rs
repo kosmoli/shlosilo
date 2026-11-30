@@ -15,6 +15,13 @@
 //!   UR_FRAMES_IN=<capture.txt> UR_BYTES_OUT=<artifact.bin> \
 //!   [UR_EXPECT_TYPE=xmr-txsigned] [UR_EXPECT_BYTES=4046] \
 //!   cargo test --release --test ur_frames_to_bytes -- --ignored --nocapture
+//
+// A host tool, not a gate item: its pools are `Vec`s and the type table is XMR's, so the no-alloc
+// test face (`TESTNOALLOC`) must not compile it — the same two gates every sibling fixture tool
+// carries.
+#![cfg(feature = "chain-xmr")]
+#![cfg(feature = "alloc-fallback")]
+
 #[test]
 #[ignore = "host tool: recorded UR frames -> the payload bytes an external oracle needs"]
 fn decode_frames_file_to_payload_bytes() {
