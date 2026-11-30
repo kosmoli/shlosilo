@@ -421,13 +421,13 @@ missing bus or an unexportable pin, because both are normal on a board.
 ### `--preview`: aiming the camera
 
 ```bash
-adb shell "/root/luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]"
+adb shell "/root/luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2] [--shots DIR]"
 ```
 
 One frame per pass: the **whole** 1920x1080 frame box-averaged down to 128x72 — the same 16:9 as
 the capture, 15:1 on both axes, so the picture is the field — thresholded per 8x8 block, and drawn
 **centred** on the glass (rows 28..99) with a **70 % aim frame** over it and
-`Y{mean} c{clip}% e{exposure} g{gain}` written white into its own black rows below the picture.
+`F{focus} Y{mean} c{clip}%` written white into its own black rows below the picture.
 
 Three numbers here are board measurements, and each one replaced a wrong one:
 
@@ -458,9 +458,34 @@ is a matter of phase, not of size. One rectangle instead of four corners would d
 the modules the operator aims with, which is why it is corners.
 
 The status line has rows of its own: 28 rows of black, the 72-row picture, two rows, then 8 rows of
-`Y…` starting at row 102. It used to be an opaque band *over* the bottom of a full-height picture,
+`F…` starting at row 102. It used to be an opaque band *over* the bottom of a full-height picture,
 which cost the field its last 6 %; the picture is 72 rows now, so nothing is drawn over it and the
 aim frame has no band to dodge.
+
+**The focus score is the line's first field**, and it is there because geometry is not the only way
+to fail: a shutter frame measured at 8 px/module — nearly twice the 4.4 px/module floor — decoded with
+**neither** zbar nor cv2, `detect()` finding no quad at all, because the lens was not focused on the
+screen. The Laplacian variance of that frame was 36.7 against 151.8 for the decodable frames of the
+same scene, and the 128x72 view cannot show that difference: an out-of-focus symbol still looks like
+a symbol, only softer. So every frame carries a number for it —
+
+* the mean absolute first-order gradient (`|gx| + |gy|`, forward differences) of the **raw** Y
+  plane,
+* over the **centre** `width/4 × height/4` — 480x270 of 1920x1080, inside the aim frame's own
+  footprint, and clear of the frame's edges where the lens's barrel distortion and the screen's
+  bezel live,
+* sampled at a **step of 2** on both axes: 240 × 135 = 32 400 samples, integer arithmetic only.
+
+Move the board towards and away and watch `F` peak; that distance is the focus. It is a **relative**
+number and nothing else may be read into it: its baseline is the scene's own contrast (a blank wall
+is ~0, a lit symbol is tens), it rises with exposure, and no threshold on it means "sharp" — only the
+change *within one scene* carries information.
+
+The line is `F{focus} Y{mean} c{clip}%`, most useful first, and it is cut from the end when the 20
+cells run out: `c` goes first, then `Y`, and **`F` is never dropped** — not at any width, because a
+line without it cannot answer the question the run exists for. Exposure, gain and the settle counter
+left the glass: the loop owns them and an operator cannot act on them, so they live on stderr, where
+a host reads them every frame.
 
 The exposure loop moves `V4L2_CID_EXPOSURE` (1..=1624) and `V4L2_CID_ANALOGUE_GAIN`
 (128..=99614) on the sub-device node. Its rules are the second design, and every one of them
@@ -482,9 +507,40 @@ comes from the first board run:
   unit, halved when a correction reverses direction.
 
 One line per frame goes to stderr
-(`preview 0: mean=112 clip=3% aim=110 exposure=1600 gain=60000 settle=0`) — `aim` is what the
-mean was compared against and `settle` is how many frames the controller is still skipping, so
-"settled" and "waiting for the sensor" are distinguishable in a log. Any key exits with 0.
+(`preview 0: mean=112 clip=3% aim=110 exposure=1600 gain=60000 settle=0 focus=37`) — `aim` is what
+the mean was compared against, `settle` is how many frames the controller is still skipping, and
+`focus` is the number the glass shows, so "settled" and "waiting for the sensor" are
+distinguishable in a log and a distance sweep can be plotted off it afterwards (walk the board in
+and out, watch `focus` — its peak is the focused distance).
+
+#### The shutter: a short press saves the frame on the glass
+
+| gesture | what happens | why |
+|---|---|---|
+| **K1 or K2 tap** (under 800 ms) | writes the current frame's **bare Y plane** to the next slot and shows `shot N ok` for two seconds | aiming takes both hands, so the press an operator makes without looking has to be the one they want most often |
+| **K1 or K2 held >= 800 ms** | the preview ends (exit 0) | between the measured 433-587 ms tap and the measured 1288-1717 ms deliberate hold, so neither a tap nor a firm press ends an aiming session |
+| **both keys within 80 ms** | the preview ends (exit 0) | a two-finger press is what it takes to reach the chord window, so a stray touch cannot |
+
+The files are a ring of eight under `--shots` (default `/root/lfx-bringup/shots`, created if it is
+missing): `shutter_0000.raw` … `shutter_0007.raw`, each exactly `width * height` bytes — 2,073,600
+at the default 1920x1080 capture — with **no header and no chroma plane**, so a host can `dd` or
+`ffmpeg` one straight off the board (`ffmpeg -f rawvideo -pix_fmt gray -s 1920x1080 -i
+shutter_0003.raw shot.png`). The ninth press overwrites slot 0: a ring on the rootfs rather than an
+archive, and deliberately not `/tmp`, whose 16 MiB tmpfs is 99 % filled by these eight files alone.
+The name carries no geometry — the byte count is on the receipt line:
+
+```text
+shutter: 3 -> /root/lfx-bringup/shots/shutter_0003.raw (2073600 B)
+shutter: 3 failed: No space left on device (os error 28)
+```
+
+Both feedbacks are required. The glass shows `shot N ok` / `shot N err` in the status line's own
+rows for two seconds (the picture is never covered), and stderr gets one line per press with the
+full path and the real byte count. **A failure is visible and changes nothing else**: the slot
+number does not advance, the file that slot already held is left alone, and the next press retries
+the same slot — because the write goes through `<name>.raw.part` and is renamed into place only
+after every byte and the flush are in. The one behaviour an operator must never get is a receipt
+for a frame that was not saved.
 
 The picture is a **contrast** view: a frame with nothing in it (lens cap, blank wall) marks
 nothing and shows a blank lit screen. That is the binarizer working, not a dead camera — the `Y`
@@ -506,8 +562,9 @@ number on the glass is what says how bright the frame actually is.
 - **The carousel's scan feedback**: the carousel runs a fixed number of passes and then stops
   (`--cycles`, or any key when it is 0). There is no progress display, no per-frame retry, and
   no "the peer has the artifact" acknowledgement — the protocol for that is the peer's.
-- **Persistence**: nothing is written to flash; no wallet, no settings store. The seed comes
-  from `--seed-hex` every run.
+- **Persistence**: no wallet, no settings store and no seed on flash — the only thing this carrier
+  writes is `--preview`'s ring of eight shutter frames (`--shots`). The seed comes from
+  `--seed-hex` every run.
 - **Entropy**: no TRNG source is read, so nothing can be generated (only reviewed/signed), and
   forms' entropy argument to the signer is empty. This is why an XMR request would stop at the
   review step: forms gates it off and there is no entropy seam yet.

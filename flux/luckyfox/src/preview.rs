@@ -106,6 +106,61 @@
 //! compromise is gone and the aim frame no longer has to dodge a band. The line keeps the black
 //! backing it had, and needs it — white text over a lit phone screen is unreadable.
 //!
+//! # 5. A short press is the shutter, and the receipt is on the glass
+//!
+//! Aiming is a two-handed job — one hand holds the board, the other holds the phone — and the
+//! gesture that is easiest to produce is the one the operator wants most often, which is "keep
+//! this frame". A short press of either key is therefore the **shutter**, while the run ends on
+//! the gestures that cannot happen by accident: either key held past
+//! [`crate::keys::CANCEL_HOLD_MS`] (800 ms, between the measured 433-587 ms tap and the measured
+//! 1288-1717 ms deliberate hold) or both keys inside the 80 ms chord window. This module does
+//! not read keys — the mapping is `main`'s, because it is what the *mode* means — it owns the
+//! receipt those gestures produce.
+//!
+//! A shutter writes the current frame's **bare Y plane** — `width * height` bytes, no chroma and
+//! no header — into a ring of [`SHOT_SLOTS`] files ([`shutter_path`]) under `--shots`, so a host
+//! can `dd` or `ffmpeg` one without knowing a container this carrier invented. Eight slots and
+//! not "as many as fit": old frames are dropped in a fixed order instead of by a full disk, and
+//! the operator can always name the last one.
+//!
+//! Both feedbacks are required and neither is redundant. [`shot_notice`] replaces the status
+//! line for [`SHOT_NOTICE`], because the operator is *looking at the glass* and that is where
+//! "did it land" has to be answered; the `shutter:` line on stderr carries the full path and the
+//! byte count, because that is what a host reads after the run. A failure shows `shot N err`
+//! **and** leaves the slot number where it was: a shutter that failed is one the operator will
+//! press again, and a receipt they believe when nothing was written is the one failure mode this
+//! feature must not have.
+//!
+//! # 6. The status line leads with a focus score, because the glass cannot show focus
+//!
+//! Aiming is not only "is the symbol big enough" (§4) but "is it in focus", and the second
+//! question is the one this screen used to leave unanswered. A measured shutter frame says why:
+//! geometry at 8 px per module — nearly twice the 4.4 px/module floor — and both decoders failed,
+//! `detect()` finding no quad at all, because the lens was not focused on the screen. A 128x72
+//! view cannot report that: an out-of-focus symbol still looks like a symbol, only softer, and
+//! "softer" at 1/15 scale is not a judgement anyone can make by eye at arm's length.
+//!
+//! So every frame carries a number for it. [`focus_score`] is the mean absolute first-order
+//! gradient of the **raw** Y plane over a centred quarter-area window, and it goes on the status
+//! line **first** and unconditionally. The operator moves the board towards and away from the
+//! screen until `F` peaks, and that distance is the focus. Two properties are load-bearing, both
+//! of them in that function's own docs: the window is centred and small, because the frame's
+//! edges are where the lens's barrel distortion and the screen's bezel live rather than the
+//! subject; and the metric is **relative** — its baseline depends on what is in front of the
+//! lens, so only its variation within one scene means anything and no absolute threshold on it
+//! can say "sharp".
+//!
+//! It is measured on the raw plane and not on the view for the same reason it exists: the 15x15
+//! box average into the view removes exactly the high frequency that separates focused from
+//! blurred. Measuring the thumbnail would measure the downsampler.
+//!
+//! The line then has three fields, in the order the operator needs them — `F{focus} Y{mean}
+//! c{clip}%` — and it is cut from the *end*: `c` goes first, `Y` next, `F` never ([`status_line`]
+//! is that rule). Exposure, gain and the settle counter left the glass: the loop owns them, the
+//! operator cannot act on them, and every character they cost is one the focus score cannot have.
+//! They stay on stderr's per-frame line, which keeps every field it had and adds `focus=` to them,
+//! because that log is what a host measures a distance sweep by.
+//!
 //! # Cost, and why the shape of the loops is what it is
 //!
 //! Measured on the board, the ISP ran 25.1 fps in its 960x540 mode, 24.6 fps in the
@@ -125,6 +180,10 @@
 //! * [`binarize_adaptive`] reads its 9216-pixel input twice (block means, then thresholding)
 //!   and allocates nothing: the two block-mean planes live in [`BlockMeans`], which the caller
 //!   owns for the life of the process.
+//! * [`focus_score`] reads a 480x270 window of the plane — 129600 B of 2073600, 6 % of it — at a
+//!   **step of 2** on both axes, i.e. 32400 samples of three reads and two subtracts each, and
+//!   the window's rows are contiguous, so the pass is ~130 KB of buffer-local traffic. There is
+//!   no divide inside either loop; the single divide per frame is the final mean.
 //!
 //! The honest caveat on the numbers above: two passes over the plane are 4.1 MB of reads per
 //! frame against a 42.7 ms frame period. The 23.4 fps figure is this path measured on the board
@@ -157,10 +216,16 @@
 //! frame with nothing in it — a lens cap, a wall, a completely flat surface — marks nothing and
 //! therefore shows a **blank lit screen**. That is the binarizer working (no pixel is darker
 //! than its own neighbourhood mean) and not a dead camera; the status line's `Y` number is what
-//! distinguishes "black frame" from "white frame", and it is why the status line always keeps
-//! the mean even when the width runs out.
+//! distinguishes "black frame" from "white frame", and it is why the line keeps the mean next in
+//! importance after the focus score, dropping the clipped share before it when the width runs out.
 
+use core::fmt::Write as _;
+
+use std::fs::{self, File};
 use std::io;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::camera::{EXPOSURE_MAX, EXPOSURE_MIN, GAIN_MAX, GAIN_MIN};
 use crate::panel::{chars_fit, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
@@ -424,6 +489,136 @@ pub fn frame_stats(plane: &[u8]) -> FrameStats {
         clip_pct: (clipped * 100 / count).min(100) as u8,
     }
 }
+
+// ---- focus ------------------------------------------------------------------------
+
+/// The focus window is `1 / FOCUS_DIVISOR` of the frame on **each** axis: a quarter of the width
+/// by a quarter of the height, i.e. a sixteenth of the area, centred.
+///
+/// Four, and both halves of that are deliberate. A *quarter of each axis* is 480x270 of the
+/// default 1920x1080 capture: the aim frame (§4) is the middle 50 view px of a 72-row view, i.e.
+/// the middle 70 % of the short side, so a window that is a quarter of each axis sits comfortably
+/// inside it — the number measures the part of the picture the operator is being told to fill. And
+/// it is **centred** rather than full-frame because the frame's edges carry the lens's barrel
+/// distortion and, at this working distance, the screen's own bezel; both are high-frequency
+/// structure that is not the subject, and a full-frame metric would reward a sharp bezel as much
+/// as a sharp symbol.
+pub const FOCUS_DIVISOR: usize = 4;
+
+/// Pixels skipped between focus samples on each axis.
+///
+/// Two, so the pass costs a quarter of the window's 129600 pixels — 240 x 135 = 32400 samples —
+/// while every sample still reads a gradient pair (`x + 1`, `y + stride`) that is *inside* the
+/// window, so no sample straddles its border. Halving the samples again would start to miss
+/// structure at the module scale; sampling every pixel would buy nothing the operator could see,
+/// on a window four times the size of the whole 128x72 view.
+pub const FOCUS_STEP: usize = 2;
+
+/// How sharp the **centre** of the frame is: the mean absolute first-order gradient of the Y
+/// plane over a centred quarter-area window ([`FOCUS_DIVISOR`]), sampled at [`FOCUS_STEP`].
+///
+/// # This is a *relative* number, and that is the whole design
+///
+/// Its job is to be **maximised by hand**. The operator holds the board up to the screen and walks
+/// it towards and away until `F` peaks; that distance is where the lens is focused, and the number
+/// exists because the 128x72 view cannot answer the question by eye. So compare `F` with `F` from
+/// a moment ago, in the same scene, and look for the peak.
+///
+/// It is **not** an absolute sharpness verdict, and no threshold on it means "sharp":
+///
+/// * The baseline is the scene's own contrast. A blank wall is nearly 0, a dense symbol on a lit
+///   screen is tens, and there is no calibration that makes one number comparable with the other.
+/// * The scale is "mean luma counts of gradient per sampled pixel", not a sharpness unit anyone
+///   can quote: it depends on the exposure the loop happens to be at, because a brighter frame has
+///   larger gradients for the same focus.
+/// * The cut-off frequency is the sensor's, not the lens's: past Nyquist, a defocused image and a
+///   focused one both lose their finest detail and `F` saturates.
+///
+/// What it *does* say, and what the board measured it must say: a frame at 8 px per module —
+/// comfortably past the 4.4 px/module sampling floor — can still be undecodable because it is not
+/// in focus, and this number is the difference between that frame and a decodable one.
+///
+/// # The metric, and why it is the raw plane
+///
+/// `|gx| + |gy|` with forward differences, `gx = y[x+1] - y[x]` and `gy = y[x+stride] - y[x]`,
+/// averaged over the samples. The measurement is of **high frequency**, which is exactly what the
+/// 15x15 box average into the view removes, so it is taken on the raw plane: measuring the view
+/// would measure the downsampler. A Laplacian-style stencil is sharper on paper but needs a wider
+/// stencil or a multiply per pixel, and with 32400 samples to spend inside a 43 ms frame the
+/// first-order absolute gradient is the cheaper monotone-in-blur choice — two compares per sample.
+///
+/// Integer arithmetic and one `u64` accumulator, so no float ever enters the device path. The mean
+/// truncates, so a value of 0 means "no gradient at all" and a perfectly flat window (a lens cap, a
+/// blank wall, a defocused sheet of paper) answers **exactly** 0.
+///
+/// # The honest caveat about [`FOCUS_STEP`]
+///
+/// Reading every second pixel is a **sampling grid**, so a pattern whose edges are phase-locked to
+/// it can hide from it: a 4-pixel checkerboard puts every vertical edge at `x % 4 == 3`, and a
+/// step of 2 from an even origin never reads that column, so a synthetic frame of exactly that
+/// pattern scores 0 however sharp it is. Real scenes do not lock like that — a symbol's module
+/// pitch on the sensor is never an exact even number of pixels, and the optical scale drifts
+/// across the frame — but a bar pattern printed at a pixel-exact pitch could, which would read as
+/// "no focus" at that one distance. The cost of the mitigation is four times this pass (every
+/// pixel instead of every second), and the failure it mitigates is a synthetic target rather than
+/// a screen, so the step stands; if a board run ever shows a dead spot at one distance, this
+/// paragraph is the first thing to test.
+///
+/// # Degenerate input
+///
+/// Everything that cannot be measured answers 0 rather than panicking, because this is a pure
+/// function on caller-supplied data: a zero or sub-window axis, a window too small to hold one
+/// gradient pair, a plane shorter than `width * height` says it is, or a `width * height` that
+/// does not fit in a `usize`.
+pub fn focus_score(plane: &[u8], width: usize, height: usize) -> u32 {
+    let Some(pixels) = width.checked_mul(height) else {
+        return 0;
+    };
+    if width < FOCUS_DIVISOR || height < FOCUS_DIVISOR || plane.len() < pixels {
+        return 0;
+    }
+    let win_w = width / FOCUS_DIVISOR;
+    let win_h = height / FOCUS_DIVISOR;
+    // A window one pixel wide (or tall) holds no gradient pair at all: a 4-pixel-wide frame is the
+    // smallest that produces a window, and it cannot answer this question.
+    if win_w < 2 || win_h < 2 {
+        return 0;
+    }
+    let x0 = (width - win_w) / 2;
+    let y0 = (height - win_h) / 2;
+    let x_end = x0 + win_w;
+    let y_end = y0 + win_h;
+
+    let mut sum = 0u64;
+    let mut samples = 0u64;
+    let mut y = y0;
+    // `y + 1 < y_end` and the same for x: the neighbours a sample reads are the sample's own
+    // window, so the measured gradients never reach outside it (which is the guardrail the
+    // centre-only test stands on).
+    while y + 1 < y_end {
+        let row = &plane[y * width..][..width];
+        let below = &plane[(y + 1) * width..][..width];
+        let mut x = x0;
+        while x + 1 < x_end {
+            let centre = u32::from(row[x]);
+            sum += u64::from(u32::from(row[x + 1]).abs_diff(centre));
+            sum += u64::from(u32::from(below[x]).abs_diff(centre));
+            samples += 1;
+            x += FOCUS_STEP;
+        }
+        y += FOCUS_STEP;
+    }
+    if samples == 0 {
+        return 0;
+    }
+    (sum / samples).min(u64::from(u32::MAX)) as u32
+}
+
+// Compile-time receipts: a step of 0 would loop forever, and a divisor under 4 would make the
+// window too small to hold a gradient pair on any sane frame — both would be a one-constant edit
+// away from a silent behaviour change.
+const _: () = assert!(FOCUS_STEP > 0);
+const _: () = assert!(FOCUS_DIVISOR >= 4);
 
 // ---- downsample -------------------------------------------------------------------
 
@@ -850,32 +1045,341 @@ pub fn binarize_adaptive(
 
 // ---- the status line --------------------------------------------------------------
 
-/// The bottom row's text: what the exposure loop sees and what it has set the sensor to.
+/// The bottom row's text: the focus score, the frame's brightness, and how much of it is blown.
 ///
-/// `budget` is the number of 1x characters the glass holds (20 at the panel's margin), and the
-/// line is cut **by importance** when the full form does not fit: the fields are space-separated,
-/// so dropping whole trailing fields at the last space drops the gain first, then the exposure,
-/// then the clipped share, and the mean survives longest — the mean is the number that says "aim
-/// me", the gain is the number that only matters when it is not 1x. One allocation per frame,
-/// and nothing allocated at all on the path where the whole line fits. ASCII only, because every
-/// string this carrier draws is.
-pub fn status_line(stats: FrameStats, setting: ExposureSetting, budget: usize) -> String {
-    let mut line = format!(
-        "Y{} c{}% e{} g{}",
-        stats.mean, stats.clip_pct, setting.exposure, setting.gain
-    );
-    while line.chars().count() > budget {
-        match line.rfind(' ') {
-            // `' '` is ASCII, so the index is a char boundary: `truncate` cannot split a glyph.
-            Some(last_space) => line.truncate(last_space),
-            // Even the mean alone does not fit: drawing nothing beats drawing half a number.
-            None => {
-                line.clear();
-                break;
-            }
+/// Three fields, most useful first. `budget` is the number of 1x characters the glass holds (20 at
+/// the panel's margin), and the order is the operator's own question order while aiming:
+///
+/// * **`F`** — the focus score ([`focus_score`]). The whole task this screen exists for is "move
+///   until it is sharp", so this is the number they watch. It is **never** dropped: not by the
+///   width and not at any budget, because a line without it cannot answer the question the run
+///   exists for. Half a number would be a lie and drawing nothing would be worse, so when the
+///   field alone does not fit it is still emitted whole and the line ends there.
+/// * **`Y`** — the mean luma, next: the number that says "aim me" (too dark, too bright, or
+///   readable), and on a blank lit screen the only thing that distinguishes a black frame from a
+///   white one (see the module docs).
+/// * **`c`** — the clipped share, last: a highlight warning, useful when a phone's backlight is
+///   eating the bright modules, and the first field a narrow line gives up — a clipped frame shows
+///   up in `Y` climbing and in the picture blowing out anyway.
+///
+/// Exposure, gain and the settle counter are **not** on this line any more. They are the loop's
+/// business and the loop handles them; an operator cannot act on either, and at 128 px of glass
+/// every character they cost is one the focus score cannot have. They remain on stderr's per-frame
+/// line, which is where a host debugging the loop reads them.
+///
+/// So truncation is "drop the least useful field that does not fit", in the order above: `c`
+/// first, then `Y`, and `F` at every width. Every field is ASCII (a marker, decimal digits and at
+/// most one `%`), so the character count is the byte count and no cut can split a glyph. One
+/// allocation per frame whatever the width — the line is grown in place, never formatted twice.
+pub fn status_line(stats: FrameStats, focus: u32, budget: usize) -> String {
+    let mut line = String::with_capacity(budget.min(32));
+    // Unconditional: see the type-level docs. `String`'s `fmt::Write` cannot fail, so the result
+    // is dropped rather than unwrapped — no panic path on a per-frame path.
+    let _ = write!(&mut line, "F{focus}");
+    for (marker, value, suffix) in [
+        ('Y', u32::from(stats.mean), ""),
+        ('c', u32::from(stats.clip_pct), "%"),
+    ] {
+        // Space + marker + digits + suffix, checked before anything is written so a field that
+        // does not fit leaves no partial text behind.
+        if line.len() + 2 + decimal_len(value) + suffix.len() <= budget {
+            let _ = write!(&mut line, " {marker}{value}{suffix}");
         }
     }
     line
+}
+
+/// Characters a field's number costs on the line: its decimal digits, with `0` costing one.
+///
+/// Needed because the fit of a field has to be decided *before* it is written: formatting into a
+/// temporary and measuring that would be a second allocation per field, per frame.
+fn decimal_len(value: u32) -> usize {
+    if value == 0 {
+        1
+    } else {
+        value.ilog10() as usize + 1
+    }
+}
+
+// ---- the shutter ------------------------------------------------------------------
+
+/// Where a shutter writes when `--shots` is not given.
+///
+/// The rootfs, and deliberately not `/tmp`: the board's `/tmp` is a 16 MiB tmpfs (16,777,216 B)
+/// and the ring alone is 16,588,800 B — 99 % of it — before the capture buffers, the log and
+/// whatever `adb` is doing are counted. A ring there would starve the loop it exists to serve, or
+/// fail part way round. `/root/lfx-bringup/` is where this carrier's bring-up artifacts already
+/// land, so a host pulls shots out of the same tree as the logs that describe them.
+pub const DEFAULT_SHOTS_DIR: &str = "/root/lfx-bringup/shots";
+
+/// Slots in the shutter's ring: `shutter_0000.raw` .. `shutter_0007.raw`.
+///
+/// Eight is the size that makes the ring a *cache* rather than an archive: 8 x 2073600 B is
+/// 16.6 MB of a rootfs that also carries the binary and the logs. The trade is the one a ring
+/// always makes — the ninth press overwrites the oldest frame — and it is the right trade here,
+/// because the alternative (keep writing until the disk is full) is a *failure* on the press
+/// after the one that mattered, while a ring always holds the last eight.
+pub const SHOT_SLOTS: usize = 8;
+
+/// How long the status line shows a shutter's receipt before the exposure fields come back.
+///
+/// Two seconds is about one operator glance: the shutter is pressed while looking at the
+/// *subject*, not the glass, so the acknowledgement has to survive the moment it takes to look
+/// back. It is also short enough that the exposure numbers — the reason the line exists — are
+/// not hidden for long enough to matter while aiming.
+pub const SHOT_NOTICE: Duration = Duration::from_secs(2);
+
+/// Extension of the in-progress file a shutter writes before renaming it onto its slot.
+const SHOT_TEMP_SUFFIX: &str = ".part";
+
+// Compile-time receipts: a ring of zero slots would be a division by zero in
+// [`ShotRing::advance`], and more than 10000 of them would not fit the four digits
+// [`shutter_path`] pads to — nor, at 13 characters, the status line's 20 cells — so the names
+// would stop sorting in ring order or stop being readable at all.
+const _: () = assert!(SHOT_SLOTS > 0 && SHOT_SLOTS <= 10_000);
+
+/// The status line's temporary text after a shutter: `shot 3 ok` or `shot 3 err`.
+///
+/// The slot and the verdict, never the path. The operator's question at that instant is "did it
+/// land", not "where did it go", and the path is on stderr where a host can read all of it. That
+/// is also what keeps this text a fixed shape — a `--shots` directory of any length renders the
+/// same characters, so no truncation rule is needed for the visible line.
+pub fn shot_notice(slot: usize, ok: bool) -> String {
+    format!("shot {slot} {}", if ok { "ok" } else { "err" })
+}
+
+/// The shutter's slot counter: which of the [`SHOT_SLOTS`] files the next shutter writes.
+///
+/// Two calls rather than one "take a number", because the number may only move for a file that
+/// actually landed: [`ShotRing::slot`] asks, [`ShotRing::advance`] is the receipt. A failed
+/// shutter that still advanced would spend a slot on nothing — the ring would rotate past a shot
+/// nobody took, and the operator would have no way to say which of the files is the frame they
+/// pressed for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShotRing {
+    next: usize,
+}
+
+impl ShotRing {
+    /// Start at slot 0, i.e. the first press of a run writes `shutter_0000.raw`.
+    pub const fn new() -> ShotRing {
+        ShotRing { next: 0 }
+    }
+
+    /// The slot the next shutter writes, without claiming it.
+    pub fn slot(&self) -> usize {
+        self.next
+    }
+
+    /// Move past the slot [`ShotRing::slot`] last answered, wrapping to 0 after the last one.
+    ///
+    /// Call this only after a write that landed. That is the whole of the no-advance rule from
+    /// the caller's side, which is why it is a separate call instead of a side effect of
+    /// [`ShotRing::slot`].
+    pub fn advance(&mut self) {
+        self.next = (self.next + 1) % SHOT_SLOTS;
+    }
+}
+
+/// Where slot `slot` of `dir` lives: `<dir>/shutter_0003.raw`.
+///
+/// Four digits, zero-padded: the names sort in ring order in a directory listing, and a host
+/// script can `dd if=<dir>/shutter_0003.raw` without globbing. The name carries **no geometry** —
+/// the byte count is the capture's `width * height`, which the run's own `shutter:` line on
+/// stderr states and a host therefore already knows. The padding is a constant rather than
+/// derived from [`SHOT_SLOTS`] so that changing the ring size never renames files that a host
+/// script is already reading.
+pub fn shutter_path(dir: &Path, slot: usize) -> PathBuf {
+    dir.join(format!("shutter_{slot:04}.raw"))
+}
+
+/// What one shutter did: the slot it used, the file it aimed at, and whether the bytes landed.
+///
+/// `slot` is the slot that was *asked for*, so a failure carries the number the next press will
+/// try again rather than a number that moved.
+pub struct ShotReceipt {
+    /// The ring slot this shutter used.
+    pub slot: usize,
+    /// The file the bytes were meant for (not the temporary name they went through).
+    pub path: PathBuf,
+    /// Bytes written (`width * height` of the capture) when the whole plane landed, or why it
+    /// did not.
+    pub outcome: io::Result<usize>,
+}
+
+impl ShotReceipt {
+    /// Whether the frame is on the medium.
+    pub fn landed(&self) -> bool {
+        self.outcome.is_ok()
+    }
+
+    /// The one stderr line this shutter leaves: the full path and the byte count when it landed,
+    /// the reason when it did not.
+    ///
+    /// This line, not the glass, is a host's judgement of a press — it is the only thing that
+    /// survives the run and names a file — so it is a pure function of the receipt and its two
+    /// shapes are pinned by tests.
+    pub fn describe(&self) -> String {
+        match &self.outcome {
+            Ok(bytes) => format!(
+                "shutter: {} -> {} ({bytes} B)",
+                self.slot,
+                self.path.display()
+            ),
+            Err(error) => format!("shutter: {} failed: {error}", self.slot),
+        }
+    }
+}
+
+/// The shutter's whole state: where the files go, which slot is next, and the copy of the frame
+/// the write reads from.
+///
+/// The copy is why [`Shutter::shoot`] takes a slice it does not keep. What it is handed is the
+/// buffer the camera filled ([`Preview::frame_mut`]), which `camera` has already copied out of
+/// its MMAP and requeued the buffer for; copying it once more into this type's own
+/// `y_bytes`-sized buffer is what makes the file's *contents* a property of the instant of the
+/// press and not of how long the filesystem takes. It costs 2.07 MB per press (not per frame),
+/// which on a 64 MB board is one buffer allocated once at start-up.
+pub struct Shutter {
+    dir: PathBuf,
+    ring: ShotRing,
+    /// The frame copy: `y_bytes` bytes, allocated once.
+    buffer: Vec<u8>,
+}
+
+impl Shutter {
+    /// Point the shutter at `dir`, creating it if it is not there, and size the copy buffer.
+    ///
+    /// A directory that cannot be created is an error for the whole mode, not a warning: the
+    /// shutter is the action `--preview` exists for now, so a mistyped `--shots` has to stop the
+    /// run with one line at start-up rather than turn every later press into `shot N err` on a
+    /// screen the operator cannot debug.
+    pub fn new(dir: PathBuf, y_bytes: usize) -> io::Result<Shutter> {
+        // A zero-byte frame would "save" an empty file and report success, which is the receipt
+        // this feature exists to never give: refused where the size comes from, not at the press.
+        if y_bytes == 0 {
+            return Err(io::Error::other(String::from(
+                "a shutter for a 0-byte frame has nothing to save",
+            )));
+        }
+        fs::create_dir_all(&dir)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))?;
+        Ok(Shutter {
+            dir,
+            ring: ShotRing::new(),
+            buffer: vec![0u8; y_bytes],
+        })
+    }
+
+    /// The directory the shots land in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Which slot the next shutter writes. Test-only, the way [`Preview::bits`] is: the board
+    /// reads the slot it used off the receipt, and the next press's slot is not something a run
+    /// has ever needed to know — only a test wants to see the ring standing still after a failure.
+    #[cfg(test)]
+    pub fn ring(&self) -> ShotRing {
+        self.ring
+    }
+
+    /// Save `plane` into the next slot.
+    ///
+    /// The slot number advances only when the whole plane landed, so a failed shutter is retried
+    /// by the next press at the same slot — and because the bytes go to a temporary name that is
+    /// renamed into place, that retry has not already destroyed what the slot held.
+    pub fn shoot(&mut self, plane: &[u8]) -> ShotReceipt {
+        let slot = self.ring.slot();
+        let path = shutter_path(&self.dir, slot);
+        let outcome = self.save(&path, plane);
+        if outcome.is_ok() {
+            self.ring.advance();
+        }
+        ShotReceipt {
+            slot,
+            path,
+            outcome,
+        }
+    }
+
+    /// Copy the frame into this shutter's buffer, write all of it, and rename it into place.
+    ///
+    /// Both halves of that matter. The write goes to `<path>.part` and reaches the slot's own
+    /// name only after every byte and the flush are in, so a failed shutter cannot truncate the
+    /// good shot the slot already held (the ring has not advanced, so the operator's next press
+    /// comes straight back to this slot), and a host reading `shutter_0003.raw` while the board
+    /// is shooting never sees half a frame.
+    fn save(&mut self, path: &Path, plane: &[u8]) -> io::Result<usize> {
+        if plane.len() != self.buffer.len() {
+            return Err(io::Error::other(format!(
+                "the frame is {} B but this shutter's buffer is {} B; the capture geometry \
+                 cannot change while the preview is running",
+                plane.len(),
+                self.buffer.len()
+            )));
+        }
+        self.buffer.copy_from_slice(plane);
+        let temp = shot_temp_path(path);
+        match write_plane(&temp, &self.buffer) {
+            Ok(bytes) => match fs::rename(&temp, path) {
+                Ok(()) => Ok(bytes),
+                // Every byte is in the `.part`, so it is kept and named: a frame that cannot be
+                // renamed is still a frame the operator can recover, and the receipt has to say
+                // where to look. A *failed write* is the other case — whatever reached the
+                // temporary file is a fragment, so it goes.
+                Err(error) => Err(io::Error::new(
+                    error.kind(),
+                    format!("{error} (all {bytes} B are in {})", temp.display()),
+                )),
+            },
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// The temporary name a shutter writes through: `shutter_0003.raw` -> `shutter_0003.raw.part`.
+fn shot_temp_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(SHOT_TEMP_SUFFIX);
+    PathBuf::from(name)
+}
+
+/// Write every byte of `plane` to `path`, counting them, and flush.
+///
+/// The count is why this is a loop and not `write_all`: a partial write is ordinary (the kernel
+/// takes what it will), so the loop finishes the frame, and a write that stops making progress
+/// comes back as `the write stalled after N of M B` — a number the receipt can print, not a short
+/// file that looks shot. Fewer than `plane.len()` bytes is never an `Ok`. `sync_all` is what
+/// makes `ok` honest — the page cache is not the flash, and the operator's next move is to pull
+/// this file off the board.
+fn write_plane(path: &Path, plane: &[u8]) -> io::Result<usize> {
+    let mut file = File::create(path)?;
+    let mut written = 0usize;
+    while written < plane.len() {
+        let count = file.write(&plane[written..])?;
+        if count == 0 {
+            return Err(io::Error::other(format!(
+                "the write stalled after {written} of {} B",
+                plane.len()
+            )));
+        }
+        written += count;
+    }
+    file.sync_all()?;
+    Ok(written)
+}
+
+/// A shutter's receipt as the status line shows it: which slot, whether it landed, and the
+/// instant after which the exposure fields come back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShotNotice {
+    slot: usize,
+    ok: bool,
+    until: Instant,
 }
 
 // ---- auto-exposure ----------------------------------------------------------------
@@ -1118,7 +1622,14 @@ fn proportional(value: u32, target: u32, mean: u32) -> u32 {
 pub struct FrameReport {
     /// Mean and clipped share of the raw plane.
     pub stats: FrameStats,
-    /// What the sensor is set to after this frame's decision (what the status line shows).
+    /// How sharp the centre of the frame is: [`focus_score`] of the raw plane, at the capture's
+    /// own resolution. The number the status line leads with and the one the operator watches
+    /// while moving the board — see [`focus_score`] for why it is relative and must not be read as
+    /// an absolute sharpness verdict.
+    pub focus: u32,
+    /// What the sensor is set to after this frame's decision: what the caller writes to it, and
+    /// what the per-frame stderr line reports. **Not** on the glass any more — see
+    /// [`status_line`] for why the exposure and gain left the line.
     pub setting: ExposureSetting,
     /// `Some` when the controller asked for a change: the caller writes it to the sensor
     /// before the next capture. `None` means the sensor is already where it should be — either
@@ -1149,6 +1660,10 @@ pub struct Preview {
     blocks: BlockMeans,
     /// The exposure controller.
     ae: AutoExposure,
+    /// The last shutter's receipt, while it is still inside its [`SHOT_NOTICE`] window. Takes
+    /// the status line's place, not the picture's: what the operator is aiming at must never be
+    /// covered by an acknowledgement.
+    notice: Option<ShotNotice>,
 }
 
 impl Preview {
@@ -1180,12 +1695,47 @@ impl Preview {
             bits: [0u8; VIEW_BYTES],
             blocks: BlockMeans::new(),
             ae: AutoExposure::new(exposure, gain),
+            notice: None,
         })
     }
 
+    /// The frame the camera last filled — the one on the glass, and what a shutter saves.
+    pub fn frame(&self) -> &[u8] {
+        &self.frame
+    }
+
     /// The buffer the camera copies one Y plane into.
+    ///
+    /// This is also what a shutter writes — through [`Shutter`], which copies it first — so the
+    /// frame on the glass and the frame in the file are the same frame.
     pub fn frame_mut(&mut self) -> &mut [u8] {
         &mut self.frame
+    }
+
+    /// Put a shutter's receipt on the status line for [`SHOT_NOTICE`].
+    ///
+    /// Called after the write, so `ok` means the bytes are on the medium: an acknowledgement is
+    /// worse than none if it can be shown for a frame that was never saved.
+    pub fn notice_shot(&mut self, slot: usize, ok: bool) {
+        self.notice = Some(ShotNotice {
+            slot,
+            ok,
+            until: Instant::now() + SHOT_NOTICE,
+        });
+    }
+
+    /// The text the status line shows in place of the exposure fields, while a receipt is still
+    /// inside its window.
+    ///
+    /// `now` is a parameter and not a call to [`Instant::now`] inside, so the two-second window
+    /// is checkable against a chosen instant instead of by sleeping for two seconds.
+    fn notice_text(&self, now: Instant) -> Option<String> {
+        let notice = self.notice?;
+        if now < notice.until {
+            Some(shot_notice(notice.slot, notice.ok))
+        } else {
+            None
+        }
     }
 
     /// Measure the captured frame, decide what the sensor should be set to, and turn the frame
@@ -1195,6 +1745,9 @@ impl Preview {
     /// then the decision, then the pixels the operator sees.
     pub fn analyze(&mut self) -> io::Result<FrameReport> {
         let stats = frame_stats(&self.frame);
+        // Measured on the raw plane, before anything is shrunk: the focus score is a high
+        // frequency measurement and the view's box average would remove exactly what it measures.
+        let focus = focus_score(&self.frame, self.src_w, self.src_h);
         let change = self.ae.update(stats.mean, stats.clip_pct);
         downsample_field(
             &self.frame,
@@ -1213,6 +1766,7 @@ impl Preview {
         )?;
         Ok(FrameReport {
             stats,
+            focus,
             setting: self.ae.setting(),
             change,
             settle: self.ae.settle_frames(),
@@ -1244,6 +1798,11 @@ impl Preview {
     /// The order is the requirement: clear, then the picture, then the frame (which is part of the
     /// picture and must be under nothing), then the status rows, then the text.
     ///
+    /// The text is either the aiming line — the focus score, the mean and the clipped share, see
+    /// [`status_line`] — or, for [`SHOT_NOTICE`] after a press, the shutter's receipt
+    /// (`shot 3 ok`). Both are one 1x row and both live in the same rows, so a receipt costs the
+    /// picture nothing.
+    ///
     /// The copy of the view is 2048 B once per frame, and it is what keeps [`Preview::bits`] the
     /// binarizer's output: flipping the aim frame into the live bitmap would make every caller of
     /// this type reason about when the view stopped being a view.
@@ -1273,7 +1832,13 @@ impl Preview {
             }
         }
         let budget = chars_fit(WIDTH as i32 - 2 * TEXT_MARGIN, 1);
-        let line = status_line(report.stats, report.setting, budget);
+        // A shutter's receipt takes the line for its two seconds. It is drawn in the line's own
+        // rows and nowhere else: the acknowledgement must never cover the picture the operator
+        // is aiming with, and the exposure numbers it replaces are not going anywhere.
+        let line = match self.notice_text(Instant::now()) {
+            Some(notice) => notice,
+            None => status_line(report.stats, report.focus, budget),
+        };
         panel.draw_text(TEXT_MARGIN, STATUS_TOP as i32, &line, 1);
     }
 
@@ -2006,36 +2571,339 @@ mod tests {
         );
     }
 
-    /// The status line fits the glass and loses the least important field first. The row is drawn
-    /// from [`TEXT_MARGIN`], so it holds `chars_fit(128 - 2 * 2, 1)` = 20 whole 6 px cells; the
-    /// full byte form (`Y112 c3% e1600 g60000`, 21 characters) does not fit at the widest gain, so
-    /// the truncation is not hypothetical.
-    #[test]
-    fn the_status_line_is_cut_by_importance() {
-        let stats = FrameStats {
-            mean: 112,
-            clip_pct: 3,
+    // ---- the focus score -------------------------------------------------------
+
+    /// A checkerboard of `cell`-pixel squares, `low` and `high` alternating.
+    ///
+    /// The test's stand-in for "a screen full of structure": the one thing a focus metric can have
+    /// an exact expectation about, since every gradient in it is a known step at a known spacing.
+    fn checkerboard(width: usize, height: usize, cell: usize, low: u8, high: u8) -> Vec<u8> {
+        (0..width * height)
+            .map(|index| {
+                let (x, y) = (index % width, index / width);
+                if (x / cell + y / cell).is_multiple_of(2) {
+                    high
+                } else {
+                    low
+                }
+            })
+            .collect()
+    }
+
+    /// One separable `[1, 2, 1] / 4` blur pass, integer, edges replicated.
+    ///
+    /// A blur is what defocus *is* at the sensor's scale, so this is the test's model of "the
+    /// board is further from the screen". Edges replicate rather than darken because a frame's
+    /// border is not a black wall, and it keeps every pass's output in the input's range.
+    fn blur_once(plane: &[u8], width: usize, height: usize) -> Vec<u8> {
+        let mean3 = |left: u8, middle: u8, right: u8| -> u8 {
+            ((u16::from(left) + 2 * u16::from(middle) + u16::from(right)) / 4) as u8
         };
-        let setting = ExposureSetting {
-            exposure: 1600,
-            gain: 60_000,
+        let mut horizontal = vec![0u8; plane.len()];
+        for y in 0..height {
+            let row = &plane[y * width..][..width];
+            for x in 0..width {
+                horizontal[y * width + x] = mean3(
+                    row[x.saturating_sub(1)],
+                    row[x],
+                    row[(x + 1).min(width - 1)],
+                );
+            }
+        }
+        let mut out = vec![0u8; plane.len()];
+        for y in 0..height {
+            let up = y.saturating_sub(1);
+            let down = (y + 1).min(height - 1);
+            for x in 0..width {
+                out[y * width + x] = mean3(
+                    horizontal[up * width + x],
+                    horizontal[y * width + x],
+                    horizontal[down * width + x],
+                );
+            }
+        }
+        out
+    }
+
+    /// **The property the operator uses it for**: more blur, lower score, every step of the way.
+    ///
+    /// The number's whole job is to have a peak at the focused distance, so it has to fall off in
+    /// the direction the operator will move. The pattern is [`noise`] — what a dense symbol on a
+    /// lit screen looks like at the sensor's scale — blurred by repeated `[1, 2, 1]` passes.
+    ///
+    /// Noise and not a checkerboard, for a reason worth knowing: [`FOCUS_STEP`] is 2, so a
+    /// checkerboard whose edges sit on a fixed pixel phase can be **invisible** to the sampling
+    /// grid (4-px cells put every edge on `x % 4 == 3`, and the grid never reads that phase). A
+    /// real scene is not phase-locked like that — the module pitch of a symbol projected onto the
+    /// sensor is never an exact even number of pixels — but a test pattern can be, and one that
+    /// aliases to zero would prove nothing about blur. [`focus_score`]'s docs state the caveat.
+    #[test]
+    fn the_focus_score_falls_monotonically_as_the_frame_is_blurred() {
+        let (w, h) = (320usize, 240usize);
+        let mut frame = noise(w * h, 0xf0c5);
+        let mut scores = vec![focus_score(&frame, w, h)];
+        for pass in 1..=5 {
+            frame = blur_once(&frame, w, h);
+            let score = focus_score(&frame, w, h);
+            assert!(
+                score < scores[scores.len() - 1],
+                "blur pass {pass} did not lower the score: {scores:?} -> {score}"
+            );
+            scores.push(score);
+        }
+        assert!(
+            scores[0] > scores[scores.len() - 1] * 4,
+            "the score must collapse with blur, not drift: {scores:?}"
+        );
+
+        // The same ordering with no blur at all: three patterns of one amplitude whose only
+        // difference is frequency. Finer structure is more gradient per pixel, so a metric that
+        // measures high frequency has to rank them in this order. The cell widths are **odd** on
+        // purpose: a step of 2 walks every residue class of an odd modulus and would miss one of
+        // an even one (see above).
+        let coarse = focus_score(&checkerboard(w, h, 7, 20, 235), w, h);
+        let medium = focus_score(&checkerboard(w, h, 5, 20, 235), w, h);
+        let fine = focus_score(&checkerboard(w, h, 3, 20, 235), w, h);
+        assert!(
+            fine > medium && medium > coarse,
+            "3-px {fine}, 5-px {medium}, 7-px {coarse}: finer detail must score higher"
+        );
+        assert!(coarse > 0, "even the 7-px pattern is structure: {coarse}");
+    }
+
+    /// A frame with no structure has no focus energy — and every input that cannot be measured
+    /// answers 0 instead of panicking.
+    #[test]
+    fn a_flat_frame_has_no_focus_energy() {
+        for value in [0u8, 1, 128, 200, 255] {
+            let frame = vec![value; 320 * 240];
+            assert_eq!(
+                focus_score(&frame, 320, 240),
+                0,
+                "a uniform {value} frame has no gradient at all"
+            );
+        }
+        // Degenerate geometry. "There is nothing to measure" is a number, not a crash.
+        assert_eq!(focus_score(&[], 1920, 1080), 0, "an empty plane");
+        assert_eq!(focus_score(&[], 0, 0), 0, "a zero frame");
+        assert_eq!(focus_score(&[7], 1, 1), 0, "one pixel has no pair");
+        assert_eq!(
+            focus_score(&[0u8; 16], 4, 4),
+            0,
+            "a 4x4 frame's window is 1x1"
+        );
+        assert_eq!(
+            focus_score(&[0u8; 12], 4, 3),
+            0,
+            "a 3-row frame has no window"
+        );
+        assert_eq!(
+            focus_score(&[0u8; 100], 32, 32),
+            0,
+            "100 B is not a 32x32 frame"
+        );
+        assert_eq!(
+            focus_score(&[0u8; 4], usize::MAX, usize::MAX),
+            0,
+            "a geometry whose pixel count overflows is unmeasurable"
+        );
+        // A plane longer than the geometry is fine: only `width * height` bytes are read.
+        let mut long = vec![0u8; 320 * 240 + 500];
+        long[..320 * 240].copy_from_slice(&checkerboard(320, 240, 4, 20, 235));
+        assert_eq!(
+            focus_score(&long, 320, 240),
+            focus_score(&checkerboard(320, 240, 4, 20, 235), 320, 240),
+            "the trailing bytes are not part of the frame"
+        );
+    }
+
+    /// **The guardrail: only the centre is measured.**
+    ///
+    /// The frame's edges are where the lens's barrel distortion and the screen's own bezel live,
+    /// and neither is what the operator is focusing on — so a frame that is high-frequency
+    /// everywhere *but* the middle has to score zero. A full-frame metric would report the busy
+    /// border as focus and send the operator looking for a distance that does not exist.
+    #[test]
+    fn the_focus_score_reads_only_the_centre_of_the_frame() {
+        let (w, h) = (320usize, 240usize);
+        let (win_w, win_h) = (w / FOCUS_DIVISOR, h / FOCUS_DIVISOR);
+        assert_eq!((win_w, win_h), (80, 60), "a quarter of each axis");
+        let (x0, y0) = ((w - win_w) / 2, (h - win_h) / 2);
+        assert_eq!((x0, y0), (120, 90), "and centred");
+        // The highest frequency a frame can carry (a 1-px checkerboard) everywhere except the
+        // window, which is flat.
+        let busy = checkerboard(w, h, 1, 0, 255);
+        let mut busy_edges = busy.clone();
+        for y in y0..y0 + win_h {
+            for x in x0..x0 + win_w {
+                busy_edges[y * w + x] = 128;
+            }
+        }
+        assert_eq!(
+            focus_score(&busy_edges, w, h),
+            0,
+            "the centre is flat, so there is nothing in focus to report, however busy the border is"
+        );
+        // The mirror image: the same structure only inside the window scores as much as a frame
+        // that is busy all over, so the border contributes exactly nothing.
+        let mut busy_centre = vec![128u8; w * h];
+        for y in y0..y0 + win_h {
+            for x in x0..x0 + win_w {
+                busy_centre[y * w + x] = busy[y * w + x];
+            }
+        }
+        let centre = focus_score(&busy_centre, w, h);
+        assert_eq!(
+            centre,
+            focus_score(&busy, w, h),
+            "a flat border must not move the number at all"
+        );
+        assert!(centre > 200, "a 1-px checkerboard is the maximum: {centre}");
+    }
+
+    /// The default capture's window, as numbers: a centred 480x270 with 240 x 135 = **32400**
+    /// samples, and it sits inside the aim frame's own footprint.
+    ///
+    /// The count is arithmetic from the same two constants the loop uses, so a change to the
+    /// divisor or the step shows up here as a cost change rather than as a silent 4x. Naming it
+    /// also pins the claim the module docs make about this pass's share of a frame.
+    #[test]
+    fn the_focus_window_at_the_default_capture_is_a_centred_quarter() {
+        let (w, h) = (
+            crate::camera::DEFAULT_WIDTH as usize,
+            crate::camera::DEFAULT_HEIGHT as usize,
+        );
+        assert_eq!((w, h), (1920, 1080));
+        let (win_w, win_h) = (w / FOCUS_DIVISOR, h / FOCUS_DIVISOR);
+        assert_eq!((win_w, win_h), (480, 270), "a quarter of each axis");
+        let samples = ((win_w - 1) / FOCUS_STEP + 1) * ((win_h - 1) / FOCUS_STEP + 1);
+        assert_eq!(samples, 32_400, "240 x 135 samples");
+        assert!(
+            samples * 100 / (win_w * win_h) == 25,
+            "a step of 2 reads a quarter of the window's {} pixels",
+            win_w * win_h
+        );
+        // Inside the aim frame: the aim square is 70 % of the view's short side, i.e. the middle
+        // 750 of the capture's 1080 rows, and the window is the middle 270 of them — so the part
+        // of the picture the operator is told to fill is the part being measured.
+        let aim_px = square_side(VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT) * VIEW_SCALE;
+        assert_eq!(aim_px, 750);
+        assert!(win_h < aim_px && win_w < aim_px, "window {win_w}x{win_h}");
+    }
+
+    /// The pipeline carries the score out of the **raw** plane: `analyze` fills `FrameReport::focus`
+    /// with [`focus_score`] of the capture, and a sharper frame of the same scene scores higher.
+    ///
+    /// This is the seam the board reads: the number on the glass and the number on stderr's
+    /// per-frame line are both this field, so they cannot disagree.
+    #[test]
+    fn the_pipeline_reports_the_focus_of_the_raw_plane() {
+        let (w, h) = (320usize, 240usize);
+        // Noise, not a checkerboard: see `the_focus_score_falls_monotonically_as_the_frame_is_blurred`
+        // for why a fixed-phase pattern is not a safe fixture for a step-2 metric.
+        let sharp = noise(w * h, 0x5eed);
+        let blurred = blur_once(&blur_once(&sharp, w, h), w, h);
+        let mut preview = Preview::new(w, h, 800, 128).expect("a 320x240 capture");
+
+        preview.frame_mut().copy_from_slice(&sharp);
+        let sharp_report = preview.analyze().expect("a frame");
+        assert_eq!(sharp_report.focus, focus_score(&sharp, w, h));
+
+        preview.frame_mut().copy_from_slice(&blurred);
+        let blurred_report = preview.analyze().expect("a frame");
+        assert_eq!(blurred_report.focus, focus_score(&blurred, w, h));
+        assert!(
+            blurred_report.focus < sharp_report.focus,
+            "two blur passes must read lower: {} vs {}",
+            blurred_report.focus,
+            sharp_report.focus
+        );
+
+        // And it is the field the aimed line leads with, at the real budget.
+        let budget = chars_fit(WIDTH as i32 - 2 * TEXT_MARGIN, 1);
+        let line = status_line(sharp_report.stats, sharp_report.focus, budget);
+        assert!(
+            line.starts_with(&format!("F{} ", sharp_report.focus)),
+            "{line} must lead with the focus score"
+        );
+        // The picture is still the picture: measuring focus must not replace the view.
+        assert_eq!(preview.bits().len(), VIEW_BYTES);
+        assert!(
+            preview.bits().iter().any(|byte| *byte != 0),
+            "the binarized view of a noisy frame is not empty"
+        );
+    }
+
+    /// The status line fits the glass, leads with the focus score, and loses the least important
+    /// field first. The row is drawn from [`TEXT_MARGIN`], so it holds `chars_fit(128 - 2 * 2, 1)`
+    /// = 20 whole 6 px cells — wide enough for the whole aimed line today, which is exactly why
+    /// the truncation rule has to be pinned by test rather than observed on the glass.
+    #[test]
+    fn the_status_line_is_cut_by_importance_and_never_loses_the_focus() {
+        let stats = FrameStats {
+            mean: 98,
+            clip_pct: 11,
         };
         let budget = chars_fit(WIDTH as i32 - 2 * TEXT_MARGIN, 1);
-        assert_eq!(budget, 20);
-        assert_eq!(status_line(stats, setting, budget), "Y112 c3% e1600");
-        assert_eq!(status_line(stats, setting, 100), "Y112 c3% e1600 g60000");
-        assert_eq!(status_line(stats, setting, 8), "Y112 c3%");
-        assert_eq!(status_line(stats, setting, 4), "Y112");
-        assert_eq!(status_line(stats, setting, 3), "");
-        // A gain at 1x is short enough to survive the real budget; the cut is by width, not by
-        // which field it is.
-        let one_x = ExposureSetting {
-            exposure: 900,
-            gain: 128,
-        };
-        assert_eq!(status_line(stats, one_x, budget), "Y112 c3% e900 g128");
-        // ASCII only, because every string this carrier draws is.
-        assert!(status_line(stats, setting, budget).is_ascii());
+        assert_eq!(budget, 20, "20 cells at 1x, from the panel's own call");
+
+        // The full form, and the shape the operator reads: focus, mean, clipped share.
+        assert_eq!(status_line(stats, 37, budget), "F37 Y98 c11%");
+        assert_eq!(status_line(stats, 37, 100), "F37 Y98 c11%");
+        assert_eq!(
+            status_line(stats, 37, 12).len(),
+            12,
+            "the full line is 12 characters (F37 Y98 c11%), so the real 20-cell budget has 8 to \
+             spare and the cut only ever shows up on a narrower glass"
+        );
+
+        // Narrower: `c` goes first, then `Y`, and `F` stays *whole* at every width.
+        assert_eq!(status_line(stats, 37, 11), "F37 Y98");
+        assert_eq!(status_line(stats, 37, 12), "F37 Y98 c11%");
+        assert_eq!(status_line(stats, 37, 7), "F37 Y98");
+        assert_eq!(status_line(stats, 37, 6), "F37");
+        assert_eq!(status_line(stats, 37, 3), "F37");
+        for width in 0..=2 {
+            assert_eq!(
+                status_line(stats, 37, width),
+                "F37",
+                "F37 does not fit {width} cells, and it is still the whole field: half a number \
+                 would be a lie and an empty line answers nothing"
+            );
+        }
+        // The same, with a five-digit score, so the rule is about importance and not about the
+        // digits happening to be short.
+        assert_eq!(status_line(stats, 12_345, 100), "F12345 Y98 c11%");
+        assert_eq!(status_line(stats, 12_345, 12), "F12345 Y98");
+        assert_eq!(status_line(stats, 12_345, 6), "F12345");
+        // A steady frame: a zero score and no clipping are still drawn, not dropped.
+        assert_eq!(
+            status_line(
+                FrameStats {
+                    mean: 0,
+                    clip_pct: 0
+                },
+                0,
+                budget
+            ),
+            "F0 Y0 c0%"
+        );
+        // Every field of every line this can produce is ASCII, because everything this carrier
+        // draws is, and the fit rule measures bytes.
+        for focus in [0u32, 7, 37, 255, 510, 100_000, u32::MAX] {
+            for clip in [0u8, 9, 100] {
+                let line = status_line(
+                    FrameStats {
+                        mean: 255,
+                        clip_pct: clip,
+                    },
+                    focus,
+                    budget,
+                );
+                assert!(line.is_ascii(), "{line}");
+                assert!(line.starts_with(&format!("F{focus}")), "{line}");
+            }
+        }
     }
 
     /// A linear stand-in for the sensor: the mean the loop would see at a given setting. Close
@@ -2664,5 +3532,376 @@ mod tests {
         )
         .expect("the default capture fills the view");
         assert_eq!(preview.frame_mut().len(), 1920 * 1080, "the Y plane");
+    }
+
+    // ---- the shutter ------------------------------------------------------------
+
+    /// A scratch directory under the system temp dir, unique per test.
+    ///
+    /// No `tempfile` crate: this carrier takes no third-party dependency that is not already in
+    /// the workspace, and a name built from the process id and the test's own name is unique
+    /// enough for a directory that is removed before the test returns.
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lfx-shutter-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// **The ring**: ten presses wrap `0..7, 0, 1`, and asking again without a landed write
+    /// answers the same slot. The second half is the whole of "a failed shutter does not advance
+    /// the number" as far as the counter is concerned; the failure test below is the same rule
+    /// through a write that really failed.
+    #[test]
+    fn the_shutter_number_wraps_through_eight_slots_and_holds_still_without_a_landed_write() {
+        assert_eq!(SHOT_SLOTS, 8);
+        let mut ring = ShotRing::new();
+        let mut taken = Vec::new();
+        for _ in 0..10 {
+            taken.push(ring.slot());
+            ring.advance();
+        }
+        assert_eq!(taken, vec![0, 1, 2, 3, 4, 5, 6, 7, 0, 1]);
+        // A shutter that failed never calls `advance`, so five questions in a row are one slot.
+        let held = ring.slot();
+        for _ in 0..5 {
+            assert_eq!(ring.slot(), held);
+        }
+    }
+
+    /// The file name, which is a host script's contract: the directory plus four digits, in ring
+    /// order, and no geometry in it — the byte count is on the `shutter:` line instead.
+    #[test]
+    fn a_shot_path_is_the_directory_and_a_four_digit_slot() {
+        let dir = Path::new("/root/lfx-bringup/shots");
+        assert_eq!(
+            shutter_path(dir, 3),
+            PathBuf::from("/root/lfx-bringup/shots/shutter_0003.raw")
+        );
+        assert_eq!(
+            shutter_path(dir, 0),
+            PathBuf::from("/root/lfx-bringup/shots/shutter_0000.raw")
+        );
+        assert_eq!(
+            shutter_path(dir, 7),
+            PathBuf::from("/root/lfx-bringup/shots/shutter_0007.raw")
+        );
+        // Every slot of the ring is the same width, zero-padded, and sorts in ring order: a
+        // listing of the directory reads 0000..0007.
+        let mut names = Vec::new();
+        for slot in 0..SHOT_SLOTS {
+            let name = shutter_path(dir, slot)
+                .file_name()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned();
+            assert_eq!(name.len(), "shutter_0000.raw".len(), "{name}");
+            assert!(name.starts_with("shutter_0"), "{name}");
+            assert!(name.ends_with(".raw"), "{name}");
+            names.push(name);
+        }
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "the names sort in ring order");
+    }
+
+    /// The receipt's text: the slot and the verdict, nothing a `--shots` path could widen, and
+    /// short enough for the glass's own budget. There is no truncation rule to get wrong because
+    /// the path never enters the text.
+    #[test]
+    fn the_shot_notice_is_the_slot_and_the_verdict() {
+        assert_eq!(shot_notice(3, true), "shot 3 ok");
+        assert_eq!(shot_notice(3, false), "shot 3 err");
+        assert_eq!(shot_notice(0, true), "shot 0 ok");
+        assert_eq!(shot_notice(7, false), "shot 7 err");
+        // The glass's budget, from the same call `Preview::draw` makes.
+        let budget = chars_fit(WIDTH as i32 - 2 * TEXT_MARGIN, 1);
+        assert_eq!(budget, 20);
+        for slot in 0..SHOT_SLOTS {
+            for ok in [true, false] {
+                let notice = shot_notice(slot, ok);
+                assert!(notice.is_ascii(), "{notice}");
+                assert!(
+                    notice.len() <= budget,
+                    "{notice} is {} characters, past the {budget} the line holds",
+                    notice.len()
+                );
+                assert!(!notice.contains('/'), "{notice} must not carry a path");
+            }
+        }
+        // A slot one past the ring (only reachable by a caller bug) is still just digits, so the
+        // worst case is bounded by the four-digit padding.
+        assert_eq!(shot_notice(9_999, true), "shot 9999 ok");
+        assert!(shot_notice(9_999, false).len() <= budget);
+    }
+
+    /// The receipt takes the status line for exactly [`SHOT_NOTICE`] and then gives it back.
+    ///
+    /// `notice_text` takes the instant to judge at, so this is checked without sleeping: a
+    /// second in it is still there, a millisecond past two seconds the exposure line is back.
+    #[test]
+    fn the_receipt_holds_the_line_for_two_seconds_and_then_the_exposure_returns() {
+        assert_eq!(
+            SHOT_NOTICE,
+            Duration::from_secs(2),
+            "the two seconds the operator was told"
+        );
+        let mut preview = Preview::new(VIEW_WIDTH, VIEW_HEIGHT, 800, 128).expect("a preview");
+        assert_eq!(
+            preview.notice_text(Instant::now()),
+            None,
+            "nothing has been shot yet, so the line shows the exposure"
+        );
+        preview.notice_shot(3, false);
+        let now = Instant::now();
+        assert_eq!(preview.notice_text(now).as_deref(), Some("shot 3 err"));
+        assert_eq!(
+            preview.notice_text(now + SHOT_NOTICE / 2).as_deref(),
+            Some("shot 3 err"),
+            "still inside the window"
+        );
+        assert_eq!(
+            preview.notice_text(now + SHOT_NOTICE),
+            None,
+            "the window is `now < until`: at two seconds it is over"
+        );
+        assert_eq!(
+            preview.notice_text(now + SHOT_NOTICE + Duration::from_millis(1)),
+            None
+        );
+        // A second shutter replaces the receipt rather than queueing behind it: the newest press
+        // is the one the operator is waiting to see acknowledged.
+        preview.notice_shot(4, true);
+        assert_eq!(
+            preview.notice_text(Instant::now()).as_deref(),
+            Some("shot 4 ok")
+        );
+    }
+
+    /// The receipt reaches the glass — the operator-facing half of the requirement — in the status
+    /// line's own rows and nowhere else, checked pixel by pixel against a panel drawn by hand with
+    /// the same text.
+    #[test]
+    fn a_receipt_is_drawn_into_the_status_rows_and_the_picture_is_untouched() {
+        let mut preview = Preview::new(VIEW_WIDTH, VIEW_HEIGHT, 800, 128).expect("a preview");
+        preview.frame_mut().fill(113);
+        let report = preview.analyze().expect("a frame");
+
+        let mut exposure = Panel::detached();
+        preview.draw(&mut exposure, &report);
+        preview.notice_shot(3, true);
+        let mut receipt = Panel::detached();
+        preview.draw(&mut receipt, &report);
+
+        // Above the line, the two screens are the same screen: an acknowledgement never covers
+        // the picture the operator is aiming with.
+        for y in 0..STATUS_TOP as i32 {
+            for x in 0..WIDTH as i32 {
+                assert_eq!(
+                    receipt.pixel(x, y),
+                    exposure.pixel(x, y),
+                    "({x}, {y}) is above the status line and must not change"
+                );
+            }
+        }
+        // The line's rows hold what `shot 3 ok` drawn by hand would put there...
+        let mut expected = Panel::detached();
+        expected.draw_text(TEXT_MARGIN, STATUS_TOP as i32, &shot_notice(3, true), 1);
+        for y in STATUS_TOP as i32..(STATUS_TOP + STATUS_HEIGHT) as i32 {
+            for x in 0..WIDTH as i32 {
+                assert_eq!(
+                    receipt.pixel(x, y),
+                    expected.pixel(x, y),
+                    "({x}, {y}) in the status row"
+                );
+            }
+        }
+        // ... which is not the exposure line the same frame drew before, and it is drawn (some
+        // pixel in those rows is lit).
+        assert!(
+            (STATUS_TOP as i32..(STATUS_TOP + STATUS_HEIGHT) as i32)
+                .any(|y| (0..WIDTH as i32).any(|x| receipt.pixel(x, y) != exposure.pixel(x, y))),
+            "the receipt must replace the exposure line, not sit beside it"
+        );
+        assert!(
+            (STATUS_TOP as i32..(STATUS_TOP + STATUS_HEIGHT) as i32)
+                .any(|y| (0..WIDTH as i32).any(|x| receipt.pixel(x, y))),
+            "the receipt must actually be drawn"
+        );
+    }
+
+    /// A shutter on a real filesystem: a 2x2 frame of four distinct bytes goes in, comes back byte
+    /// for byte at exactly `width * height` long, and the ring moves on.
+    #[test]
+    fn a_shot_round_trips_through_the_filesystem() {
+        let dir = scratch_dir("round-trip");
+        let mut shutter = Shutter::new(dir.clone(), 4).expect("a shutter directory");
+        // 2x2: four pixels, not a pattern. The point is that no byte is added or dropped — no
+        // header, no chroma plane, nothing this carrier invented.
+        let plane = [0u8, 17, 128, 255];
+        let first = shutter.shoot(&plane);
+        assert!(first.landed(), "{}", first.describe());
+        assert_eq!(first.slot, 0);
+        assert_eq!(first.path, dir.join("shutter_0000.raw"));
+        assert_eq!(
+            first.outcome.as_ref().ok().copied(),
+            Some(4),
+            "the receipt counts the bytes it wrote"
+        );
+        assert_eq!(fs::read(&first.path).expect("the shot"), plane.to_vec());
+        assert_eq!(
+            fs::metadata(&first.path).expect("a file").len(),
+            4,
+            "exactly the frame and not one byte more"
+        );
+        // The receipt's line is the only thing a host has after the run: the full path and the
+        // real byte count, pinned.
+        assert_eq!(
+            first.describe(),
+            format!("shutter: 0 -> {} (4 B)", first.path.display())
+        );
+        // A landed write advances, so the next press writes the next slot...
+        assert_eq!(shutter.ring().slot(), 1);
+        let second = shutter.shoot(&[1u8, 2, 3, 4]);
+        assert!(second.landed(), "{}", second.describe());
+        assert_eq!(second.slot, 1);
+        assert_eq!(second.path, dir.join("shutter_0001.raw"));
+        // ... and leaves the previous shot alone.
+        assert_eq!(
+            fs::read(&first.path).expect("the first shot"),
+            plane.to_vec()
+        );
+        // No temporary file survives a landed shot: the directory holds slots and nothing else.
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .expect("a readable scratch directory")
+            .map(|entry| entry.expect("a directory entry").file_name())
+            .filter(|name| name.to_string_lossy().ends_with(SHOT_TEMP_SUFFIX))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // A frame that is not the size the shutter was built for is refused, and refused without
+        // advancing: a geometry change mid-run is a bug that must not spend a slot.
+        let wrong = shutter.shoot(&[0u8; 3]);
+        assert!(!wrong.landed(), "{}", wrong.describe());
+        assert_eq!(wrong.slot, 2);
+        assert_eq!(shutter.ring().slot(), 2);
+        fs::remove_dir_all(&dir).expect("the scratch directory is ours to remove");
+    }
+
+    /// The sizes that matter, once: a shutter of the **default 1920x1080 capture** writes exactly
+    /// 2,073,600 B and the receipt says so. The 2x2 round trip above proves the bytes are the
+    /// frame's; this proves the number a host's `ffmpeg -f rawvideo -pix_fmt gray -s 1920x1080`
+    /// depends on, and that the receipt and the notice agree about the press.
+    #[test]
+    fn a_shot_of_the_default_capture_is_exactly_the_y_plane() {
+        let dir = scratch_dir("full-frame");
+        let (width, height) = (
+            crate::camera::DEFAULT_WIDTH as usize,
+            crate::camera::DEFAULT_HEIGHT as usize,
+        );
+        let mut preview = Preview::new(width, height, 800, 128).expect("the default capture");
+        // Structure, not a fill: a byte-order or offset mistake would show up mid-frame.
+        for (index, byte) in preview.frame_mut().iter_mut().enumerate() {
+            *byte = (index % 251) as u8;
+        }
+        let plane = preview.frame().to_vec();
+        let mut shutter = Shutter::new(dir.clone(), plane.len()).expect("a shutter directory");
+        let receipt = shutter.shoot(preview.frame());
+        assert!(receipt.landed(), "{}", receipt.describe());
+        assert_eq!(
+            receipt.describe(),
+            format!(
+                "shutter: 0 -> {} (2073600 B)",
+                shutter_path(&dir, 0).display()
+            )
+        );
+        assert_eq!(
+            fs::metadata(&receipt.path).expect("a file").len(),
+            2_073_600,
+            "the Y plane of a 1920x1080 frame"
+        );
+        assert_eq!(
+            fs::read(&receipt.path).expect("the shot"),
+            plane,
+            "every byte of the plane, in order, and nothing else"
+        );
+        // What the operator sees for this press.
+        preview.notice_shot(receipt.slot, receipt.landed());
+        assert_eq!(
+            preview.notice_text(Instant::now()).as_deref(),
+            Some("shot 0 ok")
+        );
+        fs::remove_dir_all(&dir).expect("the scratch directory is ours to remove");
+    }
+
+    /// **A failed shutter is visible and costs nothing.** The one behaviour the operator must
+    /// never get is a receipt for a frame that was not written, so a failure (a) does not advance
+    /// the slot, (b) does not destroy or truncate what that slot held, and (c) comes back as an
+    /// error the caller draws and prints.
+    #[test]
+    fn a_failed_shot_keeps_its_slot_and_the_file_that_was_there() {
+        let dir = scratch_dir("failure");
+        fs::create_dir_all(&dir).expect("the scratch directory");
+        let slot_path = shutter_path(&dir, 0);
+        // What a previous run left in slot 0.
+        let previous = [7u8, 8, 9];
+        fs::write(&slot_path, previous).expect("the previous shot");
+        let mut shutter = Shutter::new(dir.clone(), previous.len()).expect("a shutter directory");
+
+        // Make slot 0 impossible to write without touching permissions (a test that runs as root
+        // cannot rely on those): a *directory* sits where the shutter's temporary file goes, so
+        // `File::create` fails with EISDIR.
+        let blocked = shot_temp_path(&slot_path);
+        fs::create_dir_all(&blocked).expect("an obstacle in the way of the write");
+        let failed = shutter.shoot(&[1u8, 2, 3]);
+        assert!(!failed.landed(), "{}", failed.describe());
+        assert_eq!(failed.slot, 0, "a failed shutter does not advance the ring");
+        assert_eq!(shutter.ring().slot(), 0, "so the next press retries slot 0");
+        assert!(
+            failed.describe().starts_with("shutter: 0 failed: "),
+            "the failure line names the slot and the reason: {}",
+            failed.describe()
+        );
+        assert_eq!(failed.path, slot_path, "and the slot it was aiming at");
+        // The good shot is still there, byte for byte: this is what the temporary-name write
+        // buys, and why the ring must not advance over a failure.
+        assert_eq!(
+            fs::read(&slot_path).expect("the previous shot"),
+            previous.to_vec(),
+            "a failed shutter must not truncate the shot the slot already held"
+        );
+
+        // With the obstacle gone, the same press lands — in the same slot, which is what "the
+        // number did not advance" means for an operator who just presses again.
+        fs::remove_dir_all(&blocked).expect("the obstacle");
+        let retried = shutter.shoot(&[4u8, 5, 6]);
+        assert!(retried.landed(), "{}", retried.describe());
+        assert_eq!(retried.slot, 0, "the retry is the same slot");
+        assert_eq!(
+            fs::read(&slot_path).expect("the retry"),
+            vec![4u8, 5, 6],
+            "and the slot now holds the frame that landed"
+        );
+        assert_eq!(shutter.ring().slot(), 1, "only now has the ring moved on");
+        fs::remove_dir_all(&dir).expect("the scratch directory is ours to remove");
+    }
+
+    /// The default directory is the bring-up tree on the rootfs, and the reason is the board's
+    /// `/tmp`: a 16 MiB tmpfs leaves 188 KB once the ring is in it.
+    #[test]
+    fn the_default_shot_directory_does_not_fit_in_the_boards_tmp() {
+        assert_eq!(DEFAULT_SHOTS_DIR, "/root/lfx-bringup/shots");
+        let ring_bytes = SHOT_SLOTS
+            * crate::camera::DEFAULT_WIDTH as usize
+            * crate::camera::DEFAULT_HEIGHT as usize;
+        assert_eq!(ring_bytes, 16_588_800, "8 x 2073600 B");
+        let tmpfs = 16 * 1024 * 1024;
+        assert_eq!(
+            tmpfs - ring_bytes,
+            188_416,
+            "a 16 MiB tmpfs would hold the ring and 184 KiB of nothing else"
+        );
+        assert!(
+            ring_bytes * 100 / tmpfs > 95,
+            "the ring alone is 98 % of /tmp, which is why it is not written there"
+        );
     }
 }

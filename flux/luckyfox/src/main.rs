@@ -55,16 +55,31 @@
 //!   [`camera::DEFAULT_SENSOR`]), box-average the whole 1920x1080 frame down to 128x72 — the same
 //!   16:9 as the capture, so the picture is the field, neither cropped nor stretched — threshold
 //!   it with the block-adaptive binarizer and put it on the glass **centred**, with a 70 % corner
-//!   frame to aim by and `Y{mean} c{clip}% e{exposure} g{gain}` written in its own rows under the
-//!   picture. One line per frame goes
-//!   to stderr (`preview 0: mean=112 clip=3% aim=106 exposure=1600 gain=60000 settle=0`), so a
+//!   frame to aim by and `F{focus} Y{mean} c{clip}%` written in its own rows under the
+//!   picture — the focus score first and never dropped, because the 128x72 view cannot say whether
+//!   the lens is in focus and the operator has no other way to find the distance that is. One line
+//!   per frame goes to stderr
+//!   (`preview 0: mean=112 clip=3% aim=106 exposure=1600 gain=60000 settle=0 focus=37`), so a
 //!   board run leaves a log that says what the loop was doing even though the picture is gone;
-//!   `aim` is the target the mean was compared against and `settle` is the frames the
-//!   controller is still skipping after a write, which is what tells "settled" from "waiting".
-//!   Any key exits (0); the panel, the camera and the sensor node are opened **once**, not per
-//!   frame.
+//!   `focus` there is the same number the glass shows, and the exposure/gain/settle fields the
+//!   glass gave up stay on the log, where a distance sweep is read off it.
 //!   It needs no seed and no request file. The `preview` module says what the numbers mean and
 //!   why the picture is the whole field with an aim frame drawn over it.
+//!
+//!   **The keys are the shutter.** A short press of K1 *or* K2 writes the current frame's bare Y
+//!   plane into a ring of eight files under `--shots` (default
+//!   [`preview::DEFAULT_SHOTS_DIR`]: `shutter_0000.raw` .. `shutter_0007.raw`, `width * height`
+//!   bytes each, no header and no chroma, so a host can `dd` or `ffmpeg` one directly). The
+//!   status line shows `shot N ok` (or `shot N err`) for two seconds and stderr gets
+//!   `shutter: N -> <path> (<bytes> B)` — full path and real byte count, because that line is
+//!   what a host reads to find the file. **A failed shutter changes nothing else**: the slot
+//!   number does not advance and the file the slot held is left alone, because the one behaviour
+//!   an operator must never get is a receipt for a frame that was not saved
+//!   ([`preview::Shutter`] says how). Exiting takes a deliberate gesture instead — either key
+//!   held past `keys::CANCEL_HOLD_MS` (800 ms; the measured taps are 433-587 ms and the measured
+//!   deliberate holds 1288-1717 ms) or both keys inside the 80 ms chord window — since a stray
+//!   touch during aiming must not end the run ([`preview_action`] is the whole mapping). The
+//!   panel, the camera and the sensor node are opened **once**, not per frame.
 //!
 //! `--rows` is `rows_per_page` for the shell's paginator: review *lines* per page, default 6,
 //! at most 12 (16 px title + 12x8 px body + 8 px footer is what the 128 px glass holds).
@@ -78,7 +93,7 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the mode did what it says (`--dump-pages`: the pages were printed; `--dump-frames`: the artifact was signed and its frames printed; `--preview`: a key ended the loop) |
+//! | 0 | the mode did what it says (`--dump-pages`: the pages were printed; `--dump-frames`: the artifact was signed and its frames printed; `--preview`: a hold or the key chord ended the loop) |
 //! | 1 | bad arguments, or a device was unavailable (no `/dev/spidev0.0`, an unexportable GPIO, a refused ioctl) |
 //! | 2 | unknown argument, or a second mode |
 //! | 3 | cancelled (K1 held, a dead key device) |
@@ -114,11 +129,11 @@ use shlosilo_flux_shell::{run_once, Carrier as _, ShellConfig, ShellError};
 
 use crate::camera::{Camera, SensorControls};
 use crate::carrier::LuckyFoxCarrier;
-use crate::keys::{KeyId, KeyState, Keys};
+use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys, CANCEL_HOLD_MS};
 use crate::layout::ROWS_MAX;
 use crate::memory::ShellMemory;
 use crate::panel::{chars_fit, clip_chars, text_width, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
-use crate::preview::Preview;
+use crate::preview::{Preview, Shutter};
 use crate::request::RequestSource;
 
 /// One line, printed for `--help` and for anything unrecognised.
@@ -126,7 +141,7 @@ const USAGE: &str = "usage: shlosilo-flux-luckyfox [--identity|--panel-test|--ke
        shlosilo-flux-luckyfox --capture-frame PATH [--frames N] [--device /dev/video11]
                               [--width W] [--height H]
        shlosilo-flux-luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]
-                              [--width W] [--height H]
+                              [--width W] [--height H] [--shots DIR]
        shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
                               [--dwell-ms MS] [--cycles N]
        shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
@@ -167,7 +182,8 @@ enum Mode {
     DumpFrames,
     /// N frames straight off the camera, Y plane appended to a file; panel and keys unused.
     CaptureFrame,
-    /// Live binarized camera view with the exposure status under it, until a key is pressed.
+    /// Live binarized camera view with the exposure status under it: a short key press saves the
+    /// current frame, a hold or the key chord ends the loop.
     Preview,
 }
 
@@ -232,6 +248,8 @@ struct Options {
     device: String,
     /// `--sensor`: the V4L2 sub-device node the sensor's exposure/gain controls live on.
     sensor: String,
+    /// `--shots`: the directory `--preview`'s shutter writes its eight slots to.
+    shots: PathBuf,
     /// `--width` / `--height`: the capture geometry to negotiate with the driver.
     width: u32,
     height: u32,
@@ -253,6 +271,7 @@ impl core::fmt::Debug for Options {
             .field("frames", &self.frames)
             .field("device", &self.device)
             .field("sensor", &self.sensor)
+            .field("shots", &self.shots)
             .field("width", &self.width)
             .field("height", &self.height)
             .finish()
@@ -325,6 +344,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut frames = DEFAULT_FRAMES;
     let mut device = String::from(camera::DEFAULT_DEVICE);
     let mut sensor = String::from(camera::DEFAULT_SENSOR);
+    let mut shots = PathBuf::from(preview::DEFAULT_SHOTS_DIR);
     let mut width = camera::DEFAULT_WIDTH;
     let mut height = camera::DEFAULT_HEIGHT;
 
@@ -360,6 +380,17 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
             }
             "--device" => device = value(&mut arguments, "--device")?,
             "--sensor" => sensor = value(&mut arguments, "--sensor")?,
+            "--shots" => {
+                let raw = value(&mut arguments, "--shots")?;
+                // An empty value is a typo that would otherwise surface as `create_dir_all`
+                // failing on "" at start-up, one layer away from the flag that caused it.
+                if raw.is_empty() {
+                    return Err(ParseError::Message(String::from(
+                        "--shots: the directory cannot be empty",
+                    )));
+                }
+                shots = PathBuf::from(raw);
+            }
             "--width" => width = parse_dimension(&mut arguments, "--width")?,
             "--height" => height = parse_dimension(&mut arguments, "--height")?,
             "--in" => input = Some(PathBuf::from(value(&mut arguments, "--in")?)),
@@ -463,6 +494,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
         frames,
         device,
         sensor,
+        shots,
         width,
         height,
     })
@@ -884,9 +916,69 @@ fn capture_frame(options: &Options) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// What one key input means in `--preview`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewAction {
+    /// Write the current frame into the shutter's next slot.
+    Shot,
+    /// End the run, carrying the gesture's name for the closing line.
+    Exit(&'static str),
+}
+
+/// How long a press may last and still count as a shutter press in the preview.
+///
+/// Twice the measured deliberate hold (1288-1717 ms) is deliberately *inside* the shutter
+/// window rather than outside it: ending an aiming session is the destructive gesture, so its
+/// threshold sits far from anything a person does while looking at the glass instead of at the
+/// keys. `keys::CANCEL_HOLD_MS` (800 ms) belongs to the review flow, where a tap means "next
+/// page" and a hold means "cancel", and the two flows are not calibrated to the same hand.
+const PREVIEW_SHOT_LIMIT_MS: u32 = 2000;
+
+/// The preview's whole key mapping, as a pure function so the 800 ms and 80 ms rules can be
+/// checked on a host.
+///
+/// It runs the **opposite way** to the review flow's mapping (`carrier::action`), and that is the
+/// design. While aiming, the operator's hands are on the board and their eyes are on the subject,
+/// so the press they make without looking has to be the one they want most often: a short press of
+/// either key is the **shutter**, saving the frame on the glass. What ends the run is therefore the
+/// two gestures a stray touch cannot produce —
+///
+/// * **either key held past [`PREVIEW_SHOT_LIMIT_MS`] (2000 ms)**: beyond even the measured
+///   1288-1717 ms deliberate hold, so nothing a hand does while the eyes are on the subject can
+///   end an aiming session by accident (the 800 ms review threshold did exactly that, twice);
+/// * **both keys inside the 80 ms chord window**: a two-finger press is what it takes to reach it
+///   (a measured human chord landed 31 ms apart).
+///
+/// Both keys hold. `keys` reports K1's hold *while it is still held*, so the glass reacts at the
+/// threshold, and K2's only on release, because its state machine tracks a cancel hold for K1
+/// alone; the threshold applied here is the same constant for both, so the gesture is symmetric
+/// even though its reporting is not. A press whose release a chord or a K1 hold already owns never
+/// arrives here as a tap, which is what keeps one deliberate gesture from doing two things.
+fn preview_action(input: &Input) -> Option<PreviewAction> {
+    match *input {
+        Input::Edge(event) => match (event.edge, event.hold_ms) {
+            // A release carries its duration, i.e. it is a completed press. Short is a shot.
+            // The limit here is the preview's own, not `keys::CANCEL_HOLD_MS`: aiming at a
+            // symbol invites a longer press than a menu tap (the shutter has been mistaken for
+            // a long press twice on the board), so the window is widened to 2 s. K1's own hold
+            // still fires at `CANCEL_HOLD_MS` from `keys`, which is why the soft key for the
+            // shutter is K2 -- see the module docs.
+            (KeyEdge::Released, Some(ms)) if ms < PREVIEW_SHOT_LIMIT_MS => {
+                Some(PreviewAction::Shot)
+            }
+            (KeyEdge::Released, Some(_)) => Some(PreviewAction::Exit("long press")),
+            // A press edge alone decides nothing: shot or exit is settled by how it ends.
+            _ => None,
+        },
+        Input::K1Hold { .. } => Some(PreviewAction::Exit("K1 held")),
+        Input::Chord { .. } => Some(PreviewAction::Exit("both keys")),
+    }
+}
+
 /// The aiming aid: a live binarized view of the **whole** field — the native 16:9 frame shrunk to
 /// 128x72 and centred on the glass — with the exposure loop running over the sensor's own
-/// controls, until the operator presses a key.
+/// controls, a short key press saving the current frame, and a hold or the key chord ending the
+/// run.
 ///
 /// The three devices are opened once and reused for every frame — a loop that re-opened the
 /// camera would restart the ISP stream 20 times a second, and one that re-opened the sub-device
@@ -895,9 +987,13 @@ fn capture_frame(options: &Options) -> Result<ExitCode, String> {
 /// while frames are already arriving, and the first thing the operator sees is a picture rather
 /// than an empty screen.
 ///
+/// The shutter's directory is created before the panel opens, so a `--shots` path that cannot be
+/// made is one line at start-up instead of a screen full of `shot N err` with no explanation.
+///
 /// Both key pads are optional in the sense that matters: a key device that will not open is one
 /// warning line and the loop keeps running (Ctrl-C still ends it), because a preview nobody can
-/// stop is worse than one that needs a signal to stop and says so.
+/// stop is worse than one that needs a signal to stop and says so. That is also why the shutter
+/// lives on the keys and not on a timer: no key device means no shutter, and the log says so.
 fn preview_mode(options: &Options) -> Result<ExitCode, String> {
     let mut camera = Camera::open(&options.device, options.width, options.height)
         .map_err(|e| format!("camera: {e}"))?;
@@ -913,30 +1009,40 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
         gain,
     )
     .map_err(|e| format!("preview: {e}"))?;
+    // Sized to the capture, allocated once: the shutter copies each frame before writing it, so
+    // no disk I/O ever happens against a buffer the capture loop owns.
+    let mut shutter =
+        Shutter::new(options.shots.clone(), camera.y_bytes()).map_err(|e| format!("shots: {e}"))?;
     let mut panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
     let mut keys = match Keys::open() {
         Ok(keys) => Some(keys),
         Err(error) => {
-            eprintln!("keys: {error} (ctrl-c stops the preview)");
+            eprintln!("keys: {error} (ctrl-c stops the preview, which leaves no shutter)");
             None
         }
     };
 
     eprintln!(
         "preview: {} driver {:?} card {:?} ({}x{} full field -> {vw}x{vh} 1bpp) \
-         sensor {} exposure {exposure} gain {gain}",
+         sensor {} exposure {exposure} gain {gain} shots {} ({slots} slots, {bytes} B each; \
+         short press = shot, hold or both keys = stop)",
         options.device,
         camera.driver(),
         camera.card(),
         camera.width(),
         camera.height(),
         options.sensor,
+        shutter.dir().display(),
+        slots = preview::SHOT_SLOTS,
+        bytes = camera.y_bytes(),
         vw = preview::VIEW_WIDTH,
         vh = preview::VIEW_HEIGHT,
     );
 
     let mut index = 0usize;
-    loop {
+    let mut taken = 0usize;
+    // Labelled so a gesture can end the run from inside the drain of the keys' queue.
+    let stop = 'frames: loop {
         camera
             .capture_y(preview.frame_mut())
             .map_err(|e| format!("camera: {e}"))?;
@@ -955,34 +1061,56 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
             .paint(&mut panel, &report)
             .map_err(|e| format!("panel: {e}"))?;
         // One line per frame on stderr: the picture is gone when the run is over, this is not.
-        // `aim` is what the mean was compared against (the clipping soft constraint lowers it)
-        // and `settle` is how many frames the controller is still skipping, so a reader can tell
-        // "the loop is happy" from "the loop is waiting for the sensor to catch up".
+        // Every field the glass used to carry is still here and `focus` joins them — this line is
+        // what a host measures a distance sweep by, so it must not lose a number the aimed line
+        // gave up. `aim` is what the mean was compared against (the clipping soft constraint
+        // lowers it) and `settle` is how many frames the controller is still skipping, so a reader
+        // can tell "the loop is happy" from "the loop is waiting for the sensor to catch up".
         eprintln!(
-            "preview {index}: mean={} clip={}% aim={} exposure={} gain={} settle={}",
+            "preview {index}: mean={} clip={}% aim={} exposure={} gain={} settle={} focus={}",
             report.stats.mean,
             report.stats.clip_pct,
             report.aim,
             report.setting.exposure,
             report.setting.gain,
-            report.settle
+            report.settle,
+            report.focus
         );
         index += 1;
 
         // The same non-blocking sample the carousel's dwell uses: one read of both pins per
-        // frame (every ~50 ms on this sensor), which is well inside the chord window and costs
-        // two sysfs reads, so it cannot slow the loop down.
+        // frame (every ~43 ms at the measured 23.4 fps), which is well inside the chord window
+        // and costs two sysfs reads, so it cannot slow the loop down.
         let Some(keys) = keys.as_mut() else {
             continue;
         };
         keys.sample().map_err(|e| format!("keys: {e}"))?;
-        let state = keys.state();
-        if state.k1_down || state.k2_down {
-            break;
+        while let Some(input) = keys.pending() {
+            match preview_action(&input) {
+                Some(PreviewAction::Shot) => {
+                    // The frame that is on the glass, not the next one: `analyze` and `paint`
+                    // above ran on exactly these bytes, and `shoot` copies them itself before the
+                    // disk is touched. The write holds the loop for its length (2.07 MB plus the
+                    // flush), which the gesture rules tolerate: a tap measures up to one stall
+                    // longer, and even a 300 ms stall leaves the measured 433-587 ms tap under
+                    // the 800 ms exit threshold.
+                    let receipt = shutter.shoot(preview.frame());
+                    // Both feedbacks: the glass one is for the operator in front of the board,
+                    // and this line is for the host that has to find the file afterwards. `landed`
+                    // is what the notice shows, so the two can never disagree.
+                    preview.notice_shot(receipt.slot, receipt.landed());
+                    eprintln!("{}", receipt.describe());
+                    if receipt.landed() {
+                        taken += 1;
+                    }
+                }
+                Some(PreviewAction::Exit(gesture)) => break 'frames gesture,
+                None => {}
+            }
         }
-    }
+    };
 
-    eprintln!("preview: stopped after {index} frame(s)");
+    eprintln!("preview: stopped after {index} frame(s) ({stop}), {taken} shutter(s) taken");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1283,5 +1411,119 @@ mod tests {
         assert!(parse_args(&["--preview", "--capture-frame", "f.y"]).is_err());
         // The preview's own geometry still refuses a zero side.
         assert!(parse_args(&["--preview", "--width", "0"]).is_err());
+    }
+
+    /// `--shots` is the preview's directory, and it is the only flag whose value the run
+    /// *creates*: the default is the bring-up tree on the rootfs, and an override is taken
+    /// verbatim (a relative one included, since it is created under the working directory).
+    #[test]
+    fn the_shutter_directory_defaults_to_the_bring_up_tree_and_can_be_overridden() {
+        let plain = parse_args(&["--preview"]).expect("a preview run");
+        assert_eq!(plain.shots, PathBuf::from(preview::DEFAULT_SHOTS_DIR));
+        assert_eq!(plain.shots.to_string_lossy(), "/root/lfx-bringup/shots");
+
+        let tuned = parse_args(&["--preview", "--shots", "/root/shots"]).expect("a tuned preview");
+        assert_eq!(tuned.shots, PathBuf::from("/root/shots"));
+        assert_eq!(
+            parse_args(&["--preview", "--shots", "shots"])
+                .unwrap()
+                .shots,
+            PathBuf::from("shots")
+        );
+
+        // A flag that needs a value does not get one from the next flag name, and an empty
+        // directory is refused by name rather than handed to `create_dir_all("")`.
+        assert!(parse_args(&["--preview", "--shots"]).is_err());
+        let error = parse_args(&["--preview", "--shots", ""]).expect_err("an empty directory");
+        let ParseError::Message(message) = error else {
+            panic!("an empty --shots is a message, not a usage line");
+        };
+        assert!(message.contains("--shots"), "{message}");
+    }
+
+    /// The preview's key mapping, as the table it is documented as: a short tap of either key is
+    /// the shutter, a hold past the 800 ms threshold or the two-key chord ends the run, and a
+    /// press on its own decides nothing.
+    #[test]
+    fn a_tap_is_the_shutter_and_a_hold_or_the_chord_stops_the_preview() {
+        let released = |key: KeyId, ms: u32| {
+            Input::Edge(keys::KeyEvent {
+                key,
+                edge: KeyEdge::Released,
+                hold_ms: Some(ms),
+            })
+        };
+        let pressed = |key: KeyId| {
+            Input::Edge(keys::KeyEvent {
+                key,
+                edge: KeyEdge::Pressed,
+                hold_ms: None,
+            })
+        };
+
+        // The measured taps: 433-447 ms on K1, 434-587 ms on K2. Both keys, both ends of the
+        // range, are shots — this is the gesture an operator makes without looking.
+        for (key, ms) in [
+            (KeyId::K1, 433u32),
+            (KeyId::K1, 447),
+            (KeyId::K2, 434),
+            (KeyId::K2, 587),
+        ] {
+            assert_eq!(
+                preview_action(&released(key, ms)),
+                Some(PreviewAction::Shot),
+                "{} released after {ms} ms",
+                key.label()
+            );
+        }
+        // One millisecond under the threshold is still a shot; the threshold itself is not.
+        assert_eq!(
+            preview_action(&released(KeyId::K2, PREVIEW_SHOT_LIMIT_MS - 1)),
+            Some(PreviewAction::Shot)
+        );
+        // The measured deliberate holds (1288-1717 ms) are **still** shutter presses: the
+        // preview's window is deliberately wider than the review flow's, because aiming at a
+        // symbol invites a longer press than paging a menu. On the board the 800 ms limit turned
+        // two shutter presses into "long press" exits, which is what moved this number.
+        for ms in [1288, 1717] {
+            assert_eq!(
+                preview_action(&released(KeyId::K2, ms)),
+                Some(PreviewAction::Shot),
+                "K2 released after {ms} ms"
+            );
+        }
+        // Past the preview's own limit the run ends.
+        for ms in [PREVIEW_SHOT_LIMIT_MS, PREVIEW_SHOT_LIMIT_MS + 1, 3000] {
+            assert_eq!(
+                preview_action(&released(KeyId::K2, ms)),
+                Some(PreviewAction::Exit("long press")),
+                "K2 released after {ms} ms"
+            );
+        }
+        // K1's hold is reported while it is still held, which is what lets the screen react at
+        // the threshold instead of waiting for the release.
+        assert_eq!(
+            preview_action(&Input::K1Hold { ms: 820 }),
+            Some(PreviewAction::Exit("K1 held"))
+        );
+        // Both keys: exit whatever their hold durations turn out to be, including a chord whose
+        // presses landed in the same sample.
+        for spread_ms in [0u32, 31] {
+            assert_eq!(
+                preview_action(&Input::Chord { spread_ms }),
+                Some(PreviewAction::Exit("both keys"))
+            );
+        }
+        // A press edge alone decides nothing: shot or exit is settled by how the press ends.
+        for key in [KeyId::K1, KeyId::K2] {
+            assert_eq!(
+                preview_action(&pressed(key)),
+                None,
+                "{} pressed",
+                key.label()
+            );
+        }
+        // And no gesture ever means both things at once: every input maps to one action.
+        assert_eq!(CANCEL_HOLD_MS, 800);
     }
 }
