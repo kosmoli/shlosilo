@@ -34,29 +34,10 @@ const TX2_LAB_VIEW_SK: [u8; 32] = [
     0xdb, 0x93, 0xce, 0x63, 0x2d, 0x8d, 0x31, 0xe3, 0x1b, 0xd0, 0xb4, 0xec, 0xbd, 0xbd, 0xb8, 0x33,
     0xca, 0xe8, 0x13, 0x92, 0x8a, 0xf4, 0x02, 0xc5, 0xb7, 0xff, 0xeb, 0x85, 0x76, 0x9c, 0xf0, 0x00,
 ];
-/// real_out_tx_key of the fixture's single source entry (add-keys strip marker)
-const TX2_LAB_SRC_TX_KEY: [u8; 32] = [
-    0xd2, 0x3c, 0xb1, 0xc2, 0x9b, 0xd8, 0xd6, 0x25, 0xcf, 0x92, 0x2b, 0xcc, 0x13, 0xad, 0xb1, 0x1e,
-    0xa7, 0x43, 0x77, 0x87, 0xb7, 0x4c, 0xaf, 0x98, 0x9c, 0x4c, 0xf4, 0x89, 0x9d, 0x09, 0x1a, 0x34,
-];
 /// The fixture wallet's selected transfer (wallet index of the spent input).
 const FIXTURE_MAX_SELECTED: usize = 5;
 /// Wallet-transfer count of the fixture wallet (tx2_whitebox: 8 transfers).
 const FIXTURE_TRANSFERS: usize = 8;
-
-/// The add-keys input of this fixture blocks signing (F2, separate pin) —
-/// strip `real_out_additional_tx_keys` in the decrypted plaintext so these
-/// tests exercise the key_images wire shape, not the F2 selection bug.
-fn strip_add_keys(plain: &mut Vec<u8>) {
-    let pos = plain
-        .windows(32)
-        .position(|w| w == TX2_LAB_SRC_TX_KEY)
-        .expect("tx_key marker");
-    let nkeys = plain[pos + 32];
-    assert!((1..0x80).contains(&nkeys), "add-keys varint {nkeys}");
-    plain[pos + 32] = 0;
-    plain.drain(pos + 33..pos + 33 + nkeys as usize * 32);
-}
 
 /// Read one LEB128 varint ending exactly at `end` (backward scan).
 /// Returns (value, start_index) or None if the varint is malformed.
@@ -137,7 +118,6 @@ fn sign_stripped_fixture(
     let mut plain = decrypt_unsigned_txset(enc, &TX2_LAB_VIEW_SK)
         .expect("decrypt fixture")
         .to_vec();
-    strip_add_keys(&mut plain);
     let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(0x22);
     let patched =
         encrypt_unsigned_txset(zeroize::Zeroizing::new(plain), &TX2_LAB_VIEW_SK, &mut rng)
