@@ -159,7 +159,7 @@ use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys};
 use crate::layout::ROWS_MAX;
 use crate::memory::ShellMemory;
 use crate::panel::{chars_fit, clip_chars, text_width, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
-use crate::preview::{Preview, Shutter};
+use crate::preview::{Preview, Sampling, Shutter};
 use crate::request::RequestSource;
 
 /// One line, printed for `--help` and for anything unrecognised.
@@ -262,6 +262,12 @@ struct Options {
     /// A transport and not a mode: `--review` is the only mode with two of them, and the parser
     /// is what keeps it to exactly one ([`parse`]).
     scan: bool,
+    /// `--decode-every`: captures per decode on the scan page (1 = decode every capture).
+    ///
+    /// The viewfinder repaints on every capture and the decoder is the expensive half
+    /// (150-220 ms against ~16 ms for the picture), so this is the knob that decides whether a
+    /// scan feels smooth or stutters. See `carrier::DEFAULT_DECODE_EVERY`.
+    decode_every: usize,
     /// `--seed-hex`: the BIP-39 seed to sign with, 64 bytes as hex.
     seed: Option<[u8; 64]>,
     /// `--rows`: review lines per page.
@@ -383,6 +389,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut shots = PathBuf::from(preview::DEFAULT_SHOTS_DIR);
     let mut width = camera::DEFAULT_WIDTH;
     let mut height = camera::DEFAULT_HEIGHT;
+    let mut decode_every = carrier::DEFAULT_DECODE_EVERY;
 
     let mut arguments = argv.peekable();
     while let Some(argument) = arguments.next() {
@@ -433,6 +440,20 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
             // Not a mode: the camera is the other transport `--review` can read a request from,
             // and which one a run uses is decided below, once, by name.
             "--scan" => scan = true,
+            "--decode-every" => {
+                let text = value(&mut arguments, "--decode-every")?;
+                let parsed = text.parse::<usize>().map_err(|_| {
+                    ParseError::Message(format!(
+                        "--decode-every wants a positive integer, not {text:?}"
+                    ))
+                })?;
+                if parsed == 0 {
+                    return Err(ParseError::Message(String::from(
+                        "--decode-every 0 would never decode; the smallest value is 1",
+                    )));
+                }
+                decode_every = parsed;
+            }
             "--seed-hex" => {
                 seed = Some(parse_fixed_hex::<64>(&value(
                     &mut arguments,
@@ -550,6 +571,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
         mode,
         input,
         scan,
+        decode_every,
         seed,
         rows,
         network,
@@ -818,6 +840,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
             &options.sensor,
             options.width,
             options.height,
+            options.decode_every,
         )
         .map_err(|e| e.to_string())?;
         eprintln!(
@@ -1148,7 +1171,9 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
         camera
             .capture_y(preview.frame_mut())
             .map_err(|e| format!("camera: {e}"))?;
-        let report = preview.analyze().map_err(|e| format!("preview: {e}"))?;
+        let report = preview
+            .analyze(Sampling::Full)
+            .map_err(|e| format!("preview: {e}"))?;
         // Apply before the next capture: the sensor must be settled when the frame that judges
         // it arrives, otherwise every frame is measured against the previous setting.
         if let Some(change) = report.change {
@@ -1380,6 +1405,32 @@ mod tests {
         ])
         .expect("--width/--height reach the scan");
         assert_eq!((tuned.width, tuned.height), (2304, 1296));
+
+        // The view cadence is a flag too: the picture has to stay smooth, so how often a capture
+        // is decoded must be tunable on the board without a rebuild.
+        let cadence = parse_args(&[
+            "--review",
+            "--scan",
+            "--seed-hex",
+            seed.as_str(),
+            "--decode-every",
+            "6",
+        ])
+        .expect("--decode-every reaches the scan");
+        assert_eq!(cadence.decode_every, 6);
+        let plain = parse_args(&["--review", "--scan", "--seed-hex", seed.as_str()])
+            .expect("the default cadence needs no flag");
+        assert_eq!(plain.decode_every, carrier::DEFAULT_DECODE_EVERY);
+        // Zero would never decode: refused by name rather than spinning on skip forever.
+        assert!(parse_args(&[
+            "--review",
+            "--scan",
+            "--seed-hex",
+            seed.as_str(),
+            "--decode-every",
+            "0",
+        ])
+        .is_err());
     }
 
     #[test]

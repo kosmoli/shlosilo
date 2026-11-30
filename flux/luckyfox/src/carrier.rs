@@ -193,6 +193,36 @@ const SCAN_STATUS_ROWS: usize = ((layout::FOOTER_TOP - SCAN_STATUS_TOP) / CELL_H
 /// the five-row entries in half, so the picture goes and the words get the page.
 const SCAN_WORDS_ROWS: usize = layout::ROWS_MAX;
 
+/// How often a capture is decoded, in captures (`--decode-every`).
+///
+/// The two jobs on this page have very different costs: keeping the viewfinder moving is one
+/// downsample, one binarize and one 8 KiB panel write (~16 ms measured), while reading a symbol
+/// out of a 2304x1296 plane is 150-220 ms of rxing. Decoding every capture therefore pins the
+/// whole loop to the decoder's rate (~6 fps) and the picture — the thing the operator is aiming
+/// with — stutters, which is backwards: the view has to be smooth, and a symbol that is held
+/// still for a third of a second is read just as well by four decodes a second as by six.
+///
+/// Measured on the board (RV1103), 12 s per cell, `fps` counted from the capture lines:
+///
+/// | geometry | none | 1 | 2 | 4 | 6 | 8 |
+/// |---|---|---|---|---|---|---|
+/// | 1920x1080 | 24 fps | — | — | **16 fps / ~4 decodes per s** | 18 | 19 |
+/// | 2304x1296 | 24 fps | 4 fps | 9 | 13 | 15 | 17 |
+///
+/// Two facts out of that table decide the defaults. The picture's own floor is 24 fps at either
+/// geometry (the cost is the 8 KiB panel write and the per-pixel plot, not the capture), and one
+/// decode costs ~115 ms at 1080p / ~170 ms at 1296p — twenty times a frame of picture. So decode
+/// rate and picture rate are the same budget spent two ways, and the question is only where to
+/// spend it.
+///
+/// 4 is the default because the sensor's own 1920x1080 default geometry then gives ~16 fps of
+/// picture (2.7x the decode-bound 6 fps it had before) while still decoding four times a second.
+/// Four a second is not the constraint in practice: the recorded acceptance run needed 260
+/// captures — 42 s of aiming — to collect a two-frame message and read a symbol only 7 times, so
+/// the operator's hand, not the decoder, sets the pace. `--decode-every 1` restores
+/// decode-per-capture for a measurement.
+pub const DEFAULT_DECODE_EVERY: usize = 4;
+
 // Compile-time receipts for the page above: the count block always has at least its own row, and
 // neither block can reach the footer row — the one line that gets the operator off this screen.
 const _: () = assert!(SCAN_STATUS_ROWS >= 2);
@@ -202,6 +232,19 @@ const _: () = assert!(SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT <= SCAN_STATUS_TOP as usi
 // more rows than a scanning one (the view is what the difference buys).
 const _: () = assert!(SCAN_STATUS_TOP + 2 * CELL_H <= layout::FOOTER_TOP);
 const _: () = assert!(SCAN_WORDS_ROWS > SCAN_STATUS_ROWS);
+
+/// What one capture's decode answered — three states, because the log has to tell a capture that
+/// held no symbol from a capture the loop did not decode at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Qr {
+    /// Decoded, and a symbol was read.
+    Ok,
+    /// Decoded, and this frame held no symbol.
+    None,
+    /// Not decoded: the view cadence asked for a picture this turn (see
+    /// [`DEFAULT_DECODE_EVERY`]).
+    Skip,
+}
 
 /// The scan page's state that has to outlive one session: the failure, once there is one.
 ///
@@ -372,6 +415,9 @@ enum Transport {
         pools: Pools,
         /// The scan page's state, which outlives a session.
         page: ScanPage,
+        /// How often a capture is decoded (`--decode-every`) — the knob that trades view
+        /// smoothness against decode rate, see [`DEFAULT_DECODE_EVERY`].
+        decode_every: usize,
     },
 }
 
@@ -394,10 +440,12 @@ struct BoardScan<'a> {
     /// Captures taken this session — the log line's ordinal, not the page's count (that one is
     /// the assembler's `accepted`, and the two numbers differ on purpose).
     captures: usize,
-    /// Milliseconds the last capture's decode took.
-    decode_ms: u128,
-    /// Whether the last capture held a symbol.
-    decoded: bool,
+    /// How often this session decodes (see [`DEFAULT_DECODE_EVERY`]).
+    decode_every: usize,
+    /// Milliseconds the last decode took; `None` on a capture that was not decoded.
+    decode_ms: Option<u128>,
+    /// What the last capture's decode answered.
+    qr: Qr,
     /// Set when a device failed. The loop's next [`Frames::cancelled`] poll answers `true`, so
     /// a dead camera or a refused sensor control ends the scan instead of leaving the operator
     /// aiming at a frozen picture that never resolves.
@@ -417,6 +465,7 @@ impl<'a> BoardScan<'a> {
         keys: &'a mut Keys,
         preview: &'a mut Preview,
         page: &'a mut ScanPage,
+        decode_every: usize,
     ) -> BoardScan<'a> {
         BoardScan {
             camera,
@@ -426,8 +475,9 @@ impl<'a> BoardScan<'a> {
             preview,
             page,
             captures: 0,
-            decode_ms: 0,
-            decoded: false,
+            decode_every: decode_every.max(1),
+            decode_ms: None,
+            qr: Qr::Skip,
             dead: false,
             panel_ok: true,
         }
@@ -479,7 +529,7 @@ impl Frames for BoardScan<'_> {
         // becomes the picture on the glass. The scan page and `--preview` therefore look at the
         // same pixels and make the same decision by construction rather than by two
         // implementations that agree today.
-        let report = match self.preview.analyze() {
+        let report = match self.preview.analyze(preview::Sampling::Strided) {
             Ok(report) => report,
             Err(error) => {
                 eprintln!("scan: preview: {error}");
@@ -502,11 +552,22 @@ impl Frames for BoardScan<'_> {
             }
         }
 
+        // The view cadence: every capture repaints, one in `decode_every` also decodes. The
+        // counter is read before it advances, so capture 0 decodes and the first picture the
+        // operator gets is already looked at.
+        let decode_now = self.captures.is_multiple_of(self.decode_every);
+        self.captures += 1;
+        if !decode_now {
+            self.qr = Qr::Skip;
+            self.decode_ms = None;
+            // No symbol read this turn, but not a failure either: the assembler keeps scanning.
+            return None;
+        }
+
         let started = Instant::now();
         let text = decode_symbol(self.preview.frame(), width, height);
-        self.decode_ms = started.elapsed().as_millis();
-        self.decoded = text.is_some();
-        self.captures += 1;
+        self.decode_ms = Some(started.elapsed().as_millis());
+        self.qr = if text.is_some() { Qr::Ok } else { Qr::None };
         text
     }
 
@@ -556,7 +617,7 @@ impl Frames for BoardScan<'_> {
     fn progress(&mut self, progress: &Progress, _step: Option<Step>) {
         eprintln!(
             "{}",
-            scan_log_line(self.captures, self.decode_ms, self.decoded, progress)
+            scan_log_line(self.captures, self.decode_ms, self.qr, progress)
         );
         self.show_page(progress.accepted);
     }
@@ -572,11 +633,21 @@ impl Frames for BoardScan<'_> {
 /// this carrier's own (a capture that held nothing still advances it, which is exactly what makes
 /// "the camera is delivering, the decoder is not seeing" distinguishable from "the camera
 /// stopped").
-fn scan_log_line(captures: usize, decode_ms: u128, decoded: bool, progress: &Progress) -> String {
+fn scan_log_line(captures: usize, decode_ms: Option<u128>, qr: Qr, progress: &Progress) -> String {
+    let ms = match decode_ms {
+        Some(ms) => ms.to_string(),
+        // A skipped capture has no decode time: printing the previous one would report a
+        // measurement this frame did not make.
+        None => String::from("-"),
+    };
     format!(
-        "scan {captures}: {decode_ms} ms qr={qr} accepted={accepted} duplicate={duplicate} \
+        "scan {captures}: {ms} ms qr={qr} accepted={accepted} duplicate={duplicate} \
          ignored={ignored} seen={seen}",
-        qr = if decoded { "ok" } else { "none" },
+        qr = match qr {
+            Qr::Ok => "ok",
+            Qr::None => "none",
+            Qr::Skip => "skip",
+        },
         accepted = progress.accepted,
         duplicate = progress.duplicates,
         ignored = progress.ignored,
@@ -647,6 +718,7 @@ impl LuckyFoxCarrier {
         sensor: &str,
         width: u32,
         height: u32,
+        decode_every: usize,
     ) -> io::Result<LuckyFoxCarrier> {
         let camera = Camera::open(device, width, height)
             .map_err(|error| io::Error::new(error.kind(), format!("camera: {error}")))?;
@@ -663,12 +735,13 @@ impl LuckyFoxCarrier {
 
         eprintln!(
             "scan: {device} driver {:?} card {:?} ({}x{} NV12, {} B of Y per capture) sensor \
-             {sensor} exposure {exposure} gain {gain}",
+             {sensor} exposure {exposure} gain {gain} decode every {} capture(s)",
             camera.driver(),
             camera.card(),
             camera.width(),
             camera.height(),
             camera.y_bytes(),
+            decode_every.max(1),
         );
 
         let mut panel = panel;
@@ -696,6 +769,7 @@ impl LuckyFoxCarrier {
                 preview: Box::new(preview),
                 pools: Pools::new(),
                 page: ScanPage::default(),
+                decode_every: decode_every.max(1),
             },
             staged: None,
             scanned: false,
@@ -789,6 +863,7 @@ impl LuckyFoxCarrier {
             preview,
             pools,
             page,
+            decode_every,
         } = &mut self.transport
         else {
             return;
@@ -801,7 +876,15 @@ impl LuckyFoxCarrier {
         };
 
         let outcome = {
-            let mut frames = BoardScan::new(camera, sensor, panel, keys, preview.as_mut(), page);
+            let mut frames = BoardScan::new(
+                camera,
+                sensor,
+                panel,
+                keys,
+                preview.as_mut(),
+                page,
+                *decode_every,
+            );
             let outcome = scan::assemble(pools, &mut frames);
             // The session's last act, while it still holds the glass: a failure stays on the
             // page, with its reason, after the loop that produced it is gone.
@@ -1503,7 +1586,9 @@ mod tests {
         for (index, pixel) in preview.frame_mut().iter_mut().enumerate() {
             *pixel = if index % 1920 < 960 { 20 } else { 235 };
         }
-        preview.analyze().expect("a frame analyses");
+        preview
+            .analyze(preview::Sampling::Strided)
+            .expect("a frame analyses");
 
         let mut panel = Panel::detached();
         draw_scan(&mut panel, Some(&mut preview), None, 2);
@@ -1571,15 +1656,15 @@ mod tests {
             ignored: 0,
         };
         assert_eq!(
-            scan_log_line(12, 7, false, &progress),
+            scan_log_line(12, Some(7), Qr::None, &progress),
             "scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4"
         );
         // A frame that decoded: `qr=ok`, and the counts are the assembler's, not this carrier's.
         assert_eq!(
             scan_log_line(
                 1,
-                0,
-                true,
+                Some(0),
+                Qr::Ok,
                 &Progress {
                     seen: 1,
                     accepted: 1,
@@ -1592,9 +1677,35 @@ mod tests {
         // A capture that held nothing still has a line: that is what tells "the camera is
         // delivering and the decoder is not seeing" from "the camera stopped".
         assert_eq!(
-            scan_log_line(5, 132, false, &Progress::default()),
+            scan_log_line(5, Some(132), Qr::None, &Progress::default()),
             "scan 5: 132 ms qr=none accepted=0 duplicate=0 ignored=0 seen=0"
         );
+        // A capture the view cadence asked for a picture from, without a decode: the ms field is
+        // `-`, never the previous capture's number (that would report a measurement this frame
+        // did not make), and the state is its own word so a log reader can tell "nothing there"
+        // from "not looked at".
+        assert_eq!(
+            scan_log_line(6, None, Qr::Skip, &Progress::default()),
+            "scan 6: - ms qr=skip accepted=0 duplicate=0 ignored=0 seen=0"
+        );
+    }
+
+    /// The cadence itself: capture 0 is decoded, and one capture in `decode_every` after that.
+    /// Pinned as arithmetic rather than by driving a camera — the rule is what the log and the
+    /// picture smoothness both depend on.
+    #[test]
+    fn the_view_cadence_decodes_one_capture_in_n() {
+        for every in 1..=8usize {
+            let decoded: Vec<usize> = (0..24usize).filter(|n| n.is_multiple_of(every)).collect();
+            assert_eq!(decoded.len(), 24usize.div_ceil(every), "every={every}");
+            assert_eq!(decoded[0], 0, "the first capture is always decoded");
+            for pair in decoded.windows(2) {
+                assert_eq!(pair[1] - pair[0], every, "the gap is exactly `every`");
+            }
+        }
+        // The default keeps the picture near the preview's own rate while still decoding several
+        // times a second: 4 gives 1 decode per 4 captures.
+        assert_eq!(DEFAULT_DECODE_EVERY, 4);
     }
 
     /// A failure is sticky: `ScanPage` has no way back, so a later count cannot paint over the

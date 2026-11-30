@@ -470,18 +470,31 @@ pub struct FrameStats {
 /// An empty slice answers zeros rather than dividing by zero: this is a pure function on
 /// caller-supplied data, and a zero-length frame has nothing to say about exposure.
 pub fn frame_stats(plane: &[u8]) -> FrameStats {
+    frame_stats_sampled(plane, 1)
+}
+
+/// [`frame_stats`] over every `stride`-th pixel.
+///
+/// Exposure is one global sensor setting, so the meter has to be global — and a *sample* of a
+/// global quantity is still global. The aiming path uses this: reading 3 M pixels to estimate a
+/// mean is a large part of a frame's budget on this SoC, while one pixel in sixteen estimates the
+/// same mean to well inside the controller's deadband. The measuring path keeps `stride = 1`,
+/// because a number that decides an exposure should be the number the whole plane gives.
+pub fn frame_stats_sampled(plane: &[u8], stride: usize) -> FrameStats {
     if plane.is_empty() {
         return FrameStats::default();
     }
+    let stride = stride.max(1);
     let mut sum = 0u64;
     let mut clipped = 0u64;
-    for pixel in plane {
+    let mut count = 0u64;
+    for pixel in plane.iter().step_by(stride) {
         sum += u64::from(*pixel);
         if *pixel == u8::MAX {
             clipped += 1;
         }
+        count += 1;
     }
-    let count = plane.len() as u64;
     FrameStats {
         // Rounded, not truncated: the target is a range, and a mean that is biased low by up
         // to one count sits right where the deadband edge is.
@@ -677,38 +690,15 @@ const fn box_bounds(index: usize, out: usize, src: usize) -> (usize, usize) {
     (index * src / out, (index + 1) * src / out)
 }
 
-/// Box-average a **whole** `src_w` x `src_h` Y plane down to `out_w` x `out_h`: the full field,
-/// in proportion, with nothing cropped and nothing stretched.
+/// The geometry and capacity checks both downsamplers need.
 ///
-/// Each axis is mapped independently and proportionally ([`box_bounds`]), so the output carries
-/// the source's aspect ratio whenever `out_w : out_h` does: 1920x1080 -> 128x72 shrinks both axes
-/// by exactly 15. Two earlier views of this same frame got that wrong in two different ways, and
-/// both cost board runs, which is why there is no crop and no per-axis "fit" left in here:
-///
-/// * **Cropping a square out of the middle magnifies it.** The first view kept the centred
-///   `min(src_w, src_h)` square and fitted it to the glass, so a symbol filling 47 % of the
-///   frame's width filled 83 % of the view — 1.78x — and an operator aimed for the wrong target
-///   for two runs. The view is the thing that has to report proportion; it does not get to change
-///   it.
-/// * **The other way to lose proportion is upstream.** Asking the ISP for a non-native aspect
-///   ratio does not crop it, it *stretches* it (a 1296x1296 request out of a 16:9 sensor came back
-///   with the picture pulled vertically, and once, on an earlier mode, 1.33x). This function
-///   cannot undo that, so its caller keeps the capture at the sensor's own ratio — see
-///   [`crate::camera::DEFAULT_WIDTH`] — and this function shrinks whole.
-///
-/// Each output pixel is the rounded mean of its whole source box, which is what makes a
-/// downsampled QR still readable: point sampling would drop most of a module's area and alias the
-/// finder patterns into noise.
-///
-/// Cost: one pass over the plane (`src_w * src_h` bytes — 2073600 for the default capture into
-/// 128x72, and that *is* the whole frame), one add per byte, one multiply-and-shift per output
-/// pixel, and at most two reciprocal divisions per output row. No allocation, no per-pixel
-/// division.
-pub fn downsample_field(
+/// Shared rather than duplicated: two views of the same frame that disagreed about what a legal
+/// source size is would be a way to paint a picture that is not the field.
+fn check_downsample(
     y: &[u8],
     src_w: usize,
     src_h: usize,
-    out: &mut [u8],
+    out: &[u8],
     out_w: usize,
     out_h: usize,
 ) -> io::Result<()> {
@@ -755,6 +745,81 @@ pub fn downsample_field(
             out_w * out_h
         )));
     }
+    Ok(())
+}
+
+/// A nearest-pixel view: one source pixel per output pixel, from the centre of that pixel's box.
+///
+/// Same geometry as [`downsample_field`] — same [`box_bounds`] mapping, so the same full field in
+/// the same proportion, nothing cropped and nothing stretched — and a very different amount of
+/// work. The box average reads **every** source pixel (3 M per 2304x1296 frame, which measured
+/// ~40 ms on this SoC and is most of the aiming page's frame budget); this reads one pixel per
+/// cell, 9 K for a 128x72 view.
+///
+/// What it gives up is noise rejection, and on the aiming page that is the right thing to give up:
+/// the picture exists so an operator can point a camera at a symbol, not so anyone can grade the
+/// optics. The measuring page (`--preview`) keeps the box average, because there the numbers are
+/// the subject.
+pub fn downsample_field_strided(
+    y: &[u8],
+    src_w: usize,
+    src_h: usize,
+    out: &mut [u8],
+    out_w: usize,
+    out_h: usize,
+) -> io::Result<()> {
+    check_downsample(y, src_w, src_h, out, out_w, out_h)?;
+    for oy in 0..out_h {
+        let (row_begin, row_end) = box_bounds(oy, out_h, src_h);
+        // The middle row of the cell: `box_bounds` is half-open, so this is the source row the
+        // output row stands for.
+        let sy = row_begin + (row_end - row_begin) / 2;
+        let source_row = &y[sy * src_w..(sy + 1) * src_w];
+        let out_row = &mut out[oy * out_w..(oy + 1) * out_w];
+        for (ox, cell) in out_row.iter_mut().enumerate() {
+            let (col_begin, col_end) = box_bounds(ox, out_w, src_w);
+            *cell = source_row[col_begin + (col_end - col_begin) / 2];
+        }
+    }
+    Ok(())
+}
+
+/// Box-average a **whole** `src_w` x `src_h` Y plane down to `out_w` x `out_h`: the full field,
+/// in proportion, with nothing cropped and nothing stretched.
+///
+/// Each axis is mapped independently and proportionally ([`box_bounds`]), so the output carries
+/// the source's aspect ratio whenever `out_w : out_h` does: 1920x1080 -> 128x72 shrinks both axes
+/// by exactly 15. Two earlier views of this same frame got that wrong in two different ways, and
+/// both cost board runs, which is why there is no crop and no per-axis "fit" left in here:
+///
+/// * **Cropping a square out of the middle magnifies it.** The first view kept the centred
+///   `min(src_w, src_h)` square and fitted it to the glass, so a symbol filling 47 % of the
+///   frame's width filled 83 % of the view — 1.78x — and an operator aimed for the wrong target
+///   for two runs. The view is the thing that has to report proportion; it does not get to change
+///   it.
+/// * **The other way to lose proportion is upstream.** Asking the ISP for a non-native aspect
+///   ratio does not crop it, it *stretches* it (a 1296x1296 request out of a 16:9 sensor came back
+///   with the picture pulled vertically, and once, on an earlier mode, 1.33x). This function
+///   cannot undo that, so its caller keeps the capture at the sensor's own ratio — see
+///   [`crate::camera::DEFAULT_WIDTH`] — and this function shrinks whole.
+///
+/// Each output pixel is the rounded mean of its whole source box, which is what makes a
+/// downsampled QR still readable: point sampling would drop most of a module's area and alias the
+/// finder patterns into noise.
+///
+/// Cost: one pass over the plane (`src_w * src_h` bytes — 2073600 for the default capture into
+/// 128x72, and that *is* the whole frame), one add per byte, one multiply-and-shift per output
+/// pixel, and at most two reciprocal divisions per output row. No allocation, no per-pixel
+/// division.
+pub fn downsample_field(
+    y: &[u8],
+    src_w: usize,
+    src_h: usize,
+    out: &mut [u8],
+    out_w: usize,
+    out_h: usize,
+) -> io::Result<()> {
+    check_downsample(y, src_w, src_h, out, out_w, out_h)?;
 
     // Source column range of every output column, computed once: two divisions per column, i.e.
     // 256 for the default 128-column view, and none inside the pixel loops below.
@@ -1615,6 +1680,35 @@ fn proportional(value: u32, target: u32, mean: u32) -> u32 {
     scaled.min(u64::from(u32::MAX)) as u32
 }
 
+/// How much of the frame an analysis reads.
+///
+/// Two pages use [`Preview`], and they want opposite halves of the trade:
+///
+/// * `--preview` is a **measurement**: its status line prints the mean, the clipped share and the
+///   focus score, and the stderr line is what a distance sweep is judged by. It reads everything
+///   ([`Sampling::Full`]).
+/// * `--scan` is an **aiming aid**: its picture exists so an operator can point a camera at a
+///   symbol. It samples ([`Sampling::Strided`]) — a pixel per cell instead of a box average, and a
+///   sampled mean for the exposure — which is what lets the picture stay smooth while the decoder
+///   spends 150-220 ms per frame elsewhere.
+///
+/// The framing is identical either way, because both use the same [`box_bounds`] mapping: what
+/// differs is resolution of detail and noise, never which part of the field is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sampling {
+    /// Every source pixel, box-averaged: the measurement the preview prints.
+    Full,
+    /// One source pixel per view cell, sampled mean: the picture the scan page shows.
+    Strided,
+}
+
+/// Pixel spacing the sampled meter uses: one in sixteen.
+///
+/// A 2304x1296 plane has 3 M pixels; at this stride the meter reads 187 K of them, which estimates
+/// a global mean to a fraction of a count — far inside [`DEADBAND`], the width the controller
+/// ignores.
+pub const SAMPLE_STRIDE: usize = 16;
+
 // ---- the per-frame pipeline -------------------------------------------------------
 
 /// What one processed frame produced.
@@ -1743,20 +1837,38 @@ impl Preview {
     ///
     /// Order matters and is the loop's: statistics first (they are what the controller needs),
     /// then the decision, then the pixels the operator sees.
-    pub fn analyze(&mut self) -> io::Result<FrameReport> {
-        let stats = frame_stats(&self.frame);
+    pub fn analyze(&mut self, sampling: Sampling) -> io::Result<FrameReport> {
+        let stats = match sampling {
+            Sampling::Full => frame_stats(&self.frame),
+            Sampling::Strided => frame_stats_sampled(&self.frame, SAMPLE_STRIDE),
+        };
         // Measured on the raw plane, before anything is shrunk: the focus score is a high
         // frequency measurement and the view's box average would remove exactly what it measures.
-        let focus = focus_score(&self.frame, self.src_w, self.src_h);
+        // The aiming path does not measure it at all — it has no status line to print it on, and
+        // scanning the centre window is real time that the picture wants (see [`Sampling`]).
+        let focus = match sampling {
+            Sampling::Full => focus_score(&self.frame, self.src_w, self.src_h),
+            Sampling::Strided => 0,
+        };
         let change = self.ae.update(stats.mean, stats.clip_pct);
-        downsample_field(
-            &self.frame,
-            self.src_w,
-            self.src_h,
-            &mut self.gray,
-            VIEW_WIDTH,
-            VIEW_HEIGHT,
-        )?;
+        match sampling {
+            Sampling::Full => downsample_field(
+                &self.frame,
+                self.src_w,
+                self.src_h,
+                &mut self.gray,
+                VIEW_WIDTH,
+                VIEW_HEIGHT,
+            )?,
+            Sampling::Strided => downsample_field_strided(
+                &self.frame,
+                self.src_w,
+                self.src_h,
+                &mut self.gray,
+                VIEW_WIDTH,
+                VIEW_HEIGHT,
+            )?,
+        };
         binarize_adaptive(
             &self.gray,
             VIEW_WIDTH,
@@ -1880,6 +1992,106 @@ impl core::fmt::Debug for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The aiming view shows the same field as the measuring view: same corners, same centre,
+    /// same proportions — the difference is detail, never framing. That is the whole licence for
+    /// reading one pixel per cell instead of three million per frame.
+    #[test]
+    fn the_strided_view_frames_the_field_like_the_measured_one() {
+        let (src_w, src_h) = (320usize, 180usize);
+        let patch = 10usize;
+        let (tl, tr, bl, br, mid, field) = (10u8, 60, 110, 160, 200, 240);
+        let mut plane = vec![field; src_w * src_h];
+        for y in 0..src_h {
+            for x in 0..src_w {
+                let left = x < patch;
+                let right = x >= src_w - patch;
+                let top = y < patch;
+                let bottom = y >= src_h - patch;
+                let centre = (src_w / 2 - patch..src_w / 2 + patch).contains(&x)
+                    && (src_h / 2 - patch..src_h / 2 + patch).contains(&y);
+                plane[y * src_w + x] = match (top, bottom, left, right, centre) {
+                    (true, _, true, _, _) => tl,
+                    (true, _, _, true, _) => tr,
+                    (_, true, true, _, _) => bl,
+                    (_, true, _, true, _) => br,
+                    (_, _, _, _, true) => mid,
+                    _ => field,
+                };
+            }
+        }
+
+        let mut measured = vec![0u8; VIEW_PIXELS];
+        downsample_field(&plane, src_w, src_h, &mut measured, VIEW_WIDTH, VIEW_HEIGHT)
+            .expect("the measuring view");
+        let mut aimed = vec![0u8; VIEW_PIXELS];
+        downsample_field_strided(&plane, src_w, src_h, &mut aimed, VIEW_WIDTH, VIEW_HEIGHT)
+            .expect("the aiming view");
+
+        let (last, last_row) = (VIEW_WIDTH - 1, VIEW_HEIGHT - 1);
+        for (name, x, y, want) in [
+            ("top-left", 0, 0, tl),
+            ("top-right", last, 0, tr),
+            ("bottom-left", 0, last_row, bl),
+            ("bottom-right", last, last_row, br),
+            ("centre", VIEW_WIDTH / 2, VIEW_HEIGHT / 2, mid),
+        ] {
+            assert_eq!(aimed[y * VIEW_WIDTH + x], want, "aimed {name}");
+            assert_eq!(measured[y * VIEW_WIDTH + x], want, "measured {name}");
+        }
+        // Both views agree about most of the field, not just five pixels: the sampling is a
+        // different reading of the same picture, so the two can only differ at edges between
+        // patches (where the centre of a cell may land on either side).
+        let differing = measured
+            .iter()
+            .zip(aimed.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            differing <= VIEW_PIXELS / 20,
+            "{differing} of {VIEW_PIXELS} cells disagree; the two views are the same picture"
+        );
+    }
+
+    /// The sampled meter estimates the same global mean: that is what lets the aiming page keep the
+    /// exposure loop running without reading three million pixels per frame.
+    #[test]
+    fn the_sampled_meter_agrees_with_the_full_one() {
+        let (src_w, src_h) = (640usize, 360usize);
+        // A gradient with a clipped band, so both the mean and the clipped share are non-trivial.
+        let mut plane = vec![0u8; src_w * src_h];
+        for y in 0..src_h {
+            for x in 0..src_w {
+                plane[y * src_w + x] = if y < 20 {
+                    u8::MAX
+                } else {
+                    (x * 255 / src_w) as u8
+                };
+            }
+        }
+        let full = frame_stats(&plane);
+        let sampled = frame_stats_sampled(&plane, SAMPLE_STRIDE);
+        // Judged against the controller's own tolerances rather than a number picked here: it
+        // ignores an error smaller than `DEADBAND` counts, and it reacts to clipping only as it
+        // approaches `CLIP_LIMIT_PCT`. A sample that stays inside half of each is a sample the
+        // exposure loop cannot tell from the full read — which is the only thing this test needs
+        // to be true, since the aim page's meter feeds that loop.
+        assert!(
+            u32::from(full.mean.abs_diff(sampled.mean)) <= DEADBAND / 2,
+            "mean {} vs {} (deadband {DEADBAND})",
+            full.mean,
+            sampled.mean
+        );
+        assert!(
+            u32::from(full.clip_pct.abs_diff(sampled.clip_pct)) <= CLIP_LIMIT_PCT / 2,
+            "clip {}% vs {}% (limit {CLIP_LIMIT_PCT}%)",
+            full.clip_pct,
+            sampled.clip_pct
+        );
+        // Stride 1 is exactly the full meter, so the aiming path cannot quietly skip a pixel it
+        // was asked to read.
+        assert_eq!(frame_stats_sampled(&plane, 1), full);
+    }
 
     /// A deterministic pseudo-random plane (a 32-bit LCG, the same trick the other fixtures
     /// here use when a test needs "pixels that are not a pattern").
@@ -2818,11 +3030,11 @@ mod tests {
         let mut preview = Preview::new(w, h, 800, 128).expect("a 320x240 capture");
 
         preview.frame_mut().copy_from_slice(&sharp);
-        let sharp_report = preview.analyze().expect("a frame");
+        let sharp_report = preview.analyze(Sampling::Full).expect("a frame");
         assert_eq!(sharp_report.focus, focus_score(&sharp, w, h));
 
         preview.frame_mut().copy_from_slice(&blurred);
-        let blurred_report = preview.analyze().expect("a frame");
+        let blurred_report = preview.analyze(Sampling::Full).expect("a frame");
         assert_eq!(blurred_report.focus, focus_score(&blurred, w, h));
         assert!(
             blurred_report.focus < sharp_report.focus,
@@ -3267,7 +3479,7 @@ mod tests {
                 }
             }
         }
-        let report = preview.analyze().expect("a processed frame");
+        let report = preview.analyze(Sampling::Full).expect("a processed frame");
         assert_eq!(report.stats.mean, 112, "{report:?}");
         assert_eq!(report.stats.clip_pct, 0);
         // This frame is inside the deadband, so there is nothing to apply and the setting is
@@ -3406,14 +3618,14 @@ mod tests {
         let mut preview = Preview::new(128, 128, 800, 128).expect("a 128x128 capture");
         // A uniformly dark frame: mean 20, far below the 110 aim.
         preview.frame_mut().fill(20);
-        let first = preview.analyze().expect("a frame");
+        let first = preview.analyze(Sampling::Full).expect("a frame");
         let change = first.change.expect("the first frame asks for more light");
         assert!(change.exposure > 800, "{change:?}");
         assert_eq!(change.gain, GAIN_MIN, "brightening spends exposure first");
         assert_eq!(first.settle, SETTLE_FRAMES);
         // The identical frame twice more: measured, drawn, not judged.
         for frame in 0..SETTLE_FRAMES {
-            let report = preview.analyze().expect("a frame");
+            let report = preview.analyze(Sampling::Full).expect("a frame");
             assert_eq!(report.change, None, "settle frame {frame}");
             assert_eq!(report.settle, SETTLE_FRAMES - 1 - frame);
             assert_eq!(report.stats.mean, 20, "the statistics are still taken");
@@ -3423,7 +3635,7 @@ mod tests {
             );
         }
         // The third is judged again, on pixels the write actually reached.
-        let report = preview.analyze().expect("a frame");
+        let report = preview.analyze(Sampling::Full).expect("a frame");
         assert!(report.change.is_some(), "the third frame is judged");
     }
 
@@ -3696,7 +3908,7 @@ mod tests {
     fn a_receipt_is_drawn_into_the_status_rows_and_the_picture_is_untouched() {
         let mut preview = Preview::new(VIEW_WIDTH, VIEW_HEIGHT, 800, 128).expect("a preview");
         preview.frame_mut().fill(113);
-        let report = preview.analyze().expect("a frame");
+        let report = preview.analyze(Sampling::Full).expect("a frame");
 
         let mut exposure = Panel::detached();
         preview.draw(&mut exposure, &report);
