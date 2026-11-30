@@ -87,43 +87,42 @@ fn the_lab_fixture_page_carries_the_wallets_own_figures() {
     assert_eq!(view.output_count, 1);
     // The amount row closes the destination block, glued to the address above it.
     assert_eq!(shown.last().map(String::as_str), Some("amount 0.001 xmr"));
+    // The address now fits one semantic line, so the destination block is two rows: the
+    // `to: <address>` row and the amount row glued under it. Only the amount row is barred from
+    // opening a page — the `to:` row is the block's first row and may start one.
+    assert_eq!(
+        shown.len(),
+        7,
+        "five summary rows, the whole address on one row, and the amount"
+    );
     assert_eq!(
         view.break_mask(),
-        0b1_1100_0000,
-        "the `to:` row, every address continuation and the amount row must not open a page"
+        0b100_0000,
+        "the amount row must not open a page away from the address it belongs to"
     );
 }
 
-/// §9: the address is shown in full — wrapped, never abbreviated to a "first 6 / last 4" stub.
+/// §9: the address is shown in full — never abbreviated to a "first 6 / last 4" stub.
+///
+/// It is **one** semantic line now (`REVIEW_LINE_MAX` holds an address), and the glass wraps it
+/// to its own 21 columns at draw time (`flux/luckyfox`'s `wrap_line`, pinned there). So the pin
+/// here is the page's half: the whole string, in order, with the label on the same row.
 #[test]
 fn the_destination_address_is_shown_whole() {
     let view = lab_page();
     let shown = lines(&view);
-    let mut reassembled = String::new();
-    let mut seen = 0usize;
-    for line in &shown {
-        if let Some(first) = line.strip_prefix("to: ") {
-            assert!(
-                first.len() <= review::REVIEW_LINE_MAX,
-                "a row longer than the frame"
-            );
-            reassembled.push_str(first);
-            seen += 1;
-        } else if seen > 0
-            && !line.starts_with("amount ")
-            && line.bytes().all(|b| LAB_ADDRESS.as_bytes().contains(&b))
-        {
-            // A continuation row holds only characters of the same address.
-            reassembled.push_str(line);
-        }
-    }
+    let to_row = shown
+        .iter()
+        .find(|line| line.starts_with("to: "))
+        .expect("a `to: ` row");
     assert_eq!(
-        reassembled, LAB_ADDRESS,
-        "the page must show the whole destination address, in order"
+        to_row,
+        &format!("to: {LAB_ADDRESS}"),
+        "the row must carry the whole address, not a prefix"
     );
     assert!(
-        LAB_ADDRESS.len() > review::REVIEW_LINE_MAX,
-        "the fixture address must wrap"
+        !shown.iter().any(|line| line.contains("..")),
+        "nothing on the page may be abbreviated: {shown:#?}"
     );
 }
 

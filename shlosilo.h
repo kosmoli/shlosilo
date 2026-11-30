@@ -71,9 +71,18 @@
 #define XRP_ADDRESS_MAX_LEN 64
 
 /**
- * Maximum ASCII characters per line (the platform wraps anything longer).
+ * Maximum ASCII characters per line — one **semantic** line, not one glass row.
+ *
+ * The platform wraps a line to its own width (LuckyFox's glass is 21 columns), so this buffer
+ * only has to hold the longest thing the builders emit as *one* line. That is an XMR address:
+ * 95 characters, plus the `to: ` label, because the address and its label are deliberately one
+ * item (see `push_prefixed_wrapped`). It used to be 48, which quietly split every address into
+ * 48-character pieces that the glass then re-wrapped at 21 — so the row boundaries came from
+ * this number instead of from the screen, and the operator saw ragged fragments (`bd`, `EBDdVA`)
+ * that read like separate entries. A buffer smaller than one semantic line cannot keep a
+ * semantic line one line.
  */
-#define REVIEW_LINE_MAX 48
+#define REVIEW_LINE_MAX 104
 
 /**
  * Outputs summarized in detail; beyond this we only say "many outputs".

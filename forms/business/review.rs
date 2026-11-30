@@ -72,8 +72,17 @@ use crate::ur::ur_encode::UrTypeTag;
 
 /// Maximum lines in one review view (paging budget, not a display budget).
 pub const REVIEW_LINES_MAX: usize = crate::limits::REVIEW_LINES_MAX;
-/// Maximum ASCII characters per line (the platform wraps anything longer).
-pub const REVIEW_LINE_MAX: usize = 48;
+/// Maximum ASCII characters per line — one **semantic** line, not one glass row.
+///
+/// The platform wraps a line to its own width (LuckyFox's glass is 21 columns), so this buffer
+/// only has to hold the longest thing the builders emit as *one* line. That is an XMR address:
+/// 95 characters, plus the `to: ` label, because the address and its label are deliberately one
+/// item (see `push_prefixed_wrapped`). It used to be 48, which quietly split every address into
+/// 48-character pieces that the glass then re-wrapped at 21 — so the row boundaries came from
+/// this number instead of from the screen, and the operator saw ragged fragments (`bd`, `EBDdVA`)
+/// that read like separate entries. A buffer smaller than one semantic line cannot keep a
+/// semantic line one line.
+pub const REVIEW_LINE_MAX: usize = 104;
 /// Outputs summarized in detail; beyond this we only say "many outputs".
 pub const REVIEW_OUTPUTS_MAX: usize = 4;
 
@@ -337,7 +346,7 @@ pub fn page_span(count: usize, break_mask: u64, page_lines: usize, page: usize) 
 
 /// One amount line: `"<label> <amount> wei"`, in the units the wire carries.
 ///
-/// Fails closed when the line cannot fit the 48-column frame: a truncated number is a
+/// Fails closed when the line cannot fit one semantic line ([`REVIEW_LINE_MAX`]): a truncated number is a
 /// *wrong* number on a screen whose only job is to let someone authorize an exact
 /// value, so the review refuses instead of printing a partial figure. (u128 wei
 /// values that are absurd for a transfer are the only way to reach that branch.)
@@ -2988,10 +2997,17 @@ mod eth_personal_message_review_pins {
     /// the operator can tell the screen is showing a prefix.
     #[test]
     fn personal_message_review_marks_truncation() {
-        let msg = alloc::vec![b'A'; 400];
+        // The shown budget is six semantic lines (`PERSONAL_MESSAGE_SHOWN_MAX`), so the fixture
+        // has to be one byte longer than that — a fixed 400 stopped truncating when the line
+        // buffer grew to hold an XMR address.
+        let len = PERSONAL_MESSAGE_SHOWN_MAX + 1;
+        let msg = alloc::vec![b'A'; len];
         let view = build_eth_ws(&personal_request(&msg)).expect("review");
         let joined = lines(&view).join("\n");
-        assert!(joined.contains("message 400 bytes"), "{joined}");
+        assert!(
+            joined.contains(&alloc::format!("message {len} bytes")),
+            "{joined}"
+        );
         assert!(joined.contains("..truncated"), "{joined}");
         assert!(
             view.lines().len() <= REVIEW_LINES_MAX,
@@ -3055,8 +3071,11 @@ mod eth_amount_rendering_pins {
         .contains("unlimited"));
     }
 
-    /// A u256 amount at the top of the range would not fit a 48-column line; the
-    /// review refuses rather than printing a partial number.
+    /// A u256 amount is at most 78 digits, which fits one semantic line, so the review prints
+    /// it **in full**. (Before the line buffer could hold an XMR address it was 48 characters,
+    /// and a 77-digit amount did not fit — the refusal that test pinned is now unreachable for
+    /// an ERC-20 amount, and the guard itself is pinned by
+    /// `a_line_wider_than_the_semantic_line_is_refused_not_truncated`.)
     #[test]
     fn erc20_amount_too_wide_is_refused() {
         let mut view = ReviewView::new();
@@ -3069,7 +3088,42 @@ mod eth_amount_rendering_pins {
                 amount: big,
             },
         );
-        assert!(result.is_err(), "a 77-digit amount must not be truncated");
+        assert!(
+            result.is_ok(),
+            "a 77-digit amount fits one semantic line, so the review must print it"
+        );
+        let joined = view
+            .lines()
+            .iter()
+            .map(|line| line.as_str())
+            .collect::<alloc::vec::Vec<_>>()
+            .join("\n");
+        // `0x7f` then 31 bytes of `0xff` is 2^255 - 1: 77 decimal digits. The pin is the digit
+        // count rather than the literal, so it states "the whole number" without hard-coding a
+        // value this test would then have to keep in sync with the encoding.
+        let digits = |line: &str| line.chars().filter(char::is_ascii_digit).count();
+        assert!(
+            view.lines().iter().any(|line| digits(line.as_str()) == 77),
+            "the whole 77-digit number must be on one line: {:?}",
+            view.lines()
+                .iter()
+                .map(|l| l.as_str())
+                .collect::<alloc::vec::Vec<_>>()
+        );
+        assert!(!joined.contains("..truncated"), "{joined}");
+    }
+
+    /// The refusal branch still exists for any builder whose line is wider than one semantic
+    /// line: a partial number on an authorize-this-value screen is a wrong number.
+    #[test]
+    fn a_line_wider_than_the_semantic_line_is_refused_not_truncated() {
+        let mut view = ReviewView::new();
+        let long = alloc::vec![b'7'; REVIEW_LINE_MAX + 1];
+        let text = core::str::from_utf8(&long).expect("ascii");
+        assert!(
+            view.push_str(text).is_err(),
+            "a line over REVIEW_LINE_MAX must be refused"
+        );
     }
 
     /// Guard the reproduction: the fixture used above must be the shape the device

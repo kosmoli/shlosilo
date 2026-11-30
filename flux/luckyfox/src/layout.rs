@@ -133,12 +133,19 @@ pub fn wrap_line(line: &str, cols: usize) -> Vec<&str> {
             }
         }
         match break_at {
-            Some(index) if index > 0 => {
+            // Break at the space **only when the next token would fit on a line of its own**.
+            // A token longer than the row (a Monero address is 95 characters on a 21-column
+            // glass) can never fit, so breaking before it wastes the rest of this row and
+            // presents the token as a separate item — measured on the board as `to:` alone on
+            // its own row followed by the address, which reads like two entries. Such a token
+            // is split at the column edge instead, in place.
+            Some(index) if index > 0 && !first_token_exceeds(&rest[index + 1..], cols) => {
                 rows.push(&rest[..index]);
                 // Drop the separating space (and any run of them) so a row never starts blank.
                 rest = rest[index + 1..].trim_start_matches(' ');
             }
-            // Either no space at all or the row would start with one: hard-split at `cols`.
+            // Either no space at all, the row would start with one, or the next token is longer
+            // than the row: hard-split at `cols`.
             _ => {
                 let cut = rest
                     .char_indices()
@@ -154,6 +161,19 @@ pub fn wrap_line(line: &str, cols: usize) -> Vec<&str> {
         }
     }
     rows
+}
+
+/// Is the first token of `text` too long for one row?
+///
+/// The question `wrap_line` asks before it breaks at a space: breaking *before* a token that
+/// cannot fit on a row of its own buys nothing (it still has to be split) and costs the rest of
+/// the current row. A token with no space in it at all is judged by its whole length.
+fn first_token_exceeds(text: &str, cols: usize) -> bool {
+    let token = match text.find(' ') {
+        Some(end) => &text[..end],
+        None => text,
+    };
+    token.chars().count() > cols
 }
 
 /// The footer row's text: the status slot on the left, `n/m` right-aligned.
@@ -326,6 +346,32 @@ mod tests {
             rows.iter().any(|r| r.contains("device")),
             "device must stay whole: {rows:?}"
         );
+    }
+
+    /// A token that cannot fit on a row of its own is split at the edge **in place**.
+    ///
+    /// Measured on the board: the XMR review page showed `to:` alone on its first row and the
+    /// 95-character address broken into pieces below it, because the wrap broke at the space
+    /// before a token that was never going to fit anywhere. The first row's remaining 17 columns
+    /// were wasted and the address read like a second item. The row is packed instead.
+    #[test]
+    fn an_unsplittable_token_is_packed_into_the_row_not_pushed_to_the_next_one() {
+        const ADDRESS: &str = "59XTb28LSyCW8V1vMQZcfLFNuVUTTm8rp23NRiULyUbdQ8eWa4kNygGdCMjuTF8yHW7kySrSq7qbQLfkaPAycvEBDdVAWtX";
+        let line = format!("to: {ADDRESS}");
+        let rows = wrap_line(&line, BODY_COLS);
+
+        // The label shares the first row: `to:` plus as much address as fits.
+        assert_eq!(rows[0], "to: 59XTb28LSyCW8V1vM");
+        // Every row is filled to the glass width except the last, which is the leftover.
+        for row in &rows[..rows.len() - 1] {
+            assert_eq!(row.chars().count(), BODY_COLS, "unfilled row: {row:?}");
+        }
+        // Nothing is lost and nothing is added: reading the rows in order reproduces the line
+        // (the one space consumed was the label's separator).
+        assert_eq!(rows.concat(), line);
+        // `to: ` + 95 characters is 99 cells: five rows at 21 columns, not the eight the
+        // 48-character pre-split produced (`to:` alone, then 21/21/2, then 21/21/6, then 3).
+        assert_eq!(rows.len(), 5);
     }
 
     #[test]
