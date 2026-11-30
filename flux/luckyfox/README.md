@@ -27,7 +27,7 @@ because it is a pixel fact, not a pagination decision.
 
 ```text
 --in (one ur: frame per line)  ->  forms' fountain decoder over this carrier's pools
-                               ->  Request { type_name, payload }
+  or --scan (QR frames off the camera)                                    ->  Request { type_name, payload }
    shell: forms review::build  ->  page_count / page_span (rows_per_page)
    carrier: layout::compose    ->  wrapped rows + footer, fitted to the 12-row glass
    draw (panel) or --dump-pages (stdout)      K2 = next, K1 = prev, both = confirm, K1 held = cancel
@@ -43,6 +43,11 @@ Two commands drive it:
            [--rows 6] [--network testnet|mainnet|regtest] [--mfp <8 hex>] \
            [--dwell-ms 120] [--cycles 3]
 
+# on the board, no file: read the request off the camera, then the same review and sign
+./luckyfox --review --scan --seed-hex <128 hex digits> \
+           [--device /dev/video11] [--sensor /dev/v4l-subdev2] \
+           [--width 2304 --height 1296] [--rows 6] [--dwell-ms 120] [--cycles 3]
+
 # on any host, no panel and no keys: print exactly the rows the glass would get
 cargo run --offline -p shlosilo-flux-luckyfox -- \
            --dump-pages --in tests/fixtures/sparrow_frames.txt --rows 6
@@ -51,6 +56,35 @@ cargo run --offline -p shlosilo-flux-luckyfox -- \
 cargo run --offline -p shlosilo-flux-luckyfox -- \
            --dump-frames --in tests/fixtures/sparrow_frames.txt --seed-hex <128 hex digits> --rows 6
 ```
+
+`--review` takes exactly one transport: `--in FILE` or `--scan`. Both end in the same assembler
+(`scan::assemble`), so a recorded frame set and a camera session cannot disagree about which
+frames form one message or which words a failure gets.
+
+### `--scan`: the camera as the inbound leg (M3b)
+
+```text
+scan request          the prompt row
+frames 3              frames the assembler accepted (one integer, nothing else)
+home: cancel          the one gesture this page has
+```
+
+Nothing decoded reaches the glass — no QR text, no UR type name, no payload byte, no error code,
+because a QR the camera is pointed at carries whatever its author chose. A session that fails
+replaces the count row with forms' fixed failure words and keeps them there.
+
+Every capture leaves one line on stderr; the board has no console, so redirect it to a file under
+`/root` and the run is readable afterwards:
+
+```text
+scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4
+```
+
+`captures` counts this carrier's frames, `accepted` counts the ones that entered the message (the
+two differ on purpose: a capture that held nothing still advances the first). `ms` is rxing's
+decode time for that frame, which is the number that decides whether a scan feels instant or
+sluggish on this SoC. Decoding uses Otsu's level binarizer with `TryHarder`, QR only — measured
+against this camera's own frames in the M3b receipt.
 
 `--dump-pages` needs no `/dev/spidev0.0`, opens no key device, pages through every page and
 stops before signing — so it takes no seed (a zero seed is lent to the shell because

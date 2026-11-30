@@ -12,9 +12,11 @@
 //!   because the glass is.
 //! * **Keys.** K1 = Prev, K2 = Next, both within 80 ms = Confirm, K1 held 800 ms = Cancel
 //!   (see [`Carrier::action`]).
-//! * **Transport.** [`crate::request::RequestSource`]: a file of `ur:` frames until the
-//!   camera lands in M3, decoded with forms' zero-heap fountain decoder over pools this
-//!   carrier allocates once.
+//! * **Transport.** Two of them, behind [`Transport`]: `--in` reads a file of `ur:` frames
+//!   ([`crate::request::RequestSource`]) and `--scan` reads them off the camera in front of the
+//!   operator ([`BoardScan`]). Both end in [`crate::scan::assemble`], over pools this carrier
+//!   allocates once, so the two transports can never disagree about which frames form one
+//!   message or which words a failure gets.
 //! * **Its own memory.** The six spans the shell borrows are [`crate::memory::ShellMemory`],
 //!   owned next to the carrier (the borrow rule of `run_once` is why it cannot be *inside*
 //!   it).
@@ -42,18 +44,58 @@
 //! version and module count the frame landed on**: legibility on this panel is not monotonic
 //! in version (measured: v20 reads, v22 does not, v24/v25 read again), so that number must be
 //! in the log rather than hidden behind "a QR was drawn".
+//!
+//! # The inbound leg (M3b)
+//!
+//! `--review --scan` turns the board into a scanner. [`BoardScan`] is the hardware half of
+//! [`crate::scan::Frames`]: one capture ([`Camera::capture_y`]), one auto-exposure decision (the
+//! same controller `--preview` runs, over the same sensor controls), one rxing decode of the
+//! frame's Y plane, one page on the glass.
+//!
+//! The scan page is fixed text and one number, and that is a rule rather than a layout:
+//!
+//! ```text
+//! scan request          the prompt row, always
+//! frames 3              the count row: frames the assembler *accepted*
+//! home: cancel          the one gesture this page has
+//! ```
+//!
+//! Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte, no error
+//! code — because a QR the camera happens to be pointed at carries whatever its author chose,
+//! and the glass is not a place to draw another party's characters (the same red line
+//! `forms::failure_text` draws). [`Progress`] is counts and [`Outcome::Failed`] is forms' fixed
+//! words; those are the only two inputs the page has.
+//!
+//! A session that fails replaces the count row with those fixed words and keeps them: the words
+//! are the reason the operator is looking at a dead screen, so no later frame may paint a count
+//! over them ([`ScanPage::failure`] is sticky for exactly that reason).
+//!
+//! Every capture leaves one line on stderr, because the board has no console and the glass
+//! cannot say why a scan is not finishing:
+//!
+//! ```text
+//! scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4
+//! ```
+//!
+//! That is the ordinal, how many milliseconds this frame's rxing decode took, whether it read a
+//! symbol, and where the session stands. It is the only place those numbers survive the run.
 
 use std::io::{self, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rxing::common::OtsuLevelBinarizer;
+use rxing::{BinaryBitmap, Luma8Source, MultiFormatReader, Reader};
 use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
 
+use crate::camera::{Camera, SensorControls};
 use crate::carousel::Carousel;
-use crate::keys::{Input, KeyEdge, Keys};
+use crate::keys::{Input, KeyEdge, KeyId, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
-use crate::panel::{Panel, TEXT_MARGIN};
+use crate::panel::{Panel, CELL_H, TEXT_MARGIN};
+use crate::preview::AutoExposure;
 use crate::request::RequestSource;
+use crate::scan::{self, Frames, Outcome, Pools, Progress, Step};
 
 /// How the panel carousel runs.
 ///
@@ -128,10 +170,369 @@ pub struct Emitted {
     pub bytes: usize,
 }
 
+// ---- the scan page -----------------------------------------------------------------
+
+/// The scan page's prompt row: what this screen is.
+const SCAN_PROMPT: &str = "scan request";
+/// The scan page's footer row: the one gesture this page has.
+const SCAN_FOOTER: &str = "home: cancel";
+/// Pixel row the status block starts at: the same body top review rows start at.
+const SCAN_STATUS_TOP: i32 = layout::BODY_TOP;
+/// Rows the status block may use — everything between the body top and the footer row.
+///
+/// Derived, not chosen: a failure's words are 2-5 rows of ASCII, and the one thing the block
+/// must never do is reach the row that says how to leave the page.
+const SCAN_STATUS_ROWS: usize = ((layout::FOOTER_TOP - layout::BODY_TOP) / CELL_H) as usize;
+
+// Compile-time receipts for the page above: an empty status block would draw no count at all,
+// and a block whose last row landed on (or past) the footer row would let a failure's words
+// collide with `home: cancel` — the one line that gets the operator off this screen.
+const _: () = assert!(SCAN_STATUS_ROWS > 0);
+const _: () = assert!(layout::BODY_TOP + SCAN_STATUS_ROWS as i32 * CELL_H <= layout::FOOTER_TOP);
+
+/// The scan page's state that has to outlive one session: the failure, once there is one.
+///
+/// It lives beside the camera (not inside the session loop) because the words are only known
+/// when [`scan::assemble`] *returns*, i.e. after the loop that printed the counts is over, and
+/// the page has to keep showing them afterwards. Sticky by construction: nothing clears this
+/// field, so a later frame's count cannot paint over the reason the scan stopped.
+#[derive(Default)]
+struct ScanPage {
+    /// forms' fixed failure words, once the session has failed; `None` while it is running.
+    ///
+    /// `&'static str` and not a `String` on purpose: the only text that may reach this page is
+    /// compile-time vocabulary ([`scan::words`]), so the type is the red line.
+    failure: Option<&'static str>,
+}
+
+/// The scan page's status block: the accepted-frame count, or forms' failure words.
+///
+/// The failure branch is **verbatim**: forms' words *are* the user-facing vocabulary for a
+/// failure class, so they are wrapped to the glass and never edited, abbreviated or joined with
+/// anything this carrier invented. The count branch is `frames <n>` — one word and one integer,
+/// and the number is the *accepted* count, because that is the one that moves when the operator
+/// is aiming well (a `seen` count ticks on every capture, including the ones that held nothing).
+///
+/// Nothing decoded can reach this function: it takes counts and forms' `&'static str`, so the
+/// UR type name, the QR text and the payload bytes have no path here at all.
+fn scan_status_lines(failure: Option<&'static str>, accepted: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    match failure {
+        Some(words) => {
+            for line in words.lines() {
+                for row in layout::wrap_line(line, layout::BODY_COLS) {
+                    rows.push(row.to_owned());
+                }
+            }
+        }
+        None => rows.push(format!("frames {accepted}")),
+    }
+    // A vocabulary entry taller than the block is a bug in forms' own table rather than
+    // something to show half of; the cut is a guard so the glass cannot be overrun, and
+    // `the_scan_page_says_only_counts_and_forms_words` pins the entries this path can reach.
+    rows.truncate(SCAN_STATUS_ROWS);
+    rows
+}
+
+/// Paint the scan page: the prompt, the status block, the footer, each on rows of its own.
+///
+/// Split from [`draw_scan`] the way [`LuckyFoxCarrier::paint`] is split from `compose_into`:
+/// this half needs a bus, the other half needs nothing, so the page's geometry is testable on a
+/// host.
+fn paint_scan(panel: &mut Panel, failure: Option<&'static str>, accepted: usize) -> io::Result<()> {
+    draw_scan(panel, failure, accepted);
+    panel.show()
+}
+
+/// Draw the scan page into the panel's frame buffer and check its outer ring.
+///
+/// All of it is 1x ASCII drawn inside [`TEXT_MARGIN`], which is what keeps the ring dark; the
+/// check is this carrier's habit of proving its own invariant instead of trusting it (a lit ring
+/// is reported on stderr and the page is still shown — a scan is not worth stopping over a
+/// pixel).
+fn draw_scan(panel: &mut Panel, failure: Option<&'static str>, accepted: usize) {
+    panel.clear();
+    panel.draw_text(TEXT_MARGIN, TEXT_MARGIN, SCAN_PROMPT, BODY_SCALE);
+    let status = scan_status_lines(failure, accepted);
+    let rows: Vec<&str> = status.iter().map(String::as_str).collect();
+    panel.draw_lines_at(TEXT_MARGIN, SCAN_STATUS_TOP, &rows, BODY_SCALE);
+    panel.draw_text(TEXT_MARGIN, layout::FOOTER_TOP, SCAN_FOOTER, BODY_SCALE);
+    if let Some(edge) = panel.edge_touch() {
+        eprintln!("scan: page lit the panel's {edge} (outer ring must stay dark)");
+    }
+}
+
+/// Read a QR symbol out of one Y plane, or `None` when this frame holds no symbol.
+///
+/// The three choices are the ones `~/works/rxing-probe` measured against this camera's own
+/// frames (it reads a real 2304x1296 Cake `xmr-output` capture that rqrr, quircs and two of
+/// our own binarizers all fail on): Otsu's level binarizer rather than the hybrid one,
+/// `TryHarder`, and QR only — a signer that spent its frame budget decoding EAN-13 for nobody
+/// would read fewer symbols than it has time for.
+///
+/// The source **borrows** the capture buffer: a 1920x1080 plane is 2073600 B and this runs once
+/// per frame, so a copy here would be 2 MB of the capture path's budget spent on nothing.
+fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<String> {
+    let source = Luma8Source::new_with_slice(plane, width, height).ok()?;
+    let mut bitmap = BinaryBitmap::new(OtsuLevelBinarizer::new(source));
+    // The crate's own defaults plus the two hints, in one initializer: a reassignment after
+    // `default()` would be the same value with one more way to go wrong.
+    let hints = rxing::DecodeHints {
+        TryHarder: Some(true),
+        PossibleFormats: Some([rxing::BarcodeFormat::QR_CODE].into_iter().collect()),
+        ..rxing::DecodeHints::default()
+    };
+    let mut reader = MultiFormatReader::default();
+    reader
+        .decode_with_hints(&mut bitmap, &hints)
+        .ok()
+        .map(|result| result.getText().to_string())
+}
+
+/// Where a request comes from: the recorded set, or the camera.
+///
+/// One enum rather than two carriers, because everything after the request — review, keys,
+/// artifact, carousel — is identical for both, and a second carrier would be a second place for
+/// the review flow to drift. The camera arm owns what only a camera needs: the capture node, the
+/// sensor node its exposure loop writes, the controller's state (which has to survive between
+/// captures), the assembler's pools, and the scan page's sticky failure.
+enum Transport {
+    /// `--in`: a file of `ur:` frames, decoded by [`crate::request`].
+    File(RequestSource),
+    /// `--scan`: the camera in front of the operator.
+    Camera {
+        /// The open V4L2 capture node.
+        camera: Camera,
+        /// The sub-device the auto-exposure loop writes `exposure`/`analogue_gain` on.
+        sensor: SensorControls,
+        /// The auto-exposure controller — `--preview`'s own, started from the sensor's
+        /// current setting so its first decision is relative to the real thing.
+        exposure: AutoExposure,
+        /// The fountain decoder's pools, allocated once (they are the bulk of a scan's memory).
+        pools: Pools,
+        /// The scan page's state, which outlives a session.
+        page: ScanPage,
+    },
+}
+
+/// The board behind [`scan::Frames`]: one capture, one decode, one page per turn of the loop.
+///
+/// It holds the four hardware handles it needs mutably for the length of a session — camera,
+/// sensor, glass, keys — plus the Y-plane buffer (`camera.y_bytes()`, allocated once) and the
+/// numbers the log line needs. The loop, the fountain decoder and the pools are
+/// [`crate::scan`]'s; this type is the pixels and the buttons.
+struct BoardScan<'a> {
+    camera: &'a mut Camera,
+    sensor: &'a mut SensorControls,
+    panel: &'a mut Panel,
+    keys: &'a mut Keys,
+    /// The exposure loop's state, carried across captures (and across sessions: a second scan
+    /// starts from where the first one left the sensor).
+    exposure: &'a mut AutoExposure,
+    /// The scan page's sticky failure.
+    page: &'a mut ScanPage,
+    /// The captured Y plane: `width * height` bytes, no chroma.
+    frame: Vec<u8>,
+    /// Captures taken this session — the log line's ordinal, not the page's count (that one is
+    /// the assembler's `accepted`, and the two numbers differ on purpose).
+    captures: usize,
+    /// Milliseconds the last capture's decode took.
+    decode_ms: u128,
+    /// Whether the last capture held a symbol.
+    decoded: bool,
+    /// Set when a device failed. The loop's next [`Frames::cancelled`] poll answers `true`, so
+    /// a dead camera or a refused sensor control ends the scan instead of leaving the operator
+    /// aiming at a frozen picture that never resolves.
+    dead: bool,
+    /// Cleared once the glass has refused a frame: the scan does not need pixels, so a panel
+    /// that fails is reported once rather than once per capture.
+    panel_ok: bool,
+}
+
+impl<'a> BoardScan<'a> {
+    /// Wrap the board's handles and allocate the one capture buffer this session needs.
+    ///
+    /// Six handles and no session state: everything the assembler keeps (counts, shape,
+    /// decoder) belongs to [`crate::scan`].
+    fn new(
+        camera: &'a mut Camera,
+        sensor: &'a mut SensorControls,
+        panel: &'a mut Panel,
+        keys: &'a mut Keys,
+        exposure: &'a mut AutoExposure,
+        page: &'a mut ScanPage,
+    ) -> BoardScan<'a> {
+        BoardScan {
+            frame: vec![0u8; camera.y_bytes()],
+            camera,
+            sensor,
+            panel,
+            keys,
+            exposure,
+            page,
+            captures: 0,
+            decode_ms: 0,
+            decoded: false,
+            dead: false,
+            panel_ok: true,
+        }
+    }
+
+    /// Repaint the scan page, unless the glass has already refused a frame.
+    fn show_page(&mut self, accepted: usize) {
+        if !self.panel_ok {
+            return;
+        }
+        if let Err(error) = paint_scan(self.panel, self.page.failure, accepted) {
+            eprintln!("scan: panel: {error}");
+            self.panel_ok = false;
+        }
+    }
+
+    /// Put a session's failure on the glass and keep it there.
+    ///
+    /// Called with [`Outcome::Failed`]'s own words, after the assembler has returned: the page
+    /// shows them verbatim and nothing this carrier invents.
+    fn fail(&mut self, words: &'static str) {
+        self.page.failure = Some(words);
+        // The count is not drawn on a failure page, so the number here is immaterial.
+        self.show_page(0);
+    }
+}
+
+impl Frames for BoardScan<'_> {
+    /// Capture one frame, keep the sensor in range, and read a symbol out of it.
+    ///
+    /// The capture is the only place this path touches hardware, and every failure in it is
+    /// reported once on stderr and then ends the scan: a camera that stopped delivering, or a
+    /// sensor that refuses a control, is not "this frame held no symbol", and answering `None`
+    /// as if it were would leave the operator aiming at a picture that is not coming.
+    fn next_text(&mut self) -> Option<String> {
+        let copied = match self.camera.capture_y(&mut self.frame) {
+            Ok(copied) => copied,
+            Err(error) => {
+                eprintln!("scan: camera: {error}");
+                self.dead = true;
+                return None;
+            }
+        };
+        let width = self.camera.width();
+        let height = self.camera.height();
+        let plane = &self.frame[..copied];
+
+        // The exposure loop runs on every frame, before the decode: the write has to reach the
+        // sensor before the *next* capture, and doing it here is what keeps the sensor settled
+        // by the time the frame that judges it arrives. Same controller, same numbers as
+        // `--preview` (`preview::AutoExposure`), so the two modes cannot drift.
+        let stats = crate::preview::frame_stats(plane);
+        if let Some(change) = self.exposure.update(stats.mean, stats.clip_pct) {
+            if let Err(error) = self
+                .sensor
+                .set_exposure(change.exposure)
+                .and_then(|()| self.sensor.set_gain(change.gain))
+            {
+                eprintln!("scan: sensor: {error}");
+                self.dead = true;
+                return None;
+            }
+        }
+
+        let started = Instant::now();
+        let text = decode_symbol(plane, width, height);
+        self.decode_ms = started.elapsed().as_millis();
+        self.decoded = text.is_some();
+        self.captures += 1;
+        text
+    }
+
+    /// Read the keys once and answer whether the operator asked to stop.
+    ///
+    /// **K1 (home) is the only key on this page, and it means cancel.** The review page's
+    /// vocabulary (`action`: K2 = next, both = confirm, a held K1 = cancel) is not this page's,
+    /// because the operator is aiming a camera and the one gesture that must always work is "get
+    /// me out of here".
+    ///
+    /// The gesture queue is **drained** on the way out, and that is not tidiness: `Keys` queues
+    /// every edge it recognised, so a K1 tap spent cancelling here would otherwise reach the
+    /// review page's `action` as a `Prev` — and a K1+K2 pair queued while aiming would reach it
+    /// as the chord that **confirms**, i.e. signs a request nobody has looked at yet.
+    fn cancelled(&mut self) -> bool {
+        if self.dead {
+            return true;
+        }
+        let state = match self.keys.sample() {
+            Ok(state) => state,
+            Err(error) => {
+                // A dead key device is a cancel for the same reason it is in `action`: a screen
+                // nobody can leave is worse than a scan that stopped early.
+                eprintln!("scan: keys: {error}");
+                self.dead = true;
+                return true;
+            }
+        };
+        // The level catches the press as it happens; the queued edge catches a press that was
+        // already released between two captures (a tap of 433-587 ms can span no capture at
+        // all if the decode is slow).
+        let mut cancelled = state.k1_down;
+        while let Some(input) = self.keys.pending() {
+            if let Input::Edge(event) = input {
+                if event.key == KeyId::K1 && event.edge == KeyEdge::Pressed {
+                    cancelled = true;
+                }
+            }
+        }
+        cancelled
+    }
+
+    /// Put the counts on the glass and one line in the log.
+    ///
+    /// The line itself is [`scan_log_line`], pinned by a test: the board has no console, so
+    /// this line *is* the run's record and its shape is a contract.
+    fn progress(&mut self, progress: &Progress, _step: Option<Step>) {
+        eprintln!(
+            "{}",
+            scan_log_line(self.captures, self.decode_ms, self.decoded, progress)
+        );
+        self.show_page(progress.accepted);
+    }
+}
+
+/// One capture, as the log records it: the ordinal, the decode time, whether rxing read a
+/// symbol, and the session's counts.
+///
+/// Pure on purpose, the way `layout::overflow_message` is: the operator reads this line off a
+/// file under `/root` after the run, so its fields are what the run can be judged by — a missing
+/// `duplicate` or a `qr=` that stopped appearing would make a stuck scan look like a working one.
+/// `accepted`/`duplicate`/`ignored` are the assembler's counts ([`Progress`]) and `captures` is
+/// this carrier's own (a capture that held nothing still advances it, which is exactly what makes
+/// "the camera is delivering, the decoder is not seeing" distinguishable from "the camera
+/// stopped").
+fn scan_log_line(captures: usize, decode_ms: u128, decoded: bool, progress: &Progress) -> String {
+    format!(
+        "scan {captures}: {decode_ms} ms qr={qr} accepted={accepted} duplicate={duplicate} \
+         ignored={ignored} seen={seen}",
+        qr = if decoded { "ok" } else { "none" },
+        accepted = progress.accepted,
+        duplicate = progress.duplicates,
+        ignored = progress.ignored,
+        seen = progress.seen,
+    )
+}
+
 /// This board (or its headless stand-in) as a shell carrier.
 pub struct LuckyFoxCarrier {
     platform: Platform,
-    source: RequestSource,
+    /// Where the one request comes from: a file, or the camera.
+    transport: Transport,
+    /// The request a camera session assembled, held so [`Carrier::next_request`] can lend it.
+    ///
+    /// The camera's session ends before the shell is handed anything (it borrows the camera, the
+    /// sensor, the glass and the keys mutably while it runs), and `Request` borrows its two
+    /// fields, so the bytes have to live in the carrier rather than in a session local.
+    staged: Option<(String, Vec<u8>)>,
+    /// Whether this run has already run its camera session: one run scans once, for the same
+    /// reason it reads one file (`request::RequestSource::take`).
+    scanned: bool,
     /// The page last drawn, for [`Platform::Dump`]'s scripted paging.
     last_page: Option<(usize, usize)>,
     emitted: Option<Emitted>,
@@ -149,12 +550,86 @@ impl LuckyFoxCarrier {
                 panel: Box::new(panel),
                 keys,
             },
-            source,
+            transport: Transport::File(source),
+            staged: None,
+            scanned: false,
             last_page: None,
             emitted: None,
             frames: None,
             playback: Playback::default(),
         }
+    }
+
+    /// The same board, scanning instead of reading a file: the camera on `device` and the
+    /// sensor node on `sensor` are opened **here**.
+    ///
+    /// Opening at construction is the whole point of this constructor: a board whose
+    /// `/dev/video11` is not up, whose sub-device has no `analogue_gain`, or whose sensor cannot
+    /// be read is a start-up failure with one ASCII line, not a scan page that sits at
+    /// `frames 0` for ever. The capture geometry is the caller's (`--width`/`--height`, default
+    /// [`crate::camera::DEFAULT_WIDTH`] x [`crate::camera::DEFAULT_HEIGHT`]) for the reason `preview` gives:
+    /// asking the ISP for a ratio it does not have *stretches* the picture, and a stretched
+    /// symbol is a symbol that will not decode. It is a parameter rather than a constant because
+    /// pixels per module decide whether a symbol is readable at all, and the sensor's full
+    /// 2304x1296 is worth measuring against 1920x1080 on the glass-side of a scan. The scan page
+    /// goes on the glass before the first capture, so the operator is looking at
+    /// `scan request / frames 0 / home: cancel` while the first frame is being decoded rather
+    /// than at a dark screen that looks like a crash.
+    pub fn scanning(
+        panel: Panel,
+        keys: Keys,
+        device: &str,
+        sensor: &str,
+        width: u32,
+        height: u32,
+    ) -> io::Result<LuckyFoxCarrier> {
+        let camera = Camera::open(device, width, height)
+            .map_err(|error| io::Error::new(error.kind(), format!("camera: {error}")))?;
+        // Read-write and proven at open time: `SensorControls::open` already asks for both
+        // controls, so "this node has no analogue_gain" is a start-up line.
+        let mut controls = SensorControls::open(sensor)
+            .map_err(|error| io::Error::new(error.kind(), format!("sensor: {error}")))?;
+        let exposure = controls
+            .exposure()
+            .map_err(|error| io::Error::new(error.kind(), format!("sensor: {error}")))?;
+        let gain = controls
+            .gain()
+            .map_err(|error| io::Error::new(error.kind(), format!("sensor: {error}")))?;
+
+        eprintln!(
+            "scan: {device} driver {:?} card {:?} ({}x{} NV12, {} B of Y per capture) sensor \
+             {sensor} exposure {exposure} gain {gain}",
+            camera.driver(),
+            camera.card(),
+            camera.width(),
+            camera.height(),
+            camera.y_bytes(),
+        );
+
+        let mut panel = panel;
+        paint_scan(&mut panel, None, 0)?;
+
+        Ok(LuckyFoxCarrier {
+            platform: Platform::Board {
+                panel: Box::new(panel),
+                keys,
+            },
+            transport: Transport::Camera {
+                camera,
+                sensor: controls,
+                // The loop starts from what the sensor is set to now, so its first decision is
+                // relative to the real thing instead of a guess that would jump on frame one.
+                exposure: AutoExposure::new(exposure, gain),
+                pools: Pools::new(),
+                page: ScanPage::default(),
+            },
+            staged: None,
+            scanned: false,
+            last_page: None,
+            emitted: None,
+            frames: None,
+            playback: Playback::default(),
+        })
     }
 
     /// A carrier with no hardware behind it: pages are printed, actions page forward.
@@ -164,7 +639,9 @@ impl LuckyFoxCarrier {
     pub fn dump(rows_per_page: usize, source: RequestSource) -> LuckyFoxCarrier {
         LuckyFoxCarrier {
             platform: Platform::Dump { rows_per_page },
-            source,
+            transport: Transport::File(source),
+            staged: None,
+            scanned: false,
             last_page: None,
             emitted: None,
             frames: None,
@@ -179,7 +656,9 @@ impl LuckyFoxCarrier {
     pub fn dump_frames(source: RequestSource) -> LuckyFoxCarrier {
         LuckyFoxCarrier {
             platform: Platform::DumpFrames,
-            source,
+            transport: Transport::File(source),
+            staged: None,
+            scanned: false,
             last_page: None,
             emitted: None,
             frames: None,
@@ -206,9 +685,69 @@ impl LuckyFoxCarrier {
     /// Bytes the UR decode pools hold (the memory a device build would put in statics).
     ///
     /// On the run line next to the shell's workspace total, because a carrier has to be able
-    /// to say what its run costs — the two numbers together are the M2 memory story.
+    /// to say what its run costs — the two numbers together are the M2 memory story. Both
+    /// transports own a [`Pools`] of the same shape, so the number is comparable between them.
     pub fn request_pool_bytes(&self) -> usize {
-        self.source.pool_bytes()
+        match &self.transport {
+            Transport::File(source) => source.pool_bytes(),
+            Transport::Camera { pools, .. } => pools.total_bytes(),
+        }
+    }
+
+    /// Run one camera session and stage what it assembled.
+    ///
+    /// Split out of [`Carrier::next_request`] so the borrows stay honest: a session needs the
+    /// camera, the sensor, the glass and the keys at once — three disjoint fields of this
+    /// carrier — while the request it produces has to outlive all of them, which is why it lands
+    /// in `staged` instead of being lent straight out.
+    ///
+    /// Every ending is one ASCII line, and only a completed message stages anything:
+    ///
+    /// * [`Outcome::Assembled`] — the request is staged and the shell reviews it;
+    /// * [`Outcome::Cancelled`] — the operator pressed K1; nothing was assembled;
+    /// * [`Outcome::Failed`] — the set could not be finished; the scan page already carries
+    ///   forms' fixed words for it ([`BoardScan::fail`]), and they are repeated on stderr so the
+    ///   log says why the run stopped.
+    fn stage_scan(&mut self) {
+        let Transport::Camera {
+            camera,
+            sensor,
+            exposure,
+            pools,
+            page,
+        } = &mut self.transport
+        else {
+            return;
+        };
+        let Platform::Board { panel, keys } = &mut self.platform else {
+            // Unreachable: `scanning` is the only constructor of the camera transport and it
+            // always builds a board. Said plainly rather than panicking on a board-less carrier.
+            eprintln!("scan: a camera transport needs the board's panel and keys");
+            return;
+        };
+
+        let outcome = {
+            let mut frames = BoardScan::new(camera, sensor, panel, keys, exposure, page);
+            let outcome = scan::assemble(pools, &mut frames);
+            // The session's last act, while it still holds the glass: a failure stays on the
+            // page, with its reason, after the loop that produced it is gone.
+            if let Outcome::Failed { words } = &outcome {
+                frames.fail(words);
+            }
+            outcome
+        };
+
+        match outcome {
+            Outcome::Assembled { type_name, payload } => self.staged = Some((type_name, payload)),
+            Outcome::Cancelled => {
+                eprintln!("scan: cancelled at the scan page (nothing was assembled)");
+            }
+            Outcome::Failed { words } => {
+                // One line, not the vocabulary's three: this is a log line, and the glass
+                // already carries the words in their own shape.
+                eprintln!("scan: {}", words.replace('\n', " / "));
+            }
+        }
     }
 
     /// Paint a composed page on the glass.
@@ -447,14 +986,38 @@ impl Carrier for LuckyFoxCarrier {
     ///
     /// # One request per run
     ///
-    /// The first call reads `--in`, decodes it with forms' fountain decoder over this
-    /// carrier's pools, and lends the shell the two fields. The second call answers `None`: a
-    /// run of this shell signs exactly one request, and a transport that kept handing the same
-    /// bytes back would let a future loop review and sign one request twice. `None` is also
-    /// what a mode with no transport (and a file that does not decode) answers — the shell
-    /// reads it as "nothing to review", which is the honest outcome.
+    /// The first call takes the run's one request: `--in` reads the file and decodes it with
+    /// forms' fountain decoder over this carrier's pools; `--scan` runs one camera session and
+    /// stages what it assembled. The second call answers `None` for both: a run of this shell
+    /// signs exactly one request, and a transport that kept handing the same bytes back would
+    /// let a future loop review and sign one request twice. `None` is also what the camera
+    /// answers when the operator cancels or the set cannot be finished, and what a mode with no
+    /// transport answers — the shell reads all of it as "nothing to review", which is the
+    /// honest outcome.
     fn next_request(&mut self) -> Option<Request<'_>> {
-        let (type_name, payload) = self.source.take()?;
+        // The camera first, because its session needs the whole carrier and stages its request
+        // into `self.staged`: a scan borrows the camera, the sensor, the glass and the keys
+        // mutably for as long as it runs, and `Request` borrows its two fields, so the bytes have
+        // to outlive the session.
+        if matches!(&self.transport, Transport::Camera { .. }) {
+            if self.scanned {
+                return None;
+            }
+            self.scanned = true;
+            self.stage_scan();
+            let (type_name, payload) = self.staged.as_ref()?;
+            return Some(Request {
+                type_name: type_name.as_str(),
+                payload: payload.as_slice(),
+            });
+        }
+
+        // The file transport stages and lends its request in one step: the bytes live in the
+        // `RequestSource`, so the borrow the shell gets is the carrier's own.
+        let Transport::File(source) = &mut self.transport else {
+            return None;
+        };
+        let (type_name, payload) = source.take()?;
         Some(Request { type_name, payload })
     }
 
@@ -725,5 +1288,209 @@ mod tests {
         };
         carrier.draw(&last);
         assert_eq!(carrier.action(), Action::Cancel);
+    }
+
+    /// The scan page's status block, as the operator reads it: one count, or the failure's own
+    /// words, and nothing else on the glass — ever.
+    #[test]
+    fn the_scan_page_says_only_counts_and_forms_words() {
+        // Counting: one word and one integer. The number is the *accepted* count, not `seen`:
+        // a `seen` that ticked on every empty capture would tell the operator their aim was
+        // working when it was not.
+        assert_eq!(scan_status_lines(None, 0), vec![String::from("frames 0")]);
+        assert_eq!(scan_status_lines(None, 3), vec![String::from("frames 3")]);
+        assert_eq!(
+            scan_status_lines(None, 1234),
+            vec![String::from("frames 1234")]
+        );
+        for accepted in [0usize, 7, 999] {
+            let lines = scan_status_lines(None, accepted);
+            let text = lines.join(" ");
+            // Exactly one integer, and it is the count.
+            assert_eq!(
+                text.split(|c: char| !c.is_ascii_digit())
+                    .filter(|d| !d.is_empty())
+                    .count(),
+                1,
+                "{text:?}"
+            );
+            assert_eq!(
+                text.chars()
+                    .filter(char::is_ascii_digit)
+                    .collect::<String>(),
+                accepted.to_string()
+            );
+            assert!(text.is_ascii(), "the count row is ASCII: {text:?}");
+            assert!(lines
+                .iter()
+                .all(|row| row.chars().count() <= layout::BODY_COLS));
+        }
+
+        // Failing: forms' words, verbatim — every character of them, in order, nothing added.
+        // These are the two classes this path can reach (a torn container, and a pool too small
+        // for the message), and they are the only vocabulary allowed on the page.
+        for kind in [
+            shlosilo::error::ShlosiloErrorKind::UrPayloadInvalidCbor,
+            shlosilo::error::ShlosiloErrorKind::BufferTooSmall,
+        ] {
+            let words = scan::words(kind);
+            let lines = scan_status_lines(Some(words), 0);
+            assert!(
+                lines.len() <= SCAN_STATUS_ROWS,
+                "{} rows of {words:?}",
+                lines.len()
+            );
+            for row in &lines {
+                assert!(row.is_ascii(), "{row:?}");
+                assert!(row.chars().count() <= layout::BODY_COLS, "{row:?}");
+            }
+            // The rows carry the words and nothing this carrier invented: rejoined with single
+            // spaces they are exactly the vocabulary entry, spaces collapsed.
+            let shown: Vec<&str> = lines.iter().map(String::as_str).collect();
+            assert_eq!(
+                shown.join(" ").split_whitespace().collect::<Vec<_>>(),
+                words.split_whitespace().collect::<Vec<_>>(),
+                "{shown:?}"
+            );
+            // A failure page carries **no** count: the words are the whole status block.
+            assert!(!shown.join(" ").contains("frames"), "{shown:?}");
+        }
+
+        // The first line of a failure is the class ("sign failed"), so the operator reads what
+        // happened before how to fix it — forms' own order, not one this carrier sorted.
+        assert_eq!(
+            scan_status_lines(
+                Some(scan::words(
+                    shlosilo::error::ShlosiloErrorKind::UrPayloadInvalidCbor
+                )),
+                0
+            )[0],
+            String::from("sign failed")
+        );
+    }
+
+    /// The three rows the scan page is: prompt, status, footer — each on the glass, each inside
+    /// the ring, and the failure's words never reaching the footer's row.
+    #[test]
+    fn the_scan_page_keeps_the_outer_ring_dark_and_the_footer_clear() {
+        let mut panel = Panel::detached();
+        // The drawing half, not the paint: a detached panel has no DC pin to drive, which is
+        // exactly how the review pages' geometry is tested (`compose_into`, not `paint`).
+        draw_scan(&mut panel, None, 0);
+        assert_eq!(
+            panel.edge_touch(),
+            None,
+            "the prompt/footer rows are inside the margin"
+        );
+
+        // The longest entry this path can show, wrapped into the status block: still inside the
+        // ring, and its last row is above the footer's row.
+        let words = scan::words(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);
+        let rows = scan_status_lines(Some(words), 0);
+        assert!(rows.len() > 1, "these words wrap: {rows:?}");
+        let last_top = SCAN_STATUS_TOP + (rows.len() as i32 - 1) * CELL_H;
+        assert!(
+            last_top + CELL_H <= layout::FOOTER_TOP,
+            "status block reaches the footer"
+        );
+        draw_scan(&mut panel, Some(words), 0);
+        assert_eq!(panel.edge_touch(), None);
+
+        // The page is drawn at 1x inside the margin, so 21 characters is the widest row that
+        // can appear: a longer vocabulary entry would wrap rather than run off the glass.
+        assert!(SCAN_PROMPT.chars().count() <= layout::BODY_COLS);
+        assert!(SCAN_FOOTER.chars().count() <= layout::BODY_COLS);
+    }
+
+    /// The per-frame log line, pinned field by field: it is the only record of a scan that
+    /// survives the run (the board has no console, so stderr goes to a file under `/root`).
+    #[test]
+    fn the_scan_log_line_carries_the_fields_a_scan_is_read_by() {
+        let progress = Progress {
+            seen: 4,
+            accepted: 3,
+            duplicates: 1,
+            ignored: 0,
+        };
+        assert_eq!(
+            scan_log_line(12, 7, false, &progress),
+            "scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4"
+        );
+        // A frame that decoded: `qr=ok`, and the counts are the assembler's, not this carrier's.
+        assert_eq!(
+            scan_log_line(
+                1,
+                0,
+                true,
+                &Progress {
+                    seen: 1,
+                    accepted: 1,
+                    duplicates: 0,
+                    ignored: 0,
+                }
+            ),
+            "scan 1: 0 ms qr=ok accepted=1 duplicate=0 ignored=0 seen=1"
+        );
+        // A capture that held nothing still has a line: that is what tells "the camera is
+        // delivering and the decoder is not seeing" from "the camera stopped".
+        assert_eq!(
+            scan_log_line(5, 132, false, &Progress::default()),
+            "scan 5: 132 ms qr=none accepted=0 duplicate=0 ignored=0 seen=0"
+        );
+    }
+
+    /// A failure is sticky: `ScanPage` has no way back, so a later count cannot paint over the
+    /// reason the scan stopped.
+    #[test]
+    fn a_scan_failure_is_sticky() {
+        let mut page = ScanPage::default();
+        assert!(page.failure.is_none());
+        let words = scan::words(shlosilo::error::ShlosiloErrorKind::UrPayloadInvalidCbor);
+        page.failure = Some(words);
+        assert_eq!(page.failure, Some(words));
+        // What the page shows afterwards is still the failure, whatever count arrives next.
+        let after = scan_status_lines(page.failure, 9);
+        assert!(!after.join(" ").contains("frames 9"), "{after:?}");
+        assert_eq!(after[0], String::from("sign failed"));
+    }
+
+    /// The inbound decoder, on a symbol whose text is known: this is the one host test that
+    /// proves the rxing wiring (`Luma8Source` over a borrowed plane, Otsu, `TryHarder`, QR only)
+    /// actually reads a symbol back.
+    ///
+    /// The symbol comes from the same encoder the outbound carousel draws with, painted onto a
+    /// detached panel and then sampled into a luma plane with a bright background and dark
+    /// modules — i.e. what the camera sees when the board is pointed at another phone's screen.
+    /// A plane whose dimensions do not match the buffer is `None`, not a panic: rxing's source
+    /// checks the length.
+    #[test]
+    fn a_symbol_in_a_frame_decodes_back_to_its_text() {
+        let text = "ur:crypto-psbt/1-2/lpadaocsoncydktam";
+        let frame = crate::qr::QrFrame::encode(text).expect("the fixture fits the glass");
+        let mut panel = Panel::detached();
+        frame.blit(&mut panel);
+
+        // 4 px/module: the field's symbol is decimetres away at 8+ px/module, and a synthetic
+        // image has no optics to soften it, so this is the conservative direction.
+        const SCALE: usize = 4;
+        let (w, h) = (128 * SCALE, 128 * SCALE);
+        let mut plane = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let lit = panel.pixel((x / SCALE) as i32, (y / SCALE) as i32);
+                plane[y * w + x] = if lit { 235 } else { 25 };
+            }
+        }
+        assert_eq!(
+            decode_symbol(&plane, w as u32, h as u32).as_deref(),
+            Some(text),
+            "the glass's own symbol must survive the round trip"
+        );
+
+        // A frame with no symbol in it is `None`, never text: the flat plane is a lens cap.
+        let flat = vec![128u8; w * h];
+        assert_eq!(decode_symbol(&flat, w as u32, h as u32), None);
+        // A buffer that is not the geometry it claims is refused by the source, not read.
+        assert_eq!(decode_symbol(&plane[..w], w as u32, h as u32), None);
     }
 }

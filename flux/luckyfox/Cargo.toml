@@ -14,9 +14,11 @@ publish = false
 #
 # Deliberate dependency choices:
 #   * `shlosilo` and `shlosilo-flux-shell` are path dependencies.
-#   * NO third-party crates. SPI is the kernel's spidev ioctl ABI (`SPI_IOC_MESSAGE(1)` with a
-#     32-byte `spi_ioc_transfer`), GPIO is `/sys/class/gpio`, so argument parsing and I/O are
-#     all std. This keeps the board-side binary auditable and the cross-build dependency-free.
+#   * Exactly two third-party crates, both for QR and nothing else: `qrcodegen-no-heap`
+#     (outbound, Nayuki's no-heap generator) and `rxing` (inbound, the zxing port that reads
+#     this camera's frames). Everything else is std: SPI is the kernel's spidev ioctl ABI
+#     (`SPI_IOC_MESSAGE(1)` with a 32-byte `spi_ioc_transfer`), GPIO is `/sys/class/gpio`, so
+#     argument parsing and I/O need no crates. This keeps the board-side binary auditable.
 #
 # Panel facts that shape the code (measured on the real panel, see the bring-up receipts):
 #   * SSD1327, 128x128, 4 bits per pixel => one frame is 64 B x 128 rows = 8192 B.
@@ -40,3 +42,22 @@ shlosilo-flux-shell = { path = "../shell" }
 # requirement for the outbound leg (M3a): a UR frame becomes modules on the glass with no
 # allocation on the device path.
 qrcodegen-no-heap = "1.8.1"
+
+# QR *decoding* for the inbound leg (M3b). Feature surface is deliberately minimal: no
+# `image`, no encoders, no serde, no client support -- the carrier already owns the luma
+# plane, so all this crate has to do is binarize and read modules out of it.
+#
+# Why this one: it is the only pure-Rust decoder measured to read the frames this camera
+# actually delivers. On a real 2304x1296 capture of a Cake v15 symbol, rqrr (with or without
+# our own 8x8 binarizer) and quircs find no grid at all, while rxing reads it exactly like
+# zxing-cpp does. That keeps the board free of a C++ cross-build and of an FFI surface.
+#
+# `no_character_set_support` must NOT be enabled: it panics *after* a successful decode
+# (`character_set.rs`, `not implemented`), so it looks like a decoder limitation on soft
+# frames and only bites on clean ones.
+rxing = { version = "0.9.4", default-features = false, features = [
+    "decoders",
+    "qrcode",
+    "encoding_rs",
+    "otsu_level",
+] }

@@ -1,0 +1,648 @@
+//! Inbound scanning: a stream of decoded QR texts becomes one assembled request.
+//!
+//! Both transports run through [`assemble`]. The file transport ([`crate::request`]) already
+//! reads one `ur:` frame per line; the camera transport hands over the text rxing read off a
+//! capture. Keeping one assembler means the two can never disagree about which frames form a
+//! message, what a duplicate is, when a set is complete, or which words a failure gets — and
+//! the parity is structural rather than something a test has to keep noticing.
+//!
+//! # What a camera changes, and what it does not
+//!
+//! A camera delivers the same frame many times, in any order, interleaved with captures that
+//! hold no symbol at all, and it never says "that was the last frame". So the session cannot
+//! pre-validate a whole set the way a file can; it has to accumulate, and it has to survive
+//! garbage:
+//!
+//! * a text that is not a UR string, or whose body does not decode, is [`Step::Ignored`] —
+//!   a single bad symbol is not a broken session (the sender repeats frames; resetting a
+//!   whole set because one capture was blurry is the expensive mistake);
+//! * a frame the fountain decoder has already seen is [`Step::Duplicate`] and changes nothing;
+//! * only a *structural* contradiction rejects the set ([`Step::Rejected`]): two different
+//!   shapes in one session, or a session forms itself poisons (retained-byte budget).
+//!
+//! # Nothing here knows about a camera, a panel or a key
+//!
+//! [`Frames`] is the whole hardware seam: hand me the next text, tell me whether the operator
+//! cancelled, and take the progress so it can be shown. The loop, the decoder and the pools
+//! are this module's; the pixels and the buttons are the carrier's.
+//!
+//! # No payload text leaves this module for the screen
+//!
+//! [`Progress`] carries counts and [`Outcome`] carries either bytes or forms' fixed failure
+//! words. Nothing decoded is ever formatted into a user-facing string here — the UR type name
+//! in an [`Outcome::Assembled`] is the one string that travels, and it is looked up in forms'
+//! table by the shell, never printed raw.
+
+use shlosilo::encoding::fountain::{source_fragments_max, FountainWs, IdxKey, IdxSet};
+use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
+use shlosilo::failure_text;
+use shlosilo::types::caps;
+use shlosilo::ur::ur_decode;
+use shlosilo::ur::ur_multipart::{UrDecodeWsLayout, UrMultipartDecoder};
+
+/// The decoder's pools, owned by whichever transport is running.
+///
+/// Field order and element types are [`FountainWs`]'s, because that is what
+/// [`UrMultipartDecoder::with_ws`] borrows. The decoder itself cannot live here: it holds
+/// `&mut` slices of these pools, i.e. it borrows the struct that would contain it. It is a
+/// local of [`assemble`] instead, and that is also why the session state (counts, shape) is
+/// tracked beside the decoder rather than in it: the pools carry no session, `with_ws` clears
+/// them on construction, so a dropped decoder drops the session with it.
+pub struct Pools {
+    decoded: Vec<Option<usize>>,
+    buffer: Vec<Option<(IdxSet, usize)>>,
+    queue: Vec<Option<usize>>,
+    received: Vec<Option<IdxKey>>,
+    message: Vec<u8>,
+    equations: Vec<u8>,
+    index_scratch: Vec<u16>,
+    scratch: Vec<u8>,
+}
+
+impl Pools {
+    /// Size every pool from forms' own layout and caps.
+    ///
+    /// The pool *counts* are forms' published caps. The three byte-arena lengths are the
+    /// gaps between the offsets [`UrDecodeWsLayout`] publishes: `message` and `equations` are
+    /// contiguous align-1 spans in that layout, so the gaps are exactly
+    /// `fountain::message_arena_len()` and `equation_arena_len(buffer_slots)`; the `handle`
+    /// and `index_scratch` offsets are aligned, so the last two gaps are the same lengths
+    /// padded up, never down. Oversizing is safe — the decoder bounds-checks every arena
+    /// against its own computed needs and answers `BufferTooSmall` rather than overrunning —
+    /// while undersizing would silently refuse sessions.
+    pub fn new() -> Pools {
+        let layout = UrDecodeWsLayout::compute();
+        Pools {
+            decoded: vec![None; caps::UR_WS_DECODED_SLOTS],
+            buffer: vec![None; caps::UR_WS_BUFFER_SLOTS],
+            queue: vec![None; caps::UR_WS_QUEUE_SLOTS],
+            received: vec![None; caps::UR_WS_RECEIVED_SLOTS],
+            message: vec![0u8; layout.equations - layout.message],
+            equations: vec![0u8; layout.index_scratch - layout.equations],
+            index_scratch: vec![0u16; source_fragments_max()],
+            scratch: vec![0u8; layout.handle - layout.scratch],
+        }
+    }
+
+    /// Bytes these pools hold (the memory a device carrier would put in statics).
+    pub fn total_bytes(&self) -> usize {
+        let kv = core::mem::size_of::<Option<(IdxSet, usize)>>();
+        self.decoded.len() * core::mem::size_of::<Option<usize>>()
+            + self.buffer.len() * kv
+            + self.queue.len() * core::mem::size_of::<Option<usize>>()
+            + self.received.len() * core::mem::size_of::<Option<IdxKey>>()
+            + self.message.len()
+            + self.equations.len()
+            + self.index_scratch.len() * core::mem::size_of::<u16>()
+            + self.scratch.len()
+    }
+
+    /// Split into the decoder's seven pools and the caller scratch the decoder needs beside
+    /// them. Disjoint fields, so one `&mut self` yields both.
+    fn ws(&mut self) -> (FountainWs<'_>, &mut [u8]) {
+        let Pools {
+            decoded,
+            buffer,
+            queue,
+            received,
+            message,
+            equations,
+            index_scratch,
+            scratch,
+        } = self;
+        (
+            FountainWs {
+                decoded,
+                buffer,
+                queue,
+                received,
+                message,
+                equations,
+                index_scratch,
+            },
+            scratch.as_mut_slice(),
+        )
+    }
+}
+
+impl Default for Pools {
+    fn default() -> Self {
+        Pools::new()
+    }
+}
+
+/// How one decoded QR text moved the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Not a UR string, or a body that does not decode: not this message, keep scanning.
+    Ignored,
+    /// A frame the decoder had not seen before.
+    Accepted,
+    /// A frame already in the set. Fountain senders repeat on purpose.
+    Duplicate,
+    /// The message is complete.
+    Complete,
+    /// The set cannot be finished: a contradiction, or a session forms itself poisoned.
+    Rejected,
+}
+
+/// Counts for the scan page and the log line — numbers and a step, never payload text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// Every text handed over (including the ones that were not UR at all).
+    pub seen: usize,
+    /// Distinct frames that entered the set.
+    pub accepted: usize,
+    /// Frames the set already had.
+    pub duplicates: usize,
+    /// Texts that did not decode, or decoded to something this session cannot use.
+    pub ignored: usize,
+}
+
+/// What the carrier's camera side has to answer, and nothing more.
+///
+/// The pacing is the implementation's: a camera blocks on a frame, a test hands over a list.
+/// [`Frames::next_text`] answering `None` means "this capture held no symbol" — the loop keeps
+/// asking, because only the operator (or a completed message) ends a scan.
+pub trait Frames {
+    /// The next decoded QR text, or `None` when this capture held no symbol.
+    fn next_text(&mut self) -> Option<String>;
+
+    /// Has the operator asked to stop? Polled once per capture.
+    fn cancelled(&mut self) -> bool;
+
+    /// Report progress after every capture. `step` is `None` for a capture with no symbol.
+    fn progress(&mut self, progress: &Progress, step: Option<Step>);
+}
+
+/// What one scan session ended as.
+pub enum Outcome {
+    /// One assembled request: the type name forms' decoder settled on (lowercase) and the
+    /// payload bytes (the UR message with any CBOR byte-string shell stripped).
+    Assembled { type_name: String, payload: Vec<u8> },
+    /// The operator cancelled. Nothing was assembled; the pools carry no session afterwards.
+    Cancelled,
+    /// Sticky failure whose words are already user-facing (forms' fixed vocabulary).
+    Failed { words: &'static str },
+}
+
+/// Drive one request out of a stream of decoded QR texts.
+///
+/// Ends on the first of: the message completing, the operator cancelling, or a rejection.
+/// The caller decides what its capture loop costs; this function only asks for texts.
+pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
+    let (ws, scratch) = pools.ws();
+    let mut decoder = UrMultipartDecoder::with_ws(ws);
+    let mut progress = Progress::default();
+    // Set by the first *usable* multi-frame frame. A text that does not decode must not claim
+    // the session: a camera reads whatever is in front of it, including a QR on the wall, and
+    // that must not turn the next real frame into a "mixed shapes" rejection.
+    let mut multi = false;
+
+    loop {
+        if frames.cancelled() {
+            return Outcome::Cancelled;
+        }
+        let Some(text) = frames.next_text() else {
+            frames.progress(&progress, None);
+            continue;
+        };
+        progress.seen += 1;
+
+        let step = if is_multipart(&text) {
+            match decoder.receive_frame_with(&text, scratch) {
+                Ok(is_new) => {
+                    multi = true;
+                    if is_new {
+                        progress.accepted += 1;
+                        if decoder.complete() {
+                            Step::Complete
+                        } else {
+                            Step::Accepted
+                        }
+                    } else {
+                        Step::Duplicate
+                    }
+                }
+                // `EncodingInvalidFormat` covers both "not a frame" and "contradicts the set",
+                // and forms deliberately does not split them: a sender may legally repeat and
+                // a camera may legally deliver a blurry read of a *different* symbol. Ignoring
+                // keeps one bad capture from costing a whole scan; the set simply does not
+                // complete while the operator keeps pointing at garbage.
+                Err(e) if e.kind == ShlosiloErrorKind::EncodingInvalidFormat => Step::Ignored,
+                // Everything else is the session itself going away (retained-byte budget) or a
+                // pool too small to hold the message: neither can be rescued by scanning on.
+                Err(e) => {
+                    frames.progress(&progress, Some(Step::Rejected));
+                    return Outcome::Failed {
+                        words: words(e.kind),
+                    };
+                }
+            }
+        } else if is_ur(&text) {
+            match single_frame(&text) {
+                Some((type_name, payload)) => {
+                    if multi {
+                        // A multi-frame set is already in progress: this is a second message,
+                        // and neither can be assembled out of the two.
+                        frames.progress(&progress, Some(Step::Rejected));
+                        return Outcome::Failed {
+                            words: words(ShlosiloErrorKind::UrPayloadInvalidCbor),
+                        };
+                    }
+                    progress.accepted += 1;
+                    frames.progress(&progress, Some(Step::Complete));
+                    // One frame is the whole message: take it and stop asking for more.
+                    return Outcome::Assembled {
+                        type_name: type_name.to_ascii_lowercase(),
+                        payload,
+                    };
+                }
+                None => Step::Ignored,
+            }
+        } else {
+            Step::Ignored
+        };
+
+        match step {
+            Step::Ignored => progress.ignored += 1,
+            Step::Duplicate => progress.duplicates += 1,
+            Step::Complete => {
+                frames.progress(&progress, Some(step));
+                return match take_message(&mut decoder) {
+                    Ok(staged) => staged,
+                    Err(kind) => Outcome::Failed { words: words(kind) },
+                };
+            }
+            Step::Accepted | Step::Rejected => {}
+        }
+        frames.progress(&progress, Some(step));
+    }
+}
+
+/// Does this text even claim to be a UR string?
+fn is_ur(uri: &str) -> bool {
+    uri.get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ur:"))
+}
+
+/// `ur:<type>/<body>` — the shape `ur_decode::decode` takes.
+///
+/// The single-frame shape has no second `/`; that is forms' own rule (`ur_decode::decode`
+/// refuses a body containing `/` and the fountain parser refuses a missing sequence segment),
+/// restated here only to route a text to the right decoder.
+pub fn is_multipart(uri: &str) -> bool {
+    let rest = match uri.get(..3) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("ur:") => &uri[3..],
+        _ => return false,
+    };
+    rest.split_once('/')
+        .is_some_and(|(_, body)| body.contains('/'))
+}
+
+/// The type name of a `ur:<type>/…` string, exactly as it arrived.
+fn type_name_of(uri: &str) -> Option<&str> {
+    let rest = uri.get(3..)?;
+    let (type_name, _) = rest.split_once('/')?;
+    if type_name.is_empty() {
+        None
+    } else {
+        Some(type_name)
+    }
+}
+
+/// Decode one single-frame UR string into its `(type name, payload)`.
+///
+/// The type name is not needed by this half (the caller lowercases the one it keeps); it is
+/// returned so the two halves of a single frame stay together.
+fn single_frame(uri: &str) -> Option<(String, Vec<u8>)> {
+    let type_name = type_name_of(uri)?;
+    let decoded = ur_decode::decode(uri).ok()?;
+    Some((type_name.to_owned(), decoded.as_ref().to_vec()))
+}
+
+/// Hand out the assembled message: type name plus the payload with its CBOR shell stripped.
+fn take_message(decoder: &mut UrMultipartDecoder<'_>) -> Result<Outcome, ShlosiloErrorKind> {
+    let type_name = decoder
+        .ur_type()
+        .ok_or(ShlosiloErrorKind::UrPayloadUnknownType)?
+        .to_owned();
+    // `payload_len` is the assembled *message* length (content plus a CBOR byte-string shell,
+    // if the sender shelled it); `payload_into` strips the shell and reports the content
+    // length. Both come from forms, so no size is guessed here.
+    let needed = decoder
+        .payload_len()
+        .map_err(|e| e.kind)?
+        .ok_or(ShlosiloErrorKind::UrPayloadInvalidCbor)?;
+    let mut payload = vec![0u8; needed];
+    let written = decoder
+        .payload_into(&mut payload)
+        .map_err(|e| e.kind)?
+        .ok_or(ShlosiloErrorKind::UrPayloadInvalidCbor)?;
+    payload.truncate(written);
+    Ok(Outcome::Assembled { type_name, payload })
+}
+
+/// forms' fixed words for a failure class — the only vocabulary a transport may print.
+///
+/// A UR type name is attacker-controlled text (a forged QR carries whatever it likes), so a
+/// failure sentence that quoted one would be a way to draw arbitrary characters on the glass.
+/// These words are compile-time constants from forms' table instead.
+pub fn words(kind: ShlosiloErrorKind) -> &'static str {
+    let code = ShlosiloErrorCode::from_shlosilo_error(ShlosiloError::new(kind));
+    failure_text::sign_failure_text(code)
+        .to_str()
+        // Fallback keeps fail-closed if forms' CStr ever stops being UTF-8.
+        .unwrap_or("sign failed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The recorded request the whole carrier is tested against: a Sparrow signet PSBT sent
+    /// as a multi-frame UR set (`UR:CRYPTO-PSBT/…`, upper-cased because QR alphanumeric mode
+    /// has no lowercase — which is also why the type name gets folded on the way in).
+    const FRAMES: &str = include_str!("../../../tests/fixtures/sparrow_frames.txt");
+
+    fn fixture_frames() -> Vec<String> {
+        FRAMES
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.len() > 3 && line[..3].eq_ignore_ascii_case("ur:"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A camera stand-in: hands over texts in the given order, optionally with captures that
+    /// hold no symbol and with the operator pressing cancel after a while.
+    struct Scripted {
+        texts: Vec<Option<String>>,
+        next: usize,
+        cancel_after: usize,
+        calls: usize,
+        progress: Vec<(Progress, Option<Step>)>,
+    }
+
+    impl Scripted {
+        fn new(texts: Vec<Option<String>>) -> Scripted {
+            Scripted {
+                texts,
+                next: 0,
+                cancel_after: usize::MAX,
+                calls: 0,
+                progress: Vec::new(),
+            }
+        }
+
+        fn cancelling_after(mut self, calls: usize) -> Scripted {
+            self.cancel_after = calls;
+            self
+        }
+
+        fn last_progress(&self) -> Option<(Progress, Option<Step>)> {
+            self.progress.last().copied()
+        }
+    }
+
+    impl Frames for Scripted {
+        fn next_text(&mut self) -> Option<String> {
+            self.calls += 1;
+            let answer = self.texts.get(self.next).cloned().flatten();
+            if answer.is_some() {
+                self.next += 1;
+            } else if self.next < self.texts.len() {
+                // A capture with nothing in it: consume it so the script can end.
+                self.next += 1;
+            }
+            answer
+        }
+
+        fn cancelled(&mut self) -> bool {
+            self.calls >= self.cancel_after
+        }
+
+        fn progress(&mut self, progress: &Progress, step: Option<Step>) {
+            self.progress.push((*progress, step));
+        }
+    }
+
+    fn assembled(outcome: Outcome) -> (String, Vec<u8>) {
+        match outcome {
+            Outcome::Assembled { type_name, payload } => (type_name, payload),
+            Outcome::Cancelled => panic!("cancelled, expected an assembled request"),
+            Outcome::Failed { words } => panic!("failed ({words}), expected an assembled request"),
+        }
+    }
+
+    #[test]
+    fn one_recorded_set_assembles_to_the_same_bytes_in_any_order() {
+        let frames = fixture_frames();
+        assert!(frames.len() > 1, "the fixture is a multi-frame set");
+
+        // In order first: the answer everything else is compared against.
+        let mut pools = Pools::new();
+        let (type_name, in_order) = assembled(assemble(
+            &mut pools,
+            &mut Scripted::new(frames.iter().cloned().map(Some).collect()),
+        ));
+        assert_eq!(type_name, "crypto-psbt");
+        assert!(
+            in_order.starts_with(b"psbt\xff"),
+            "a PSBT magic leads the payload"
+        );
+
+        // Then out of order, with duplicates and with captures that saw nothing. A fountain
+        // decoder is order-free and tolerates repeats; a camera delivers both.
+        let mut noisy: Vec<Option<String>> = Vec::new();
+        for (index, frame) in frames.iter().rev().enumerate() {
+            if index % 3 == 0 {
+                noisy.push(None);
+            }
+            noisy.push(Some(frame.clone()));
+            if index % 4 == 0 {
+                noisy.push(Some(frame.clone()));
+            }
+            noisy.push(None);
+        }
+        let mut pools = Pools::new();
+        let (_, shuffled) = assembled(assemble(&mut pools, &mut Scripted::new(noisy)));
+
+        assert_eq!(
+            shuffled, in_order,
+            "the camera order must not change the assembled request"
+        );
+    }
+
+    #[test]
+    fn a_single_frame_message_completes_on_the_frame_that_carries_it() {
+        let encoded = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::CryptoPsbt,
+            b"psbt\xffsingle frame payload",
+        )
+        .expect("forms encodes it");
+        let text = encoded.as_str().to_owned();
+        assert!(
+            !is_multipart(&text),
+            "a single frame has no sequence segment"
+        );
+
+        let mut frames = Scripted::new(vec![None, Some(text)]);
+        let mut pools = Pools::new();
+        let (type_name, payload) = assembled(assemble(&mut pools, &mut frames));
+        assert_eq!(type_name, "crypto-psbt");
+        assert_eq!(payload, b"psbt\xffsingle frame payload");
+        assert_eq!(
+            frames.last_progress().map(|p| p.1),
+            Some(Some(Step::Complete))
+        );
+    }
+
+    #[test]
+    fn an_upper_cased_type_name_arrives_lowercase() {
+        // QR alphanumeric mode has no lowercase, so a real camera sees UR:CRYPTO-PSBT/…
+        // forms' multi-frame decoder folds the name; the single-frame path has to agree, or
+        // the shell looks the name up in forms' table and misses.
+        let encoded = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::CryptoPsbt,
+            b"psbt\xffcase matters",
+        )
+        .expect("forms encodes it");
+        let upper = encoded.as_str().to_ascii_uppercase();
+        let mut pools = Pools::new();
+        let (type_name, _) = assembled(assemble(&mut pools, &mut Scripted::new(vec![Some(upper)])));
+        assert_eq!(type_name, "crypto-psbt");
+    }
+
+    #[test]
+    fn a_camera_that_sees_no_symbol_keeps_scanning_and_never_completes_by_accident() {
+        let mut frames = Scripted::new(vec![None; 5]).cancelling_after(5);
+        let mut pools = Pools::new();
+        match assemble(&mut pools, &mut frames) {
+            Outcome::Cancelled => {}
+            Outcome::Assembled { .. } => panic!("nothing was scanned, nothing can assemble"),
+            Outcome::Failed { words } => {
+                panic!("a capture with nothing in it is not a failure: {words}")
+            }
+        }
+        let (progress, step) = frames.last_progress().expect("progress was reported");
+        assert_eq!(progress.seen, 0);
+        assert_eq!(step, None);
+    }
+
+    #[test]
+    fn garbage_between_frames_does_not_cost_the_session() {
+        // A camera reads whatever is in front of it: a QR on the wall, a blurry read of
+        // something else, and — in the middle of a legitimate set — a frame whose sequence
+        // metadata contradicts the set. None of those may end a session.
+        let frames = fixture_frames();
+        let mut noisy: Vec<Option<String>> = vec![
+            Some("https://example.com/nota-qr".to_owned()),
+            Some("ur:crypto-psbt/not-a-frame".to_owned()),
+            None,
+        ];
+        noisy.push(Some(frames[0].clone()));
+        noisy.push(Some("UR:CRYPTO-PSBT/2-99/AAAA".to_owned()));
+        noisy.push(None);
+        noisy.push(Some(frames[1].clone()));
+
+        let mut pools = Pools::new();
+        let (_, payload) = assembled(assemble(&mut pools, &mut Scripted::new(noisy)));
+
+        let mut clean = Pools::new();
+        let (_, expected) = assembled(assemble(
+            &mut clean,
+            &mut Scripted::new(vec![Some(frames[0].clone()), Some(frames[1].clone())]),
+        ));
+        assert_eq!(payload, expected);
+    }
+
+    #[test]
+    fn two_shapes_in_one_session_are_rejected_with_forms_words() {
+        let frames = fixture_frames();
+        let encoded = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::CryptoPsbt,
+            b"psbt\xffother message",
+        )
+        .expect("forms encodes it");
+        // One frame into the set (it takes two to complete), then a whole single-frame
+        // message: two messages, neither of which can be the answer.
+        let texts: Vec<Option<String>> =
+            vec![Some(frames[0].clone()), Some(encoded.as_str().to_owned())];
+
+        let mut pools = Pools::new();
+        match assemble(&mut pools, &mut Scripted::new(texts)) {
+            Outcome::Failed { words } => {
+                assert_eq!(words, super::words(ShlosiloErrorKind::UrPayloadInvalidCbor));
+            }
+            Outcome::Cancelled => panic!("neither shape completes, but this is a rejection"),
+            Outcome::Assembled { .. } => panic!("two messages cannot assemble into one"),
+        }
+    }
+
+    #[test]
+    fn cancelling_mid_set_leaves_no_session_behind() {
+        let frames = fixture_frames();
+        // One frame of the set, then the operator gives up.
+        let first: Vec<Option<String>> = vec![Some(frames[0].clone()), None];
+        let mut frames_source = Scripted::new(first).cancelling_after(1);
+        let mut pools = Pools::new();
+        match assemble(&mut pools, &mut frames_source) {
+            Outcome::Cancelled => {}
+            _ => panic!("cancel is the operator's answer, not a failure"),
+        }
+
+        // The same pools, a new session: a partial set from the cancel must not survive.
+        // (`with_ws` clears the pools, and the decoder that carried the counts is gone.)
+        let (_, payload) = assembled(assemble(
+            &mut pools,
+            &mut Scripted::new(vec![Some(frames[0].clone()), Some(frames[1].clone())]),
+        ));
+        assert!(payload.starts_with(b"psbt\xff"));
+    }
+
+    #[test]
+    fn progress_counts_what_the_scan_page_shows() {
+        let frames = fixture_frames();
+        let texts: Vec<Option<String>> = vec![
+            Some("nothing to see".to_owned()),
+            Some(frames[0].clone()),
+            Some(frames[0].clone()), // the sender repeating a frame it already sent
+            Some(frames[1].clone()),
+        ];
+        let mut source = Scripted::new(texts);
+        let mut pools = Pools::new();
+        let _ = assembled(assemble(&mut pools, &mut source));
+
+        let (progress, _) = source.last_progress().expect("progress was reported");
+        assert_eq!(progress.seen, 4);
+        assert_eq!(progress.accepted, 2, "two distinct frames made the message");
+        assert_eq!(
+            progress.duplicates, 1,
+            "the repeat is a duplicate, not progress"
+        );
+        assert_eq!(progress.ignored, 1, "the non-UR text is counted, not fatal");
+    }
+
+    #[test]
+    fn the_two_shapes_are_told_apart_by_the_second_slash() {
+        assert!(!is_multipart("ur:psbt/flow-ur-cat"));
+        assert!(is_multipart("ur:crypto-psbt/1-2/lpadaocsoncydktam"));
+        assert!(is_multipart("UR:CRYPTO-PSBT/109-2/LPCSJ"));
+        assert!(!is_multipart("ur:scrypt"));
+        assert!(!is_multipart("http://example.com/x"));
+    }
+
+    #[test]
+    fn the_pools_are_big_enough_for_forms_layout() {
+        let pools = Pools::new();
+        let layout = UrDecodeWsLayout::compute();
+        // The decoder bounds-checks these against its own needs; what is pinned here is that
+        // the derived lengths are at least the layout's own spans (never rounded down).
+        assert!(pools.message.len() >= layout.equations - layout.message);
+        assert!(pools.equations.len() >= layout.index_scratch - layout.equations);
+        assert!(pools.scratch.len() >= layout.handle - layout.scratch);
+        assert_eq!(pools.index_scratch.len(), source_fragments_max());
+        assert!(pools.total_bytes() > 0);
+    }
+}

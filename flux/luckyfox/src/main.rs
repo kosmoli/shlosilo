@@ -20,17 +20,42 @@
 //!
 //! shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
 //!                        [--dwell-ms MS] [--cycles N]
+//! shlosilo-flux-luckyfox --review --scan --seed-hex H [--device P] [--sensor S] [--rows N]
+//!                        [--network X] [--mfp M] [--dwell-ms MS] [--cycles N]
 //! shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
 //! shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]
 //! ```
 //!
-//! * `--review` runs the whole flow on the board: decode the request in `--in`, show its
-//!   review pages (K2 = next, K1 = previous, both = confirm, K1 held = cancel), sign on
-//!   confirm, then hand the artifact to the QR carousel
-//!   ([`carrier::LuckyFoxCarrier::emit`]): forms frames it into UR frames, each frame is drawn
-//!   at 1 px/module for `--dwell-ms` (default 120), the set is repeated `--cycles` times
-//!   (default 3, 0 = until a key is pressed), and every frame prints one line naming the
-//!   version and module count it landed on.
+//! * `--review` runs the whole flow on the board: get the request — from `--in`, a recorded
+//!   frame set, or off the camera with `--scan` — show its review pages (K2 = next, K1 =
+//!   previous, both = confirm, K1 held = cancel), sign on confirm, then hand the artifact to the
+//!   QR carousel ([`carrier::LuckyFoxCarrier::emit`]): forms frames it into UR frames, each
+//!   frame is drawn at 1 px/module for `--dwell-ms` (default 120), the set is repeated `--cycles`
+//!   times (default 3, 0 = until a key is pressed), and every frame prints one line naming the
+//!   version and module count it landed on. `--review` takes **exactly one** transport: `--in F`
+//!   or `--scan`, never both and never neither (that is a usage error, by name).
+//! * `--scan` is the camera transport, and it is only a transport: on its own it names no mode.
+//!   With `--review` the board becomes a scanner. The camera ([`camera::DEFAULT_DEVICE`]) and the
+//!   sensor node ([`camera::DEFAULT_SENSOR`]) are opened **before the first capture**, so a board
+//!   whose nodes are not up says so at start-up instead of through a page that never fills, and
+//!   the scan page goes on the glass first:
+//!
+//!   ```text
+//!   scan request          the prompt row
+//!   frames 3              frames the assembler has accepted — one number, nothing else
+//!   home: cancel          K1 (home) is the page's only key, and it cancels
+//!   ```
+//!
+//!   Nothing decoded ever reaches the glass (no QR text, no UR type name, no payload byte, no
+//!   error code): a QR carries whatever its author chose, and the screen is not a place to draw
+//!   another party's characters. A session that fails replaces the count row with forms' fixed
+//!   failure words and keeps them there. Every capture leaves one line on stderr — the ordinal,
+//!   this frame's rxing decode time in milliseconds, whether it read a symbol, and the session's
+//!   counts (`scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4`) — because the board
+//!   has no console: redirect it to a file under `/root` and the run is readable afterwards.
+//!   Captures are at `--width`/`--height` (default the sensor's native
+//!   [`camera::DEFAULT_WIDTH`]x[`camera::DEFAULT_HEIGHT`]) — pixels per module decide whether a
+//!   symbol reads at all, so the geometry stays a flag here exactly as it is for `--preview`.
 //! * `--dump-pages` builds *the same pages* and prints them instead of drawing them, with no
 //!   panel, no keys and no `/dev/spidev0.0` — how the review text this carrier would show is
 //!   compared against `flux/desktop` on one fixture. It pages through every page and then
@@ -95,7 +120,7 @@
 //! |------|---------|
 //! | 0 | the mode did what it says (`--dump-pages`: the pages were printed; `--dump-frames`: the artifact was signed and its frames printed; `--preview`: a hold or the key chord ended the loop) |
 //! | 1 | bad arguments, or a device was unavailable (no `/dev/spidev0.0`, an unexportable GPIO, a refused ioctl) |
-//! | 2 | unknown argument, or a second mode |
+//! | 2 | unknown argument, a second mode, or a `--review` without exactly one of `--in`/`--scan` |
 //! | 3 | cancelled (K1 held, a dead key device) |
 //! | 4 | forms refused the request (the fixed failure words were drawn as the page) |
 //! | 5 | the flow finished but nothing was signed |
@@ -116,6 +141,7 @@ mod panel;
 mod preview;
 mod qr;
 mod request;
+mod scan;
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -129,7 +155,7 @@ use shlosilo_flux_shell::{run_once, Carrier as _, ShellConfig, ShellError};
 
 use crate::camera::{Camera, SensorControls};
 use crate::carrier::LuckyFoxCarrier;
-use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys, CANCEL_HOLD_MS};
+use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys};
 use crate::layout::ROWS_MAX;
 use crate::memory::ShellMemory;
 use crate::panel::{chars_fit, clip_chars, text_width, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
@@ -143,6 +169,9 @@ const USAGE: &str = "usage: shlosilo-flux-luckyfox [--identity|--panel-test|--ke
        shlosilo-flux-luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]
                               [--width W] [--height H] [--shots DIR]
        shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
+                              [--dwell-ms MS] [--cycles N]
+       shlosilo-flux-luckyfox --review --scan --seed-hex H [--device /dev/video11]
+                              [--sensor /dev/v4l-subdev2] [--rows N] [--network X] [--mfp M]
                               [--dwell-ms MS] [--cycles N]
        shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
        shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]";
@@ -228,6 +257,11 @@ struct Options {
     mode: Mode,
     /// `--in`: the request file (one `ur:` frame per line).
     input: Option<PathBuf>,
+    /// `--scan`: read the request off the camera instead of out of `--in`.
+    ///
+    /// A transport and not a mode: `--review` is the only mode with two of them, and the parser
+    /// is what keeps it to exactly one ([`parse`]).
+    scan: bool,
     /// `--seed-hex`: the BIP-39 seed to sign with, 64 bytes as hex.
     seed: Option<[u8; 64]>,
     /// `--rows`: review lines per page.
@@ -261,6 +295,7 @@ impl core::fmt::Debug for Options {
             .debug_struct("Options")
             .field("mode", &self.mode)
             .field("input", &self.input)
+            .field("scan", &self.scan)
             .field("seed", &self.seed.map(|_| "<64 bytes redacted>"))
             .field("rows", &self.rows)
             .field("network", &self.network)
@@ -334,6 +369,7 @@ fn main() -> ExitCode {
 fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut mode: Option<Mode> = None;
     let mut input: Option<PathBuf> = None;
+    let mut scan = false;
     let mut seed: Option<[u8; 64]> = None;
     let mut rows = layout::DEFAULT_ROWS;
     let mut network = Network::BitcoinTestnet;
@@ -394,6 +430,9 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
             "--width" => width = parse_dimension(&mut arguments, "--width")?,
             "--height" => height = parse_dimension(&mut arguments, "--height")?,
             "--in" => input = Some(PathBuf::from(value(&mut arguments, "--in")?)),
+            // Not a mode: the camera is the other transport `--review` can read a request from,
+            // and which one a run uses is decided below, once, by name.
+            "--scan" => scan = true,
             "--seed-hex" => {
                 seed = Some(parse_fixed_hex::<64>(&value(
                     &mut arguments,
@@ -456,14 +495,40 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     }
 
     let mode = mode.unwrap_or(Mode::Identity);
-    // The flow modes are the only ones that read a request, and `--review` is the only one
-    // that signs, so the requirements are per mode rather than global: the bring-up pages
-    // must keep working with no arguments at all.
-    if matches!(mode, Mode::Review | Mode::DumpPages | Mode::DumpFrames) && input.is_none() {
+    // `--scan` names a transport, and `--review` is the only mode that has two of them: a run
+    // that asked for the camera while doing something else asked for nothing.
+    if scan && mode != Mode::Review {
+        return Err(ParseError::Usage(String::from(
+            "--scan is the camera transport of --review; it names no mode on its own",
+        )));
+    }
+    // Exactly one transport, decided here rather than at the first capture: opening the camera
+    // is the expensive half of a scan, and "which request is this run about" must not be a
+    // question the flow discovers halfway through.
+    if mode == Mode::Review {
+        match (input.is_some(), scan) {
+            (true, true) => {
+                return Err(ParseError::Usage(String::from(
+                    "--review takes one transport: --in FILE (a recorded frame set) or --scan \
+                     (the camera), not both",
+                )))
+            }
+            (false, false) => {
+                return Err(ParseError::Usage(String::from(
+                    "--review needs a request: --in FILE (a recorded frame set) or --scan (the \
+                     camera)",
+                )))
+            }
+            _ => {}
+        }
+    }
+    // The flow modes are the only ones that read a request, and `--dump-pages` / `--dump-frames`
+    // have exactly one transport, so their requirement is per mode rather than global: the
+    // bring-up pages must keep working with no arguments at all.
+    if matches!(mode, Mode::DumpPages | Mode::DumpFrames) && input.is_none() {
         return Err(ParseError::Message(format!(
             "--in is required with {}",
             match mode {
-                Mode::Review => "--review",
                 Mode::DumpFrames => "--dump-frames",
                 _ => "--dump-pages",
             }
@@ -484,6 +549,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     Ok(Options {
         mode,
         input,
+        scan,
         seed,
         rows,
         network,
@@ -725,33 +791,69 @@ fn carrier_demo() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The M2 flow on the board: decode `--in`, review it, sign on confirm, say what left.
+/// The flow on the board: get one request (`--in`, or off the camera with `--scan`), review it,
+/// sign on confirm, say what left.
+///
+/// The two transports meet again in [`run_once`]: everything after the request — the review
+/// pages, the key vocabulary, the signature, the carousel — is the same code, which is the
+/// reason `--scan` is a flag on this mode rather than a mode of its own.
 fn review(options: &Options) -> Result<ExitCode, String> {
-    let input = options
-        .input
-        .clone()
-        .ok_or_else(|| String::from("--in is required with --review"))?;
     let seed = options
         .seed
         .ok_or_else(|| String::from("--seed-hex is required with --review"))?;
 
-    let source = RequestSource::file(input.clone());
     // The spans the flow borrows, allocated once: the carrier's memory, not the shell's.
     let mut memory = ShellMemory::new();
-    // The run line comes before the panel is opened, so a host without
-    // /dev/spidev0.0 still sees what this run would have cost.
-    eprintln!(
-        "review: {} ({} rows/page; ur pools {} B, shell workspace {} B incl. sign ws {} B)",
-        input.display(),
-        options.rows,
-        source.pool_bytes(),
-        memory.total_bytes(),
-        memory.sign_ws_len()
-    );
-
-    let panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
-    let keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
-    let mut carrier = LuckyFoxCarrier::new(panel, keys, source).with_playback(carrier::Playback {
+    let carrier = if options.scan {
+        // `--scan`: the camera and the sensor node open with the carrier, so a board whose
+        // `/dev/video11` or `/dev/v4l-subdev2` is not up says so at start-up (one ASCII line)
+        // instead of through a scan page that never fills. The run line therefore comes after
+        // them — the pool byte count is the carrier's, and there is no carrier before them.
+        let panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
+        let keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
+        let carrier = LuckyFoxCarrier::scanning(
+            panel,
+            keys,
+            &options.device,
+            &options.sensor,
+            options.width,
+            options.height,
+        )
+        .map_err(|e| e.to_string())?;
+        eprintln!(
+            "review: camera {} sensor {} ({}x{}, {} rows/page; ur pools {} B, shell workspace {} B \
+             incl. sign ws {} B)",
+            options.device,
+            options.sensor,
+            options.width,
+            options.height,
+            options.rows,
+            carrier.request_pool_bytes(),
+            memory.total_bytes(),
+            memory.sign_ws_len()
+        );
+        carrier
+    } else {
+        let input = options
+            .input
+            .clone()
+            .ok_or_else(|| String::from("--in is required with --review"))?;
+        let source = RequestSource::file(input.clone());
+        // The run line comes before the panel is opened, so a host without
+        // /dev/spidev0.0 still sees what this run would have cost.
+        eprintln!(
+            "review: {} ({} rows/page; ur pools {} B, shell workspace {} B incl. sign ws {} B)",
+            input.display(),
+            options.rows,
+            source.pool_bytes(),
+            memory.total_bytes(),
+            memory.sign_ws_len()
+        );
+        let panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
+        let keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
+        LuckyFoxCarrier::new(panel, keys, source)
+    };
+    let mut carrier = carrier.with_playback(carrier::Playback {
         dwell_ms: options.dwell_ms,
         cycles: options.cycles,
     });
@@ -1148,6 +1250,9 @@ fn flow_exit_code(result: &Result<(), ShellError>, emitted: Option<&carrier::Emi
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The hold threshold is pinned by a test below, not used by any mode: the bin decides holds
+    // through `keys`, so importing it at the top would be an import the code never reads.
+    use crate::keys::CANCEL_HOLD_MS;
 
     /// Parse a command line the way `main` does.
     fn parse_args(args: &[&str]) -> Result<Options, ParseError> {
@@ -1196,6 +1301,85 @@ mod tests {
         assert_eq!(review.network, Network::BitcoinTestnet);
         // 128 hex digits exactly: a seed is not padded, not truncated.
         assert!(parse_args(&["--review", "--in", "x.ur", "--seed-hex", "0011"]).is_err());
+    }
+
+    /// `--scan` is `--review`'s other transport, and the pair is a *choice*: exactly one of
+    /// `--in` / `--scan`, refused by name both ways. Nothing here opens a camera.
+    #[test]
+    fn review_takes_exactly_one_of_the_file_and_the_camera() {
+        let seed = "11".repeat(64);
+        let scan = parse_args(&["--review", "--scan", "--seed-hex", seed.as_str()])
+            .expect("a scan run needs --scan and --seed-hex");
+        assert_eq!(scan.mode, Mode::Review);
+        assert!(scan.scan);
+        assert!(scan.input.is_none(), "--scan reads no file");
+        // The two device nodes the camera side opens, and the geometry it starts from: the
+        // default is the sensor's native size, and `--width`/`--height` move it (see below).
+        assert_eq!(scan.device, camera::DEFAULT_DEVICE);
+        assert_eq!(scan.sensor, camera::DEFAULT_SENSOR);
+        assert_eq!((scan.width, scan.height), (1920, 1080));
+
+        // Both transports, and neither: a usage error each, naming what `--review` accepts.
+        for (arguments, expected) in [
+            (
+                vec![
+                    "--review",
+                    "--in",
+                    "x.ur",
+                    "--scan",
+                    "--seed-hex",
+                    seed.as_str(),
+                ],
+                "not both",
+            ),
+            (
+                vec!["--review", "--seed-hex", seed.as_str()],
+                "needs a request",
+            ),
+        ] {
+            let error = parse_args(&arguments).expect_err("not a run");
+            let ParseError::Usage(message) = error else {
+                panic!("{arguments:?} is a usage error, not a message: {error:?}")
+            };
+            assert!(message.contains(expected), "{message}");
+        }
+
+        // `--scan` alone names no mode, and it is refused for every other mode too.
+        for arguments in [
+            vec!["--scan"],
+            vec!["--keys", "--scan"],
+            vec!["--dump-pages", "--in", "x.ur", "--scan"],
+            vec![
+                "--dump-frames",
+                "--in",
+                "x.ur",
+                "--seed-hex",
+                seed.as_str(),
+                "--scan",
+            ],
+        ] {
+            assert!(
+                parse_args(&arguments).is_err(),
+                "{arguments:?} must be refused"
+            );
+        }
+
+        // Geometry is the scan's flag too, not a constant. Pixels per module decide whether a
+        // symbol is readable at all, so the sensor's full 2304x1296 has to be reachable from the
+        // command line; refusing the other camera modes' geometry flags here would have made the
+        // one number that matters for reading a symbol untunable on the board.
+        let tuned = parse_args(&[
+            "--review",
+            "--scan",
+            "--seed-hex",
+            seed.as_str(),
+            "--width",
+            "2304",
+            "--height",
+            "1296",
+        ])
+        .expect("--width/--height reach the scan");
+        assert_eq!((tuned.width, tuned.height), (2304, 1296));
     }
 
     #[test]
