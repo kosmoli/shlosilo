@@ -159,6 +159,9 @@ fn config() -> ShellConfig<'static> {
         network: Network::BitcoinTestnet,
         master_fingerprint: None,
         rows_per_page: ROWS,
+        // This carrier's flows are BTC (RFC-6979), which never reads entropy; an XMR leg
+        // would refuse with forms' `EntropyInjectionInvalid` rather than invent a source.
+        entropy: &[],
     }
 }
 

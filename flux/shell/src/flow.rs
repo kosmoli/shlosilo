@@ -1,19 +1,28 @@
-//! The flow: one request, in order (design 2026-11-26 §6).
+//! The flow: one session, request by request (design 2026-11-30 §3.1).
 //!
 //! ```text
-//! carrier.next_request()            -> (type name, payload)
-//!   type name -> heapless::String<64>, payload -> ws.request[..n]   (borrow ends)
-//! forms review::build   (ws.review_arena / recs / typed)  -> lines + break mask
-//! forms review::page_count/span                           -> this page's rows
-//! carrier.draw(page) / carrier.action()
-//!   Confirm -> forms sign_with_entropy_ws (ws.sign_ws, ws.out) -> carrier.emit(out piece)
-//!   refusal -> forms failure_text words   -> carrier.draw(fixed page)
+//! loop {
+//!     carrier.next_request()            -> (type name, payload)
+//!       type name -> heapless::String<64>, payload -> ws.request[..n]   (borrow ends)
+//!     forms type_table                  -> Exchange | Sign | Unsupported
+//!       Exchange: carve pairing ws from ws.sign_ws, forms pairing leg over
+//!                 (payload, ws.pairing_ki)   -> carrier.emit(reply)  -> continue
+//!       Sign:     forms review::build   (ws.review_arena / recs / typed) -> lines + break mask
+//!                 forms review::page_count/span                        -> this page's rows
+//!                 carrier.draw(page) / carrier.action()
+//!                   Confirm -> forms sign_reviewed_ws (ws.sign_ws, ws.pairing_ki, entropy, ws.out)
+//!                              -> carrier.emit(out piece)        -> return
+//!                   refusal -> forms failure_text words          -> carrier.draw(fixed page)
+//!       Unsupported: forms' fixed words                                -> return Err
+//! }
 //! ```
 //!
 //! Nothing in this file decides *what* a request is, *what* the operator must be shown,
-//! or *when* a page ends. Those are forms' answers (`business::review`,
-//! `review::page_count`/`page_span`, `failure_text`, `type_table`). The only thing this
-//! layer owns is the order, and the fact that a refusal never reaches the wire.
+//! *when* a page ends, or *which* key images a wallet keeps. Those are forms' answers
+//! (`business::review`, `review::page_count`/`page_span`, `failure_text`, `type_table`,
+//! `business::xmr_pairing`). The only thing this layer owns is the order — and the one
+//! piece of state that order needs to carry between requests, the pairing leg's key-image
+//! records (design 2026-11-30 §2 I2).
 //!
 //! Nothing in this file allocates either: the request is staged into the caller's
 //! [`Workspaces`], and every buffer forms needs is one of those spans. That is what makes
@@ -24,10 +33,18 @@
 //! docs and the slice report for where that guarantee actually lives today.
 
 use shlosilo::business::review;
-use shlosilo::business::sign::{carve_sign_ws, sign_reviewed_ws, SignInput};
+use shlosilo::business::sign::{carve_sign_ws, sign_reviewed_ws, SignInput, WalletKiRecord};
+use shlosilo::business::xmr_pairing::{
+    carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
+};
+use shlosilo::chain::xmr::signing_rng::{export_encrypt_rng, EXPORT_CTX_DOMAIN};
+use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
+use shlosilo::derivation::monero_reduce_scalar::{derive as derive_monero, MoneroPath};
+use shlosilo::encoding::keccak256::KeccakSink;
 use shlosilo::error::{ErrorContext, ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text;
 use shlosilo::network::Network;
+use shlosilo::types::SecretBytes;
 use shlosilo::ur::type_table;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
@@ -54,6 +71,10 @@ pub const TYPE_NAME_MAX: usize = 64;
 pub struct ShellConfig<'a> {
     /// BIP-39 seed for this run, borrowed. The shell never copies it; forms' sign entry
     /// takes `SignInput::Seed` by reference and derives nothing of its own here.
+    ///
+    /// The pairing leg derives the wallet's Monero spend/view keys from these same bytes
+    /// (forms' own derivation, `business::sign`'s path), so a pairing reply and a signature
+    /// in one session always belong to one wallet.
     pub seed: &'a [u8; 64],
     /// Wallet network, used by the review renderer when the request cannot tell its own
     /// network (forms prefers the request's derivation when present).
@@ -67,13 +88,78 @@ pub struct ShellConfig<'a> {
     /// This is the platform's number, so it enters here; it is not the shell's to guess
     /// and it is not a forms constant (a device screen and a terminal differ).
     pub rows_per_page: usize,
+    /// Entropy lent by the caller for **this run** (design 2026-11-30 §2 I4).
+    ///
+    /// The shell never draws, caches or reuses randomness of its own: this slice is handed
+    /// to forms' derivation once per leg (`signing_rng::export_encrypt_rng` for the pairing
+    /// leg, `sign_with_entropy_ws` for the signing leg), and the stream a leg gets is bound
+    /// to that leg's own request bytes — so the same entropy can never feed two different
+    /// requests the same nonce (Z2.4d-3). Empty is legal: BTC and ETH sign deterministically
+    /// (RFC-6979) and never read it, while an XMR leg refuses with forms'
+    /// `EntropyInjectionInvalid` rather than inventing a source.
+    pub entropy: &'a [u8],
 }
 
-/// Run one request through the flow.
+/// What the type table says a request is (design 2026-11-30 §3.1, I3/I8).
 ///
-/// Returns `Ok(())` only when an artifact was signed and handed to
-/// [`Carrier::emit`]. Every other ending is a [`ShellError`]; when forms refused, the
-/// carrier has already been shown the fixed failure words.
+/// Derived from forms' existing answers, never from a string this crate compares:
+///
+/// * [`type_table::is_sign`] — a sign request: review gate, sign, one artifact.
+/// * a **reply name forms knows as a wallet-consumable artifact** on a request that is not
+///   a sign request — an exchange leg (today: `xmr-output` → `xmr-keyimage`). This is the
+///   pairing leg: forms' `business::xmr_pairing` turns the wallet's output export into the
+///   key-image export the wallet imports, and the session continues.
+/// * everything else — the existing unsupported path (forms' fixed word).
+///
+/// A future `type_table::kind()` would answer this in one lookup; until then it is derived
+/// here from the two answers that exist, so there is still exactly one table
+/// (`ur::type_table`) and this crate adds no second one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    /// Pairing leg: the reply name forms answers for this request.
+    Exchange(&'static str),
+    /// Signing leg.
+    Sign,
+    /// Neither: forms' own "this is not something I sign" refusal.
+    Unsupported,
+}
+
+/// Classify one inbound type name through forms' table.
+fn kind_of(type_name: &str) -> Kind {
+    if type_table::is_sign(type_name) {
+        return Kind::Sign;
+    }
+    let reply = type_table::reply_type(type_name);
+    if type_table::reply_goes_to_qr(reply) {
+        // A request this table does not sign, whose answer is a wallet-scannable artifact:
+        // an exchange leg by construction (a non-artifact answer is not one).
+        Kind::Exchange(reply)
+    } else {
+        Kind::Unsupported
+    }
+}
+
+/// Run one **session**: requests until the carrier runs out, a signature, or a refusal.
+///
+/// # What a session is
+///
+/// A LuckyFox operator scans a wallet's exchange leg and then, in the same power-on run,
+/// its signing leg; the key-image records the first leg derived are what the second leg
+/// needs (design 2026-11-30 §1). So this is a loop, not one request:
+///
+/// * an **exchange leg** (forms' [`Kind::Exchange`]) is answered, emitted, and the session
+///   **continues** — the wallet may re-scan a pairing, so it may repeat;
+/// * a **signing leg** signs and **ends** the session: one session, one signature
+///   (`I5`), which is also why a second sign request in the same transport is never read;
+/// * **anything else** is forms' fixed refusal, which ends the run (nothing is signed,
+///   nothing reached the wire).
+///
+/// Errors keep their old meaning: [`ShellError::NoRequest`] when the carrier had nothing to
+/// hand over at all, [`ShellError::Cancelled`] when the operator cancelled a review,
+/// [`ShellError::Refused`] when forms refused. `Ok(())` means the session handed at least
+/// one artifact to [`Carrier::emit`] — a signed one, or an exchange reply (a pairing-only
+/// session is a success at what it does, and its caller reads `Carrier::emit`'s own record
+/// of what left).
 ///
 /// # Why the request is staged
 ///
@@ -85,6 +171,17 @@ pub struct ShellConfig<'a> {
 /// payload or type name that does not fit is refused with forms' capacity words (the
 /// `RequiredLength` context carries the number internally; nothing of it reaches a
 /// screen).
+///
+/// # Where the pairing leg's workspace comes from
+///
+/// `ws.sign_ws` — the same span, because the two legs are strictly sequential inside a
+/// session and both are dominated by the same 2 MiB CryptoNight scratchpad: the exchange
+/// leg finishes (and emits) before any signing leg starts, and `carve_sign_ws` zeroes the
+/// region it hands out, so nothing of the pairing workspace survives into a later carve.
+/// The bytes that *must* survive — the key-image records — are written to
+/// `ws.pairing_ki`, which is a span of its own for exactly that reason. If a limits profile
+/// ever made the pairing workspace bigger than the sign workspace, the carve answers `None`
+/// and the leg refuses with forms' capacity words (never a partial carve).
 pub fn run_once<C: Carrier>(
     carrier: &mut C,
     config: &ShellConfig<'_>,
@@ -96,8 +193,9 @@ pub fn run_once<C: Carrier>(
         return Err(ShellError::Misconfigured);
     }
 
-    // Field-precise borrows: the payload only needs `ws.request`, so the review pools and
-    // the sign workspace stay free for the mutating calls below.
+    // Field-precise borrows: the payload only needs `ws.request`, so the review pools, the
+    // sign workspace, the artifact buffer and the retention pool stay free for the
+    // mutating calls below.
     let Workspaces {
         request,
         review_arena,
@@ -105,142 +203,292 @@ pub fn run_once<C: Carrier>(
         review_typed,
         sign_ws,
         out,
+        pairing_ki,
     } = ws;
 
-    // ── 1. one request, staged into caller memory ────────────────────────────────
-    let mut type_name: heapless::String<TYPE_NAME_MAX> = heapless::String::new();
-    let mut payload_len = 0usize;
-    // The `Some(...)` arm ends the carrier borrow before the next statement: `staged`
-    // holds a `Result<(), ShlosiloError>`, no reference into the carrier.
-    let staged = match carrier.next_request() {
-        None => return Err(ShellError::NoRequest),
-        Some(req) => stage_request(req, &mut type_name, request, &mut payload_len),
-    };
-    if let Err(e) = staged {
-        return Err(refuse(carrier, e));
-    }
-    let payload: &[u8] = &request[..payload_len];
+    // The session's one piece of cross-request state (I2): how many key-image records the
+    // last pairing leg retained. Reset by every pairing, never accumulated — see the
+    // pairing leg below for why.
+    let mut ki_count = 0usize;
+    // Whether this session handed anything to the carrier (see the return contract above).
+    let mut emitted = false;
 
-    // ── 2. what it is, and what the operator must see: forms decides ─────────────
-    let tag = UrTypeTag::from_name(type_name.as_str());
-    if !type_table::is_sign(type_name.as_str()) {
-        // Not a sign request. The product flow routes these elsewhere (the XMR pairing
-        // legs, a peer's already-signed artifact) and the scan session must survive them;
-        // one run of this shell signs one request, so anything else is a refusal carrying
-        // forms' own word for "this is not something I sign".
-        return Err(refuse(
-            carrier,
-            ShlosiloError::new(ShlosiloErrorKind::ChainKindUnsupported),
-        ));
-    }
-    // Whether the operator sees a page at all is forms' answer, not this layer's: the
-    // type table marks the XMR exchange legs `is_sign` with `review_gated: false` (they
-    // keep their shipped, wallet-validated session flow and have no review face), so a
-    // type the table does not gate goes straight to signing — the same thing the device
-    // that ships today does. Inventing a page here, or inventing a refusal, would both be
-    // a policy this layer has no business making.
-    if type_table::review_gated(type_name.as_str()) {
-        let view = match review::build(
+    loop {
+        // ── 1. one request, staged into caller memory ────────────────────────────
+        let mut type_name: heapless::String<TYPE_NAME_MAX> = heapless::String::new();
+        let mut payload_len = 0usize;
+        // The `Some(...)` arm ends the carrier borrow before the next statement: `staged`
+        // holds a `Result<(), ShlosiloError>`, no reference into the carrier.
+        let staged = match carrier.next_request() {
+            // `None` is the operator cancelling at the scan page, or a transport with
+            // nothing left: the session is over, and what it did is what it emitted.
+            None => break,
+            Some(req) => stage_request(req, &mut type_name, &mut request[..], &mut payload_len),
+        };
+        if let Err(e) = staged {
+            return Err(refuse(carrier, e));
+        }
+        let payload: &[u8] = &request[..payload_len];
+
+        // ── 2. what it is: forms decides (I3/I8) ─────────────────────────────────
+        match kind_of(type_name.as_str()) {
+            // ── 2a. exchange leg: forms' pairing, then the session continues ─────
+            Kind::Exchange(reply) => {
+                let written = pairing_leg(
+                    carrier,
+                    config,
+                    payload,
+                    sign_ws,
+                    out,
+                    pairing_ki,
+                    &mut ki_count,
+                )?;
+                carrier.emit(&OutPiece {
+                    type_name: reply,
+                    bytes: &out[..written],
+                });
+                emitted = true;
+                continue;
+            }
+            Kind::Sign => {}
+            // Not something this table signs, and not an artifact-bearing exchange leg
+            // either: forms' own word for "this is not something I sign", which ends the
+            // run (the shell invents no policy about it, and nothing reached the wire).
+            Kind::Unsupported => {
+                return Err(refuse(
+                    carrier,
+                    ShlosiloError::new(ShlosiloErrorKind::ChainKindUnsupported),
+                ))
+            }
+        }
+
+        // ── 3. what the operator must see: forms decides ─────────────────────────
+        //
+        // Whether the operator sees a page at all is forms' answer, not this layer's: a
+        // type the table does not gate goes straight to signing — the same thing the device
+        // that ships today does. Inventing a page here, or inventing a refusal, would both
+        // be a policy this layer has no business making.
+        let tag = UrTypeTag::from_name(type_name.as_str());
+        if type_table::review_gated(type_name.as_str()) {
+            let view = match review::build(
+                tag,
+                payload,
+                config.network,
+                config.master_fingerprint.as_ref(),
+                review_arena,
+                review_recs,
+                review_typed,
+            ) {
+                Ok(view) => view,
+                Err(e) => return Err(refuse(carrier, e)),
+            };
+
+            // ── 3a. page through the review (forms owns both halves of the geometry) ──
+            let break_mask = view.break_mask();
+            let count = view.lines().len();
+            let pages = review::page_count(count, break_mask, config.rows_per_page);
+            let mut page = 0usize;
+            loop {
+                let (start, len) = review::page_span(count, break_mask, config.rows_per_page, page);
+                let mut rows: [&str; review::REVIEW_LINES_MAX] = [""; review::REVIEW_LINES_MAX];
+                let mut shown = 0usize;
+                if let Some(span) = view.lines().get(start..start + len) {
+                    for (slot, line) in rows.iter_mut().zip(span.iter()) {
+                        *slot = line.as_str();
+                    }
+                    shown = span.len();
+                }
+                carrier.draw(&Page {
+                    lines: &rows[..shown],
+                    page: page + 1,
+                    pages,
+                    status: None,
+                });
+                match carrier.action() {
+                    Action::Next => {
+                        if page + 1 < pages {
+                            page += 1;
+                        }
+                    }
+                    Action::Prev => {
+                        page = page.saturating_sub(1);
+                    }
+                    Action::Cancel => return Err(ShellError::Cancelled),
+                    Action::Confirm => break,
+                }
+            }
+        }
+
+        // ── 4. sign, out of caller memory ────────────────────────────────────────
+        //
+        // The workspace covers exactly `SignWsLayout::compute().total`, so a failed carve
+        // means the layout and the caller's span disagree — report it as the capacity failure
+        // forms' word table already has for "request too large" rather than panicking.
+        let Some(mut sign_ws) = carve_sign_ws(sign_ws) else {
+            return Err(refuse(
+                carrier,
+                ShlosiloError::with_context(
+                    ShlosiloErrorKind::BufferTooSmall,
+                    ErrorContext::RequiredLength(
+                        shlosilo::business::sign::SignWsLayout::compute().total,
+                    ),
+                ),
+            ));
+        };
+        // `ki_records` is the session's retention from the pairing leg (empty when the
+        // wallet paired in an earlier run — forms then refuses any XMR sign that would need
+        // a placeholder rather than shipping one), and `entropy` is the caller's slice for
+        // this run (I4): both are passed through untouched, never cached by this layer.
+        // S11a: the bytes about to be signed must be the bytes the operator reviewed. The
+        // digest is taken over the same staged slice the review page was built from, and
+        // re-checked here — a carrier that reuses a static buffer across requests cannot
+        // silently sign the previous one.
+        let reviewed = match shlosilo::business::review_binding::ReviewedDigest::of(payload) {
+            Ok(digest) => digest,
+            Err(e) => return Err(refuse(carrier, e)),
+        };
+        let signed = sign_reviewed_ws(
+            SignInput::Seed { seed: config.seed },
             tag,
             payload,
-            config.network,
-            config.master_fingerprint.as_ref(),
-            review_arena,
-            review_recs,
-            review_typed,
-        ) {
-            Ok(view) => view,
+            reviewed,
+            &pairing_ki[..ki_count],
+            config.entropy,
+            Some(&mut sign_ws),
+            None,
+            out,
+        );
+        let signed_len = match signed {
+            Ok(n) => n,
             Err(e) => return Err(refuse(carrier, e)),
         };
 
-        // ── 3. page through the review (forms owns both halves of the geometry) ──────
-        let break_mask = view.break_mask();
-        let count = view.lines().len();
-        let pages = review::page_count(count, break_mask, config.rows_per_page);
-        let mut page = 0usize;
-        loop {
-            let (start, len) = review::page_span(count, break_mask, config.rows_per_page, page);
-            let mut rows: [&str; review::REVIEW_LINES_MAX] = [""; review::REVIEW_LINES_MAX];
-            let mut shown = 0usize;
-            if let Some(span) = view.lines().get(start..start + len) {
-                for (slot, line) in rows.iter_mut().zip(span.iter()) {
-                    *slot = line.as_str();
-                }
-                shown = span.len();
-            }
-            carrier.draw(&Page {
-                lines: &rows[..shown],
-                page: page + 1,
-                pages,
-                status: None,
-            });
-            match carrier.action() {
-                Action::Next => {
-                    if page + 1 < pages {
-                        page += 1;
-                    }
-                }
-                Action::Prev => {
-                    page = page.saturating_sub(1);
-                }
-                Action::Cancel => return Err(ShellError::Cancelled),
-                Action::Confirm => break,
-            }
-        }
+        // ── 5. hand it over (framing belongs to the carrier) ─────────────────────
+        let reply = type_table::reply_type(type_name.as_str());
+        carrier.emit(&OutPiece {
+            type_name: reply,
+            bytes: &out[..signed_len],
+        });
+        // One session, one signature (I5): a second signing request in the same transport
+        // is never read.
+        return Ok(());
     }
 
-    // ── 4. sign, out of caller memory ────────────────────────────────────────────
-    //
-    // The workspace covers exactly `SignWsLayout::compute().total`, so a failed carve
-    // means the layout and the caller's span disagree — report it as the capacity failure
-    // forms' word table already has for "request too large" rather than panicking.
-    let Some(mut sign_ws) = carve_sign_ws(sign_ws) else {
+    if emitted {
+        // The session did its work (exchange legs answered) and ended without a signing
+        // leg. Nothing was signed, and `Carrier::emit` holds the record of what left.
+        return Ok(());
+    }
+    // Nothing was ever handed over: the carrier had no request at all.
+    Err(ShellError::NoRequest)
+}
+
+/// Answer one exchange leg: forms' pairing chain over this run's key material.
+///
+/// Returns the number of bytes written to `out` (the reply container, encoded by the
+/// carrier under the reply name forms gave). The key-image records land in `pairing_ki`,
+/// and `ki_count` is **reset** to exactly what this export produced.
+///
+/// # Why the count is reset and not merged
+///
+/// A retained record is positional (`transfer_idx` = the wallet's transfer index) and is
+/// answered from one wallet export at a time: record `i` is the true key image of transfer
+/// `offset + i`. Merging two exports would be a store policy — forms has one
+/// (`business::ki_store`, the C side's `shlosilo_ki_store_merge_ffi`), and what a merged
+/// pool means when two exports overlap or a wallet rescans after sending is a product
+/// decision (pool #55), not something this layer may invent. So the session keeps the
+/// **last** pairing reply's records, which is exactly the export the wallet is holding.
+fn pairing_leg<C: Carrier>(
+    carrier: &mut C,
+    config: &ShellConfig<'_>,
+    payload: &[u8],
+    sign_ws: &mut [u8],
+    out: &mut [u8],
+    pairing_ki: &mut [WalletKiRecord],
+    ki_count: &mut usize,
+) -> Result<usize, ShellError> {
+    // Workspace first (the same order forms' FFI entry uses): a span too small is a
+    // capacity answer with forms' words, never a partial carve.
+    let Some(mut pairing_ws) = carve_pairing_ws(sign_ws) else {
         return Err(refuse(
             carrier,
             ShlosiloError::with_context(
                 ShlosiloErrorKind::BufferTooSmall,
-                ErrorContext::RequiredLength(
-                    shlosilo::business::sign::SignWsLayout::compute().total,
-                ),
+                ErrorContext::RequiredLength(pairing_ws_len()),
             ),
         ));
     };
-    // Entropy is empty on purpose: the design defers the carrier's entropy seam (§4), and
-    // forms requires it only for the XMR leg (BTC/ETH sign deterministically with
-    // RFC-6979). An XMR request does not even reach this line today — forms' review has
-    // no XMR builder (`type_table` marks XMR `is_sign` but `review_gated: false`), so the
-    // flow stops at step 2 with "request type not supported". Both halves (no XMR review
-    // face, no entropy seam) are gaps recorded in the slice report, not choices made here.
-    // S11a: the bytes about to be signed must be the bytes the operator reviewed. The digest is
-    // taken over the same staged slice the review page was built from, and re-checked here — a
-    // carrier that reuses a static buffer across requests cannot silently sign the previous one.
-    let reviewed = match shlosilo::business::review_binding::ReviewedDigest::of(payload) {
-        Ok(digest) => digest,
+    // The wallet's Monero keys for this reply: forms' own derivation from the run's seed
+    // (`business::sign` derives the signing legs' keys from the same bytes and the same
+    // path). Secret bytes are owned by forms' `SecretBytes` so every return path — including
+    // the refusals below — zeroizes them.
+    let keys = match monero_keys(config.seed) {
+        Ok(keys) => keys,
         Err(e) => return Err(refuse(carrier, e)),
     };
-    let signed = sign_reviewed_ws(
-        SignInput::Seed { seed: config.seed },
-        tag,
+    // Entropy → RNG, the sanctioned derivation (Z2.4d-3): HKDF over the caller's slice with
+    // a context that absorbs THIS request's container bytes, so two different exports can
+    // never share a nonce/k even if the caller lends the same entropy twice.
+    let mut rng = match export_encrypt_rng(config.entropy, &export_context(payload)) {
+        Ok(rng) => rng,
+        Err(e) => return Err(refuse(carrier, ShlosiloError::from(e))),
+    };
+    let outcome = match process_output_export_with_records(
+        keys.view.expose(),
+        keys.spend.expose(),
         payload,
-        reviewed,
-        &[],
-        &[],
-        Some(&mut sign_ws),
-        None,
+        &mut pairing_ws,
         out,
-    );
-    let signed_len = match signed {
-        Ok(n) => n,
+        &mut rng,
+        pairing_ki,
+        ki_count,
+        None,
+    ) {
+        Ok(outcome) => outcome,
         Err(e) => return Err(refuse(carrier, e)),
     };
+    Ok(outcome.written)
+}
 
-    // ── 5. hand it over (framing belongs to the carrier) ─────────────────────────
-    let reply = type_table::reply_type(type_name.as_str());
-    carrier.emit(&OutPiece {
-        type_name: reply,
-        bytes: &out[..signed_len],
-    });
-    Ok(())
+/// The wallet's Monero spend/view secret keys, derived from the run's seed.
+///
+/// Same derivation as forms' signing leg (`business::sign`: `MoneroPath::mainnet(0)` over
+/// the 64-byte BIP-39 seed), so a pairing reply and a signature in one session belong to
+/// one wallet. forms exposes the pairing chain with the keys as arguments (its
+/// session-bound face takes a `KeySession`, which can only be built from 12/24-word
+/// mnemonic *entropy* — not from the seed a carrier lends this crate), so the derivation
+/// happens here, in forms' public API, and never in a carrier.
+///
+/// A `KeySource` seam is what design §4 defers; when it lands, this function is what it
+/// replaces.
+fn monero_keys(seed: &[u8; 64]) -> Result<MoneroKeys, ShlosiloError> {
+    let keypair = derive_monero(seed, &MoneroPath::mainnet(0))?;
+    let mut spend = scalar_to_bytes(keypair.spend_priv());
+    let mut view = scalar_to_bytes(keypair.view_priv());
+    Ok(MoneroKeys {
+        spend: SecretBytes::take(&mut spend),
+        view: SecretBytes::take(&mut view),
+    })
+}
+
+/// The pairing leg's two secret keys, owned by forms' zeroizing wrapper.
+struct MoneroKeys {
+    /// Monero spend key.
+    spend: SecretBytes<32>,
+    /// Monero view key.
+    view: SecretBytes<32>,
+}
+
+/// The per-export RNG context: `Keccak(EXPORT_CTX_DOMAIN ‖ request container)`.
+///
+/// Exactly what forms' C-ABI pairing entry builds (`ffi::c_abi::shlosilo_xmr_pairing_ffi`),
+/// so a host run and a board run of the same request derive the same stream from the same
+/// entropy.
+fn export_context(payload: &[u8]) -> [u8; 32] {
+    let mut sink = KeccakSink::new();
+    sink.absorb(EXPORT_CTX_DOMAIN);
+    sink.absorb(payload);
+    sink.finalize()
 }
 
 /// Copy the carrier's request into caller memory.
@@ -291,7 +539,7 @@ fn refuse<C: Carrier>(carrier: &mut C, error: ShlosiloError) -> ShellError {
         // A fixed CStr from forms is always UTF-8; the fallback keeps the fail-closed
         // property if that ever stops being true (never show raw bytes on a screen).
         .unwrap_or("sign failed");
-    let mut rows: [&str; 3] = [""; 3];
+    let mut rows: [&str; 3] = ["", "", ""];
     let used = text.lines().count().min(rows.len());
     for (slot, line) in rows.iter_mut().zip(text.lines()) {
         *slot = line;

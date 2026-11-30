@@ -604,6 +604,10 @@ fn main() -> ExitCode {
         network: args.network,
         master_fingerprint: args.master_fingerprint,
         rows_per_page: args.rows,
+        // This carrier lends no entropy yet (it is the host TDD face, and its requests are
+        // BTC/ETH, which sign deterministically): an XMR leg would refuse with forms'
+        // `EntropyInjectionInvalid` instead of quietly signing from nothing.
+        entropy: &[],
     };
     // The workspace is the carrier's (this carrier's) memory, not the shell's: this is the
     // seam design §10 gap 5 was about. The owner is dropped when the run ends.

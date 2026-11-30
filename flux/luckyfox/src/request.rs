@@ -13,7 +13,7 @@
 //! another; a second assembler here would let the two drift on which frames form a message
 //! and which words a failure gets. What stays in this file is what only a file can do: read
 //! it, and refuse the shapes a file can be checked for *before* any decoding starts (no `ur:`
-//! line at all, several single-frame lines where one request was expected, mixed shapes).
+//! line at all).
 //!
 //! # Why `with_ws` and not `ur_decode_ws_place`
 //!
@@ -31,13 +31,20 @@
 //! for its own placement, so a profile change moves both carves together — a second home for
 //! a size is how a capacity check and a carve drift apart.
 //!
-//! # One request per run
+//! # One message per `take`, one session per run
 //!
-//! [`RequestSource::take`] answers the staged request once and `None` after that. The shell
-//! calls `next_request` once per run (one run signs one request), so the second answer is
-//! never reached by the flow; it exists because `None` is what the seam means by "there is
-//! nothing to hand over", and a transport that kept returning the same bytes would let a
-//! future loop sign one request twice.
+//! A file is a **stream of messages**, not one message: the XMR flow needs an exchange leg
+//! and then a signing leg, and replaying it against a recorded capture means the same file
+//! holds both (design 2026-11-30 §3.1/§3.3). [`RequestSource::take`] therefore hands over one
+//! assembled message per call and [`None`] when the file has no more — the shell's session
+//! loop is what decides how many of them it reads (one signature per session, so a second
+//! signing request in the same file is never read).
+//!
+//! Where one message ends is `scan::assemble`'s answer, not this file's: it returns as soon
+//! as a message completes, and the frames after it stay unread for the next `take`. Each
+//! message starts a *fresh* decoder (`with_ws` clears the pools), so a torn tail cannot
+//! corrupt the message that preceded it — and a torn tail still says so, with forms' fixed
+//! words, on the `take` that reaches it.
 
 use std::fs;
 use std::path::PathBuf;
@@ -51,8 +58,15 @@ pub struct RequestSource {
     /// `None` in modes that hand the shell no request (the bring-up pages).
     path: Option<PathBuf>,
     pools: Pools,
+    /// The file's `ur:` lines, read once on the first [`RequestSource::take`].
+    frames: Option<Vec<String>>,
+    /// Index of the first frame the next message starts at.
+    next: usize,
+    /// The message [`RequestSource::take`] is currently lending.
     staged: Option<(String, Vec<u8>)>,
-    taken: bool,
+    /// Set once the file is exhausted or its next message could not be assembled: every
+    /// later call answers [`None`] without touching the file again.
+    done: bool,
 }
 
 impl RequestSource {
@@ -61,18 +75,22 @@ impl RequestSource {
         RequestSource {
             path: None,
             pools: Pools::new(),
+            frames: None,
+            next: 0,
             staged: None,
-            taken: false,
+            done: false,
         }
     }
 
-    /// A transport reading `path` (one `ur:` frame per line).
+    /// A transport reading `path` (one `ur:` frame per line; one or more messages).
     pub fn file(path: impl Into<PathBuf>) -> RequestSource {
         RequestSource {
             path: Some(path.into()),
             pools: Pools::new(),
+            frames: None,
+            next: 0,
             staged: None,
-            taken: false,
+            done: false,
         }
     }
 
@@ -81,40 +99,123 @@ impl RequestSource {
         self.pools.total_bytes()
     }
 
-    /// Hand out the request once; `None` afterwards (and when the file does not decode).
+    /// Hand out the file's next message; [`None`] when there is none left to assemble.
     ///
     /// A transport failure prints one ASCII line on stderr naming the file and forms' fixed
-    /// words for the class, and answers `None` — the shell reads that as "nothing to review",
-    /// which is the honest outcome of a request that never assembled. No payload byte and no
-    /// error code reaches the message (`failure_text`'s split-code red line).
+    /// words for the class, and answers `None` — the shell reads that as "nothing more to
+    /// review", which is the honest outcome of a message that never assembled. No payload
+    /// byte and no error code reaches the message (`failure_text`'s split-code red line).
     pub fn take(&mut self) -> Option<(&str, &[u8])> {
-        if self.taken || self.path.is_none() {
-            self.taken = true;
+        if self.done || self.path.is_none() {
+            self.done = true;
             return None;
         }
-        self.taken = true;
-        match self.decode() {
-            Ok(staged) => self.staged = Some(staged),
-            Err(message) => {
-                eprintln!("{message}");
-                return None;
+        if self.frames.is_none() {
+            match self.read_frames() {
+                Ok(frames) => self.frames = Some(frames),
+                Err(message) => {
+                    eprintln!("{message}");
+                    self.done = true;
+                    return None;
+                }
             }
         }
+        // Take the frames out for the duration of the assemble call: `Lines` borrows them
+        // while `assemble` borrows the pools, and both are fields of this struct.
+        let frames = self.frames.take().unwrap_or_default();
+        // The set this message starts in (a single-frame message has none).
+        let start = self.next;
+        let group = frames
+            .get(start)
+            .and_then(|frame| scan::set_header(frame))
+            .map(|(type_name, _seq, total)| (type_name.to_ascii_lowercase(), total.to_owned()));
+        let outcome = {
+            let mut lines = Lines {
+                frames: &frames,
+                next: start,
+            };
+            let outcome = scan::assemble(&mut self.pools, &mut lines);
+            self.next = lines.next;
+            outcome
+        };
+
+        let message = match outcome {
+            Outcome::Assembled { type_name, payload } => {
+                // A completed set's remaining frames are its sender's redundancy: a 60-frame
+                // recording of a two-fragment message would otherwise hand the same request
+                // over thirty times. A **repeated fragment index** is the exception — that is
+                // a sender restarting its set (a second copy in the same recording), i.e. the
+                // next message.
+                if let Some((want_type, want_total)) = group.as_ref() {
+                    let mut consumed: Vec<&str> = Vec::new();
+                    for frame in frames.iter().take(self.next).skip(start) {
+                        if let Some((_t, seq, _n)) = scan::set_header(frame) {
+                            if !consumed.contains(&seq) {
+                                consumed.push(seq);
+                            }
+                        }
+                    }
+                    while let Some((type_name, seq, total)) =
+                        frames.get(self.next).and_then(|f| scan::set_header(f))
+                    {
+                        let same_set =
+                            type_name.eq_ignore_ascii_case(want_type) && total == want_total;
+                        if !same_set || consumed.contains(&seq) {
+                            break;
+                        }
+                        self.next += 1;
+                    }
+                }
+                Some((type_name, payload))
+            }
+            // The frames ran out before the message completed: either there was nothing
+            // left at all (a session that ends quietly) or the last message is torn. Both
+            // end this transport; only the torn one has words to say.
+            Outcome::Cancelled => {
+                if self.next < frames.len() {
+                    eprintln!(
+                        "{}: {}",
+                        self.path_display(),
+                        scan::words(ShlosiloErrorKind::UrPayloadInvalidCbor)
+                    );
+                }
+                None
+            }
+            Outcome::Failed { words } => {
+                eprintln!("{}: {words}", self.path_display());
+                None
+            }
+        };
+        self.frames = Some(frames);
+        self.staged = message;
+        self.done = self.staged.is_none();
         self.staged
             .as_ref()
             .map(|(type_name, payload)| (type_name.as_str(), payload.as_slice()))
     }
 
-    /// Read the file and decode it into (type name, payload).
-    fn decode(&mut self) -> Result<(String, Vec<u8>), String> {
+    /// The path as a printable string (a transport line never carries payload text, but it
+    /// does name the file the operator asked for).
+    fn path_display(&self) -> String {
+        match &self.path {
+            Some(path) => path.display().to_string(),
+            None => String::from("no request path (--in)"),
+        }
+    }
+
+    /// Read the file's `ur:` lines once.
+    ///
+    /// Trimming and case-insensitivity are the transport's job: QR alphanumeric mode carries
+    /// no lowercase, so a photographed dump may be upper-cased (the fixture from Sparrow is).
+    /// The one shape a file can be refused for before any decoding is having no frame at all:
+    /// how many messages those frames hold is [`scan::assemble`]'s answer, message by
+    /// message.
+    fn read_frames(&self) -> Result<Vec<String>, String> {
         let path = self
             .path
             .clone()
             .ok_or_else(|| String::from("no request path (--in)"))?;
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        // Every `ur:` line is a frame. Trimming and case-insensitivity are the transport's
-        // job: QR alphanumeric mode carries no lowercase, so a photographed dump may be
-        // upper-cased (the fixture from Sparrow is).
         let frames: Vec<String> = text
             .lines()
             .map(str::trim)
@@ -124,50 +225,21 @@ impl RequestSource {
         if frames.is_empty() {
             return Err(format!("{}: no ur: line", path.display()));
         }
-
-        // File-only shape checks. A camera cannot run these (it does not know how many frames
-        // the operator will scan), and each one is worth a sentence that names the file.
-        if frames.iter().any(|frame| scan::is_multipart(frame)) {
-            if let Some(odd) = frames.iter().find(|frame| !scan::is_multipart(frame)) {
-                return Err(format!(
-                    "{}: mixed shapes -- single-frame {odd:?} next to multi-frame frames",
-                    path.display()
-                ));
-            }
-        } else if frames.len() > 1 {
-            return Err(format!(
-                "{}: {} single-frame ur: lines; one request is one line (or a multi-frame set)",
-                path.display(),
-                frames.len()
-            ));
-        }
-
-        let mut lines = Lines { frames, next: 0 };
-        match scan::assemble(&mut self.pools, &mut lines) {
-            Outcome::Assembled { type_name, payload } => Ok((type_name, payload)),
-            // A file that runs out before the set completes is a torn container: forms' word
-            // for it is the "re-scan the request" one, which is the operator's next move.
-            Outcome::Cancelled => Err(format!(
-                "{}: {}",
-                path.display(),
-                scan::words(ShlosiloErrorKind::UrPayloadInvalidCbor)
-            )),
-            Outcome::Failed { words } => Err(format!("{}: {words}", path.display())),
-        }
+        Ok(frames)
     }
 }
 
 /// A file's lines, as the assembler's [`Frames`] seam.
 ///
 /// Running out of lines is this transport's "no more captures": it reports itself cancelled,
-/// and the caller turns that into the torn-container words above. It cannot be a real
-/// operator cancel — there is no operator.
-struct Lines {
-    frames: Vec<String>,
+/// and the caller decides whether that is a torn message or simply the end of the file. It
+/// cannot be a real operator cancel — there is no operator.
+struct Lines<'a> {
+    frames: &'a [String],
     next: usize,
 }
 
-impl Frames for Lines {
+impl Frames for Lines<'_> {
     fn next_text(&mut self) -> Option<String> {
         let frame = self.frames.get(self.next)?.clone();
         self.next += 1;
@@ -190,8 +262,8 @@ mod tests {
     fn a_transport_with_no_file_hands_over_nothing() {
         let mut source = RequestSource::none();
         assert!(source.take().is_none());
-        // Still nothing on the second call: "one request per run" is not a latch that
-        // invents a request.
+        // Still nothing on the second call: an empty transport is not a latch that invents a
+        // request either.
         assert!(source.take().is_none());
     }
 
@@ -210,7 +282,8 @@ mod tests {
             payload.starts_with(b"psbt\xff"),
             "a PSBT magic leads the payload"
         );
-        assert!(source.take().is_none(), "one request per run");
+        // One message in the file, so the session gets one request and then the end of it.
+        assert!(source.take().is_none(), "one message, one request");
     }
 
     #[test]

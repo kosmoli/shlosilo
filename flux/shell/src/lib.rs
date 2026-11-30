@@ -35,20 +35,26 @@
 //! # Memory: lent in, never allocated (design §10 gap 5)
 //!
 //! The crate is `no_std` and allocation-free unless the `std` feature is on. One run
-//! borrows six spans from the caller ([`Workspaces`], sized by [`WorkspaceSizes`] /
+//! borrows seven spans from the caller ([`Workspaces`], sized by [`WorkspaceSizes`] /
 //! [`workspace_bytes`]) instead of provisioning them: the request payload staging, the two
-//! review pools, the EIP-712 tail, the sign workspace and the output buffer. A carrier
-//! decides where those live (statics, a PSRAM arena, `malloc` on the host). This is what
-//! makes the shell reachable from a bare-metal carrier; `--no-default-features` on
-//! `thumbv7em-none-eabihf` is the evidence (see `flux/shell/Cargo.toml`).
+//! review pools, the EIP-712 tail, the sign workspace, the output buffer and the XMR
+//! key-image retention pool. A carrier decides where those live (statics, a PSRAM arena,
+//! `malloc` on the host). This is what makes the shell reachable from a bare-metal carrier;
+//! `--no-default-features` on `thumbv7em-none-eabihf` is the evidence (see
+//! `flux/shell/Cargo.toml`).
 //!
 //! # Scope of this slice
 //!
-//! One request per run, one page set, one artifact. The state machine the design sketches
-//! (SCAN → REVIEW → SIGN → RESULT → EXPORT/SETTINGS), status-slot ownership (sticky
-//! failures, collection progress, default hint), the export list and the
-//! `persist`/`entropy`/`now_ms`/`settings` seams are deliberately absent — the slice
-//! report lists them as follow-ups instead of guessing their shape here.
+//! One **session** per run: requests until the carrier runs out, one signature, one refusal.
+//! That is what the XMR legs need — the pairing reply (`xmr-output` → `xmr-keyimage`) and the
+//! signing leg are two requests in one power-on run, and the key-image records the first
+//! derives are what the second fills its wallet-transfer-indexed array from (design
+//! 2026-11-30 §2 I2). The state machine the design sketches (SCAN → REVIEW → SIGN → RESULT →
+//! EXPORT/SETTINGS), status-slot ownership (sticky failures, collection progress, default
+//! hint), the export list, persistent key-image storage and the `persist`/`now_ms`/`settings`
+//! seams are deliberately absent — the slice report lists them as follow-ups instead of
+//! guessing their shape here. Entropy is not a seam yet either: it arrives as a
+//! [`ShellConfig`] field the caller lends per run (`I4`).
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]

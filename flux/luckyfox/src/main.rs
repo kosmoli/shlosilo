@@ -132,6 +132,7 @@
 mod camera;
 mod carousel;
 mod carrier;
+mod entropy;
 mod font;
 mod gpio;
 mod keys;
@@ -853,7 +854,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
             options.rows,
             carrier.request_pool_bytes(),
             memory.total_bytes(),
-            memory.sign_ws_len()
+            memory.sign_ws_len(),
         );
         carrier
     } else {
@@ -870,7 +871,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
             options.rows,
             source.pool_bytes(),
             memory.total_bytes(),
-            memory.sign_ws_len()
+            memory.sign_ws_len(),
         );
         let panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
         let keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
@@ -880,14 +881,26 @@ fn review(options: &Options) -> Result<ExitCode, String> {
         dwell_ms: options.dwell_ms,
         cycles: options.cycles,
     });
+    // The session's one cross-request pool, on the run line with the rest of the memory
+    // story: this is the span a pairing leg's records survive in until the signing leg asks
+    // for them (design 2026-11-30 §2 I2).
+    eprintln!(
+        "review: pairing retention pool {} records",
+        memory.pairing_ki_len()
+    );
+    // This run's entropy, read once and lent to the whole session (design 2026-11-30 §2 I4):
+    // forms binds each leg's stream to that leg's own request, so one read serves the exchange
+    // leg and the signing leg without either of them sharing a nonce.
+    let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
         seed: &seed,
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
+        entropy: &entropy,
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
-    Ok(flow_exit_code(&result, carrier.emitted()))
+    Ok(flow_exit_code(&result, carrier.emitted(), carrier.emits()))
 }
 
 /// The same pages, printed instead of drawn: the review text of this carrier, on a host.
@@ -912,11 +925,15 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
         options.rows,
         carrier.request_pool_bytes()
     );
+    // The pages never sign, but the session still runs legs in order: the entropy is the
+    // same one-shot read the signing modes make (an exchange leg could be the first request).
+    let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
         seed: &seed,
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
+        entropy: &entropy,
     };
     match run_once(&mut carrier, &config, &mut memory.borrow()) {
         // By construction: the dump turns every page and then cancels, so this is how a
@@ -925,7 +942,7 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
             eprintln!("dump-pages: done (stopped after the last page; nothing was signed)");
             Ok(ExitCode::SUCCESS)
         }
-        other => Ok(flow_exit_code(&other, carrier.emitted())),
+        other => Ok(flow_exit_code(&other, carrier.emitted(), carrier.emits())),
     }
 }
 
@@ -952,19 +969,36 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
     // that number to make sense of it.
     eprintln!(
         "dump-frames: {} ({} rows/page, ur fragment {} B from the limits profile, no panel \
-         opened)",
+         opened, pairing retention pool {} records)",
         input.display(),
         options.rows,
-        shlosilo::limits::UR_ENCODE_FRAGMENT_LEN
+        shlosilo::limits::UR_ENCODE_FRAGMENT_LEN,
+        memory.pairing_ki_len()
     );
+    // Read once for the run, before any request is decoded: a signing leg that needs entropy
+    // must never be the thing that discovers the source is missing.
+    let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
         seed: &seed,
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
+        entropy: &entropy,
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
-    let code = flow_exit_code(&result, carrier.emitted());
+    let code = flow_exit_code(&result, carrier.emitted(), carrier.emits());
+    // Every artifact the session produced, in order. A session that answers an exchange leg
+    // before it signs puts that frame set on stdout too, so the log has to say which block is
+    // which: the last one is the artifact to scan.
+    for (index, emitted) in carrier.emitted_all().iter().enumerate() {
+        eprintln!(
+            "artifact {}/{}: ur:{} {} bytes",
+            index + 1,
+            carrier.emits(),
+            emitted.type_name,
+            emitted.bytes
+        );
+    }
     if result.is_err() || carrier.emitted().is_none() {
         return Ok(code);
     }
@@ -1242,10 +1276,25 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
 }
 
 /// Map the flow's ending onto this carrier's documented exit codes.
-fn flow_exit_code(result: &Result<(), ShellError>, emitted: Option<&carrier::Emitted>) -> ExitCode {
+fn flow_exit_code(
+    result: &Result<(), ShellError>,
+    emitted: Option<&carrier::Emitted>,
+    emits: usize,
+) -> ExitCode {
     match result {
         Ok(()) => match emitted {
-            Some(_) => ExitCode::SUCCESS,
+            Some(_) => {
+                // A session may answer an exchange leg before it signs (design 2026-11-30
+                // §2 I5), so how many artifacts left is a number worth one line: a run that
+                // emitted two and a run that emitted one both exit 0, and only the log can
+                // tell the operator which happened.
+                if emits > 1 {
+                    eprintln!(
+                        "session: {emits} artifacts emitted (the last one is the one to scan)"
+                    );
+                }
+                ExitCode::SUCCESS
+            }
             None => {
                 eprintln!("the flow finished without handing an artifact over");
                 ExitCode::from(5)

@@ -300,6 +300,33 @@ pub fn is_multipart(uri: &str) -> bool {
         .is_some_and(|(_, body)| body.contains('/'))
 }
 
+/// The header of a multi-frame URI: `(type name, fragment index, fragment total)`.
+///
+/// A recorded capture is a **contiguous run of frames of one set**, and a fountain sender
+/// emits far more frames than a decoder needs (the Sparrow fixture carries 60 frames for a
+/// two-fragment message). So once a message completes, the rest of the run is the same
+/// message's redundancy — replaying it through a fresh decoder would reconstruct the same
+/// request a second time, which is exactly the "one request signed twice" hazard the file
+/// transport has to rule out. A repeated fragment index is the exception: a sender that
+/// restarts its set (a second copy in the same recording) repeats an index it already sent,
+/// and that is a new message. The file transport uses both facts; a camera never needs them.
+///
+/// `None` for a single-frame message (no set to belong to) and for anything that is not a
+/// UR string.
+pub fn set_header(uri: &str) -> Option<(&str, &str, &str)> {
+    if !is_multipart(uri) {
+        return None;
+    }
+    let rest = uri.get(3..)?;
+    let (type_name, body) = rest.split_once('/')?;
+    let (seq_total, _) = body.split_once('/')?;
+    let (seq, total) = seq_total.split_once('-')?;
+    if type_name.is_empty() || total.is_empty() || seq.is_empty() {
+        return None;
+    }
+    Some((type_name, seq, total))
+}
+
 /// The type name of a `ur:<type>/…` string, exactly as it arrived.
 fn type_name_of(uri: &str) -> Option<&str> {
     let rest = uri.get(3..)?;

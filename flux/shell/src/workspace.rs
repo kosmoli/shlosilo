@@ -16,17 +16,17 @@
 //! lives somewhere else: a second home for a size is how a capacity check and a carve
 //! drift apart.
 
-use shlosilo::business::sign::SignWsLayout;
+use shlosilo::business::sign::{SignWsLayout, WalletKiRecord};
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::limits;
 use shlosilo::types::caps;
 
-/// Lengths of the six spans one run borrows.
+/// Lengths of the seven spans one run borrows.
 ///
-/// A carrier allocates exactly these and hands them to [`Workspaces`]. `review_recs` is a
-/// **count** of [`KvRec`] slots, not a byte length, because the record array's stride is
-/// its element type's size — publishing bytes would invite a caller to divide by the wrong
-/// number.
+/// A carrier allocates exactly these and hands them to [`Workspaces`]. `review_recs` and
+/// `pairing_ki` are **counts** of record slots, not byte lengths, because each array's
+/// stride is its element type's size — publishing bytes would invite a caller to divide by
+/// the wrong number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkspaceSizes {
     /// Request payload copy ([`WorkspaceSizes::request`] bytes).
@@ -46,6 +46,18 @@ pub struct WorkspaceSizes {
     pub sign_ws: usize,
     /// Signed artifact buffer.
     pub out: usize,
+    /// XMR key-image retention pool between the pairing leg and the sign leg — a **count**
+    /// of [`WalletKiRecord`] slots, not a byte length (same rule as `review_recs`).
+    ///
+    /// This is the one piece of state a session carries across requests (design
+    /// 2026-11-30 §2 I2/I6): the pairing leg derives one key image per wallet transfer and
+    /// the sign leg fills its wallet-transfer-indexed `key_images` array from them. The
+    /// count is forms' own cap, not a number this crate invents: `limits::PAIRING_RECORDS_MAX`
+    /// is the profile knob the pairing response buffer is sized from, so it is also the
+    /// ceiling on records one export can hand back. (`xmr_pairing::PAIRING_DETAILS_MAX`, the
+    /// matching parse-side pool, is `pub(crate)` in forms and deliberately not reachable
+    /// from here.)
+    pub pairing_ki: usize,
 }
 
 impl WorkspaceSizes {
@@ -69,12 +81,18 @@ impl WorkspaceSizes {
             review_typed,
             sign_ws: SignWsLayout::compute().total,
             out: caps::SIGN_OUTPUT_BUF_MAX_LEN,
+            pairing_ki: limits::PAIRING_RECORDS_MAX,
         }
     }
 
     /// Bytes per `KvRec`, so a carrier can size its record array itself.
     pub fn kv_rec_bytes(&self) -> usize {
         core::mem::size_of::<KvRec>()
+    }
+
+    /// Bytes per [`WalletKiRecord`], so a carrier can size the retention pool itself.
+    pub fn ki_record_bytes(&self) -> usize {
+        core::mem::size_of::<WalletKiRecord>()
     }
 
     /// Bytes one run holds at peak (what a carrier's memory budget has to cover).
@@ -85,6 +103,7 @@ impl WorkspaceSizes {
             + self.review_typed
             + self.sign_ws
             + self.out
+            + self.pairing_ki * core::mem::size_of::<WalletKiRecord>()
     }
 }
 
@@ -108,13 +127,22 @@ pub struct Workspaces<'a> {
     pub sign_ws: &'a mut [u8],
     /// Signed artifact buffer.
     pub out: &'a mut [u8],
+    /// XMR key-image retention between the pairing leg and the sign leg.
+    ///
+    /// The *only* state a session carries across requests (design 2026-11-30 §2 I2): the
+    /// pairing leg writes one record per wallet transfer here, the sign leg reads them back.
+    /// It lives outside the sign workspace on purpose — the pairing workspace is carved from
+    /// `sign_ws` (see [`crate::flow`]), so anything that must survive into the sign leg
+    /// cannot live there.
+    pub pairing_ki: &'a mut [WalletKiRecord],
 }
 
 impl<'a> Workspaces<'a> {
-    /// Wire a caller's six spans into one workspace.
+    /// Wire a caller's seven spans into one workspace.
     ///
     /// Field order is the allocation order in [`WorkspaceSizes::compute`]; keeping one
     /// constructor is what stops a carrier from wiring the record pool into the byte pool.
+    #[allow(clippy::too_many_arguments)] // one constructor for seven caller-owned spans
     pub fn new(
         request: &'a mut [u8],
         review_arena: &'a mut [u8],
@@ -122,6 +150,7 @@ impl<'a> Workspaces<'a> {
         review_typed: &'a mut [u8],
         sign_ws: &'a mut [u8],
         out: &'a mut [u8],
+        pairing_ki: &'a mut [WalletKiRecord],
     ) -> Self {
         Workspaces {
             request,
@@ -130,6 +159,7 @@ impl<'a> Workspaces<'a> {
             review_typed,
             sign_ws,
             out,
+            pairing_ki,
         }
     }
 
@@ -149,6 +179,19 @@ impl<'a> Workspaces<'a> {
     }
 }
 
+/// The "no record retained yet" value.
+///
+/// forms gives [`WalletKiRecord`] no `EMPTY` const (its C-side mirror zero-initialises a
+/// static array instead), and this crate may not add one, so the zero record is named once
+/// here — every field zero is exactly what the pairing leg overwrites before any read.
+#[cfg(feature = "std")]
+const NO_KI_RECORD: WalletKiRecord = WalletKiRecord {
+    transfer_idx: 0,
+    wallet_fp: [0u8; 8],
+    key_image: [0u8; 32],
+    out_pub: [0u8; 32],
+};
+
 /// Host convenience: a workspace whose spans a `Vec` owns.
 ///
 /// `#[cfg(feature = "std")]` on purpose — a device carrier must not have this type
@@ -166,6 +209,7 @@ pub struct OwnedWorkspaces {
     review_typed: std::vec::Vec<u8>,
     sign_ws: std::vec::Vec<u8>,
     out: std::vec::Vec<u8>,
+    pairing_ki: std::vec::Vec<WalletKiRecord>,
 }
 
 #[cfg(feature = "std")]
@@ -180,6 +224,10 @@ impl OwnedWorkspaces {
             review_typed: std::vec![0u8; s.review_typed],
             sign_ws: std::vec![0u8; s.sign_ws],
             out: std::vec![0u8; s.out],
+            // A record is plain data with no `EMPTY` const in forms; the zero record is the
+            // "no record" state (the sign leg only reads `[..count]`, and the pairing leg
+            // overwrites from index 0 before anything reads it).
+            pairing_ki: std::vec![NO_KI_RECORD; s.pairing_ki],
         }
     }
 
@@ -188,7 +236,7 @@ impl OwnedWorkspaces {
         WorkspaceSizes::compute()
     }
 
-    /// Borrow the six spans for one [`crate::run_once`] call.
+    /// Borrow the seven spans for one [`crate::run_once`] call.
     pub fn borrow(&mut self) -> Workspaces<'_> {
         Workspaces {
             request: &mut self.request,
@@ -197,6 +245,7 @@ impl OwnedWorkspaces {
             review_typed: &mut self.review_typed,
             sign_ws: &mut self.sign_ws,
             out: &mut self.out,
+            pairing_ki: &mut self.pairing_ki,
         }
     }
 }

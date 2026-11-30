@@ -1,4 +1,4 @@
-//! The six spans `flux/shell` borrows for one run, owned by this carrier.
+//! The seven spans `flux/shell` borrows for one session, owned by this carrier.
 //!
 //! `flux/shell` allocates nothing: `run_once` borrows a [`Workspaces`] and every buffer forms
 //! needs is carved from it (`WorkspaceSizes::compute` reads the sizes out of forms' own
@@ -11,12 +11,30 @@
 //! workspace living *inside* the carrier could not be lent to the call that also borrows the
 //! carrier. The owner therefore sits next to the carrier and outlives one run — which is also
 //! the shape a device build wants (the arena is a static, not a local).
+//!
+//! # The retention pool
+//!
+//! `pairing_ki` is the one span that carries state *between* requests inside a session: the
+//! XMR pairing leg writes one key-image record per wallet transfer and the signing leg reads
+//! them back (design 2026-11-30 §2 I2/I6). One session is one [`shlosilo_flux_shell::run_once`]
+//! call, so the pool is owned next to the run — outliving exactly as much as the session does.
 
-use shlosilo::business::sign::SignWsLayout;
+use shlosilo::business::sign::{SignWsLayout, WalletKiRecord};
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo_flux_shell::{WorkspaceSizes, Workspaces};
 
-/// The spans one run borrows, owned.
+/// The "no record retained yet" record.
+///
+/// forms gives [`WalletKiRecord`] no `EMPTY` const, and all-zero is exactly the state the
+/// pairing leg overwrites before anything reads it (the sign leg only reads `[..count]`).
+const NO_KI_RECORD: WalletKiRecord = WalletKiRecord {
+    transfer_idx: 0,
+    wallet_fp: [0u8; 8],
+    key_image: [0u8; 32],
+    out_pub: [0u8; 32],
+};
+
+/// The spans one session borrows, owned.
 pub struct ShellMemory {
     request: Vec<u8>,
     review_arena: Vec<u8>,
@@ -24,6 +42,7 @@ pub struct ShellMemory {
     review_typed: Vec<u8>,
     sign_ws: Vec<u8>,
     out: Vec<u8>,
+    pairing_ki: Vec<WalletKiRecord>,
 }
 
 impl ShellMemory {
@@ -37,10 +56,11 @@ impl ShellMemory {
             review_typed: vec![0u8; sizes.review_typed],
             sign_ws: vec![0u8; sizes.sign_ws],
             out: vec![0u8; sizes.out],
+            pairing_ki: vec![NO_KI_RECORD; sizes.pairing_ki],
         }
     }
 
-    /// Borrow the six spans for one [`shlosilo_flux_shell::run_once`] call.
+    /// Borrow the seven spans for one [`shlosilo_flux_shell::run_once`] call.
     pub fn borrow(&mut self) -> Workspaces<'_> {
         Workspaces::new(
             &mut self.request,
@@ -49,6 +69,7 @@ impl ShellMemory {
             &mut self.review_typed,
             &mut self.sign_ws,
             &mut self.out,
+            &mut self.pairing_ki,
         )
     }
 
@@ -60,6 +81,7 @@ impl ShellMemory {
             + self.review_typed.len()
             + self.sign_ws.len()
             + self.out.len()
+            + self.pairing_ki.len() * core::mem::size_of::<WalletKiRecord>()
     }
 
     /// The sign workspace this owner covers is exactly the one forms expects to carve.
@@ -68,6 +90,12 @@ impl ShellMemory {
     /// instead of deep inside a carve.
     pub fn sign_ws_len(&self) -> usize {
         SignWsLayout::compute().total
+    }
+
+    /// The key-image retention pool's slot count — the pairing leg's ceiling, and the number
+    /// the sign leg's `key_images` fill can draw on.
+    pub fn pairing_ki_len(&self) -> usize {
+        self.pairing_ki.len()
     }
 }
 
@@ -90,11 +118,13 @@ mod tests {
         assert_eq!(memory.sign_ws.len(), sizes.sign_ws);
         assert_eq!(memory.sign_ws_len(), sizes.sign_ws);
         assert_eq!(memory.total_bytes(), sizes.total_bytes());
+        assert_eq!(memory.pairing_ki_len(), sizes.pairing_ki);
         // Borrowing hands over the same lengths (the flow re-checks nothing, so this is the
         // one place a wiring mistake could hide).
         let mut memory = memory;
         let workspaces = memory.borrow();
         assert_eq!(workspaces.request.len(), sizes.request);
         assert_eq!(workspaces.out.len(), sizes.out);
+        assert_eq!(workspaces.pairing_ki.len(), sizes.pairing_ki);
     }
 }

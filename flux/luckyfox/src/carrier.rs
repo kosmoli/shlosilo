@@ -17,9 +17,10 @@
 //!   operator ([`BoardScan`]). Both end in [`crate::scan::assemble`], over pools this carrier
 //!   allocates once, so the two transports can never disagree about which frames form one
 //!   message or which words a failure gets.
-//! * **Its own memory.** The six spans the shell borrows are [`crate::memory::ShellMemory`],
+//! * **Its own memory.** The seven spans the shell borrows are [`crate::memory::ShellMemory`],
 //!   owned next to the carrier (the borrow rule of `run_once` is why it cannot be *inside*
-//!   it).
+//!   it). The last of them, the key-image retention pool, is what carries a pairing leg's
+//!   records into the signing leg of the same session (design 2026-11-30 §2 I2).
 //!
 //! # Three platforms, one flow
 //!
@@ -672,12 +673,14 @@ pub struct LuckyFoxCarrier {
     /// sensor, the glass and the keys mutably while it runs), and `Request` borrows its two
     /// fields, so the bytes have to live in the carrier rather than in a session local.
     staged: Option<(String, Vec<u8>)>,
-    /// Whether this run has already run its camera session: one run scans once, for the same
-    /// reason it reads one file (`request::RequestSource::take`).
-    scanned: bool,
     /// The page last drawn, for [`Platform::Dump`]'s scripted paging.
     last_page: Option<(usize, usize)>,
-    emitted: Option<Emitted>,
+    /// Every artifact this run emitted, in order.
+    ///
+    /// A session may answer exchange legs before it signs (design 2026-11-30 §2 I5), so "what
+    /// left" is a sequence rather than one value: [`LuckyFoxCarrier::emitted`] answers the
+    /// last one (the thing a wallet scans next) and this keeps the ones before it.
+    emitted: Vec<Emitted>,
     /// Frames the carousel put on the glass (or printed), `None` when it did not run.
     frames: Option<usize>,
     /// How the panel carousel runs (`--dwell-ms` / `--cycles`).
@@ -694,9 +697,8 @@ impl LuckyFoxCarrier {
             },
             transport: Transport::File(source),
             staged: None,
-            scanned: false,
+            emitted: Vec::new(),
             last_page: None,
-            emitted: None,
             frames: None,
             playback: Playback::default(),
         }
@@ -778,9 +780,8 @@ impl LuckyFoxCarrier {
                 decode_every: decode_every.max(1),
             },
             staged: None,
-            scanned: false,
+            emitted: Vec::new(),
             last_page: None,
-            emitted: None,
             frames: None,
             playback: Playback::default(),
         })
@@ -795,9 +796,8 @@ impl LuckyFoxCarrier {
             platform: Platform::Dump { rows_per_page },
             transport: Transport::File(source),
             staged: None,
-            scanned: false,
+            emitted: Vec::new(),
             last_page: None,
-            emitted: None,
             frames: None,
             playback: Playback::default(),
         }
@@ -812,9 +812,8 @@ impl LuckyFoxCarrier {
             platform: Platform::DumpFrames,
             transport: Transport::File(source),
             staged: None,
-            scanned: false,
+            emitted: Vec::new(),
             last_page: None,
-            emitted: None,
             frames: None,
             playback: Playback::default(),
         }
@@ -826,14 +825,29 @@ impl LuckyFoxCarrier {
         self
     }
 
-    /// What was emitted, if anything (`None` = the flow ended without signing).
+    /// The last artifact emitted (`None` = nothing left the carrier).
     pub fn emitted(&self) -> Option<&Emitted> {
-        self.emitted.as_ref()
+        self.emitted.last()
+    }
+
+    /// Every artifact emitted this run, in the order the session produced them.
+    pub fn emitted_all(&self) -> &[Emitted] {
+        &self.emitted
     }
 
     /// Frames that reached the glass (or the dump), if the carousel ran.
     pub fn frames(&self) -> Option<usize> {
         self.frames
+    }
+
+    /// How many artifacts [`Carrier::emit`] has taken this run.
+    ///
+    /// A session may answer exchange legs before it signs (design 2026-11-30 §2 I5), so "what
+    /// left" is a sequence: `0` = nothing, `1` = one artifact (the BTC/ETH shape), `> 1` = a
+    /// pairing reply and then the signed artifact. [`LuckyFoxCarrier::emitted`] keeps the last
+    /// one, which is the one a wallet scans.
+    pub fn emits(&self) -> usize {
+        self.emitted.len()
     }
 
     /// Bytes the UR decode pools hold (the memory a device build would put in statics).
@@ -1145,28 +1159,33 @@ fn report_overflow(composed: &Composed<'_>) {
 }
 
 impl Carrier for LuckyFoxCarrier {
-    /// Hand the shell the request this carrier's transport staged.
+    /// Hand the shell the next request this carrier's transport has for it.
     ///
-    /// # One request per run
+    /// # One request per call, one session per run
     ///
-    /// The first call takes the run's one request: `--in` reads the file and decodes it with
-    /// forms' fountain decoder over this carrier's pools; `--scan` runs one camera session and
-    /// stages what it assembled. The second call answers `None` for both: a run of this shell
-    /// signs exactly one request, and a transport that kept handing the same bytes back would
-    /// let a future loop review and sign one request twice. `None` is also what the camera
-    /// answers when the operator cancels or the set cannot be finished, and what a mode with no
-    /// transport answers — the shell reads all of it as "nothing to review", which is the
-    /// honest outcome.
+    /// The shell runs a *session*: it may ask for a request more than once, because the XMR
+    /// flow is an exchange leg followed by a signing leg, and the operator scans them one
+    /// after the other without a power cycle (design 2026-11-30 §3.3). So there is no latch
+    /// here any more:
+    ///
+    /// * `--in` hands over the file's next assembled message
+    ///   ([`crate::request::RequestSource::take`]) — a file is a stream of messages, and the
+    ///   end of it is [`None`];
+    /// * `--scan` runs one camera session per call and stages what it assembled; the
+    ///   operator's cancel (K1 at the scan page) or a set that cannot be finished is
+    ///   [`None`], which ends the session. The staged message is **cleared first**, so a
+    ///   cancelled session can never lend the previous one's bytes.
+    ///
+    /// [`None`] therefore always means "this run has nothing more to hand over", which is
+    /// what the shell reads as the end of the session. A mode with no transport answers
+    /// `None` too — the honest outcome.
     fn next_request(&mut self) -> Option<Request<'_>> {
         // The camera first, because its session needs the whole carrier and stages its request
         // into `self.staged`: a scan borrows the camera, the sensor, the glass and the keys
         // mutably for as long as it runs, and `Request` borrows its two fields, so the bytes have
         // to outlive the session.
         if matches!(&self.transport, Transport::Camera { .. }) {
-            if self.scanned {
-                return None;
-            }
-            self.scanned = true;
+            self.staged = None;
             self.stage_scan();
             let (type_name, payload) = self.staged.as_ref()?;
             return Some(Request {
@@ -1321,7 +1340,7 @@ impl Carrier for LuckyFoxCarrier {
             Platform::DumpFrames => eprintln!("{receipt}"),
             _ => println!("{receipt}"),
         }
-        self.emitted = Some(Emitted {
+        self.emitted.push(Emitted {
             type_name: out.type_name.to_owned(),
             bytes: out.bytes.len(),
             digest: digest.ok(),
@@ -1676,6 +1695,9 @@ mod tests {
                 network: shlosilo::network::Network::BitcoinTestnet,
                 master_fingerprint: None,
                 rows_per_page: 6,
+                // BTC/ETH sign deterministically (RFC-6979) and never read entropy, so this
+                // anchor lends none: the artifact must not depend on it.
+                entropy: &[],
             };
             let result = shlosilo_flux_shell::run_once(&mut carrier, &config, &mut memory.borrow());
             assert!(result.is_ok(), "{fixture}: {result:?}");
@@ -1880,5 +1902,339 @@ mod tests {
         assert_eq!(decode_symbol(&flat, w as u32, h as u32), None);
         // A buffer that is not the geometry it claims is refused by the source, not read.
         assert_eq!(decode_symbol(&plane[..w], w as u32, h as u32), None);
+    }
+
+    // ── one session: the exchange leg, the state it carries, one artifact per session ─────
+    //
+    // Design 2026-11-30 §3.1/§4. These five pins are the acceptance the session refactor was
+    // written against: entropy reaches forms (I4), the pairing leg's records survive a request
+    // boundary and are not accumulated (I2), one session signs once (I5), and a recording that
+    // holds both legs of an XMR flow runs both (the S-session shape).
+
+    /// The stagenet-lab wallet the recorded Cake fixtures were built for
+    /// (`tests/fixtures/README.md`): mnemonic entropy `[0x22; 32]`, no passphrase.
+    ///
+    /// Returned as the 64-byte BIP-39 **seed**, because that is what `flow::run_once` is lent
+    /// and what forms derives the Monero keys from — the pairing leg and a signing leg in one
+    /// session then provably belong to one wallet.
+    fn cake_lab_seed() -> [u8; 64] {
+        let session = shlosilo::types::key_session::KeySession::from_entropy(&[0x22u8; 32], b"")
+            .expect("the fixture wallet's session");
+        *session.seed().expose()
+    }
+
+    /// The BIP-39 seed the BTC anchor uses (`btc_and_eth_artifacts_are_pinned_before_the_session_refactor`,
+    /// the published test vector from `tests/p63_btc_sign.rs`). Named again here rather than
+    /// reached into: the anchor's assertions are the reference and do not move.
+    fn sparrow_seed() -> [u8; 64] {
+        const HEX: &str = "d25e113e8f7be9936d67de81eb4d4bb94788b48b39f815f48f79dc029feddc918d07f5ac8ffbfb86514c4a0824ad187c5f6fc8b7c43b29356380aaeabc0267dc";
+        let mut seed = [0u8; 64];
+        for (index, byte) in seed.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&HEX[index * 2..index * 2 + 2], 16).expect("a hex seed");
+        }
+        seed
+    }
+
+    /// One run's config: this seed, this entropy, the board's row count.
+    fn session_config<'a>(
+        seed: &'a [u8; 64],
+        entropy: &'a [u8],
+    ) -> shlosilo_flux_shell::ShellConfig<'a> {
+        shlosilo_flux_shell::ShellConfig {
+            seed,
+            network: shlosilo::network::Network::BitcoinTestnet,
+            master_fingerprint: None,
+            rows_per_page: 6,
+            entropy,
+        }
+    }
+
+    /// Run one `--dump-frames` session over `file`, keeping the memory it borrowed (so what it
+    /// retained across requests can be inspected) and the carrier (so what it emitted can).
+    fn run_session(
+        file: &std::path::Path,
+        seed: &[u8; 64],
+        entropy: &[u8],
+    ) -> (
+        Result<(), shlosilo_flux_shell::ShellError>,
+        crate::memory::ShellMemory,
+        LuckyFoxCarrier,
+    ) {
+        let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(file));
+        let mut memory = crate::memory::ShellMemory::new();
+        let result = {
+            let mut workspaces = memory.borrow();
+            shlosilo_flux_shell::run_once(
+                &mut carrier,
+                &session_config(seed, entropy),
+                &mut workspaces,
+            )
+        };
+        (result, memory, carrier)
+    }
+
+    /// One recorded fixture, as text.
+    fn fixture_text(relative: &str) -> String {
+        let path = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), relative);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    /// The absolute path of one recorded fixture.
+    fn fixture_path(relative: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(format!("{}/{}", env!("CARGO_MANIFEST_DIR"), relative))
+    }
+
+    /// A file holding several recorded messages back to back — the shape a real session has
+    /// (one operator's symbols, in scan order), which is what the file transport now reads one
+    /// message at a time.
+    fn multi_message_file(name: &str, texts: &[&str]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "shlosilo-luckyfox-session-{}-{name}.txt",
+            std::process::id()
+        ));
+        let mut joined = String::new();
+        for text in texts {
+            for line in text.lines() {
+                let line = line.trim();
+                if !line.is_empty() {
+                    joined.push_str(line);
+                    joined.push('\n');
+                }
+            }
+        }
+        std::fs::write(&path, joined).expect("write the recorded session");
+        path
+    }
+
+    /// I4 — the entropy the caller lends is the entropy forms uses.
+    ///
+    /// The real Cake `xmr-output` replay is answered three times: same entropy → byte-identical
+    /// key-image container (forms' deterministic retry property), different entropy → different
+    /// bytes. The second half is the pin: the container carries a fresh ChaCha nonce and a
+    /// Schnorr signature, so a slice that never reached forms (or was replaced by a random
+    /// source inside the shell) cannot reproduce it.
+    #[test]
+    fn the_pairing_reply_is_derived_from_the_callers_entropy() {
+        let cake = fixture_path("../../tests/fixtures/cake_real_frames.txt");
+        let seed = cake_lab_seed();
+
+        let (result, _, carrier) = run_session(&cake, &seed, &[0x11u8; 32]);
+        result.expect("the recorded export is this wallet's, so it pairs");
+        let first = carrier.emitted().expect("a key-image reply").clone();
+        assert_eq!(first.type_name, "xmr-keyimage");
+
+        let (result, _, carrier) = run_session(&cake, &seed, &[0x11u8; 32]);
+        result.expect("a second run of the same recording");
+        assert_eq!(
+            carrier.emitted().expect("a reply"),
+            &first,
+            "same entropy, same request: the reply must be byte-identical"
+        );
+
+        let (result, _, carrier) = run_session(&cake, &seed, &[0x22u8; 32]);
+        result.expect("a third run");
+        let other = carrier.emitted().expect("a reply");
+        assert_ne!(
+            other.digest, first.digest,
+            "a different entropy slice must change the reply: the slice is threaded to forms, \
+             not dropped"
+        );
+        assert_ne!(
+            other.bytes, 0,
+            "and the reply is still a container, not an empty buffer"
+        );
+    }
+
+    /// I2 — the pairing leg's records are the session's one piece of cross-request state.
+    ///
+    /// Derived, not assumed: the reply's own length says how many key-image records forms
+    /// answered, and the retention pool must hold exactly that many — no more (a pool larger
+    /// than the answer would mean a stale record survives) and no fewer (that would mean the
+    /// sign leg has nothing to fill from). The records are also bound to this wallet
+    /// (fix37), which is what the sign leg checks before using them.
+    ///
+    /// Then the same export is recorded twice in one file (a wallet re-scanning its pairing):
+    /// both legs run, and the count **starts over** rather than doubling. That is deliberate —
+    /// a record is positional (`transfer_idx` = the wallet's transfer index), and merging two
+    /// exports is a store policy that lives in forms (`business::ki_store`, the C side's
+    /// `shlosilo_ki_store_merge_ffi`), not a rule this layer may invent.
+    #[test]
+    fn a_pairing_retains_one_record_per_key_image_and_a_second_pairing_starts_over() {
+        // `xmr_pairing::process_output_export_with_records`'s container shape: magic ‖ nonce(8)
+        // ‖ ChaCha(u32le tag ‖ pk1 ‖ pk2 ‖ count×96B records) ‖ sig(64).
+        let overhead =
+            shlosilo::chain::xmr::key_image_export::KEY_IMAGE_EXPORT_MAGIC.len() + 8 + 4 + 64 + 64;
+        let record_len = shlosilo::chain::xmr::output_export::KEY_IMAGE_RECORD_LEN;
+
+        let cake = fixture_path("../../tests/fixtures/cake_real_frames.txt");
+        let seed = cake_lab_seed();
+        // fix37: every retained record is bound to the wallet it was computed for, which is
+        // what the sign leg checks before it puts a record into the wallet's wire array.
+        let expected_fp = shlosilo::business::sign::wallet_fingerprint_from_seed(&seed);
+
+        let (result, _, carrier) = run_session(&cake, &seed, &[0x33u8; 32]);
+        result.expect("the export pairs");
+        let reply = carrier.emitted().expect("a key-image reply");
+        assert!(
+            reply.bytes >= overhead,
+            "a reply is a container, got {} B",
+            reply.bytes
+        );
+        assert_eq!(
+            (reply.bytes - overhead) % record_len,
+            0,
+            "the container is a whole number of records"
+        );
+        let answered = (reply.bytes - overhead) / record_len;
+        assert!(answered > 0, "this wallet has transfers to answer");
+
+        // The same export recorded twice in one session: the session runs both pairings (a
+        // re-scan is allowed, I5) and the pool holds ONE export's worth of records.
+        let cake_text = fixture_text("../../tests/fixtures/cake_real_frames.txt");
+        let twice = multi_message_file("pairing_twice", &[cake_text.as_str(); 2]);
+        let (result, memory, carrier) = run_session(&twice, &seed, &[0x33u8; 32]);
+        result.expect("both pairings run");
+        assert_eq!(
+            carrier.emits(),
+            2,
+            "the file holds two pairing messages and both are answered"
+        );
+        for emitted in carrier.emitted_all() {
+            assert_eq!(emitted.type_name, "xmr-keyimage");
+            assert_eq!(emitted.bytes, reply.bytes);
+        }
+
+        // What the session retained: exactly the last export's records, at their transfer
+        // indices, bound to this wallet — and nothing beyond them.
+        let mut memory = memory;
+        let workspaces = memory.borrow();
+        let retained = workspaces.pairing_ki;
+        let mut used = 0usize;
+        while used < retained.len() && retained[used].key_image != [0u8; 32] {
+            used += 1;
+        }
+        assert_eq!(
+            used, answered,
+            "the pool holds exactly the records forms answered (reset, not accumulated)"
+        );
+        for (index, record) in retained[..used].iter().enumerate() {
+            assert_eq!(
+                record.transfer_idx, index as u32,
+                "record {index} is wallet transfer {index}"
+            );
+            assert_eq!(
+                record.wallet_fp, expected_fp,
+                "record {index} is bound to this wallet (fix37)"
+            );
+        }
+        assert!(
+            retained[used..].iter().all(|r| r.key_image == [0u8; 32]),
+            "nothing was retained past the answered records"
+        );
+    }
+
+    /// I5 — one session, one signature.
+    ///
+    /// Two signing requests in one recording (the Sparrow PSBT set, then the ETH request): the
+    /// session signs the first and returns, so the second is never even read. This is the pin
+    /// against a loop that would turn one operator confirmation into two artifacts.
+    #[test]
+    fn one_session_signs_one_request_even_when_the_file_holds_two() {
+        let two = multi_message_file(
+            "two_sign_requests",
+            &[
+                &fixture_text("../../tests/fixtures/sparrow_frames.txt"),
+                &fixture_text("../host-sim/fixture_eth_sign_request.txt"),
+            ],
+        );
+        let (result, _, carrier) = run_session(&two, &sparrow_seed(), &[]);
+        result.expect("the first request signs");
+        assert_eq!(carrier.emits(), 1, "one session, one artifact");
+        let emitted = carrier.emitted().expect("an artifact");
+        assert_eq!(emitted.type_name, "crypto-psbt");
+        assert_eq!(
+            emitted.bytes, 551,
+            "the pinned BTC artifact: the session refactor moved no byte of it"
+        );
+    }
+
+    /// The session shape an XMR operator produces: the wallet's exchange leg first, then a
+    /// signing leg, in one recording.
+    ///
+    /// Before this refactor the second request never happened — `run_once` handled one request
+    /// per run, so the pairing reply was the run's whole story and the next message was a
+    /// "request type not supported" refusal. Here the exchange leg emits `xmr-keyimage` and the
+    /// session **continues** into a real signature.
+    ///
+    /// The signing leg is the recorded ETH request rather than an XMR one: XMR signing needs a
+    /// fixture our own sign path accepts, and `tx2_cake_real_unsigned.bin` blocks on the
+    /// add-keys selection defect (see the `#[ignore]`ed pin below). The point under test is the
+    /// session, not the chain.
+    #[test]
+    fn a_session_answers_the_exchange_leg_and_then_signs_the_next_request() {
+        let session = multi_message_file(
+            "pairing_then_signing",
+            &[
+                &fixture_text("../../tests/fixtures/cake_real_frames.txt"),
+                &fixture_text("../host-sim/fixture_eth_sign_request.txt"),
+            ],
+        );
+        let (result, _, carrier) = run_session(&session, &cake_lab_seed(), &[0x44u8; 32]);
+        result.expect("both legs of the session complete");
+        let emitted = carrier.emitted_all();
+        assert_eq!(
+            emitted.len(),
+            2,
+            "an exchange reply and then the signed artifact"
+        );
+        assert_eq!(
+            emitted[0].type_name, "xmr-keyimage",
+            "the pairing leg answers under forms' reply name"
+        );
+        assert_eq!(
+            emitted[1].type_name, "eth-signature",
+            "and the session goes on to sign the next request"
+        );
+    }
+
+    /// **Red pin (blocked).** An XMR pairing leg followed by an XMR signing leg in one session.
+    ///
+    /// This is the end-to-end shape the design exists for (§4 acceptance 3), and it does not
+    /// pass today for two reasons that are outside this crate:
+    ///
+    /// 1. `tests/fixtures/tx2_cake_real_unsigned.bin` — the only real Cake XMR signing request
+    ///    we hold — carries additional tx keys on its spent input, which our sign path's
+    ///    selection rejects ("F2", pinned separately in
+    ///    `tests/pin_signed_key_images_wallet_indexed.rs`, where the fixture is stripped before
+    ///    signing). A stripped container is not a recording, so the session path cannot use it:
+    ///    the file transport must hand over the wallet's bytes verbatim.
+    /// 2. forms has no XMR review builder yet (`review::build` has no XMR branch and
+    ///    `type_table` keeps `xmr-txunsigned` `review_gated: false`), so an XMR sign leg today
+    ///    would sign without the pages the design's §3.2 requires.
+    ///
+    /// Neither is a session problem: the shell reaches the sign leg and hands over the pairing
+    /// records. Un-ignore it when a strip-free XMR fixture and the review builder both land.
+    #[test]
+    #[ignore = "needs a strip-free XMR signing fixture (F2 add-keys) and forms' XMR review builder"]
+    fn xmr_pairing_then_xmr_signing_in_one_session() {
+        let unsigned = include_bytes!("../../../tests/fixtures/tx2_cake_real_unsigned.bin");
+        let frame = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::XmrTxUnsigned,
+            unsigned,
+        )
+        .expect("the real container fits one UR frame");
+        let session = multi_message_file(
+            "pairing_then_xmr_signing",
+            &[
+                &fixture_text("../../tests/fixtures/cake_real_frames.txt"),
+                frame.as_str(),
+            ],
+        );
+        let (result, _, carrier) = run_session(&session, &cake_lab_seed(), &[0x55u8; 32]);
+        result.expect("the whole XMR flow");
+        let emitted = carrier.emitted_all();
+        assert_eq!(emitted.len(), 2);
+        assert_eq!(emitted[0].type_name, "xmr-keyimage");
+        assert_eq!(emitted[1].type_name, "xmr-txsigned");
     }
 }
