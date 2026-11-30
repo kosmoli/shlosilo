@@ -162,6 +162,8 @@ fn config() -> ShellConfig<'static> {
         // This carrier's flows are BTC (RFC-6979), which never reads entropy; an XMR leg
         // would refuse with forms' `EntropyInjectionInvalid` rather than invent a source.
         entropy: &[],
+        // A pipe is fed once per run (no re-reads), so there is nothing to dedupe.
+        dedupe_exchange: false,
     }
 }
 

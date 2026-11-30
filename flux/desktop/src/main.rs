@@ -608,6 +608,9 @@ fn main() -> ExitCode {
         // BTC/ETH, which sign deterministically): an XMR leg would refuse with forms'
         // `EntropyInjectionInvalid` instead of quietly signing from nothing.
         entropy: &[],
+        // The desktop carrier is handed one request per run (no camera, no re-reads), so the
+        // same exchange request cannot arrive twice and there is nothing to dedupe.
+        dedupe_exchange: false,
     };
     // The workspace is the carrier's (this carrier's) memory, not the shell's: this is the
     // seam design §10 gap 5 was about. The owner is dropped when the run ends.

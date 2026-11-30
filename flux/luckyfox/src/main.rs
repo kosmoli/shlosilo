@@ -898,6 +898,9 @@ fn review(options: &Options) -> Result<ExitCode, String> {
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
         entropy: &entropy,
+        // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
+        // own doc for why the same request twice means two different things per transport.
+        dedupe_exchange: options.input.is_none(),
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
     Ok(flow_exit_code(&result, carrier.emitted(), carrier.emits()))
@@ -940,6 +943,9 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
         entropy: &entropy,
+        // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
+        // own doc for why the same request twice means two different things per transport.
+        dedupe_exchange: options.input.is_none(),
     };
     match run_once(&mut carrier, &config, &mut memory.borrow()) {
         // By construction: the dump turns every page and then cancels, so this is how a
@@ -990,6 +996,9 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
         entropy: &entropy,
+        // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
+        // own doc for why the same request twice means two different things per transport.
+        dedupe_exchange: options.input.is_none(),
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
     let code = flow_exit_code(&result, carrier.emitted(), carrier.emits());
@@ -1526,7 +1535,9 @@ mod tests {
         assert_eq!(plain.dwell_ms, carrier::DEFAULT_DWELL_MS);
         assert_eq!(plain.dwell_ms, 120);
         assert_eq!(plain.cycles, carrier::DEFAULT_CYCLES);
-        assert_eq!(plain.cycles, 3);
+        // Until a key, not a fixed count: the artifact on the glass is what the *other party*
+        // scans, so it has to stay up. A fixed number of passes is a measurement setting.
+        assert_eq!(plain.cycles, 0);
 
         let tuned = parse_args(&[
             "--review",

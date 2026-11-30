@@ -43,6 +43,7 @@ use shlosilo::chain::xmr::signing_rng::{export_encrypt_rng, EXPORT_CTX_DOMAIN};
 use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive as derive_monero, MoneroPath};
 use shlosilo::encoding::keccak256::KeccakSink;
+use shlosilo::encoding::sha256;
 use shlosilo::error::{ErrorContext, ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text;
 use shlosilo::network::Network;
@@ -53,6 +54,13 @@ use shlosilo::ur::ur_encode::UrTypeTag;
 use crate::error::ShellError;
 use crate::surface::{Action, Carrier, OutPiece, Page, Request};
 use crate::workspace::Workspaces;
+
+/// How many exchange requests one session remembers having answered.
+///
+/// A wallet sends one exchange leg per pairing, and a session signs at most once, so this is a
+/// guard against the camera re-reading the same QR rather than a history: eight distinct
+/// exchange requests in one session is already more than any wallet flow produces.
+const ANSWERED_MAX: usize = 8;
 
 /// Fixed capacity of the staged UR type name.
 ///
@@ -83,6 +91,15 @@ pub struct ShellConfig<'a> {
     pub network: Network,
     /// Wallet master fingerprint, for change-output marking in the review lines.
     pub master_fingerprint: Option<[u8; 4]>,
+    /// Does the transport re-show whatever it is pointed at?
+    ///
+    /// A camera does: the wallet's exchange QR stays in view while its reply is on the glass, so
+    /// the same request arrives again the moment the scan resumes — and answering it again puts
+    /// the same reply up a second time, each copy needing its own key press (measured on the
+    /// board: one pairing QR, three identical `xmr-keyimage` emits). A recorded file does not:
+    /// the same message twice in the file is two messages the recorder captured, and both run.
+    /// So the flag is the transport's answer, and the shell keeps the rule it is told.
+    pub dedupe_exchange: bool,
     /// How many review rows the carrier's screen holds on one page.
     ///
     /// The layout half of pagination: forms decides where a *semantic* break may fall
@@ -214,6 +231,16 @@ pub fn run_once<C: Carrier>(
     let mut ki_count = 0usize;
     // Whether this session handed anything to the carrier (see the return contract above).
     let mut emitted = false;
+    // Which exchange requests this session has already answered, by payload digest.
+    //
+    // A camera keeps looking at whatever the operator is pointing at, and the wallet's exchange
+    // QR stays in view while its reply is on the glass — so the same request arrives again the
+    // moment the scan resumes, and answering it again puts the same reply up a second time. On
+    // the board that measured as one QR producing three identical `xmr-keyimage` emits, each one
+    // needing its own key press to dismiss. One request, one answer: the digest is what tells
+    // "the same request again" from "a new request with the same shape".
+    let mut answered = [[0u8; 32]; ANSWERED_MAX];
+    let mut answered_count = 0usize;
 
     loop {
         // ── 1. one request, staged into caller memory ────────────────────────────
@@ -236,6 +263,20 @@ pub fn run_once<C: Carrier>(
         match kind_of(type_name.as_str()) {
             // ── 2a. exchange leg: forms' pairing, then the session continues ─────
             Kind::Exchange(reply) => {
+                // Already answered in this session? Then this is the camera looking at the same
+                // QR again, not a new request: go back to scanning without putting the reply (and
+                // the key press it needs) on the glass a second time.
+                // SHA-256 over the staged payload; the hash cannot fail on a byte slice, and a
+                // session that could not tell two requests apart would answer twice rather than
+                // not at all — so an error here means "no dedupe", not "refuse".
+                let digest = sha256::hash(payload).ok();
+                if config.dedupe_exchange {
+                    if let Some(digest) = digest {
+                        if answered[..answered_count].contains(&digest) {
+                            continue;
+                        }
+                    }
+                }
                 let written = pairing_leg(
                     carrier,
                     config,
@@ -250,6 +291,12 @@ pub fn run_once<C: Carrier>(
                     bytes: &out[..written],
                 });
                 emitted = true;
+                if let Some(digest) = digest {
+                    if answered_count < ANSWERED_MAX {
+                        answered[answered_count] = digest;
+                        answered_count += 1;
+                    }
+                }
                 continue;
             }
             Kind::Sign => {}

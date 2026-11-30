@@ -124,8 +124,15 @@ impl Default for Playback {
 
 /// Default dwell per frame: 120 ms.
 pub const DEFAULT_DWELL_MS: u64 = 120;
-/// Default number of passes over the frame set.
-pub const DEFAULT_CYCLES: usize = 3;
+/// Default number of passes over the frame set: until a key is pressed.
+///
+/// The artifact on the glass exists to be **scanned by the other party**, so the set has to stay
+/// up until the operator says otherwise. A fixed number of passes is a measurement run's
+/// setting (it makes a capture scriptable and short), not the product's: three passes of one
+/// frame at 120 ms is 0.36 s, which no wallet can catch. `--cycles N` still pins a count.
+pub const DEFAULT_CYCLES: usize = 0;
+/// How long a dismissing press has to be let go of before the scan page owns the keys again.
+const SETTLE_KEYS_MS: u64 = 500;
 
 /// Where a run's pages go, and who answers the actions.
 pub enum Platform {
@@ -1100,6 +1107,13 @@ impl LuckyFoxCarrier {
                     _ => None,
                 };
                 if Self::dwell(playback.dwell_ms, watch) {
+                    // The press that dismisses the carousel is *this* page's key, not the scan
+                    // page's. It has to be let go of and taken off the queue here, or the scan
+                    // that resumes underneath reads the same press as its own cancel — which
+                    // ends the session and throws away the pairing leg's key-image records
+                    // (measured on the board: `scan: cancelled at the scan page` right after
+                    // the carousel, then a fresh session with nothing retained).
+                    Self::settle_keys(keys);
                     return Some(frames);
                 }
             }
@@ -1133,6 +1147,28 @@ impl LuckyFoxCarrier {
             thread::sleep(Duration::from_millis(10));
         }
         false
+    }
+
+    /// Hand the keys back in the state the next page expects: nothing held, nothing queued.
+    ///
+    /// A carousel dismisses on a *press*, but the page that follows acts on *edges* — and the
+    /// scan page reads a held key as its cancel. So the press is waited out (bounded, so a stuck
+    /// key cannot hang the run) and the events it produced are drained. This is the same reason
+    /// the scan page drains its own queue after a K1 cancel: one physical press must not be
+    /// spent twice by two pages.
+    fn settle_keys(keys: &mut Keys) {
+        let deadline = Instant::now() + Duration::from_millis(SETTLE_KEYS_MS);
+        while Instant::now() < deadline {
+            if keys.sample().is_err() {
+                break;
+            }
+            let state = keys.state();
+            if !state.k1_down && !state.k2_down {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        while keys.pending().is_some() {}
     }
 
     /// The headless answer: turn the page while there is one, then `then`.
@@ -1698,6 +1734,8 @@ mod tests {
                 // BTC/ETH sign deterministically (RFC-6979) and never read entropy, so this
                 // anchor lends none: the artifact must not depend on it.
                 entropy: &[],
+                // One recorded file, read once: no camera re-reads to guard against.
+                dedupe_exchange: false,
             };
             let result = shlosilo_flux_shell::run_once(&mut carrier, &config, &mut memory.borrow());
             assert!(result.is_ok(), "{fixture}: {result:?}");
@@ -1946,6 +1984,10 @@ mod tests {
             master_fingerprint: None,
             rows_per_page: 6,
             entropy,
+            // These sessions are recorded files (the file transport), so a message that appears
+            // twice is two messages the recorder captured — the pre-camera semantics, kept here
+            // so the pairing tests pin what a file means rather than what a camera needs.
+            dedupe_exchange: false,
         }
     }
 
