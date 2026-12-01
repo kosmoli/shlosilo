@@ -160,6 +160,36 @@ pub fn pairing_failure_hint(code: i32) -> &'static CStr {
     }
 }
 
+/// Prompt for the seed-plate scan page.
+pub fn seed_scan_prompt() -> &'static CStr {
+    c"scan qr"
+}
+
+/// Notice shown after a seed plate has been accepted.
+pub fn seed_scan_ready() -> &'static CStr {
+    c"key session live"
+}
+
+/// A decoded text was not a supported seed plate.
+pub fn seed_scan_not_plate() -> &'static CStr {
+    c"not a seed plate"
+}
+
+/// A seed plate could not be decoded.
+pub fn seed_scan_unreadable() -> &'static CStr {
+    c"seed plate unreadable"
+}
+
+/// A decoded seed plate was rejected.
+pub fn seed_scan_rejected() -> &'static CStr {
+    c"seed plate rejected"
+}
+
+/// A request needs a live key session first.
+pub fn seed_scan_need_session() -> &'static CStr {
+    c"scan seed plate first"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

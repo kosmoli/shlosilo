@@ -33,6 +33,8 @@
 //! in an [`Outcome::Assembled`] is the one string that travels, and it is looked up in forms'
 //! table by the shell, never printed raw.
 
+use zeroize::Zeroizing;
+
 use shlosilo::encoding::fountain::{source_fragments_max, FountainWs, IdxKey, IdxSet};
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text;
@@ -173,6 +175,29 @@ pub trait Frames {
 
     /// Report progress after every capture. `step` is `None` for a capture with no symbol.
     fn progress(&mut self, progress: &Progress, step: Option<Step>);
+
+    /// Inspect decoded text before UR classification.
+    ///
+    /// The borrow lasts only for this call; the assembler zeroizes the text before retaining
+    /// any URI-derived state or returning it to the caller.
+    fn before_ur(&mut self, _text: &str) -> TextAction {
+        TextAction::Pass
+    }
+}
+
+/// How the carrier handled decoded text before UR classification.
+// These variants are wired by the product controller in the next task.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAction {
+    /// Continue normal UR assembly.
+    Pass,
+    /// Ignore this text as a handled non-request capture.
+    Consumed,
+    /// Ignore this text and display forms' fixed notice words.
+    ConsumedWith(&'static str),
+    /// End the scan without assembling a request.
+    Stop,
 }
 
 /// What one scan session ended as.
@@ -182,6 +207,8 @@ pub enum Outcome {
     Assembled { type_name: String, payload: Vec<u8> },
     /// The operator cancelled. Nothing was assembled; the pools carry no session afterwards.
     Cancelled,
+    /// The pre-UR hook stopped the scan.
+    Stopped,
     /// Sticky failure whose words are already user-facing (forms' fixed vocabulary).
     Failed { words: &'static str },
 }
@@ -207,7 +234,17 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
             frames.progress(&progress, None);
             continue;
         };
+        let text = Zeroizing::new(text);
         progress.seen += 1;
+        match frames.before_ur(text.as_str()) {
+            TextAction::Pass => {}
+            TextAction::Consumed | TextAction::ConsumedWith(_) => {
+                progress.ignored += 1;
+                frames.progress(&progress, Some(Step::Ignored));
+                continue;
+            }
+            TextAction::Stop => return Outcome::Stopped,
+        }
 
         let step = if is_multipart(&text) {
             match decoder.receive_frame_with(&text, scratch) {
@@ -409,16 +446,21 @@ mod tests {
         cancel_after: usize,
         calls: usize,
         progress: Vec<(Progress, Option<Step>)>,
+        before_ur: Vec<String>,
+        actions: std::collections::VecDeque<TextAction>,
     }
 
     impl Scripted {
         fn new(texts: Vec<Option<String>>) -> Scripted {
+            let cancel_after = texts.len() + 1;
             Scripted {
                 texts,
                 next: 0,
-                cancel_after: usize::MAX,
+                cancel_after,
                 calls: 0,
                 progress: Vec::new(),
+                before_ur: Vec::new(),
+                actions: std::collections::VecDeque::new(),
             }
         }
 
@@ -449,15 +491,107 @@ mod tests {
             self.calls >= self.cancel_after
         }
 
+        fn before_ur(&mut self, text: &str) -> TextAction {
+            self.before_ur.push(text.to_owned());
+            self.actions.pop_front().unwrap_or(TextAction::Pass)
+        }
+
         fn progress(&mut self, progress: &Progress, step: Option<Step>) {
+            assert!(
+                self.progress.len() < 1024,
+                "None is not EOF: Scripted progress exceeded 1024 captures"
+            );
             self.progress.push((*progress, step));
         }
+    }
+
+    #[test]
+    fn every_text_reaches_the_pre_ur_hook_in_order() {
+        let texts = ["not a ur", "ur:crypto-psbt/not-a-frame"];
+        let mut source = Scripted::new(texts.iter().map(|t| Some((*t).to_owned())).collect())
+            .cancelling_after(3);
+        let mut pools = Pools::new();
+        match assemble(&mut pools, &mut source) {
+            Outcome::Cancelled | Outcome::Stopped => {}
+            Outcome::Assembled { .. } | Outcome::Failed { .. } => {
+                panic!("nothing should assemble or fail")
+            }
+        }
+        assert_eq!(source.before_ur, texts);
+        let (progress, _) = source.last_progress().unwrap();
+        assert_eq!(progress.seen, 2);
+        assert_eq!(progress.ignored, 2);
+    }
+
+    #[test]
+    fn consumed_text_never_reaches_ur_parsing() {
+        let frames = fixture_frames();
+        let mut single =
+            shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", b"x", 4).unwrap();
+        let single = single.next_frame().unwrap();
+        let mut texts = vec![Some(frames[0].clone()), Some(single)];
+        texts.extend(frames[1..].iter().cloned().map(Some));
+        let mut source = Scripted::new(texts);
+        source.actions = [TextAction::Pass, TextAction::Consumed].into();
+        let (_, payload) = assembled(assemble(&mut Pools::new(), &mut source));
+        assert!(payload.starts_with(b"psbt\xff"));
+        let (progress, _) = source.last_progress().unwrap();
+        assert_eq!(
+            progress.accepted, 2,
+            "the fountain completes after two frames"
+        );
+        assert_eq!(progress.ignored, 1);
+    }
+
+    #[test]
+    fn consumed_with_text_reports_progress_and_continues() {
+        let mut source = Scripted::new(vec![
+            Some("not a request".to_owned()),
+            Some("ur:crypto-psbt/not-a-frame".to_owned()),
+        ]);
+        source.actions = [TextAction::ConsumedWith("fixed notice")].into();
+        source.cancel_after = 2;
+        assert!(matches!(
+            assemble(&mut Pools::new(), &mut source),
+            Outcome::Cancelled
+        ));
+        let (progress, step) = source.last_progress().unwrap();
+        assert_eq!(progress.seen, 2);
+        assert_eq!(progress.ignored, 2);
+        assert_eq!(step, Some(Step::Ignored));
+        assert_eq!(
+            source.progress[0],
+            (
+                Progress {
+                    seen: 1,
+                    ignored: 1,
+                    ..Progress::default()
+                },
+                Some(Step::Ignored),
+            )
+        );
+        assert!(source
+            .progress
+            .iter()
+            .any(|(_, step)| *step == Some(Step::Ignored)));
+    }
+
+    #[test]
+    fn a_stop_action_returns_stopped_without_parsing_text() {
+        let mut source = Scripted::new(vec![Some("ur:crypto-psbt/not-a-frame".to_owned())]);
+        source.actions = [TextAction::Stop].into();
+        assert!(matches!(
+            assemble(&mut Pools::new(), &mut source),
+            Outcome::Stopped
+        ));
+        assert!(source.progress.is_empty());
     }
 
     fn assembled(outcome: Outcome) -> (String, Vec<u8>) {
         match outcome {
             Outcome::Assembled { type_name, payload } => (type_name, payload),
             Outcome::Cancelled => panic!("cancelled, expected an assembled request"),
+            Outcome::Stopped => panic!("stopped, expected an assembled request"),
             Outcome::Failed { words } => panic!("failed ({words}), expected an assembled request"),
         }
     }
@@ -546,7 +680,7 @@ mod tests {
         let mut frames = Scripted::new(vec![None; 5]).cancelling_after(5);
         let mut pools = Pools::new();
         match assemble(&mut pools, &mut frames) {
-            Outcome::Cancelled => {}
+            Outcome::Cancelled | Outcome::Stopped => {}
             Outcome::Assembled { .. } => panic!("nothing was scanned, nothing can assemble"),
             Outcome::Failed { words } => {
                 panic!("a capture with nothing in it is not a failure: {words}")
@@ -602,7 +736,9 @@ mod tests {
             Outcome::Failed { words } => {
                 assert_eq!(words, super::words(ShlosiloErrorKind::UrPayloadInvalidCbor));
             }
-            Outcome::Cancelled => panic!("neither shape completes, but this is a rejection"),
+            Outcome::Cancelled | Outcome::Stopped => {
+                panic!("neither shape completes, but this is a rejection")
+            }
             Outcome::Assembled { .. } => panic!("two messages cannot assemble into one"),
         }
     }
@@ -615,7 +751,7 @@ mod tests {
         let mut frames_source = Scripted::new(first).cancelling_after(1);
         let mut pools = Pools::new();
         match assemble(&mut pools, &mut frames_source) {
-            Outcome::Cancelled => {}
+            Outcome::Cancelled | Outcome::Stopped => {}
             _ => panic!("cancel is the operator's answer, not a failure"),
         }
 

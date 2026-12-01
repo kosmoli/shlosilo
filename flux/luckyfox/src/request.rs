@@ -171,7 +171,7 @@ impl RequestSource {
             // The frames ran out before the message completed: either there was nothing
             // left at all (a session that ends quietly) or the last message is torn. Both
             // end this transport; only the torn one has words to say.
-            Outcome::Cancelled => {
+            Outcome::Cancelled | Outcome::Stopped => {
                 if self.next < frames.len() {
                     eprintln!(
                         "{}: {}",

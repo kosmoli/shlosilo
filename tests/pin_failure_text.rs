@@ -26,7 +26,10 @@ use shlosilo::business::xmr_pairing::{
 use shlosilo::chain::xmr::key_image_export::{encrypt_export_payload_into, OUTPUT_EXPORT_MAGIC};
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
-use shlosilo::failure_text::{pairing_failure_hint, pairing_failure_reason, sign_failure_text};
+use shlosilo::failure_text::{
+    pairing_failure_hint, pairing_failure_reason, seed_scan_need_session, seed_scan_not_plate,
+    seed_scan_prompt, seed_scan_ready, seed_scan_rejected, seed_scan_unreadable, sign_failure_text,
+};
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
@@ -110,6 +113,19 @@ fn sign_failure_text_matches_fixed_vocabulary() {
     assert_eq!(
         sign_failure_text(7).to_bytes(),
         b"sign failed\ninternal error (unknown code)\nreboot the device and retry"
+    );
+}
+
+#[test]
+fn seed_scan_words_match_fixed_vocabulary() {
+    assert_eq!(seed_scan_prompt().to_bytes(), b"scan qr");
+    assert_eq!(seed_scan_ready().to_bytes(), b"key session live");
+    assert_eq!(seed_scan_not_plate().to_bytes(), b"not a seed plate");
+    assert_eq!(seed_scan_unreadable().to_bytes(), b"seed plate unreadable");
+    assert_eq!(seed_scan_rejected().to_bytes(), b"seed plate rejected");
+    assert_eq!(
+        seed_scan_need_session().to_bytes(),
+        b"scan seed plate first"
     );
 }
 

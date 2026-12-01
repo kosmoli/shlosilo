@@ -190,6 +190,8 @@ pub struct Emitted {
 const SCAN_PROMPT: &str = "scan request";
 /// The scan page's footer row: the one gesture this page has.
 const SCAN_FOOTER: &str = "home: cancel";
+/// Product scanning keeps the operator's home gesture available while a session is live.
+const SCAN_PRODUCT_FOOTER: &str = "hold k1=home";
 /// Where the live view sits: the very top of the glass, so the rows it needs come off the top
 /// rather than out of the middle. `--preview` centres the same picture because its status line is
 /// one row; a scan has a prompt, a count and a footer underneath.
@@ -239,7 +241,7 @@ pub const DEFAULT_DECODE_EVERY: usize = 4;
 
 // Compile-time receipts for the page above: the count block always has at least its own row, and
 // neither block can reach the footer row — the one line that gets the operator off this screen.
-const _: () = assert!(SCAN_STATUS_ROWS >= 2);
+const _: () = assert!(SCAN_STATUS_ROWS >= 3);
 const _: () = assert!(SCAN_STATUS_TOP + SCAN_STATUS_ROWS as i32 * CELL_H <= layout::FOOTER_TOP);
 const _: () = assert!(SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT <= SCAN_STATUS_TOP as usize);
 // The prompt row and the count row both fit under the picture, and a failure page has strictly
@@ -273,6 +275,34 @@ struct ScanPage {
     /// `&'static str` and not a `String` on purpose: the only text that may reach this page is
     /// compile-time vocabulary ([`scan::words`]), so the type is the red line.
     failure: Option<&'static str>,
+    /// Sticky product notice, chosen from forms' fixed vocabulary by the caller.
+    notice: Option<&'static str>,
+    /// Product mode changes the prompt and footer, never the live view.
+    product: bool,
+}
+
+impl ScanPage {
+    /// The product controller owns this transition; the default scan page remains unchanged.
+    #[allow(dead_code)]
+    fn product() -> ScanPage {
+        ScanPage {
+            failure: None,
+            notice: None,
+            product: true,
+        }
+    }
+
+    // Wired by the product scan controller in the next task.
+    #[allow(dead_code)]
+    fn set_notice(&mut self, words: &'static str) {
+        self.notice = Some(words);
+    }
+
+    // Wired by the product scan controller in the next task.
+    #[allow(dead_code)]
+    fn clear_notice(&mut self) {
+        self.notice = None;
+    }
 }
 
 /// The scan page's status block: the accepted-frame count, or forms' failure words.
@@ -290,6 +320,16 @@ fn scan_status_lines(
     accepted: usize,
     rows_cap: usize,
 ) -> Vec<String> {
+    scan_status_lines_with_notice(failure, None, accepted, rows_cap)
+}
+
+/// The same status block with an optional sticky product notice.
+fn scan_status_lines_with_notice(
+    failure: Option<&'static str>,
+    notice: Option<&'static str>,
+    accepted: usize,
+    rows_cap: usize,
+) -> Vec<String> {
     let mut rows = Vec::new();
     match failure {
         Some(words) => {
@@ -299,7 +339,16 @@ fn scan_status_lines(
                 }
             }
         }
-        None => rows.push(format!("frames {accepted}")),
+        None => {
+            let text = notice.unwrap_or("frames");
+            if notice.is_some() {
+                for row in layout::wrap_line(text, layout::BODY_COLS) {
+                    rows.push(row.to_owned());
+                }
+            } else {
+                rows.push(format!("frames {accepted}"));
+            }
+        }
     }
     // A vocabulary entry taller than the block is a bug in forms' own table rather than
     // something to show half of; the cut is a guard so the glass cannot be overrun, and
@@ -323,6 +372,17 @@ fn paint_scan(
     panel.show()
 }
 
+/// Paint a product scan page and push the frame.
+fn paint_scan_product(
+    panel: &mut Panel,
+    view: Option<&mut Preview>,
+    page: &ScanPage,
+    accepted: usize,
+) -> io::Result<()> {
+    draw_scan_product(panel, view, page, accepted);
+    panel.show()
+}
+
 /// Draw the scan page into the panel's frame buffer and check its outer ring.
 ///
 /// Two layouts, and which one is up is the session's state rather than a style choice:
@@ -343,14 +403,57 @@ fn draw_scan(
     failure: Option<&'static str>,
     accepted: usize,
 ) {
+    draw_scan_product(
+        panel,
+        view,
+        &ScanPage {
+            failure,
+            ..ScanPage::default()
+        },
+        accepted,
+    );
+}
+
+/// The scan page's prompt, selected by its layout.
+fn scan_prompt(page: &ScanPage) -> &'static str {
+    if page.product {
+        shlosilo::failure_text::seed_scan_prompt()
+            .to_str()
+            .unwrap_or("scan qr")
+    } else {
+        SCAN_PROMPT
+    }
+}
+
+/// The scan page's footer, selected by its layout.
+fn scan_footer(page: &ScanPage) -> &'static str {
+    if page.product {
+        SCAN_PRODUCT_FOOTER
+    } else {
+        SCAN_FOOTER
+    }
+}
+
+/// Draw either the request scanner or the product scanner with its live view intact.
+fn draw_scan_product(
+    panel: &mut Panel,
+    view: Option<&mut Preview>,
+    page: &ScanPage,
+    accepted: usize,
+) {
     panel.clear();
-    match failure {
+    match page.failure {
         None => {
             if let Some(preview) = view {
                 preview.draw_view_at(panel, SCAN_VIEW_TOP);
             }
-            panel.draw_text(TEXT_MARGIN, SCAN_STATUS_TOP, SCAN_PROMPT, BODY_SCALE);
-            let status = scan_status_lines(failure, accepted, SCAN_STATUS_ROWS);
+            panel.draw_text(TEXT_MARGIN, SCAN_STATUS_TOP, scan_prompt(page), BODY_SCALE);
+            let status = scan_status_lines_with_notice(
+                page.failure,
+                page.notice,
+                accepted,
+                SCAN_STATUS_ROWS,
+            );
             let rows: Vec<&str> = status.iter().map(String::as_str).collect();
             panel.draw_lines_at(TEXT_MARGIN, SCAN_STATUS_TOP + CELL_H, &rows, BODY_SCALE);
         }
@@ -360,13 +463,18 @@ fn draw_scan(
             panel.draw_lines_at(TEXT_MARGIN, layout::BODY_TOP, &rows, BODY_SCALE);
         }
     }
-    panel.draw_text(TEXT_MARGIN, layout::FOOTER_TOP, SCAN_FOOTER, BODY_SCALE);
+    panel.draw_text(
+        TEXT_MARGIN,
+        layout::FOOTER_TOP,
+        scan_footer(page),
+        BODY_SCALE,
+    );
     // The dark outer ring is a *text* rule: a page whose words ran to the edge would be a layout
     // bug, and a QR needs its quiet zone. A viewfinder is a picture of the sensor's whole field
     // and is deliberately full-bleed — cropping it to keep two rows of border black would show
     // an operator a field the camera does not have, which is the mistake that once turned 47%
     // into what looked like 83%. So the check runs on the words-only page only.
-    if failure.is_some() {
+    if page.failure.is_some() {
         if let Some(edge) = panel.edge_touch() {
             eprintln!("scan: page lit the panel's {edge} (outer ring must stay dark)");
         }
@@ -502,12 +610,9 @@ impl<'a> BoardScan<'a> {
         if !self.panel_ok {
             return;
         }
-        if let Err(error) = paint_scan(
-            self.panel,
-            Some(&mut *self.preview),
-            self.page.failure,
-            accepted,
-        ) {
+        if let Err(error) =
+            paint_scan_product(self.panel, Some(&mut *self.preview), self.page, accepted)
+        {
             eprintln!("scan: panel: {error}");
             self.panel_ok = false;
         }
@@ -923,7 +1028,7 @@ impl LuckyFoxCarrier {
 
         match outcome {
             Outcome::Assembled { type_name, payload } => self.staged = Some((type_name, payload)),
-            Outcome::Cancelled => {
+            Outcome::Cancelled | Outcome::Stopped => {
                 eprintln!("scan: cancelled at the scan page (nothing was assembled)");
             }
             Outcome::Failed { words } => {
@@ -1507,6 +1612,41 @@ mod tests {
         };
         carrier.draw(&last);
         assert_eq!(carrier.action(), Action::Cancel);
+    }
+
+    #[test]
+    fn product_scan_page_keeps_the_live_view_and_changes_only_product_text() {
+        let mut page = ScanPage::product();
+        assert!(page.product);
+        assert_eq!(page.notice, None);
+        page.set_notice(shlosilo::failure_text::seed_scan_ready().to_str().unwrap());
+        assert_eq!(
+            scan_status_lines_with_notice(page.failure, page.notice, 99, SCAN_STATUS_ROWS),
+            vec![String::from("key session live")]
+        );
+        assert_eq!(scan_prompt(&page), "scan qr");
+        assert_eq!(scan_footer(&page), "hold k1=home");
+        page.clear_notice();
+        assert_eq!(page.notice, None);
+        assert_eq!(
+            scan_status_lines_with_notice(page.failure, page.notice, 99, SCAN_STATUS_ROWS),
+            vec![String::from("frames 99")]
+        );
+        let mut product_preview = Preview::new(640, 360, 1000, 60000).unwrap();
+        let mut dev_preview = Preview::new(640, 360, 1000, 60000).unwrap();
+        let mut product = Panel::detached();
+        draw_scan_product(&mut product, Some(&mut product_preview), &page, 99);
+        let dev_page = ScanPage {
+            notice: page.notice,
+            ..ScanPage::default()
+        };
+        let mut dev = Panel::detached();
+        draw_scan_product(&mut dev, Some(&mut dev_preview), &dev_page, 99);
+        // One frame is 64 packed columns per row on the 128-pixel glass.
+        let view_bytes = SCAN_VIEW_HEIGHT * 64;
+        assert!(product.frame()[..view_bytes].iter().any(|byte| *byte != 0));
+        assert_eq!(product.frame()[..view_bytes], dev.frame()[..view_bytes]);
+        assert_ne!(product.frame(), dev.frame(), "prompt and footer differ");
     }
 
     /// The scan page's status block, as the operator reads it: one count, or the failure's own

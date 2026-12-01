@@ -73,6 +73,15 @@ impl ShellMemory {
         )
     }
 
+    /// Erase retained key images while keeping every allocated span in place.
+    ///
+    /// The caller owns the pairing count separately and must reset it to zero as well.
+    /// Invoked by the product controller when the retained session is torn down.
+    #[allow(dead_code)]
+    pub fn clear_pairing_ki(&mut self) {
+        self.pairing_ki.fill(NO_KI_RECORD);
+    }
+
     /// Bytes held, from the spans themselves.
     pub fn total_bytes(&self) -> usize {
         self.request.len()
@@ -108,6 +117,33 @@ impl Default for ShellMemory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_pairing_ki_erases_records_without_releasing_spans() {
+        let mut memory = ShellMemory::new();
+        memory.pairing_ki[0] = WalletKiRecord {
+            transfer_idx: 7,
+            wallet_fp: [1; 8],
+            key_image: [2; 32],
+            out_pub: [3; 32],
+        };
+        memory.clear_pairing_ki();
+        assert!(memory
+            .pairing_ki
+            .iter()
+            .all(|record| record.transfer_idx == 0
+                && record.wallet_fp == [0; 8]
+                && record.key_image == [0; 32]
+                && record.out_pub == [0; 32]));
+        assert_eq!(
+            memory.pairing_ki_len(),
+            WorkspaceSizes::compute().pairing_ki
+        );
+        assert_eq!(
+            memory.total_bytes(),
+            WorkspaceSizes::compute().total_bytes()
+        );
+    }
 
     #[test]
     fn the_owner_covers_the_layout_the_flow_carves() {

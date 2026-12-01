@@ -106,6 +106,13 @@ pub trait Carrier {
     /// device) must answer `Cancel` rather than repeat a page action forever.
     fn action(&mut self) -> Action;
 
-    /// Take the artifact. Called at most once per run, after a successful sign.
+    /// Take the artifact. Called at most once per session, after a successful sign.
     fn emit(&mut self, out: &OutPiece<'_>);
+
+    /// Finish the signing attempt, on both success and failure, before anything is shown.
+    ///
+    /// Called immediately after `sign_reviewed_ws` returns and before a refusal page or
+    /// [`Carrier::emit`]. The caller uses this to drop its key session before the artifact
+    /// becomes visible. It is not called when review is cancelled before signing.
+    fn sign_finished(&mut self) {}
 }

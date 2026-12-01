@@ -65,7 +65,10 @@ pub mod surface;
 pub mod workspace;
 
 pub use error::ShellError;
-pub use flow::{run_once, ShellConfig, ShellKeys, TYPE_NAME_MAX};
+pub use flow::{
+    run_once, run_once_single, run_once_single_with_history, ExchangeHistory, ShellConfig,
+    ShellKeys, SingleOutcome, TYPE_NAME_MAX,
+};
 pub use surface::{Action, Carrier, OutPiece, Page, Request};
 pub use workspace::{workspace_bytes, WorkspaceSizes, Workspaces};
 

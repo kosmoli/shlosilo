@@ -2739,6 +2739,7 @@ dependencies = [
  "rxing",
  "shlosilo",
  "shlosilo-flux-shell",
+ "zeroize",
 ]
 
 [[package]]

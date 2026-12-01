@@ -35,6 +35,8 @@ path = "src/main.rs"
 [dependencies]
 shlosilo = { path = "../.." }
 shlosilo-flux-shell = { path = "../shell" }
+# Decoded QR text is plaintext until classified (seed plates are key material).
+zeroize = { version = "1.7", default-features = false, features = ["zeroize_derive"] }
 # QR encoding, the one third-party crate this carrier takes (same declaration as the
 # root Cargo.toml's dev-dependency, so the workspace lock already carries 1.8.1).
 # Why this crate: it is Nayuki's reference generator, `#![no_std]` + `#![forbid(unsafe_code)]`,

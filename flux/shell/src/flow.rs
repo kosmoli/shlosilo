@@ -240,11 +240,110 @@ fn kind_of(type_name: &str) -> Kind {
 /// `ws.pairing_ki`, which is a span of its own for exactly that reason. If a limits profile
 /// ever made the pairing workspace bigger than the sign workspace, the carve answers `None`
 /// and the leg refuses with forms' capacity words (never a partial carve).
+/// What one call to [`run_once_single`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SingleOutcome {
+    /// A signing request was reviewed, signed and emitted.
+    Signed,
+    /// An exchange request was answered and emitted.
+    Exchange,
+    /// The transport had no request; nothing was drawn or signed.
+    NoRequest,
+}
+
+/// Cross-call digest history for the one-request entry point.
+///
+/// Kept by the caller beside the workspaces and pairing count, never inside the carrier.
+#[derive(Default)]
+pub struct ExchangeHistory {
+    digests: [[u8; 32]; ANSWERED_MAX],
+    len: usize,
+}
+
+impl ExchangeHistory {
+    fn contains(&self, digest: &[u8; 32]) -> bool {
+        self.digests[..self.len].contains(digest)
+    }
+
+    fn record(&mut self, digest: [u8; 32]) {
+        if self.len < ANSWERED_MAX && !self.contains(&digest) {
+            self.digests[self.len] = digest;
+            self.len += 1;
+        }
+    }
+
+    /// Whether any exchange request has been recorded.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Erase every digest and forget all recorded requests.
+    pub fn clear(&mut self) {
+        self.digests.fill([0; 32]);
+        self.len = 0;
+    }
+}
+
+/// Run one request, retaining pairing key images through the caller's count.
+///
+/// Unlike [`run_once`], this never asks for a second request. The caller owns the session;
+/// the carrier's [`Carrier::sign_finished`] hook lets that caller defer dropping it until
+/// after signing, then drop its [`KeySession`] before [`Carrier::emit`] shows the signed
+/// transaction. An exchange returns [`SingleOutcome::Exchange`] so the caller can scan again
+/// with the same `ki_count` and `Workspaces`.
+///
+/// This entry point performs no cross-call exchange deduplication; use
+/// [`run_once_single_with_history`] when the transport repeats symbols.
+pub fn run_once_single<C: Carrier>(
+    carrier: &mut C,
+    config: &ShellConfig<'_>,
+    ws: &mut Workspaces<'_>,
+    ki_count: &mut usize,
+) -> Result<SingleOutcome, ShellError> {
+    run_once_single_with_history(carrier, config, ws, ki_count, None)
+}
+
+/// [`run_once_single`] with caller-owned exchange deduplication across calls.
+pub fn run_once_single_with_history<C: Carrier>(
+    carrier: &mut C,
+    config: &ShellConfig<'_>,
+    ws: &mut Workspaces<'_>,
+    ki_count: &mut usize,
+    mut history: Option<&mut ExchangeHistory>,
+) -> Result<SingleOutcome, ShellError> {
+    let history = history.take();
+    run_loop(carrier, config, ws, ki_count, history, true)
+}
+
 pub fn run_once<C: Carrier>(
     carrier: &mut C,
     config: &ShellConfig<'_>,
     ws: &mut Workspaces<'_>,
 ) -> Result<(), ShellError> {
+    let mut ki_count = 0usize;
+    let mut history = ExchangeHistory::default();
+    match run_loop(
+        carrier,
+        config,
+        ws,
+        &mut ki_count,
+        Some(&mut history),
+        false,
+    ) {
+        Ok(SingleOutcome::NoRequest) => Err(ShellError::NoRequest),
+        Ok(_) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn run_loop<C: Carrier>(
+    carrier: &mut C,
+    config: &ShellConfig<'_>,
+    ws: &mut Workspaces<'_>,
+    ki_count: &mut usize,
+    mut history: Option<&mut ExchangeHistory>,
+    stop_after_request: bool,
+) -> Result<SingleOutcome, ShellError> {
     // A page with zero rows would let `Confirm` authorise a request the operator never
     // saw, so this is refused rather than clamped.
     if config.rows_per_page == 0 {
@@ -264,22 +363,7 @@ pub fn run_once<C: Carrier>(
         pairing_ki,
     } = ws;
 
-    // The session's one piece of cross-request state (I2): how many key-image records the
-    // last pairing leg retained. Reset by every pairing, never accumulated — see the
-    // pairing leg below for why.
-    let mut ki_count = 0usize;
-    // Whether this session handed anything to the carrier (see the return contract above).
     let mut emitted = false;
-    // Which exchange requests this session has already answered, by payload digest.
-    //
-    // A camera keeps looking at whatever the operator is pointing at, and the wallet's exchange
-    // QR stays in view while its reply is on the glass — so the same request arrives again the
-    // moment the scan resumes, and answering it again puts the same reply up a second time. On
-    // the board that measured as one QR producing three identical `xmr-keyimage` emits, each one
-    // needing its own key press to dismiss. One request, one answer: the digest is what tells
-    // "the same request again" from "a new request with the same shape".
-    let mut answered = [[0u8; 32]; ANSWERED_MAX];
-    let mut answered_count = 0usize;
 
     loop {
         // ── 1. one request, staged into caller memory ────────────────────────────
@@ -290,7 +374,12 @@ pub fn run_once<C: Carrier>(
         let staged = match carrier.next_request() {
             // `None` is the operator cancelling at the scan page, or a transport with
             // nothing left: the session is over, and what it did is what it emitted.
-            None => break,
+            None => {
+                if emitted {
+                    return Ok(SingleOutcome::Exchange);
+                }
+                return Ok(SingleOutcome::NoRequest);
+            }
             Some(req) => stage_request(req, &mut type_name, &mut request[..], &mut payload_len),
         };
         if let Err(e) = staged {
@@ -311,7 +400,10 @@ pub fn run_once<C: Carrier>(
                 let digest = sha256::hash(payload).ok();
                 if config.dedupe_exchange {
                     if let Some(digest) = digest {
-                        if answered[..answered_count].contains(&digest) {
+                        if history.as_deref().is_some_and(|h| h.contains(&digest)) {
+                            if stop_after_request {
+                                return Ok(SingleOutcome::NoRequest);
+                            }
                             continue;
                         }
                     }
@@ -323,7 +415,7 @@ pub fn run_once<C: Carrier>(
                     sign_ws,
                     out,
                     pairing_ki,
-                    &mut ki_count,
+                    &mut *ki_count,
                 )?;
                 carrier.emit(&OutPiece {
                     type_name: reply,
@@ -331,10 +423,12 @@ pub fn run_once<C: Carrier>(
                 });
                 emitted = true;
                 if let Some(digest) = digest {
-                    if answered_count < ANSWERED_MAX {
-                        answered[answered_count] = digest;
-                        answered_count += 1;
+                    if let Some(history) = history.as_deref_mut() {
+                        history.record(digest);
                     }
+                }
+                if stop_after_request {
+                    return Ok(SingleOutcome::Exchange);
                 }
                 continue;
             }
@@ -481,12 +575,15 @@ pub fn run_once<C: Carrier>(
             tag,
             payload,
             reviewed,
-            &pairing_ki[..ki_count],
+            &pairing_ki[..*ki_count],
             config.entropy,
             Some(&mut sign_ws),
             None,
             out,
         );
+        // Teardown is unconditional once signing was attempted, including a refusal. The
+        // caller may drop its key session before either an error page or the artifact appears.
+        carrier.sign_finished();
         let signed_len = match signed {
             Ok(n) => n,
             Err(e) => return Err(refuse(carrier, e)),
@@ -500,16 +597,8 @@ pub fn run_once<C: Carrier>(
         });
         // One session, one signature (I5): a second signing request in the same transport
         // is never read.
-        return Ok(());
+        return Ok(SingleOutcome::Signed);
     }
-
-    if emitted {
-        // The session did its work (exchange legs answered) and ended without a signing
-        // leg. Nothing was signed, and `Carrier::emit` holds the record of what left.
-        return Ok(());
-    }
-    // Nothing was ever handed over: the carrier had no request at all.
-    Err(ShellError::NoRequest)
 }
 
 /// Answer one exchange leg: forms' pairing chain over this run's key material.
@@ -685,4 +774,23 @@ fn refuse<C: Carrier>(carrier: &mut C, error: ShlosiloError) -> ShellError {
         status: None,
     });
     ShellError::Refused
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_exchange_history_erases_every_digest_slot() {
+        let mut history = ExchangeHistory::default();
+        history.record([0x11; 32]);
+        history.record([0x22; 32]);
+        history.clear();
+        assert!(history.is_empty());
+        assert_eq!(history.len, 0);
+        assert_eq!(history.digests, [[0; 32]; ANSWERED_MAX]);
+        history.record([0x11; 32]);
+        assert_eq!(history.digests[0], [0x11; 32]);
+        assert_eq!(history.len, 1);
+    }
 }
