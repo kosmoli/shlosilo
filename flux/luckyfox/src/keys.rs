@@ -59,11 +59,11 @@ const SAMPLE_SLEEP: Duration = Duration::from_micros(500);
 /// something only a machine can do.
 pub const CHORD_WINDOW_MS: u32 = 80;
 
-/// How long K1 must be held to mean cancel, in milliseconds.
+/// How long K1 must be held to mean home/cancel, in milliseconds.
 ///
-/// 800 ms sits between the measured *tap* (K1 433-447 ms, K2 434-587 ms) and the measured
-/// *deliberate long press* (1288-1717 ms), so neither gesture can be produced by accident.
-pub const CANCEL_HOLD_MS: u32 = 800;
+/// 2000 ms is the product's deliberate long-press threshold, beyond the measured taps
+/// (K1 433-447 ms, K2 434-587 ms) and the earlier 1288-1717 ms holds.
+pub const CANCEL_HOLD_MS: u32 = 2000;
 
 /// Which key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,7 +174,7 @@ impl KeyState {
 
 /// The design's timing rules as a pure state machine over `(KeyState, Instant)` samples.
 ///
-/// Kept separate from the pin I/O so the 80 ms / 800 ms rules can be tested on a host: they
+/// Kept separate from the pin I/O so the 80 ms / 2000 ms rules can be tested on a host: they
 /// are exactly the part a board makes expensive to check by hand, and exactly the part a
 /// constant change would silently break.
 #[derive(Debug, Default)]
@@ -456,14 +456,14 @@ mod tests {
     fn k1_held_past_the_threshold_reports_cancel_before_the_release() {
         let mut driver = Driver::new();
         driver.sample(0, true, false);
-        // Nothing at 700 ms (still a tap), the hold at 820 ms.
-        assert!(edges(&driver.sample(700, true, false)).is_empty());
-        let produced = driver.sample(820, true, false);
+        // Nothing at 1900 ms (still a tap), the hold at 2100 ms.
+        assert!(driver.sample(1900, true, false).is_empty());
+        let produced = driver.sample(2100, true, false);
         assert!(produced
             .iter()
             .any(|input| matches!(input, Input::K1Hold { ms } if *ms >= CANCEL_HOLD_MS)));
         // The release is swallowed: cancel must not also turn a page.
-        let produced = driver.sample(1300, false, false);
+        let produced = driver.sample(2600, false, false);
         assert!(edges(&produced).is_empty(), "{produced:?}");
     }
 
@@ -495,6 +495,6 @@ mod tests {
         // Registered meaning, not detected here: the mapping lives in the carrier.
         assert_eq!(KeyId::K1.label(), "K1");
         assert_eq!(CHORD_WINDOW_MS, 80);
-        assert_eq!(CANCEL_HOLD_MS, 800);
+        assert_eq!(CANCEL_HOLD_MS, 2000);
     }
 }

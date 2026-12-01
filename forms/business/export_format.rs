@@ -47,7 +47,7 @@ fn err() -> ShlosiloError {
 /// Optional strings a format may carry. All borrowed: nothing here allocates.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExportLabels<'a> {
-    /// Wallet name (formats 2 and 6 carry one).
+    /// Wallet name (formats 2 and 5 carry one).
     pub label: Option<&'a str>,
     /// `name` written on each hdkey entry (reference firmware writes its brand).
     pub key_name: Option<&'a str>,
@@ -135,10 +135,10 @@ fn hex32(bytes: &[u8; 32]) -> [u8; 64] {
 /// The UR type name a shape is framed with, or `None` when the shape is plain
 /// text that goes on screen as one static QR (no framing to do).
 ///
-/// This is the decision the reference firmware makes the same way: a UR message
-/// that needs more than one 200-byte fragment animates, one that fits stays a
-/// single QR (`ur-parse-lib::keystone_ur_encoder::probe_encode`). The device
-/// takes this answer and hands payload + type to its frame encoder.
+/// This is a shape decision, not a fragmentation decision: the two BC-UR shapes
+/// use the carousel, which chooses one frame or a fountain set by drawability;
+/// the three text shapes use one static QR. The reference firmware makes the
+/// same shape split.
 pub fn ur_type(format: ExportFormat) -> Option<crate::ur::ur_encode::UrTypeTag> {
     match format {
         ExportFormat::UrCryptoAccount => Some(crate::ur::ur_encode::UrTypeTag::CryptoAccount),
@@ -149,11 +149,18 @@ pub fn ur_type(format: ExportFormat) -> Option<crate::ur::ur_encode::UrTypeTag> 
     }
 }
 
+/// Caller-buffer capacity required by every account-export payload.
+///
+/// The FFI query and the product export builder both use this value so the
+/// device menu, the C ABI and the QR carousel cannot disagree about the cap.
+pub const fn max_len() -> usize {
+    4096
+}
+
 /// The shape's payload bytes, without any UR wrapper.
 ///
-/// For the three BC-UR shapes this is the CBOR message the frame encoder
-/// fragments; for the three text shapes it is the text itself (a static QR is
-/// its only rendering).
+/// The two BC-UR shapes carry CBOR that the frame encoder fragments; the three
+/// text shapes carry the static QR text itself.
 pub fn payload(
     format: ExportFormat,
     seed: &[u8; 64],
@@ -161,15 +168,15 @@ pub fn payload(
     labels: &ExportLabels<'_>,
     out: &mut [u8],
 ) -> Result<usize> {
-    let coin = match network {
-        Network::BitcoinMainnet => 0,
-        Network::BitcoinTestnet => 1,
-        _ => return Err(err()),
-    };
     let mfp = master_fingerprint_from_seed(seed)?;
 
     match format {
         ExportFormat::UrCryptoAccount => {
+            let coin = match network {
+                Network::BitcoinMainnet => 0,
+                Network::BitcoinTestnet => 1,
+                _ => return Err(err()),
+            };
             let paths = btc_paths(coin);
             let xpubs: [crypto_hd_key::Bip32XPub; 4] = [
                 xpub_from_seed(seed, &paths[0])?,
@@ -202,6 +209,11 @@ pub fn payload(
             crypto_account::encode_payload(&mfp, &outputs, out)
         }
         ExportFormat::UrCryptoHdKey => {
+            let coin = match network {
+                Network::BitcoinMainnet => 0,
+                Network::BitcoinTestnet => 1,
+                _ => return Err(err()),
+            };
             let path = eth_path(coin);
             let xpub = xpub_from_seed(seed, &path)?;
             crypto_hd_key::encode_with_meta_payload(
@@ -215,6 +227,11 @@ pub fn payload(
         }
         // Text shapes: the payload IS the text (rendered as one static QR).
         ExportFormat::BitcoinXpubUri => {
+            let coin = match network {
+                Network::BitcoinMainnet => 0,
+                Network::BitcoinTestnet => 1,
+                _ => return Err(err()),
+            };
             let path = DerivationPath::parse(&path_str(84, coin))?;
             let xpub = xpub_from_seed(seed, &path)?;
             let label = labels.label.ok_or_else(err)?;
@@ -430,6 +447,11 @@ mod tests {
     }
 
     #[test]
+    fn max_len_is_the_export_buffer_contract() {
+        assert_eq!(max_len(), 4096);
+    }
+
+    #[test]
     fn five_labels_in_listing_order() {
         assert_eq!(format_count(), 5);
         assert_eq!(format_label(0), Some("ur:crypto-account"));
@@ -517,6 +539,48 @@ mod tests {
             assert!(
                 build(f, &SEED, Network::BitcoinMainnet, &labels(), &mut tiny).is_err(),
                 "{f:?} must refuse a 16-byte buffer"
+            );
+        }
+    }
+
+    #[test]
+    fn monero_text_exports_ignore_the_bitcoin_network() {
+        if !MONERO_LEG {
+            return;
+        }
+        let networks = [
+            Network::BitcoinMainnet,
+            Network::BitcoinTestnet,
+            Network::BitcoinRegtest,
+        ];
+        for format in [
+            ExportFormat::MoneroViewOnlyJsonUnlabelled,
+            ExportFormat::MoneroViewOnlyJsonLabelled,
+        ] {
+            let mut outputs = [vec![0u8; 4096], vec![0u8; 4096], vec![0u8; 4096]];
+            let mut lengths = [0usize; 3];
+            for (index, network) in networks.into_iter().enumerate() {
+                lengths[index] = payload(format, &SEED, network, &labels(), &mut outputs[index])
+                    .unwrap_or_else(|error| panic!("{format:?} on {network:?}: {error:?}"));
+            }
+            assert_eq!(lengths[0], lengths[1], "{format:?} mainnet/testnet length");
+            assert_eq!(lengths[0], lengths[2], "{format:?} mainnet/regtest length");
+            assert_eq!(&outputs[0][..lengths[0]], &outputs[1][..lengths[1]]);
+            assert_eq!(&outputs[0][..lengths[0]], &outputs[2][..lengths[2]]);
+        }
+    }
+
+    #[test]
+    fn bitcoin_regtest_is_refused_by_every_bitcoin_export_arm() {
+        let mut out = vec![0u8; 4096];
+        for format in [
+            ExportFormat::UrCryptoAccount,
+            ExportFormat::UrCryptoHdKey,
+            ExportFormat::BitcoinXpubUri,
+        ] {
+            assert!(
+                payload(format, &SEED, Network::BitcoinRegtest, &labels(), &mut out).is_err(),
+                "{format:?} must reject Bitcoin regtest"
             );
         }
     }

@@ -16,8 +16,9 @@
 //!
 //! `pairing_ki` is the one span that carries state *between* requests inside a session: the
 //! XMR pairing leg writes one key-image record per wallet transfer and the signing leg reads
-//! them back (design 2026-11-30 §2 I2/I6). One session is one [`shlosilo_flux_shell::run_once`]
-//! call, so the pool is owned next to the run — outliving exactly as much as the session does.
+//! them back (design 2026-11-30 §2 I2/I6). The one-shot review flow uses one `run_once` call;
+//! the product loop keeps these spans for the whole retained [`shlosilo::types::key_session::KeySession`]
+//! and clears the pairing pool whenever that session is replaced or torn down.
 
 use shlosilo::business::sign::{SignWsLayout, WalletKiRecord};
 use shlosilo::chain::btc::psbt::KvRec;
@@ -77,7 +78,6 @@ impl ShellMemory {
     ///
     /// The caller owns the pairing count separately and must reset it to zero as well.
     /// Invoked by the product controller when the retained session is torn down.
-    #[allow(dead_code)]
     pub fn clear_pairing_ki(&mut self) {
         self.pairing_ki.fill(NO_KI_RECORD);
     }

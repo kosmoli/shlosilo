@@ -1,16 +1,18 @@
-//! LuckyFox carrier — M2: the review flow on a fixture request.
+//! LuckyFox carrier — the default product loop plus diagnostic bring-up modes.
 //!
 //! The first real-hardware carrier of `flux/shell`: Luckfox Pico Mini B (RV1103, Linux,
 //! armv7l), a 128x128 SSD1327 panel on SPI0 and two keys. See `Cargo.toml` for the design
 //! notes and `README.md` (this directory) for the carrier contract, the wiring, the review
-//! layout and what is deliberately not implemented yet.
+//! layout and the current limitations.
 //!
 //! # Modes
 //!
 //! ```text
-//! shlosilo-flux-luckyfox                       # identity page (same as --identity)
-//! shlosilo-flux-luckyfox --identity            # 2x "SHLOSILO" + version, panel and carrier names
-//! shlosilo-flux-luckyfox --panel-test          # white / black / checkerboard / border, 1 s each
+//! shlosilo-flux-luckyfox                    # product MAIN page (same as --product)
+//! shlosilo-flux-luckyfox --product         # K1 export, K2 camera; seed plate when no session
+//! shlosilo-flux-luckyfox --product-dry-run SCRIPT  # host run of the same product loop
+//! shlosilo-flux-luckyfox --identity         # diagnostic identity page
+//! shlosilo-flux-luckyfox --panel-test       # white / black / checkerboard / border, 1 s each
 //! shlosilo-flux-luckyfox --keys                # live K1/K2 page + every key event with hold time
 //! shlosilo-flux-luckyfox --carrier-demo        # one synthetic Page through the Carrier seam
 //! shlosilo-flux-luckyfox --capture-frame PATH  # N frames of raw NV12 luma from the camera
@@ -26,12 +28,25 @@
 //! shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]
 //! ```
 //!
+//! * No arguments, or `--product`, runs the product loop. MAIN offers `k1 export k2 camera`;
+//!   K1 opens export (scanning a seed plate first only when no session is live) and K2 scans a
+//!   request for signing. `--seed-hex` and `--in` are rejected in this mode. Panel, keys, camera
+//!   and sensor open once; the workspace is allocated once and entropy is read once; exchange
+//!   legs retain their key session, key images and deduplication history. A signed artifact is
+//!   held until the session is dropped, then shown on an operator-paced carousel (`cycles = 0`).
+//!   `--identity` remains the diagnostic identity page.
+//! * `--product-dry-run SCRIPT` runs the same product loop, review/sign path, teardown and UR
+//!   rendering on a host with no panel, keys, camera, sensor or `/dev/hwrng`; entropy comes
+//!   directly from `/dev/urandom`. Its line-oriented ASCII script supplies independent FIFO
+//!   queues of `input camera|export|prev|next|select|home` and `scan plate TEXT`,
+//!   `scan request PATH`, `scan cancel` events. Blank lines and lines whose first non-space
+//!   character is `#` are ignored. `--seed-hex`, `--in` and `--scan` are rejected.
 //! * `--review` runs the whole flow on the board: get the request — from `--in`, a recorded
 //!   frame set, or off the camera with `--scan` — show its review pages (K2 = next, K1 =
 //!   previous, both = confirm, K1 held = cancel), sign on confirm, then hand the artifact to the
 //!   QR carousel ([`carrier::LuckyFoxCarrier::emit`]): forms frames it into UR frames, each
 //!   frame is drawn at 1 px/module for `--dwell-ms` (default 120), the set is repeated `--cycles`
-//!   times (default 3, 0 = until a key is pressed), and every frame prints one line naming the
+//!   times (default 0, until a key is pressed), and every frame prints one line naming the
 //!   version and module count it landed on. `--review` takes **exactly one** transport: `--in F`
 //!   or `--scan`, never both and never neither (that is a usage error, by name).
 //! * `--scan` is the camera transport, and it is only a transport: on its own it names no mode.
@@ -101,7 +116,7 @@
 //!   number does not advance and the file the slot held is left alone, because the one behaviour
 //!   an operator must never get is a receipt for a frame that was not saved
 //!   ([`preview::Shutter`] says how). Exiting takes a deliberate gesture instead — either key
-//!   held past `keys::CANCEL_HOLD_MS` (800 ms; the measured taps are 433-587 ms and the measured
+//!   held past `keys::CANCEL_HOLD_MS` (2000 ms; the measured taps are 433-587 ms and the measured
 //!   deliberate holds 1288-1717 ms) or both keys inside the 80 ms chord window — since a stray
 //!   touch during aiming must not end the run ([`preview_action`] is the whole mapping). The
 //!   panel, the camera and the sensor node are opened **once**, not per frame.
@@ -132,7 +147,9 @@
 mod camera;
 mod carousel;
 mod carrier;
+mod dry_run;
 mod entropy;
+mod export;
 mod font;
 mod gpio;
 mod keys;
@@ -141,6 +158,7 @@ mod layout;
 mod memory;
 mod panel;
 mod preview;
+mod product;
 mod qr;
 mod request;
 mod scan;
@@ -152,20 +170,32 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use shlosilo::business::export_format;
 use shlosilo::network::Network;
-use shlosilo_flux_shell::{run_once, Carrier as _, ShellConfig, ShellError, ShellKeys};
+use shlosilo::types::key_session::KeySession;
+use shlosilo_flux_shell::{
+    run_once, run_once_single_with_history, Carrier, ExchangeHistory, Page, ShellConfig,
+    ShellError, ShellKeys, SingleOutcome,
+};
+use zeroize::Zeroizing;
 
 use crate::camera::{Camera, SensorControls};
-use crate::carrier::LuckyFoxCarrier;
+use crate::carrier::{CarouselExit, LuckyFoxCarrier};
 use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys};
 use crate::layout::ROWS_MAX;
 use crate::memory::ShellMemory;
 use crate::panel::{chars_fit, clip_chars, text_width, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
 use crate::preview::{Preview, Sampling, Shutter};
+use crate::product::{ProductInput, ProductPage, ProductUiState};
 use crate::request::RequestSource;
 
 /// One line, printed for `--help` and for anything unrecognised.
-const USAGE: &str = "usage: shlosilo-flux-luckyfox [--identity|--panel-test|--keys|--carrier-demo]
+const USAGE: &str =
+    "usage: shlosilo-flux-luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2]
+                              [--width W] [--height H] [--decode-every N] [--rows N]
+                              [--network X] [--mfp M] [--dwell-ms MS]
+       shlosilo-flux-luckyfox --product-dry-run SCRIPT [--rows N] [--network X] [--mfp M]
+       shlosilo-flux-luckyfox [--identity|--panel-test|--keys|--carrier-demo]
        shlosilo-flux-luckyfox --capture-frame PATH [--frames N] [--device /dev/video11]
                               [--width W] [--height H]
        shlosilo-flux-luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]
@@ -176,7 +206,14 @@ const USAGE: &str = "usage: shlosilo-flux-luckyfox [--identity|--panel-test|--ke
                               [--sensor /dev/v4l-subdev2] [--rows N] [--network X] [--mfp M]
                               [--dwell-ms MS] [--cycles N]
        shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
-       shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]";
+       shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]
+
+product-dry-run SCRIPT grammar (blank lines and lines whose first non-space char is # are ignored):
+  input camera|export|prev|next|select|home
+  scan plate TEXT
+  scan request PATH
+  scan cancel
+TEXT and PATH are the remainder of their line. Inputs and scans are independent FIFO queues.";
 
 /// Largest `--dwell-ms` this carrier accepts.
 ///
@@ -197,7 +234,11 @@ const FRAMES_MAX: usize = 600;
 /// What the operator asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
-    /// Identity page: what this build is, on the glass. The default.
+    /// The default product loop: MAIN, camera scanning, retained pairing and deferred signing.
+    Product,
+    /// The same product loop on the host, driven by a script instead of hardware.
+    ProductDryRun,
+    /// Diagnostic identity page: what this build is, on the glass.
     Identity,
     /// Four full-screen images, one second each.
     PanelTest,
@@ -225,6 +266,7 @@ impl Mode {
     /// The argument that selects this mode, and its description for the usage line.
     fn from_flag(flag: &str) -> Option<Mode> {
         Some(match flag {
+            "--product" => Mode::Product,
             "--identity" => Mode::Identity,
             "--panel-test" => Mode::PanelTest,
             "--keys" => Mode::Keys,
@@ -263,6 +305,8 @@ struct Options {
     mode: Mode,
     /// `--in`: the request file (one `ur:` frame per line).
     input: Option<PathBuf>,
+    /// `--product-dry-run`: the script that supplies product inputs and scans.
+    product_script: Option<PathBuf>,
     /// `--scan`: read the request off the camera instead of out of `--in`.
     ///
     /// A transport and not a mode: `--review` is the only mode with two of them, and the parser
@@ -327,6 +371,7 @@ impl core::fmt::Debug for Options {
             .debug_struct("Options")
             .field("mode", &self.mode)
             .field("input", &self.input)
+            .field("product_script", &self.product_script)
             .field("scan", &self.scan)
             .field("seed", &self.seed.map(|_| "<64 bytes redacted>"))
             .field("rows", &self.rows)
@@ -375,6 +420,8 @@ fn main() -> ExitCode {
     };
 
     let result = match options.mode {
+        Mode::Product => product_loop(&options),
+        Mode::ProductDryRun => dry_run::run(&options),
         Mode::Identity => identity(),
         Mode::PanelTest => panel_test(),
         Mode::Keys => keys_mode(),
@@ -402,6 +449,7 @@ fn main() -> ExitCode {
 fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut mode: Option<Mode> = None;
     let mut input: Option<PathBuf> = None;
+    let mut product_script: Option<PathBuf> = None;
     let mut scan = false;
     let mut seed: Option<[u8; 64]> = None;
     let mut rows = layout::DEFAULT_ROWS;
@@ -434,10 +482,20 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
             continue;
         }
         match argument.as_str() {
-            // The one mode flag that carries a value: `--capture-frame PATH`.
+            // Mode flags that carry a value are matched by hand.
             "--capture-frame" => {
                 select_mode(&mut mode, Mode::CaptureFrame, &argument)?;
                 capture_path = Some(PathBuf::from(value(&mut arguments, "--capture-frame")?));
+            }
+            "--product-dry-run" => {
+                select_mode(&mut mode, Mode::ProductDryRun, &argument)?;
+                let path = value(&mut arguments, "--product-dry-run")?;
+                if path.is_empty() {
+                    return Err(ParseError::Message(String::from(
+                        "--product-dry-run: the script path cannot be empty",
+                    )));
+                }
+                product_script = Some(PathBuf::from(path));
             }
             "--frames" => {
                 let raw = value(&mut arguments, "--frames")?;
@@ -578,7 +636,37 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
         }
     }
 
-    let mode = mode.unwrap_or(Mode::Identity);
+    let mode = mode.unwrap_or(Mode::Product);
+    if mode == Mode::Product {
+        if seed.is_some() {
+            return Err(ParseError::Usage(String::from(
+                "--product takes its seed only from a scanned plate; --seed-hex is not supported",
+            )));
+        }
+        if input.is_some() {
+            return Err(ParseError::Usage(String::from(
+                "--product scans the camera; --in is not supported",
+            )));
+        }
+    }
+    if mode == Mode::ProductDryRun {
+        if seed.is_some() {
+            return Err(ParseError::Usage(String::from(
+                "--product-dry-run takes its seed only from a scanned plate; --seed-hex is not \
+                 supported",
+            )));
+        }
+        if input.is_some() {
+            return Err(ParseError::Usage(String::from(
+                "--product-dry-run loads requests from its script; --in is not supported",
+            )));
+        }
+        if scan {
+            return Err(ParseError::Usage(String::from(
+                "--product-dry-run loads scans from its script; --scan is not supported",
+            )));
+        }
+    }
     // `--scan` names a transport, and `--review` is the only mode that has two of them: a run
     // that asked for the camera while doing something else asked for nothing.
     if scan && mode != Mode::Review {
@@ -633,6 +721,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     Ok(Options {
         mode,
         input,
+        product_script,
         scan,
         decode_every,
         seed,
@@ -959,7 +1048,7 @@ fn carrier_demo() -> Result<ExitCode, String> {
         page.page, page.pages
     );
 
-    let action = shlosilo_flux_shell::Carrier::action(&mut carrier);
+    let action = Carrier::action(&mut carrier);
     println!("carrier-demo: operator did {action:?}");
     Ok(ExitCode::SUCCESS)
 }
@@ -1047,13 +1136,543 @@ fn review(options: &Options) -> Result<ExitCode, String> {
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
-        entropy: &entropy,
+        entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
     Ok(flow_exit_code(&result, carrier.emitted(), carrier.emits()))
+}
+
+/// The default product loop: one camera, one workspace and one entropy read for the whole run.
+///
+/// A key session survives exchange legs, but never survives a return to MAIN or an error. The
+/// shell's signed artifact is deferred until that session has been dropped, so key material and
+/// the artifact are never alive in the carrier at the same time.
+fn product_loop(options: &Options) -> Result<ExitCode, String> {
+    let panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
+    let keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
+    let carrier = LuckyFoxCarrier::product_scanning(
+        panel,
+        keys,
+        &options.device,
+        &options.sensor,
+        options.width,
+        options.height,
+        options.decode_every,
+    )
+    .map_err(|e| e.to_string())?
+    .with_playback(carrier::Playback {
+        dwell_ms: options.dwell_ms,
+        // Product carousels are operator-paced: a signed transaction or pairing reply stays on
+        // the glass until the deliberate exit gesture for its policy.
+        cycles: 0,
+    });
+    let entropy = entropy::run_entropy()?;
+    run_product_loop(options, carrier, entropy)
+}
+
+/// Run the product state machine over an already constructed carrier.
+///
+/// Board Product and `--product-dry-run` share this loop, including session teardown, result
+/// classification, deferred signed-artifact presentation, export selection and page transitions.
+/// The caller owns the entropy source: the board reads its TRNG, while the host dry-run reads
+/// `/dev/urandom` without probing hardware. Every return and error funnels through the same
+/// teardown so retained key images and deferred artifacts cannot survive an early exit.
+fn run_product_loop(
+    options: &Options,
+    mut carrier: LuckyFoxCarrier,
+    entropy: Zeroizing<[u8; entropy::ENTROPY_LEN]>,
+) -> Result<ExitCode, String> {
+    let mut memory = ShellMemory::new();
+    let mut session: Option<KeySession> = None;
+    let mut ki_count = 0usize;
+    let mut history = ExchangeHistory::default();
+    let mut state = ProductUiState::new();
+    let mut rendered_page: Option<ProductPage> = None;
+    let ready_notice = shlosilo::failure_text::seed_scan_ready()
+        .to_str()
+        .expect("forms scan notice is UTF-8");
+
+    if carrier.is_dry_run() {
+        eprintln!(
+            "product-dry-run: {} rows/page; ur pools {} B, shell workspace {} B incl. sign ws {} B, \
+             pairing retention {} records; no hardware opened",
+            options.rows,
+            carrier.request_pool_bytes(),
+            memory.total_bytes(),
+            memory.sign_ws_len(),
+            memory.pairing_ki_len(),
+        );
+    } else {
+        eprintln!(
+            "product: camera {} sensor {} ({}x{}, {} rows/page; ur pools {} B, shell workspace {} B \
+             incl. sign ws {} B, pairing retention {} records; carousels until operator exit)",
+            options.device,
+            options.sensor,
+            options.width,
+            options.height,
+            options.rows,
+            carrier.request_pool_bytes(),
+            memory.total_bytes(),
+            memory.sign_ws_len(),
+            memory.pairing_ki_len(),
+        );
+    }
+
+    let result = (|| {
+        loop {
+            if carrier.dry_run_finished() {
+                return Ok(ExitCode::SUCCESS);
+            }
+            let page = state.page;
+            if rendered_page != Some(page) {
+                match page {
+                    ProductPage::Main | ProductPage::ExportList => {
+                        draw_product_page(&mut carrier, page, state.export_index);
+                    }
+                    // Error is painted by enter_product_error so fixed refusal and scan-failure
+                    // words keep ownership of the glass.
+                    _ => {}
+                }
+                rendered_page = Some(page);
+            }
+
+            match page {
+                ProductPage::Main => {
+                    let input = carrier
+                        .next_product_input(page)
+                        .map_err(|error| format!("keys: {error}"))?;
+                    match input {
+                        ProductInput::Export => {
+                            if session.is_some() {
+                                state.export_with_session();
+                            } else {
+                                teardown_product(
+                                    &mut session,
+                                    &mut memory,
+                                    &mut ki_count,
+                                    &mut history,
+                                    &mut carrier,
+                                );
+                                state.export_without_session();
+                            }
+                        }
+                        ProductInput::Camera => {
+                            teardown_product(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                                &mut carrier,
+                            );
+                            state.camera();
+                        }
+                        ProductInput::Home => {
+                            teardown_product(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                                &mut carrier,
+                            );
+                            state.main();
+                        }
+                        ProductInput::None => {}
+                        ProductInput::Prev | ProductInput::Next | ProductInput::Select => {}
+                    }
+                }
+                ProductPage::ExportList => {
+                    let input = carrier
+                        .next_product_input(page)
+                        .map_err(|error| format!("keys: {error}"))?;
+                    match input {
+                        ProductInput::Select => {
+                            let Some(format) = export_format::format_at(state.export_index) else {
+                                teardown_product(
+                                    &mut session,
+                                    &mut memory,
+                                    &mut ki_count,
+                                    &mut history,
+                                    &mut carrier,
+                                );
+                                enter_product_error(&mut carrier, &mut state, true);
+                                continue;
+                            };
+                            let Some(key_session) = session.as_ref() else {
+                                teardown_product(
+                                    &mut session,
+                                    &mut memory,
+                                    &mut ki_count,
+                                    &mut history,
+                                    &mut carrier,
+                                );
+                                enter_product_error(&mut carrier, &mut state, true);
+                                continue;
+                            };
+                            let payload =
+                                match export::build_export(key_session, format, options.network) {
+                                    Ok(payload) => payload,
+                                    Err(error) => {
+                                        eprintln!("export: {:?}", error.kind);
+                                        teardown_product(
+                                            &mut session,
+                                            &mut memory,
+                                            &mut ki_count,
+                                            &mut history,
+                                            &mut carrier,
+                                        );
+                                        enter_product_error(&mut carrier, &mut state, true);
+                                        continue;
+                                    }
+                                };
+
+                            // The payload is now self-contained. Drop the seed and all retained
+                            // pairing state before any export bytes reach the carrier.
+                            clear_product_session(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                            );
+                            state.export_emit();
+                            let presented = match payload.ur_type_name() {
+                                Some(type_name) => {
+                                    carrier.present_export_ur(type_name, payload.bytes())
+                                }
+                                None => match payload.text() {
+                                    Some(text) => carrier.present_static_text(text),
+                                    None => {
+                                        eprintln!("export: text payload is not valid UTF-8");
+                                        false
+                                    }
+                                },
+                            };
+                            drop(payload);
+                            if presented {
+                                state.export_finished();
+                            } else {
+                                teardown_product(
+                                    &mut session,
+                                    &mut memory,
+                                    &mut ki_count,
+                                    &mut history,
+                                    &mut carrier,
+                                );
+                                enter_product_error(&mut carrier, &mut state, true);
+                            }
+                        }
+                        ProductInput::Home => {
+                            teardown_product(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                                &mut carrier,
+                            );
+                            state.main();
+                        }
+                        ProductInput::Prev | ProductInput::Next => {
+                            if move_export_selection(&mut state, input) {
+                                draw_product_page(&mut carrier, page, state.export_index);
+                            }
+                        }
+                        ProductInput::None => {}
+                        ProductInput::Export | ProductInput::Camera => {}
+                    }
+                }
+                ProductPage::Scan => {
+                    let staged = carrier.scan_product(&mut session, &mut state);
+                    if !staged {
+                        if carrier.scan_failed() {
+                            teardown_product(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                                &mut carrier,
+                            );
+                            // The scan page already carries forms' fixed failure words.
+                            enter_product_error(&mut carrier, &mut state, false);
+                        } else if state.notice == Some(ready_notice) {
+                            // Handling the plate replaced the session inside the scanner. None of
+                            // the old session's retained state may cross into the new one.
+                            clear_product_retention(&mut memory, &mut ki_count, &mut history);
+                            carrier.discard_deferred_emit();
+                            // `plate_imported` selected Scan for a sign plate and ExportList for
+                            // an export plate; keep that choice and let the next loop present it.
+                        } else {
+                            teardown_product(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                                &mut carrier,
+                            );
+                            state.main();
+                        }
+                        continue;
+                    }
+
+                    state.review();
+                    let emits_before = carrier.emits();
+                    let result = match session.as_ref() {
+                        Some(key_session) => {
+                            let config = ShellConfig {
+                                keys: ShellKeys::Session(key_session),
+                                network: options.network,
+                                master_fingerprint: options.master_fingerprint,
+                                rows_per_page: options.rows,
+                                entropy: &*entropy,
+                                dedupe_exchange: true,
+                            };
+                            run_once_single_with_history(
+                                &mut carrier,
+                                &config,
+                                &mut memory.borrow(),
+                                &mut ki_count,
+                                Some(&mut history),
+                            )
+                        }
+                        None => {
+                            eprintln!("product: a request arrived without a scanned key session");
+                            Err(ShellError::Misconfigured)
+                        }
+                    };
+                    let decision = classify_product_result(
+                        &result,
+                        true,
+                        carrier.emits() != emits_before,
+                        carrier.last_carousel_exit(),
+                        carrier.has_deferred_emit(),
+                    );
+                    match decision {
+                        ProductDecision::FlushSigned => {
+                            state.sign_finished();
+                            clear_product_session(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                            );
+                            state.signed_tx();
+                            if carrier.flush_deferred_emit().is_some() {
+                                state.signed_tx_finished();
+                            } else {
+                                enter_product_error(&mut carrier, &mut state, true);
+                            }
+                        }
+                        ProductDecision::ContinueScan => state.pairing_finished(),
+                        ProductDecision::Main => {
+                            teardown_product(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                                &mut carrier,
+                            );
+                            state.main();
+                        }
+                        ProductDecision::Error => {
+                            let preserve_refusal = matches!(result, Err(ShellError::Refused));
+                            teardown_product(
+                                &mut session,
+                                &mut memory,
+                                &mut ki_count,
+                                &mut history,
+                                &mut carrier,
+                            );
+                            enter_product_error(&mut carrier, &mut state, !preserve_refusal);
+                        }
+                    }
+                }
+                ProductPage::Error => {
+                    let input = carrier
+                        .next_product_input(page)
+                        .map_err(|error| format!("keys: {error}"))?;
+                    if input == ProductInput::Home {
+                        state.main();
+                    }
+                }
+                ProductPage::Review
+                | ProductPage::SignDone
+                | ProductPage::SignedTx
+                | ProductPage::ExportEmit => {
+                    teardown_product(
+                        &mut session,
+                        &mut memory,
+                        &mut ki_count,
+                        &mut history,
+                        &mut carrier,
+                    );
+                    enter_product_error(&mut carrier, &mut state, true);
+                }
+            }
+        }
+    })();
+    // Every early return and key-read error leaves through here. KeySession's drop zeroizes
+    // its seed, but the retained key-image pool is ordinary storage and must be wiped explicitly.
+    teardown_product(
+        &mut session,
+        &mut memory,
+        &mut ki_count,
+        &mut history,
+        &mut carrier,
+    );
+    result
+}
+
+/// What the product controller does after one shell request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProductDecision {
+    /// Drop the session, then present the retained signed artifact.
+    FlushSigned,
+    /// Keep the session, key images, count and exchange history; scan the next leg.
+    ContinueScan,
+    /// Tear down everything and return to MAIN.
+    Main,
+    /// Tear down everything and wait on the error page.
+    Error,
+}
+
+/// Classify a shell result without touching the carrier or any retained secret.
+fn classify_product_result(
+    result: &Result<SingleOutcome, ShellError>,
+    staged_request: bool,
+    new_emit: bool,
+    carousel_exit: Option<CarouselExit>,
+    artifact_ready: bool,
+) -> ProductDecision {
+    match result {
+        Ok(SingleOutcome::Signed) => {
+            if artifact_ready {
+                ProductDecision::FlushSigned
+            } else {
+                ProductDecision::Error
+            }
+        }
+        Ok(SingleOutcome::Exchange) => match (new_emit, carousel_exit) {
+            (true, Some(CarouselExit::Chord)) => ProductDecision::ContinueScan,
+            (true, Some(CarouselExit::Cancel)) => ProductDecision::Main,
+            _ => ProductDecision::Error,
+        },
+        Ok(SingleOutcome::NoRequest) if staged_request => {
+            // `run_once_single_with_history` reports a duplicate exchange this way: the request
+            // was staged, but the session already answered it. Keep the session and scan on.
+            ProductDecision::ContinueScan
+        }
+        Ok(SingleOutcome::NoRequest) | Err(ShellError::NoRequest | ShellError::Cancelled) => {
+            ProductDecision::Main
+        }
+        Err(ShellError::Refused | ShellError::Misconfigured) => ProductDecision::Error,
+    }
+}
+
+/// One selected row in the shared, five-entry forms export catalogue.
+struct ExportListPage {
+    lines: [&'static str; 4],
+    index: usize,
+}
+
+impl ExportListPage {
+    /// Borrow the selected row as the shell page the panel composes.
+    fn page(&self) -> Page<'_> {
+        Page {
+            lines: &self.lines,
+            page: self.index + 1,
+            pages: export_format::format_count(),
+            status: Some("k1 prev k2 next"),
+        }
+    }
+}
+
+/// Resolve the selected export row from the shared forms catalogue.
+fn export_list_page(index: usize) -> Option<ExportListPage> {
+    Some(ExportListPage {
+        lines: [
+            "export",
+            export_format::format_label(index)?,
+            "both select",
+            "hold k1 home",
+        ],
+        index,
+    })
+}
+
+/// Move the clamped export cursor and report whether the visible selection changed.
+fn move_export_selection(state: &mut ProductUiState, input: ProductInput) -> bool {
+    let previous = state.export_index;
+    match input {
+        ProductInput::Prev => state.export_prev(),
+        ProductInput::Next => state.export_next(),
+        ProductInput::Select | ProductInput::Home => return false,
+        _ => return false,
+    }
+    state.export_index != previous
+}
+
+/// Draw the static product pages; the shell and scanner own every other page.
+fn draw_product_page(carrier: &mut LuckyFoxCarrier, page: ProductPage, export_index: usize) {
+    let (lines, status): (&[&str], &str) = match page {
+        ProductPage::Main => (&["SHLOSILI", "ready"], "k1 export k2 camera"),
+        ProductPage::ExportList => {
+            if let Some(selection) = export_list_page(export_index) {
+                carrier.draw(&selection.page());
+            }
+            return;
+        }
+        ProductPage::Error => (&["error", "both or hold k1"], "both=home hold=home"),
+        _ => return,
+    };
+    carrier.draw(&Page {
+        lines,
+        page: 1,
+        pages: 1,
+        status: Some(status),
+    });
+}
+
+/// Enter Error without painting over a refusal or scan-failure page already on the glass.
+fn enter_product_error(carrier: &mut LuckyFoxCarrier, state: &mut ProductUiState, paint: bool) {
+    state.error();
+    if paint {
+        draw_product_page(carrier, ProductPage::Error, state.export_index);
+    }
+}
+
+/// Clear state that belongs to a retained pairing session, but keep its allocated spans.
+fn clear_product_retention(
+    memory: &mut ShellMemory,
+    ki_count: &mut usize,
+    history: &mut ExchangeHistory,
+) {
+    memory.clear_pairing_ki();
+    *ki_count = 0;
+    history.clear();
+}
+
+/// Drop the key session before wiping the key images and history that belonged to it.
+fn clear_product_session(
+    session: &mut Option<KeySession>,
+    memory: &mut ShellMemory,
+    ki_count: &mut usize,
+    history: &mut ExchangeHistory,
+) {
+    drop(session.take());
+    clear_product_retention(memory, ki_count, history);
+}
+
+/// The one teardown path for every non-signing exit from a retained session.
+fn teardown_product(
+    session: &mut Option<KeySession>,
+    memory: &mut ShellMemory,
+    ki_count: &mut usize,
+    history: &mut ExchangeHistory,
+    carrier: &mut LuckyFoxCarrier,
+) {
+    clear_product_session(session, memory, ki_count, history);
+    carrier.discard_deferred_emit();
 }
 
 /// The same pages, printed instead of drawn: the review text of this carrier, on a host.
@@ -1092,7 +1711,7 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
-        entropy: &entropy,
+        entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
@@ -1145,7 +1764,7 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
-        entropy: &entropy,
+        entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
@@ -1254,11 +1873,11 @@ enum PreviewAction {
 /// Twice the measured deliberate hold (1288-1717 ms) is deliberately *inside* the shutter
 /// window rather than outside it: ending an aiming session is the destructive gesture, so its
 /// threshold sits far from anything a person does while looking at the glass instead of at the
-/// keys. `keys::CANCEL_HOLD_MS` (800 ms) belongs to the review flow, where a tap means "next
-/// page" and a hold means "cancel", and the two flows are not calibrated to the same hand.
+/// keys. It currently matches `keys::CANCEL_HOLD_MS` (2000 ms), but remains a separate constant
+/// because preview owns its shutter window while the review flow owns menu cancellation.
 const PREVIEW_SHOT_LIMIT_MS: u32 = 2000;
 
-/// The preview's whole key mapping, as a pure function so the 800 ms and 80 ms rules can be
+/// The preview's whole key mapping, as a pure function so the 2000 ms and 80 ms rules can be
 /// checked on a host.
 ///
 /// It runs the **opposite way** to the review flow's mapping (`carrier::action`), and that is the
@@ -1269,7 +1888,8 @@ const PREVIEW_SHOT_LIMIT_MS: u32 = 2000;
 ///
 /// * **either key held past [`PREVIEW_SHOT_LIMIT_MS`] (2000 ms)**: beyond even the measured
 ///   1288-1717 ms deliberate hold, so nothing a hand does while the eyes are on the subject can
-///   end an aiming session by accident (the 800 ms review threshold did exactly that, twice);
+///   end an aiming session by accident (the earlier 800 ms review threshold did exactly that,
+///   twice);
 /// * **both keys inside the 80 ms chord window**: a two-finger press is what it takes to reach it
 ///   (a measured human chord landed 31 ms apart).
 ///
@@ -1284,9 +1904,8 @@ fn preview_action(input: &Input) -> Option<PreviewAction> {
             // A release carries its duration, i.e. it is a completed press. Short is a shot.
             // The limit here is the preview's own, not `keys::CANCEL_HOLD_MS`: aiming at a
             // symbol invites a longer press than a menu tap (the shutter has been mistaken for
-            // a long press twice on the board), so the window is widened to 2 s. K1's own hold
-            // still fires at `CANCEL_HOLD_MS` from `keys`, which is why the soft key for the
-            // shutter is K2 -- see the module docs.
+            // a long press twice on the board), so the window is 2 s. The two constants
+            // currently match but remain separately owned and calibrated.
             (KeyEdge::Released, Some(ms)) if ms < PREVIEW_SHOT_LIMIT_MS => {
                 Some(PreviewAction::Shot)
             }
@@ -1419,7 +2038,7 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
                     // disk is touched. The write holds the loop for its length (2.07 MB plus the
                     // flush), which the gesture rules tolerate: a tap measures up to one stall
                     // longer, and even a 300 ms stall leaves the measured 433-587 ms tap under
-                    // the 800 ms exit threshold.
+                    // the 2000 ms exit threshold.
                     let receipt = shutter.shoot(preview.frame());
                     // Both feedbacks: the glass one is for the operator in front of the board,
                     // and this line is for the host that has to find the file afterwards. `landed`
@@ -1496,6 +2115,45 @@ mod tests {
     /// Parse a command line the way `main` does.
     fn parse_args(args: &[&str]) -> Result<Options, ParseError> {
         parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn product_teardown_drops_the_session_and_clears_retention() {
+        let mut carrier = LuckyFoxCarrier::product_dry_run(
+            6,
+            std::collections::VecDeque::new(),
+            std::collections::VecDeque::new(),
+        );
+        let mut memory = ShellMemory::new();
+        let mut session =
+            Some(KeySession::from_entropy(&[0x11; 16], &[]).expect("valid test entropy"));
+        let mut ki_count = 3;
+        let mut history = ExchangeHistory::default();
+        carrier.sign_finished();
+        carrier.emit(&shlosilo_flux_shell::OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: &[1, 2, 3],
+        });
+        assert!(
+            carrier.has_deferred_emit(),
+            "the test starts with an artifact"
+        );
+
+        teardown_product(
+            &mut session,
+            &mut memory,
+            &mut ki_count,
+            &mut history,
+            &mut carrier,
+        );
+
+        assert!(session.is_none(), "teardown drops the key session");
+        assert_eq!(ki_count, 0, "teardown clears retained key images");
+        assert!(history.is_empty(), "teardown clears exchange history");
+        assert!(
+            !carrier.has_deferred_emit(),
+            "teardown discards any deferred artifact"
+        );
     }
 
     #[test]
@@ -1649,7 +2307,7 @@ mod tests {
 
     #[test]
     fn the_bring_up_modes_still_work_with_no_arguments() {
-        assert_eq!(parse_args(&[]).unwrap().mode, Mode::Identity);
+        assert_eq!(parse_args(&[]).unwrap().mode, Mode::Product);
         for flag in ["--identity", "--panel-test", "--keys", "--carrier-demo"] {
             assert_eq!(parse_args(&[flag]).unwrap().mode, flag_mode(flag));
         }
@@ -1893,7 +2551,7 @@ mod tests {
     }
 
     /// The preview's key mapping, as the table it is documented as: a short tap of either key is
-    /// the shutter, a hold past the 800 ms threshold or the two-key chord ends the run, and a
+    /// the shutter, a hold past the 2000 ms threshold or the two-key chord ends the run, and a
     /// press on its own decides nothing.
     #[test]
     fn a_tap_is_the_shutter_and_a_hold_or_the_chord_stops_the_preview() {
@@ -1933,8 +2591,7 @@ mod tests {
             Some(PreviewAction::Shot)
         );
         // The measured deliberate holds (1288-1717 ms) are **still** shutter presses: the
-        // preview's window is deliberately wider than the review flow's, because aiming at a
-        // symbol invites a longer press than paging a menu. On the board the 800 ms limit turned
+        // preview's 2000 ms window sits above them. On the board the earlier 800 ms limit turned
         // two shutter presses into "long press" exits, which is what moved this number.
         for ms in [1288, 1717] {
             assert_eq!(
@@ -1954,7 +2611,7 @@ mod tests {
         // K1's hold is reported while it is still held, which is what lets the screen react at
         // the threshold instead of waiting for the release.
         assert_eq!(
-            preview_action(&Input::K1Hold { ms: 820 }),
+            preview_action(&Input::K1Hold { ms: 2000 }),
             Some(PreviewAction::Exit("K1 held"))
         );
         // Both keys: exit whatever their hold durations turn out to be, including a chord whose
@@ -1975,6 +2632,276 @@ mod tests {
             );
         }
         // And no gesture ever means both things at once: every input maps to one action.
-        assert_eq!(CANCEL_HOLD_MS, 800);
+        assert_eq!(CANCEL_HOLD_MS, 2000);
+    }
+}
+
+#[cfg(test)]
+mod main {
+    mod tests {
+        use super::super::*;
+
+        fn parse_args(args: &[&str]) -> Result<Options, ParseError> {
+            crate::parse(args.iter().map(|arg| (*arg).to_owned()))
+        }
+
+        #[test]
+        fn product_is_the_default_and_keeps_camera_and_flow_flags() {
+            let plain = parse_args(&[]).expect("no arguments select the product loop");
+            assert_eq!(plain.mode, Mode::Product);
+            assert!(plain.seed.is_none());
+            assert!(plain.input.is_none());
+            assert_eq!(parse_args(&["--product"]).unwrap().mode, Mode::Product);
+
+            let tuned = parse_args(&[
+                "--product",
+                "--device",
+                "/dev/video12",
+                "--sensor",
+                "/dev/v4l-subdev0",
+                "--width",
+                "2304",
+                "--height",
+                "1296",
+                "--decode-every",
+                "6",
+                "--rows",
+                "9",
+                "--network",
+                "regtest",
+                "--mfp",
+                "0b1e2d3c",
+                "--dwell-ms",
+                "250",
+            ])
+            .expect("product keeps the camera and flow knobs");
+            assert_eq!(tuned.device, "/dev/video12");
+            assert_eq!(tuned.sensor, "/dev/v4l-subdev0");
+            assert_eq!((tuned.width, tuned.height), (2304, 1296));
+            assert_eq!(tuned.decode_every, 6);
+            assert_eq!(tuned.rows, 9);
+            assert_eq!(tuned.network, Network::BitcoinRegtest);
+            assert_eq!(tuned.master_fingerprint, Some([0x0b, 0x1e, 0x2d, 0x3c]));
+            assert_eq!(tuned.dwell_ms, 250);
+        }
+
+        #[test]
+        fn product_dry_run_selects_its_script_and_rejects_hardware_inputs() {
+            let parsed = parse_args(&["--product-dry-run", "flow.txt", "--network", "testnet"])
+                .expect("a dry-run script");
+            assert_eq!(parsed.mode, Mode::ProductDryRun);
+            assert_eq!(parsed.product_script, Some(PathBuf::from("flow.txt")));
+            assert_eq!(parsed.network, Network::BitcoinTestnet);
+            assert!(parsed.seed.is_none());
+            assert!(parsed.input.is_none());
+            assert!(!parsed.scan);
+
+            let seed = "11".repeat(64);
+            for (arguments, rejected) in [
+                (
+                    vec!["--product-dry-run", "flow.txt", "--seed-hex", seed.as_str()],
+                    "--seed-hex",
+                ),
+                (
+                    vec!["--product-dry-run", "flow.txt", "--in", "request.ur"],
+                    "--in",
+                ),
+                (vec!["--product-dry-run", "flow.txt", "--scan"], "--scan"),
+            ] {
+                let error = parse_args(&arguments).expect_err("dry-run input must be rejected");
+                let ParseError::Usage(message) = error else {
+                    panic!("{arguments:?} is a usage error: {error:?}")
+                };
+                assert!(message.contains("--product-dry-run"), "{message}");
+                assert!(message.contains(rejected), "{message}");
+            }
+            assert!(parse_args(&["--product-dry-run"]).is_err());
+            assert!(parse_args(&["--product", "--product-dry-run", "flow.txt"]).is_err());
+            assert!(USAGE.contains("--product-dry-run SCRIPT"));
+            assert!(USAGE.contains("scan plate TEXT"));
+        }
+
+        #[test]
+        fn product_rejects_a_seed_or_file_input() {
+            let seed = "11".repeat(64);
+            for (arguments, rejected) in [
+                (vec!["--product", "--seed-hex", seed.as_str()], "--seed-hex"),
+                (vec!["--product", "--in", "x.ur"], "--in"),
+            ] {
+                let error = parse_args(&arguments).expect_err("product input must be rejected");
+                let ParseError::Usage(message) = error else {
+                    panic!("{arguments:?} is a usage error: {error:?}")
+                };
+                assert!(message.contains("--product"), "{message}");
+                assert!(message.contains(rejected), "{message}");
+            }
+        }
+
+        #[test]
+        fn product_result_classification_covers_every_teardown_boundary() {
+            use shlosilo_flux_shell::SingleOutcome;
+
+            let cases = [
+                (
+                    Ok(SingleOutcome::Signed),
+                    true,
+                    None,
+                    true,
+                    ProductDecision::FlushSigned,
+                ),
+                (
+                    Ok(SingleOutcome::Signed),
+                    true,
+                    None,
+                    false,
+                    ProductDecision::Error,
+                ),
+                (
+                    Ok(SingleOutcome::Exchange),
+                    true,
+                    Some(crate::carrier::CarouselExit::Chord),
+                    false,
+                    ProductDecision::ContinueScan,
+                ),
+                (
+                    Ok(SingleOutcome::Exchange),
+                    true,
+                    Some(crate::carrier::CarouselExit::Cancel),
+                    false,
+                    ProductDecision::Main,
+                ),
+                (
+                    Ok(SingleOutcome::Exchange),
+                    true,
+                    Some(crate::carrier::CarouselExit::AnyKey),
+                    false,
+                    ProductDecision::Error,
+                ),
+                (
+                    Ok(SingleOutcome::Exchange),
+                    false,
+                    Some(crate::carrier::CarouselExit::Chord),
+                    false,
+                    ProductDecision::Error,
+                ),
+                (
+                    Ok(SingleOutcome::NoRequest),
+                    false,
+                    None,
+                    false,
+                    ProductDecision::Main,
+                ),
+                (
+                    Err(ShellError::NoRequest),
+                    false,
+                    None,
+                    false,
+                    ProductDecision::Main,
+                ),
+                (
+                    Err(ShellError::Cancelled),
+                    false,
+                    None,
+                    false,
+                    ProductDecision::Main,
+                ),
+                (
+                    Err(ShellError::Refused),
+                    false,
+                    None,
+                    false,
+                    ProductDecision::Error,
+                ),
+                (
+                    Err(ShellError::Misconfigured),
+                    false,
+                    None,
+                    false,
+                    ProductDecision::Error,
+                ),
+            ];
+            for (result, new_emit, exit, artifact_ready, expected) in cases {
+                assert_eq!(
+                    classify_product_result(&result, false, new_emit, exit, artifact_ready),
+                    expected,
+                    "result={result:?} new_emit={new_emit} exit={exit:?}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_duplicate_staged_exchange_keeps_the_session() {
+            assert_eq!(
+                classify_product_result(
+                    &Ok(shlosilo_flux_shell::SingleOutcome::NoRequest),
+                    true,
+                    false,
+                    None,
+                    false,
+                ),
+                ProductDecision::ContinueScan,
+                "a duplicate exchange is not an empty transport"
+            );
+        }
+
+        #[test]
+        fn export_list_page_uses_the_forms_label_count_and_hints() {
+            let count = shlosilo::business::export_format::format_count();
+            for index in 0..count {
+                let label = shlosilo::business::export_format::format_label(index).unwrap();
+                let selection = export_list_page(index).expect("a listed export format");
+                assert_eq!(selection.lines[1], label);
+                assert_eq!(selection.index, index);
+                let page = selection.page();
+                assert_eq!(
+                    page.lines,
+                    &["export", label, "both select", "hold k1 home"]
+                );
+                assert_eq!(page.page, index + 1);
+                assert_eq!(page.pages, count);
+                assert_eq!(page.status, Some("k1 prev k2 next"));
+
+                let composed = layout::compose(&page);
+                let hints = composed
+                    .rows
+                    .iter()
+                    .position(|row| row.text == "both select")
+                    .expect("the export hints are composed");
+                let rendered_label = composed.rows[1..hints]
+                    .iter()
+                    .map(|row| row.text)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert_eq!(rendered_label, label);
+                assert!(composed.footer.starts_with("k1 prev k2 next"));
+                assert!(composed
+                    .footer
+                    .ends_with(&format!("{}/{}", index + 1, count)));
+            }
+            assert!(export_list_page(count).is_none());
+        }
+
+        #[test]
+        fn export_selection_reports_a_redraw_only_when_the_clamped_index_changes() {
+            let mut state = ProductUiState::new();
+            state.export_with_session();
+            let last = shlosilo::business::export_format::format_count() - 1;
+
+            assert!(!move_export_selection(&mut state, ProductInput::Prev));
+            assert_eq!(state.export_index, 0);
+            assert!(move_export_selection(&mut state, ProductInput::Next));
+            assert_eq!(state.export_index, 1);
+            assert!(move_export_selection(&mut state, ProductInput::Prev));
+            assert_eq!(state.export_index, 0);
+
+            state.export_index = last;
+            assert!(!move_export_selection(&mut state, ProductInput::Next));
+            assert_eq!(state.export_index, last);
+            assert!(move_export_selection(&mut state, ProductInput::Prev));
+            assert_eq!(state.export_index, last - 1);
+
+            assert!(!move_export_selection(&mut state, ProductInput::Select));
+            assert!(!move_export_selection(&mut state, ProductInput::Home));
+        }
     }
 }

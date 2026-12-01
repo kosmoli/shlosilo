@@ -33,6 +33,7 @@
 
 use std::fs::File;
 use std::io::Read;
+use zeroize::Zeroizing;
 
 /// Bytes one run borrows as entropy.
 pub const ENTROPY_LEN: usize = 32;
@@ -57,9 +58,9 @@ const HOST_FALLBACK: &str = "/dev/urandom";
 /// Called once per run by the mode that is about to hand it to [`shlosilo_flux_shell::ShellConfig`].
 /// Every failure is one ASCII line for the caller to print, naming the node — no entropy
 /// byte ever reaches a message.
-pub fn run_entropy() -> Result<[u8; ENTROPY_LEN], String> {
-    let mut bytes = [0u8; ENTROPY_LEN];
-    match read_exact_from(HWRNG, &mut bytes) {
+pub fn run_entropy() -> Result<Zeroizing<[u8; ENTROPY_LEN]>, String> {
+    let mut bytes = Zeroizing::new([0u8; ENTROPY_LEN]);
+    match read_exact_from(HWRNG, &mut *bytes) {
         Ok(()) => Ok(bytes),
         Err(error) => {
             // A board build has no licence to invent a source: the failure is the answer.
@@ -73,11 +74,31 @@ pub fn run_entropy() -> Result<[u8; ENTROPY_LEN], String> {
                 eprintln!(
                     "entropy: {HWRNG}: {error} (host build: falling back to {HOST_FALLBACK})"
                 );
-                read_exact_from(HOST_FALLBACK, &mut bytes)
+                read_exact_from(HOST_FALLBACK, &mut *bytes)
                     .map_err(|e| format!("{HOST_FALLBACK}: {e}"))?;
                 Ok(bytes)
             }
         }
+    }
+}
+
+/// Read entropy for a host-only mode without probing the board TRNG.
+///
+/// `--product-dry-run` promises that it opens no hardware device. On a host this reads
+/// `/dev/urandom` directly; a board build refuses rather than silently substituting host
+/// entropy for the TRNG.
+pub fn run_host_entropy() -> Result<Zeroizing<[u8; ENTROPY_LEN]>, String> {
+    #[cfg(target_arch = "arm")]
+    {
+        Err(String::from("host entropy is unavailable on board builds"))
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let mut bytes = Zeroizing::new([0u8; ENTROPY_LEN]);
+        eprintln!("entropy: {HOST_FALLBACK} (host-only mode)");
+        read_exact_from(HOST_FALLBACK, &mut *bytes)
+            .map_err(|error| format!("{HOST_FALLBACK}: {error}"))?;
+        Ok(bytes)
     }
 }
 
@@ -111,7 +132,7 @@ mod tests {
     /// two calls are two independent reads rather than one cached slice (I4: no reuse).
     #[test]
     fn a_host_run_gets_full_fresh_entropy() {
-        let first = run_entropy().expect("a host run finds a source");
+        let first: Zeroizing<[u8; ENTROPY_LEN]> = run_entropy().expect("a host run finds a source");
         assert_eq!(first.len(), ENTROPY_LEN);
         assert!(first.iter().any(|&b| b != 0), "a zero read is refused");
         let second = run_entropy().expect("a second read");

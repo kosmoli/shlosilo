@@ -56,6 +56,7 @@ use shlosilo::failure_text;
 use shlosilo::limits::UR_ENCODE_FRAGMENT_LEN;
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
 use shlosilo::ur::ur_multipart::UrMultipartEncoder;
+use zeroize::Zeroizing;
 
 use crate::panel::Panel;
 use crate::qr::{QrError, QrFrame};
@@ -154,8 +155,8 @@ pub struct Carousel<'a> {
     encoder: UrMultipartEncoder<'a>,
     /// Frames produced in the current pass.
     produced: usize,
-    scratch: [u8; SCRATCH_LEN],
-    text: [u8; FRAME_TEXT_MAX],
+    scratch: Zeroizing<[u8; SCRATCH_LEN]>,
+    text: Zeroizing<[u8; FRAME_TEXT_MAX]>,
     text_len: usize,
 }
 
@@ -174,8 +175,8 @@ impl<'a> Carousel<'a> {
         // same bytes, and there is nothing for the wallet to reassemble. Only an artifact that
         // cannot be drawn as one symbol is fragmented.
         let single = {
-            let mut probe = [0u8; FRAME_TEXT_MAX];
-            match ur_encode::encode_into(UrTypeTag::from_name(type_name), payload, &mut probe) {
+            let mut probe = Zeroizing::new([0u8; FRAME_TEXT_MAX]);
+            match ur_encode::encode_into(UrTypeTag::from_name(type_name), payload, &mut probe[..]) {
                 Ok(len) => core::str::from_utf8(&probe[..len])
                     .map(|text| QrFrame::encode(text).is_ok())
                     .unwrap_or(false),
@@ -193,8 +194,8 @@ impl<'a> Carousel<'a> {
             single,
             encoder,
             produced: 0,
-            scratch: [0u8; SCRATCH_LEN],
-            text: [0u8; FRAME_TEXT_MAX],
+            scratch: Zeroizing::new([0u8; SCRATCH_LEN]),
+            text: Zeroizing::new([0u8; FRAME_TEXT_MAX]),
             text_len: 0,
         })
     }
@@ -248,12 +249,12 @@ impl<'a> Carousel<'a> {
             ur_encode::encode_into(
                 UrTypeTag::from_name(self.type_name),
                 self.payload,
-                &mut self.text,
+                &mut self.text[..],
             )
             .map_err(|error| CarouselError::Encode(error.kind))?
         } else {
             self.encoder
-                .next_frame_into(&mut self.scratch, &mut self.text)
+                .next_frame_into(&mut self.scratch[..], &mut self.text[..])
                 .map_err(|error| CarouselError::Encode(error.kind))?
         };
         self.text_len = written;

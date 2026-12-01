@@ -36,6 +36,7 @@
 //! stack arrays: the device path allocates nothing.
 
 use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::panel::{Panel, HEIGHT, WIDTH};
 
@@ -117,6 +118,7 @@ impl core::fmt::Display for QrError {
 ///
 /// The pixel buffer is the frame: every one of the 16384 pixels is [lit](QrFrame::pixel) or
 /// not, so blitting it defines the whole glass (nothing is left to a previous frame).
+#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct QrFrame {
     version: u8,
     modules: usize,
@@ -134,17 +136,17 @@ impl QrFrame {
         let bytes = text.as_bytes();
         // Two worst-case buffers: the encoder writes the codewords into one and the modules
         // into the other, and it may pick any version up to 40.
-        let mut data = [0u8; Version::MAX.buffer_len()];
-        let mut modules_buf = [0u8; Version::MAX.buffer_len()];
+        let mut data = Zeroizing::new([0u8; Version::MAX.buffer_len()]);
+        let mut modules_buf = Zeroizing::new([0u8; Version::MAX.buffer_len()]);
         if bytes.len() > data.len() {
             return Err(QrError::TooLong { bytes: bytes.len() });
         }
         data[..bytes.len()].copy_from_slice(bytes);
 
         let symbol = QrCode::encode_binary(
-            &mut data,
+            &mut data[..],
             bytes.len(),
-            &mut modules_buf,
+            &mut modules_buf[..],
             QrCodeEcc::Low,
             // **Not** `Version::MIN`: a frame targets [`WORKING_VERSION`], so a small payload is
             // padded up to the measured sweet spot instead of being drawn as a symbol half the
@@ -172,17 +174,17 @@ impl QrFrame {
     /// rule (fit the glass, minimal version, ECC=L) is unchanged.
     pub fn encode_version(text: &str, version: u8) -> Result<QrFrame, QrError> {
         let bytes = text.as_bytes();
-        let mut data = [0u8; Version::MAX.buffer_len()];
-        let mut modules_buf = [0u8; Version::MAX.buffer_len()];
+        let mut data = Zeroizing::new([0u8; Version::MAX.buffer_len()]);
+        let mut modules_buf = Zeroizing::new([0u8; Version::MAX.buffer_len()]);
         if bytes.len() > data.len() {
             return Err(QrError::TooLong { bytes: bytes.len() });
         }
         data[..bytes.len()].copy_from_slice(bytes);
         let pinned = Version::new(version.clamp(Version::MIN.value(), Version::MAX.value()));
         let symbol = QrCode::encode_binary(
-            &mut data,
+            &mut data[..],
             bytes.len(),
-            &mut modules_buf,
+            &mut modules_buf[..],
             QrCodeEcc::Low,
             pinned,
             pinned,
@@ -321,6 +323,12 @@ mod tests {
     /// bytewords), without pretending to be one.
     fn payload(count: usize) -> String {
         "A".repeat(count)
+    }
+
+    #[test]
+    fn frame_owner_zeroizes_on_drop() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<QrFrame>();
     }
 
     #[test]

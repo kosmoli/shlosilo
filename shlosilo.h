@@ -2121,10 +2121,10 @@ unsigned int shlosilo_export_format_max_len(void);
  * The UR type `format_id` is framed with, or NULL when the shape is plain text
  * (one static QR, no framing).
  *
- * The device uses this to pick a renderer: a UR payload that needs more than one
- * 200-byte fragment animates in the frame carousel, one that fits - and every
- * text shape - is a single static QR. That split is the reference firmware's own
- * rule on the same hardware.
+ * The device uses this to pick a renderer: the two BC-UR shapes use the frame
+ * carousel, which chooses one frame or a fountain set by drawability; the three
+ * text shapes use one static QR. That shape split is the reference firmware's
+ * own rule on the same hardware.
  */
 const char *shlosilo_export_format_ur_type(unsigned int format_id);
 

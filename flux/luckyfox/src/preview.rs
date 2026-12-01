@@ -112,7 +112,7 @@
 //! gesture that is easiest to produce is the one the operator wants most often, which is "keep
 //! this frame". A short press of either key is therefore the **shutter**, while the run ends on
 //! the gestures that cannot happen by accident: either key held past
-//! [`crate::keys::CANCEL_HOLD_MS`] (800 ms, between the measured 433-587 ms tap and the measured
+//! [`crate::keys::CANCEL_HOLD_MS`] (2000 ms, above the measured 433-587 ms tap and the measured
 //! 1288-1717 ms deliberate hold) or both keys inside the 80 ms chord window. This module does
 //! not read keys — the mapping is `main`'s, because it is what the *mode* means — it owns the
 //! receipt those gestures produce.

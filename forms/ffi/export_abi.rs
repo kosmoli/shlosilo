@@ -1,6 +1,6 @@
 //! Account-export FFI: session handle + format id → the bytes a wallet scans.
 //!
-//! The device's "connect software wallet" screen lists six wire shapes (see
+//! The device's "connect software wallet" screen lists five wire shapes (see
 //! `business::export_format::ExportFormat`) and has to turn the one the operator
 //! picked into a QR payload. This entry is that turn: it takes the live
 //! `KeySession` (the seed stays inside the library, as everywhere else), the
@@ -23,11 +23,6 @@ use crate::ffi::c_abi::checked_slice_mut;
 use crate::ffi::error_code::{to_ffi_code, ERR_NULL_POINTER, OK};
 use crate::network::Network;
 use crate::types::key_session::KeySession;
-
-/// Largest export payload the five shapes can produce (the four-descriptor
-/// crypto-account bundle is the widest at ~516 B; the cap leaves room for long
-/// device strings).
-const EXPORT_BUF_MAX: usize = 4096;
 
 /// # Safety
 ///
@@ -85,16 +80,16 @@ pub extern "C" fn shlosilo_export_format_label(idx: c_uint) -> *const c_char {
 /// frozen into the ABI).
 #[no_mangle]
 pub extern "C" fn shlosilo_export_format_max_len() -> c_uint {
-    EXPORT_BUF_MAX as c_uint
+    export_format::max_len() as c_uint
 }
 
 /// The UR type `format_id` is framed with, or NULL when the shape is plain text
 /// (one static QR, no framing).
 ///
-/// The device uses this to pick a renderer: a UR payload that needs more than one
-/// 200-byte fragment animates in the frame carousel, one that fits - and every
-/// text shape - is a single static QR. That split is the reference firmware's own
-/// rule on the same hardware.
+/// The device uses this to pick a renderer: the two BC-UR shapes use the frame
+/// carousel, which chooses one frame or a fountain set by drawability; the three
+/// text shapes use one static QR. That shape split is the reference firmware's
+/// own rule on the same hardware.
 #[no_mangle]
 pub extern "C" fn shlosilo_export_format_ur_type(format_id: c_uint) -> *const c_char {
     match export_format::format_at(format_id as usize) {
@@ -155,7 +150,7 @@ pub unsafe extern "C" fn shlosilo_export_format_payload_ffi(
     };
     // The frame encoder needs room for the whole payload plus its own work; the
     // payload cap is the same query the string entry uses.
-    if output_buf.is_null() || (output_buf_len as usize) < EXPORT_BUF_MAX {
+    if output_buf.is_null() || (output_buf_len as usize) < export_format::max_len() {
         return to_ffi_code(&crate::error::ShlosiloError::new(
             crate::error::ShlosiloErrorKind::BufferTooSmall,
         ));
@@ -163,7 +158,13 @@ pub unsafe extern "C" fn shlosilo_export_format_payload_ffi(
     // F-1: the required capacity is a fixed budget; building the slice from the
     // caller's raw `c_uint` length would break the `from_raw_parts` contract on
     // 32-bit targets for an absurd claim.
-    let out = match unsafe { checked_slice_mut(output_buf, EXPORT_BUF_MAX, EXPORT_BUF_MAX) } {
+    let out = match unsafe {
+        checked_slice_mut(
+            output_buf,
+            export_format::max_len(),
+            export_format::max_len(),
+        )
+    } {
         Some(o) => o,
         None => {
             return to_ffi_code(&crate::error::ShlosiloError::new(
@@ -251,7 +252,7 @@ pub unsafe extern "C" fn shlosilo_export_format_session_ffi(
             ))
         }
     };
-    if output_buf.is_null() || (output_buf_len as usize) < EXPORT_BUF_MAX {
+    if output_buf.is_null() || (output_buf_len as usize) < export_format::max_len() {
         return to_ffi_code(&crate::error::ShlosiloError::new(
             crate::error::ShlosiloErrorKind::BufferTooSmall,
         ));
@@ -259,7 +260,13 @@ pub unsafe extern "C" fn shlosilo_export_format_session_ffi(
     // F-1: the required capacity is a fixed budget; building the slice from the
     // caller's raw `c_uint` length would break the `from_raw_parts` contract on
     // 32-bit targets for an absurd claim.
-    let out = match unsafe { checked_slice_mut(output_buf, EXPORT_BUF_MAX, EXPORT_BUF_MAX) } {
+    let out = match unsafe {
+        checked_slice_mut(
+            output_buf,
+            export_format::max_len(),
+            export_format::max_len(),
+        )
+    } {
         Some(o) => o,
         None => {
             return to_ffi_code(&crate::error::ShlosiloError::new(
@@ -322,7 +329,7 @@ mod tests {
 
     #[cfg(feature = "prim-scalar-reduce")]
     fn export(session: *const KeySession, id: u32) -> (i32, String) {
-        let mut out = vec![0u8; EXPORT_BUF_MAX];
+        let mut out = vec![0u8; export_format::max_len()];
         let mut actual: c_uint = 0;
         let label = c"test-wallet";
         let dev = c"TestDevice";
@@ -337,7 +344,7 @@ mod tests {
                 dev.as_ptr(),
                 0,
                 out.as_mut_ptr(),
-                EXPORT_BUF_MAX as c_uint,
+                export_format::max_len() as c_uint,
                 &mut actual,
             )
         };
@@ -360,7 +367,10 @@ mod tests {
             .to_string();
         assert_eq!(s, "ur:crypto-account");
         assert!(shlosilo_export_format_label(5).is_null());
-        assert_eq!(shlosilo_export_format_max_len() as usize, EXPORT_BUF_MAX);
+        assert_eq!(
+            shlosilo_export_format_max_len() as usize,
+            export_format::max_len()
+        );
     }
 
     #[cfg(feature = "prim-scalar-reduce")]
@@ -379,7 +389,7 @@ mod tests {
     #[cfg(feature = "prim-scalar-reduce")]
     #[test]
     fn null_session_and_small_buffer_are_refused() {
-        let mut out = [0u8; EXPORT_BUF_MAX];
+        let mut out = [0u8; export_format::max_len()];
         let mut actual: c_uint = 7;
         let rc = unsafe {
             shlosilo_export_format_session_ffi(
@@ -392,7 +402,7 @@ mod tests {
                 core::ptr::null(),
                 0,
                 out.as_mut_ptr(),
-                EXPORT_BUF_MAX as c_uint,
+                export_format::max_len() as c_uint,
                 &mut actual,
             )
         };
@@ -434,7 +444,7 @@ mod tests {
     fn ur_types_and_payload_sizes_drive_the_renderer() {
         let (mut slot, _) = session_slot();
         let session = place(&mut slot);
-        let mut out = vec![0u8; EXPORT_BUF_MAX];
+        let mut out = vec![0u8; export_format::max_len()];
         let expected: [(u32, bool, u32); 5] = [
             (0, true, 3),  // crypto-account: 3 frames
             (1, false, 0), // xpub URI: text
@@ -461,7 +471,7 @@ mod tests {
                     core::ptr::null(),
                     0,
                     out.as_mut_ptr(),
-                    EXPORT_BUF_MAX as c_uint,
+                    export_format::max_len() as c_uint,
                     &mut actual,
                 )
             };
@@ -477,7 +487,7 @@ mod tests {
     fn unknown_format_id_is_refused() {
         let (mut slot, _) = session_slot();
         let session = place(&mut slot);
-        let mut out = [0u8; EXPORT_BUF_MAX];
+        let mut out = [0u8; export_format::max_len()];
         let mut actual: c_uint = 0;
         let rc = unsafe {
             shlosilo_export_format_session_ffi(
@@ -490,7 +500,7 @@ mod tests {
                 core::ptr::null(),
                 0,
                 out.as_mut_ptr(),
-                EXPORT_BUF_MAX as c_uint,
+                export_format::max_len() as c_uint,
                 &mut actual,
             )
         };

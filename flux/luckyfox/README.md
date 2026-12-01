@@ -1,9 +1,10 @@
 # `shlosilo-flux-luckyfox` — the LuckyFox carrier
 
 The first real-hardware carrier of `flux/shell`: a Luckfox Pico Mini B (RV1103, Linux,
-armv7l), a 128x128 SSD1327 OLED on SPI0, two keys. **Status: M3a** — pixels, keys, the whole
-review flow on a fixture request, and the outbound leg (UR framing + a QR carousel on the
-glass) are real; the camera transport is not (see the last section).
+armv7l), a 128x128 SSD1327 OLED on SPI0, two keys. **Status: product flow** — pixels,
+keys, camera QR decode, the product loop, real account exports, run entropy, the whole review
+flow on a fixture request, and the outbound leg (UR framing + a QR carousel on the glass) are
+real. With no arguments it runs the product loop.
 
 ## Who owns what
 
@@ -14,7 +15,7 @@ The carrier seam is four calls (`flux/shell/src/surface.rs`): `next_request`, `d
 |---|---|---|
 | **forms** (`shlosilo`) | what a request *means*: UR codecs, PSBT / EIP-712 parsing, the review policy, the failure vocabulary | pixels, keys, framing |
 | **shell** (`flux/shell`) | *order*: take a request, ask forms for the review, hand pages to the carrier, take an action, ask forms to sign, hand the artifact back | parse a request, paginate geometry, decide a security rule |
-| **this carrier** | *its own I/O*: the SPI panel, the two keys, the frame buffer, the text rendering, the request transport (`--in` until the camera), the QR carousel (dwell, order, module blitting) | review text, page breaks, signing, UR framing |
+| **this carrier** | *its own I/O*: the SPI panel, the two keys, the frame buffer, the text rendering, the request transport (`--in`, `--scan`, or a scanned product plate), the QR carousel (dwell, order, module blitting) | review text, page breaks, signing, UR framing |
 
 Concretely, `layout.rs` chooses the *vertical geometry* (one 2x title row, up to twelve 1x
 body rows, `n/m` on the footer row) because the glass is its hardware; which review *lines*
@@ -22,6 +23,89 @@ appear on which page is forms' `review::page_count` / `page_span`, driven by the
 `rows_per_page` this carrier reports through `ShellConfig`. What this carrier adds on top is
 *row* wrapping — one review line may need several rows — which `layout.rs` owns precisely
 because it is a pixel fact, not a pagination decision.
+
+## The default product loop
+
+```bash
+# on the board: no file and no command-line seed
+./luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2] \
+          [--width 2304 --height 1296] [--decode-every 4] [--rows 6] \
+          [--network testnet|mainnet|regtest] [--mfp <8 hex>] [--dwell-ms 120]
+```
+
+No arguments means the product MAIN page, not the diagnostic identity page. MAIN shows
+`SHLOSILI / ready` with `k1 export k2 camera`: K1 opens export and K2 scans a request for
+signing. With no live session, K1 first scans a seed plate; otherwise export uses the retained
+session. `--seed-hex` and `--in` are usage errors in this mode. `--identity` remains available
+for the diagnostic page.
+
+The panel, keys, camera and sensor open once. The shell workspace is allocated once and entropy
+is read once for the whole run. Exchange legs keep their key session, retained key images,
+pairing count and deduplication history while the operator scans the next request. A signed
+artifact is deferred until the session has been dropped, then presented on an operator-paced
+carousel (`cycles = 0`).
+
+K1 opens export. With a live session it goes straight to the five-format list; otherwise the
+camera first scans a seed plate. K1/K2 move the clamped selection, the key chord selects, and
+holding K1 returns home. Selecting a format builds the real forms payload, then drops the seed,
+key images, count and history before presentation. `crypto-account` and `crypto-hdkey` use the
+UR carousel; the Bitcoin xpub URI and the two Monero JSON shapes use one static QR. The
+two-key chord dismisses either export presentation; a single key does not, and a long K1
+cancels it.
+
+## Host product dry-run (T7)
+
+```bash
+# on any host: no panel, keys, camera, sensor, or /dev/hwrng
+./luckyfox --product-dry-run /path/to/session.txt --network testnet
+```
+
+`--product-dry-run SCRIPT` reads a line-oriented ASCII script and drives the **same shared
+product loop** as board Product: plate import, request assembly, forms review and signing,
+session teardown, deferred signed-artifact flush, export selection, and the real UR/text QR
+payload generation. It does not open the panel, keys, camera, sensor, or `/dev/hwrng`; host
+entropy comes directly from `/dev/urandom`. Review actions advance non-final pages and
+confirm only the final page; exhausting either scripted queue ends the run successfully.
+`--seed-hex`, `--in` and `--scan` are rejected in this mode.
+
+The script grammar is:
+
+```text
+input camera|export|prev|next|select|home
+scan plate TEXT
+scan request PATH
+scan cancel
+```
+
+Blank lines and lines whose first non-space character is `#` are ignored. `TEXT` is the rest of
+the line and may contain spaces (a standard 12/24-word BIP-39 plate); `PATH` is likewise the rest
+of the line. Inputs and scans form **independent FIFO queues**, each preserving its own order.
+The product loop decides when it asks for an input and when it asks for a scan, so a camera
+session can consume a plate followed by a request without another `input camera`.
+
+A minimal signing-and-export session looks like this (the plate must own the request; a valid
+phrase for a different wallet is refused by forms):
+
+```text
+input camera
+scan plate <12 or 24 word BIP-39 phrase>
+scan request /absolute/path/to/request.ur
+input export
+scan plate <the same phrase>
+input select
+```
+
+Stdout is the host receipt stream: every drawn page uses the same `PAGE n/m (rows=N)`,
+`NNN|row`, and `FOOT|footer` blocks as `--dump-pages`; artifacts add an `emit:` receipt; UR
+artifacts print their real `ur:` frames followed by `frames: N`; static text prints its real QR
+payload followed by `frames: 1`. Each consumed plate prints one fixed `DRY-SCAN plate` marker
+(no plate text, index, or other data), which lets a receipt prove that a post-sign export
+plate was actually requested. Scripted scan pages print only fixed words such as `scan qr`,
+`key session live`, `request ready`, or `cancelled`, never plate text. Diagnostics and errors
+go to stderr.
+
+This exercises the real product state machine, signing and rendering code without hardware. It
+is not a claim of real-wallet acceptance, radio/camera behaviour, or on-device timing.
 
 ## The review flow (M2)
 
@@ -347,7 +431,7 @@ frame's length bounded by a build-time constant, not about readability.
 | flag | default | meaning |
 |---|---|---|
 | `--dwell-ms MS` | 120 | how long one frame stays on the glass. 0 is refused (a frame no camera can catch); the ceiling is 60000 |
-| `--cycles N` | 3 | passes over the frame set; **0 = until a key is pressed** (any key; a key device that fails also stops the run) |
+| `--cycles N` | 0 | passes over the frame set; **0 = until a key is pressed** (any key; a key device that fails also stops the run) |
 
 The last frame stays on the glass when the run ends, so what the operator is left looking at is
 the artifact itself rather than a status page. Every frame line is printed once per pass, so a
@@ -387,7 +471,7 @@ K1 and K2 are plain buttons; the mapping is `carrier.rs::action`.
 | K1 tap | `Prev` | back |
 | K2 tap | `Next` | forward |
 | both keys down within **80 ms** | `Confirm` | confirming must not be reachable by one stray press; a human two-finger press measured 31 ms apart |
-| K1 held **>= 800 ms** | `Cancel` | between the measured tap (433–447 ms) and long press (1288–1717 ms); reported at the threshold, not on release |
+| K1 held **>= 2000 ms** | `Cancel` | above the measured tap (433–447 ms) and deliberate hold (1288–1717 ms); reported at the threshold, not on release |
 
 A press already owned by a chord or a cancel hold reports no release, so one gesture can
 never produce two actions.
@@ -436,7 +520,8 @@ RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" SHLOSILO_LIMITS=luckyf
 
 adb push target/armv7-unknown-linux-musleabihf/release/shlosilo-flux-luckyfox /root/luckyfox
 adb shell "chmod 755 /root/luckyfox"
-adb shell "/root/luckyfox"                  # identity page (also: --identity)
+adb shell "/root/luckyfox"                  # product MAIN page (same as --product)
+adb shell "/root/luckyfox --identity"       # diagnostic identity page
 adb shell "/root/luckyfox --panel-test"     # white / black / checkerboard / border, 1 s each
 adb shell "/root/luckyfox --keys"           # live K1/K2 page + an event per key press (Ctrl-C)
 adb shell "/root/luckyfox --carrier-demo"   # one synthetic Page through the Carrier seam
@@ -551,8 +636,8 @@ and out, watch `focus` — its peak is the focused distance).
 
 | gesture | what happens | why |
 |---|---|---|
-| **K1 or K2 tap** (under 800 ms) | writes the current frame's **bare Y plane** to the next slot and shows `shot N ok` for two seconds | aiming takes both hands, so the press an operator makes without looking has to be the one they want most often |
-| **K1 or K2 held >= 800 ms** | the preview ends (exit 0) | between the measured 433-587 ms tap and the measured 1288-1717 ms deliberate hold, so neither a tap nor a firm press ends an aiming session |
+| **K1 or K2 tap** (under 2000 ms) | writes the current frame's **bare Y plane** to the next slot and shows `shot N ok` for two seconds | aiming takes both hands, so the press an operator makes without looking has to be the one they want most often |
+| **K1 or K2 held >= 2000 ms** | the preview ends (exit 0) | above the measured 433-587 ms tap and the measured 1288-1717 ms deliberate hold, so neither a tap nor a firm press ends an aiming session |
 | **both keys within 80 ms** | the preview ends (exit 0) | a two-finger press is what it takes to reach the chord window, so a stray touch cannot |
 
 The files are a ring of eight under `--shots` (default `/root/lfx-bringup/shots`, created if it is
@@ -580,30 +665,24 @@ The picture is a **contrast** view: a frame with nothing in it (lens cap, blank 
 nothing and shows a blank lit screen. That is the binarizer working, not a dead camera — the `Y`
 number on the glass is what says how bright the frame actually is.
 
-## Not implemented yet
+## Current limitations
 
-- **The camera's decode half (M3b-2)**: `--capture-frame` opens `/dev/video11`, negotiates
-  1920x1080 NV12 over V4L2 multiplanar and writes raw Y planes, so frames can now be *read* off
-  the camera, and `--preview` binarizes them on the glass. What is still missing is turning a
-  frame into a request: the binarizer exists (`preview::binarize_adaptive`), but there is no QR
-  detector, no locator/grid fit and no fountain reassembly, so `--in` still stands in for the
-  camera's other half.
+Camera QR decode, fountain reassembly, the default product loop, real account exports and the
+run-entropy seam (`/dev/hwrng` on the board, `/dev/urandom` on the host) all exist. What remains
+open is:
+
 - **Fountain redundancy in the carousel**: `frames()` is `encoder.fragment_count()`, i.e. the
   source fragments only, and each pass rebuilds the encoder. A frame the peer misses costs a
   wait for the next pass; a frame that is *systematically* unreadable is not recoverable at all.
   Redundancy parts are the fix (reuse one encoder across passes instead of rebuilding it), and
   that is a deliberate open decision rather than an oversight.
-- **The carousel's scan feedback**: the carousel runs a fixed number of passes and then stops
-  (`--cycles`, or any key when it is 0). There is no progress display, no per-frame retry, and
-  no "the peer has the artifact" acknowledgement — the protocol for that is the peer's.
-- **Persistence**: no wallet, no settings store and no seed on flash — the only thing this carrier
-  writes is `--preview`'s ring of eight shutter frames (`--shots`). The seed comes from
-  `--seed-hex` every run.
-- **Entropy**: no TRNG source is read, so nothing can be generated (only reviewed/signed), and
-  forms' entropy argument to the signer is empty. This is why an XMR request would stop at the
-  review step: forms gates it off and there is no entropy seam yet.
-- **SETTINGS / the state machine**: SCAN → REVIEW → SIGN → RESULT → EXPORT is not driven as a
-  loop; one run handles one request (`next_request` answers `None` on its second call).
-  `--carrier-demo` still pushes a synthetic page through `draw`/`action` to prove the seam.
-- Spinner/collection progress during a scan and a sticky failure status slot are absent; the
-  shell's own follow-up list stands (`flux/shell/src/lib.rs`).
+- **Peer acknowledgement and scan progress**: the carousel runs a fixed number of passes and
+  then stops (`--cycles`, or its dismissal gesture when it is 0). There is no per-frame retry,
+  no progress display and no "the peer has the artifact" acknowledgement — the protocol for
+  that is the peer's.
+- **Persistence**: no wallet, settings store or seed is kept on flash. The product session is
+  in memory and the seed comes from a scanned plate (or `--seed-hex` in diagnostic review mode);
+  the only files this carrier writes are `--preview`'s ring of eight shutter frames (`--shots`).
+- **Diagnostic one-shot modes**: `--review` handles one request and `--dump-pages` /
+  `--dump-frames` handle one recording; they do not run the interactive product loop. The
+  default no-argument mode is that loop, and `--carrier-demo` remains a synthetic seam check.

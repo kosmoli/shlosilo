@@ -186,14 +186,10 @@ pub trait Frames {
 }
 
 /// How the carrier handled decoded text before UR classification.
-// These variants are wired by the product controller in the next task.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextAction {
     /// Continue normal UR assembly.
     Pass,
-    /// Ignore this text as a handled non-request capture.
-    Consumed,
     /// Ignore this text and display forms' fixed notice words.
     ConsumedWith(&'static str),
     /// End the scan without assembling a request.
@@ -238,7 +234,7 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
         progress.seen += 1;
         match frames.before_ur(text.as_str()) {
             TextAction::Pass => {}
-            TextAction::Consumed | TextAction::ConsumedWith(_) => {
+            TextAction::ConsumedWith(_) => {
                 progress.ignored += 1;
                 frames.progress(&progress, Some(Step::Ignored));
                 continue;
@@ -532,7 +528,11 @@ mod tests {
         let mut texts = vec![Some(frames[0].clone()), Some(single)];
         texts.extend(frames[1..].iter().cloned().map(Some));
         let mut source = Scripted::new(texts);
-        source.actions = [TextAction::Pass, TextAction::Consumed].into();
+        source.actions = [
+            TextAction::Pass,
+            TextAction::ConsumedWith("ignored capture"),
+        ]
+        .into();
         let (_, payload) = assembled(assemble(&mut Pools::new(), &mut source));
         assert!(payload.starts_with(b"psbt\xff"));
         let (progress, _) = source.last_progress().unwrap();

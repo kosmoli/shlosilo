@@ -10,7 +10,7 @@
 //! * **Pixels.** The rows of a page are produced by [`crate::layout`] and painted here; the
 //!   geometry (a 2x title row, 1x body rows, `n/m` on the footer row) is this carrier's
 //!   because the glass is.
-//! * **Keys.** K1 = Prev, K2 = Next, both within 80 ms = Confirm, K1 held 800 ms = Cancel
+//! * **Keys.** K1 = Prev, K2 = Next, both within 80 ms = Confirm, K1 held 2000 ms = Cancel
 //!   (see [`Carrier::action`]).
 //! * **Transport.** Two of them, behind [`Transport`]: `--in` reads a file of `ur:` frames
 //!   ([`crate::request::RequestSource`]) and `--scan` reads them off the camera in front of the
@@ -81,6 +81,7 @@
 //! That is the ordinal, how many milliseconds this frame's rxing decode took, whether it read a
 //! symbol, and where the session stands. It is the only place those numbers survive the run.
 
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -88,15 +89,20 @@ use std::time::{Duration, Instant};
 use rxing::common::OtsuLevelBinarizer;
 use rxing::{BinaryBitmap, Luma8Source, MultiFormatReader, Reader};
 use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
+use zeroize::Zeroizing;
 
 use crate::camera::{Camera, SensorControls};
 use crate::carousel::Carousel;
-use crate::keys::{Input, KeyEdge, KeyId, Keys};
+use crate::dry_run::ScriptedScan;
+use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
 use crate::panel::{Panel, CELL_H, TEXT_MARGIN};
 use crate::preview::{self, Preview};
+use crate::product::{handle_text, ProductInput, ProductPage, ProductUiState};
+use crate::qr::{QrError, QrFrame};
 use crate::request::RequestSource;
-use crate::scan::{self, Frames, Outcome, Pools, Progress, Step};
+use crate::scan::{self, Frames, Outcome, Pools, Progress, Step, TextAction};
+use shlosilo::types::key_session::KeySession;
 
 /// How the panel carousel runs.
 ///
@@ -119,6 +125,60 @@ impl Default for Playback {
             dwell_ms: DEFAULT_DWELL_MS,
             cycles: DEFAULT_CYCLES,
         }
+    }
+}
+
+/// How an artifact carousel stopped, for the product loop's next-screen decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarouselExit {
+    /// A single key dismissed an any-key carousel.
+    AnyKey,
+    /// The two-key chord dismissed the carousel.
+    Chord,
+    /// K1's cancel hold or a key-read failure dismissed the carousel.
+    Cancel,
+    /// A fixed-cycle playback reached the end of its last pass.
+    Completed,
+}
+
+/// Which operator gesture dismisses an artifact carousel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CarouselPolicy {
+    /// Either key down is enough (signed artifacts).
+    AnyKey,
+    /// Only the deliberate two-key chord is enough (pairing replies and account exports).
+    Chord,
+}
+
+/// Account exports are watched while another party copies them: one key cannot dismiss them.
+const EXPORT_CAROUSEL_POLICY: CarouselPolicy = CarouselPolicy::Chord;
+
+/// Pairing replies keep the scan page's records alive until the operator confirms with a chord;
+/// other signed artifacts may be dismissed with either key. Account exports bypass this helper
+/// and use [`CarouselPolicy::Chord`] directly.
+fn carousel_policy(type_name: &str) -> CarouselPolicy {
+    match type_name {
+        "xmr-keyimage" => CarouselPolicy::Chord,
+        _ => CarouselPolicy::AnyKey,
+    }
+}
+
+/// Pure carousel exit rule shared by every watched dwell.
+fn carousel_exit(
+    policy: CarouselPolicy,
+    state: KeyState,
+    chord: bool,
+    hold: bool,
+) -> Option<CarouselExit> {
+    if hold {
+        return Some(CarouselExit::Cancel);
+    }
+    if chord {
+        return Some(CarouselExit::Chord);
+    }
+    match policy {
+        CarouselPolicy::AnyKey if state.k1_down || state.k2_down => Some(CarouselExit::AnyKey),
+        CarouselPolicy::AnyKey | CarouselPolicy::Chord => None,
     }
 }
 
@@ -152,6 +212,8 @@ pub enum Platform {
     /// Nothing here opens a panel or a key device, and no page text is printed, so a run of
     /// this platform produces exactly one thing: the frames, one per line, then `frames: N`.
     DumpFrames,
+    /// The real product loop with scripted inputs and scans, and pages printed like `Dump`.
+    DryRun { rows_per_page: usize },
 }
 
 /// Why a page could not be shown.
@@ -282,8 +344,6 @@ struct ScanPage {
 }
 
 impl ScanPage {
-    /// The product controller owns this transition; the default scan page remains unchanged.
-    #[allow(dead_code)]
     fn product() -> ScanPage {
         ScanPage {
             failure: None,
@@ -291,17 +351,39 @@ impl ScanPage {
             product: true,
         }
     }
+}
 
-    // Wired by the product scan controller in the next task.
-    #[allow(dead_code)]
-    fn set_notice(&mut self, words: &'static str) {
-        self.notice = Some(words);
-    }
+/// Apply product classification and mirror its notice into the scan page.
+fn product_before_ur(
+    text: &str,
+    session: Option<&mut Option<KeySession>>,
+    state: &mut ProductUiState,
+    page: &mut ScanPage,
+) -> TextAction {
+    let action = handle_text(
+        text,
+        session.expect("product scan has a session slot"),
+        state,
+    );
+    page.notice = state.notice;
+    action
+}
 
-    // Wired by the product scan controller in the next task.
-    #[allow(dead_code)]
-    fn clear_notice(&mut self) {
-        self.notice = None;
+/// Choose the review status slot without touching the shell's rows.
+fn contextual_status(
+    product_mode: bool,
+    page: usize,
+    pages: usize,
+    status: Option<&str>,
+) -> Option<&str> {
+    if product_mode && status.is_none() && pages > 1 {
+        Some(if page == pages {
+            "k1 back both sign"
+        } else {
+            "k1 back k2 next"
+        })
+    } else {
+        status
     }
 }
 
@@ -543,6 +625,24 @@ enum Transport {
     },
 }
 
+/// Product resources borrowed together for one scan session.
+struct ProductScan<'a> {
+    session: &'a mut Option<KeySession>,
+    state: &'a mut ProductUiState,
+}
+
+/// Everything [`BoardScan::new`] needs from its caller.
+struct BoardScanArgs<'a> {
+    camera: &'a mut Camera,
+    sensor: &'a mut SensorControls,
+    panel: &'a mut Panel,
+    keys: &'a mut Keys,
+    preview: &'a mut Preview,
+    page: &'a mut ScanPage,
+    product: Option<ProductScan<'a>>,
+    decode_every: usize,
+}
+
 /// The board behind [`scan::Frames`]: one capture, one decode, one page per turn of the loop.
 ///
 /// It holds the four hardware handles it needs mutably for the length of a session — camera,
@@ -559,6 +659,8 @@ struct BoardScan<'a> {
     preview: &'a mut Preview,
     /// The scan page's sticky failure.
     page: &'a mut ScanPage,
+    /// Borrowed for the duration of a product scan; never stored in the carrier.
+    product: Option<ProductScan<'a>>,
     /// Captures taken this session — the log line's ordinal, not the page's count (that one is
     /// the assembler's `accepted`, and the two numbers differ on purpose).
     captures: usize,
@@ -580,15 +682,17 @@ struct BoardScan<'a> {
 impl<'a> BoardScan<'a> {
     /// Wrap the board's handles. The capture buffer belongs to [`Preview`], which is also what
     /// turns it into the picture on the glass, so there is no second allocation here.
-    fn new(
-        camera: &'a mut Camera,
-        sensor: &'a mut SensorControls,
-        panel: &'a mut Panel,
-        keys: &'a mut Keys,
-        preview: &'a mut Preview,
-        page: &'a mut ScanPage,
-        decode_every: usize,
-    ) -> BoardScan<'a> {
+    fn new(args: BoardScanArgs<'a>) -> BoardScan<'a> {
+        let BoardScanArgs {
+            camera,
+            sensor,
+            panel,
+            keys,
+            preview,
+            page,
+            product,
+            decode_every,
+        } = args;
         BoardScan {
             camera,
             sensor,
@@ -596,6 +700,7 @@ impl<'a> BoardScan<'a> {
             keys,
             preview,
             page,
+            product,
             captures: 0,
             decode_every: decode_every.max(1),
             decode_ms: None,
@@ -630,6 +735,21 @@ impl<'a> BoardScan<'a> {
 }
 
 impl Frames for BoardScan<'_> {
+    /// Classify plate text in product mode before the assembler sees it as UR.
+    fn before_ur(&mut self, text: &str) -> TextAction {
+        if !self.page.product {
+            return TextAction::Pass;
+        }
+        let product = self
+            .product
+            .as_mut()
+            .expect("product scan has session and UI state");
+        let action = product_before_ur(text, Some(&mut product.session), product.state, self.page);
+        // The notice belongs to this capture, not to a later progress callback.
+        self.show_page(0);
+        action
+    }
+
     /// Capture one frame, keep the sensor in range, and read a symbol out of it.
     ///
     /// The capture is the only place this path touches hardware, and every failure in it is
@@ -692,15 +812,11 @@ impl Frames for BoardScan<'_> {
 
     /// Read the keys once and answer whether the operator asked to stop.
     ///
-    /// **K1 (home) is the only key on this page, and it means cancel.** The review page's
-    /// vocabulary (`action`: K2 = next, both = confirm, a held K1 = cancel) is not this page's,
-    /// because the operator is aiming a camera and the one gesture that must always work is "get
-    /// me out of here".
-    ///
-    /// The gesture queue is **drained** on the way out, and that is not tidiness: `Keys` queues
-    /// every edge it recognised, so a K1 tap spent cancelling here would otherwise reach the
-    /// review page's `action` as a `Prev` — and a K1+K2 pair queued while aiming would reach it
-    /// as the chord that **confirms**, i.e. signs a request nobody has looked at yet.
+    /// The diagnostic scanner keeps its historical any-K1-press cancel. Product scanning
+    /// advertises `hold k1=home`, so there a tap is only a tap: cancellation requires
+    /// [`Input::K1Hold`] (or a dead key device). Queued gestures are always drained so a tap or
+    /// chord spent on the scan page cannot leak into the review page and become `Prev` or
+    /// `Confirm`.
     fn cancelled(&mut self) -> bool {
         if self.dead {
             return true;
@@ -715,18 +831,7 @@ impl Frames for BoardScan<'_> {
                 return true;
             }
         };
-        // The level catches the press as it happens; the queued edge catches a press that was
-        // already released between two captures (a tap of 433-587 ms can span no capture at
-        // all if the decode is slow).
-        let mut cancelled = state.k1_down;
-        while let Some(input) = self.keys.pending() {
-            if let Input::Edge(event) = input {
-                if event.key == KeyId::K1 && event.edge == KeyEdge::Pressed {
-                    cancelled = true;
-                }
-            }
-        }
-        cancelled
+        scan_cancel(self.page.product, state.k1_down, self.keys.pending())
     }
 
     /// Put the counts on the glass and one line in the log.
@@ -742,7 +847,28 @@ impl Frames for BoardScan<'_> {
     }
 }
 
-/// One capture, as the log records it: the ordinal, the decode time, whether rxing read a
+/// Decide whether one scan poll cancels, after draining every queued gesture.
+///
+/// Product mode accepts only a completed K1 hold; the diagnostic scanner retains its
+/// any-K1-press behaviour. The boolean level catches a press that is still down, while the
+/// queued events catch taps and holds that began and ended between two captures.
+fn scan_cancel(product: bool, k1_down: bool, pending: impl IntoIterator<Item = Input>) -> bool {
+    let mut cancelled = !product && k1_down;
+    for input in pending {
+        match input {
+            Input::K1Hold { .. } => cancelled = true,
+            Input::Edge(event)
+                if !product && event.key == KeyId::K1 && event.edge == KeyEdge::Pressed =>
+            {
+                cancelled = true;
+            }
+            _ => {}
+        }
+    }
+    cancelled
+}
+
+/// One capture, as the log records it: the ordinal, the time the decode took, whether rxing read
 /// symbol, and the session's counts.
 ///
 /// Pure on purpose, the way `layout::overflow_message` is: the operator reads this line off a
@@ -785,16 +911,41 @@ pub struct LuckyFoxCarrier {
     /// sensor, the glass and the keys mutably while it runs), and `Request` borrows its two
     /// fields, so the bytes have to live in the carrier rather than in a session local.
     staged: Option<(String, Vec<u8>)>,
+    /// The staged request has not yet been handed to the shell.
+    staged_ready: bool,
+    /// The latest product scan ended in forms' fixed failure vocabulary.
+    scan_failed: bool,
+    /// Product page and scan behavior, selected by the product controller.
+    product_mode: bool,
+    /// Scripted product-page inputs, in their original order.
+    scripted_inputs: VecDeque<ProductInput>,
+    /// Scripted product scans, in their original order.
+    scripted_scans: VecDeque<ScriptedScan>,
+    /// Set when either scripted queue is exhausted; the shared loop then finishes successfully.
+    dry_run_finished: bool,
     /// The page last drawn, for [`Platform::Dump`]'s scripted paging.
     last_page: Option<(usize, usize)>,
-    /// Every artifact this run emitted, in order.
+    /// Artifacts retained for reporting, in order.
     ///
     /// A session may answer exchange legs before it signs (design 2026-11-30 §2 I5), so "what
     /// left" is a sequence rather than one value: [`LuckyFoxCarrier::emitted`] answers the
-    /// last one (the thing a wallet scans next) and this keeps the ones before it.
+    /// last one (the thing a wallet scans next). One-shot modes keep the whole sequence; the
+    /// long-running product mode keeps only the latest entry so pairing legs cannot grow RAM
+    /// without bound. [`LuckyFoxCarrier::emits`] counts every artifact either way.
     emitted: Vec<Emitted>,
+    /// Total artifacts emitted, including entries product mode no longer retains.
+    emitted_count: usize,
     /// Frames the carousel put on the glass (or printed), `None` when it did not run.
     frames: Option<usize>,
+    /// A signed artifact retained only until the caller has dropped its key session.
+    ///
+    /// The payload copy is zeroized on every drop path: flush, discard, replacement, or the
+    /// carrier itself being dropped.
+    deferred: Option<(String, Zeroizing<Vec<u8>>)>,
+    /// Set by [`Carrier::sign_finished`]; the next [`Carrier::emit`] retains instead of showing.
+    defer_next_emit: bool,
+    /// How the most recent carousel presentation stopped.
+    last_carousel_exit: Option<CarouselExit>,
     /// How the panel carousel runs (`--dwell-ms` / `--cycles`).
     playback: Playback,
 }
@@ -809,9 +960,19 @@ impl LuckyFoxCarrier {
             },
             transport: Transport::File(source),
             staged: None,
+            staged_ready: false,
+            scan_failed: false,
+            product_mode: false,
+            scripted_inputs: VecDeque::new(),
+            scripted_scans: VecDeque::new(),
+            dry_run_finished: false,
             emitted: Vec::new(),
+            emitted_count: 0,
             last_page: None,
             frames: None,
+            deferred: None,
+            defer_next_emit: false,
+            last_carousel_exit: None,
             playback: Playback::default(),
         }
     }
@@ -892,11 +1053,45 @@ impl LuckyFoxCarrier {
                 decode_every: decode_every.max(1),
             },
             staged: None,
+            staged_ready: false,
+            scan_failed: false,
+            product_mode: false,
+            scripted_inputs: VecDeque::new(),
+            scripted_scans: VecDeque::new(),
+            dry_run_finished: false,
             emitted: Vec::new(),
+            emitted_count: 0,
             last_page: None,
             frames: None,
+            deferred: None,
+            defer_next_emit: false,
+            last_carousel_exit: None,
             playback: Playback::default(),
         })
+    }
+
+    /// The same camera transport in product mode: plate classification and review status text.
+    pub fn product_scanning(
+        panel: Panel,
+        keys: Keys,
+        device: &str,
+        sensor: &str,
+        width: u32,
+        height: u32,
+        decode_every: usize,
+    ) -> io::Result<LuckyFoxCarrier> {
+        let mut carrier =
+            LuckyFoxCarrier::scanning(panel, keys, device, sensor, width, height, decode_every)?;
+        let Platform::Board { panel, .. } = &mut carrier.platform else {
+            unreachable!("scanning constructs a board")
+        };
+        let Transport::Camera { page, preview, .. } = &mut carrier.transport else {
+            unreachable!("scanning constructs a camera transport")
+        };
+        *page = ScanPage::product();
+        paint_scan_product(panel, Some(preview.as_mut()), page, 0)?;
+        carrier.product_mode = true;
+        Ok(carrier)
     }
 
     /// A carrier with no hardware behind it: pages are printed, actions page forward.
@@ -908,9 +1103,19 @@ impl LuckyFoxCarrier {
             platform: Platform::Dump { rows_per_page },
             transport: Transport::File(source),
             staged: None,
+            staged_ready: false,
+            scan_failed: false,
+            product_mode: false,
+            scripted_inputs: VecDeque::new(),
+            scripted_scans: VecDeque::new(),
+            dry_run_finished: false,
             emitted: Vec::new(),
+            emitted_count: 0,
             last_page: None,
             frames: None,
+            deferred: None,
+            defer_next_emit: false,
+            last_carousel_exit: None,
             playback: Playback::default(),
         }
     }
@@ -924,9 +1129,46 @@ impl LuckyFoxCarrier {
             platform: Platform::DumpFrames,
             transport: Transport::File(source),
             staged: None,
+            staged_ready: false,
+            scan_failed: false,
+            product_mode: false,
+            scripted_inputs: VecDeque::new(),
+            scripted_scans: VecDeque::new(),
+            dry_run_finished: false,
             emitted: Vec::new(),
+            emitted_count: 0,
             last_page: None,
             frames: None,
+            deferred: None,
+            defer_next_emit: false,
+            last_carousel_exit: None,
+            playback: Playback::default(),
+        }
+    }
+
+    /// The real product loop without hardware: scripted inputs and scans, printed pages.
+    pub fn product_dry_run(
+        rows_per_page: usize,
+        inputs: VecDeque<ProductInput>,
+        scans: VecDeque<ScriptedScan>,
+    ) -> LuckyFoxCarrier {
+        LuckyFoxCarrier {
+            platform: Platform::DryRun { rows_per_page },
+            transport: Transport::File(RequestSource::none()),
+            staged: None,
+            staged_ready: false,
+            scan_failed: false,
+            product_mode: true,
+            scripted_inputs: inputs,
+            scripted_scans: scans,
+            dry_run_finished: false,
+            emitted: Vec::new(),
+            emitted_count: 0,
+            last_page: None,
+            frames: None,
+            deferred: None,
+            defer_next_emit: false,
+            last_carousel_exit: None,
             playback: Playback::default(),
         }
     }
@@ -942,7 +1184,10 @@ impl LuckyFoxCarrier {
         self.emitted.last()
     }
 
-    /// Every artifact emitted this run, in the order the session produced them.
+    /// Artifacts retained for this run, in order.
+    ///
+    /// One-shot modes keep every entry. Product mode keeps only the latest entry to bound
+    /// memory; use [`LuckyFoxCarrier::emits`] for the total count.
     pub fn emitted_all(&self) -> &[Emitted] {
         &self.emitted
     }
@@ -952,6 +1197,193 @@ impl LuckyFoxCarrier {
         self.frames
     }
 
+    /// How the most recent carousel presentation stopped.
+    pub fn last_carousel_exit(&self) -> Option<CarouselExit> {
+        self.last_carousel_exit
+    }
+
+    /// Whether the latest product scan ended with forms' fixed failure vocabulary.
+    pub fn scan_failed(&self) -> bool {
+        self.scan_failed
+    }
+
+    /// Whether this carrier is the hardware-free product dry-run platform.
+    pub fn is_dry_run(&self) -> bool {
+        matches!(self.platform, Platform::DryRun { .. })
+    }
+
+    /// Whether a scripted queue was exhausted and the shared product loop should finish.
+    pub fn dry_run_finished(&self) -> bool {
+        self.dry_run_finished
+    }
+
+    /// Read one product-page gesture through the page-specific mapping.
+    ///
+    /// Product pages keep their vocabulary in [`crate::product::map_product_input`]; the
+    /// carrier only supplies the board's key stream. A non-board carrier has no operator and
+    /// reports that as an I/O error instead of inventing a product action.
+    pub fn next_product_input(&mut self, page: ProductPage) -> io::Result<ProductInput> {
+        if matches!(self.platform, Platform::DryRun { .. }) {
+            let input = self.scripted_inputs.pop_front().unwrap_or_else(|| {
+                self.dry_run_finished = true;
+                ProductInput::None
+            });
+            return Ok(input);
+        }
+        let Platform::Board { keys, .. } = &mut self.platform else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "product input requires a board",
+            ));
+        };
+        let input = keys.next()?;
+        Ok(crate::product::map_product_input(page, input))
+    }
+
+    /// Whether a signed artifact is retained and ready to flush after session teardown.
+    pub(crate) fn has_deferred_emit(&self) -> bool {
+        self.deferred.is_some()
+    }
+
+    /// Present a signed artifact retained by [`Carrier::sign_finished`], if there is one.
+    ///
+    /// The caller invokes this only after dropping its key session. Signed artifacts always
+    /// use the any-key policy, even when their UR type would have selected another policy.
+    /// The retained payload remains inside [`Zeroizing`] until presentation returns, then is
+    /// wiped on drop; a second call without a new deferred artifact does nothing. Returns the
+    /// presented type name only when presentation produced frames.
+    pub fn flush_deferred_emit(&mut self) -> Option<String> {
+        self.defer_next_emit = false;
+        let (type_name, bytes) = self.deferred.take()?;
+        self.present_out(
+            &OutPiece {
+                type_name: &type_name,
+                bytes: bytes.as_slice(),
+            },
+            CarouselPolicy::AnyKey,
+        );
+        self.frames.is_some().then_some(type_name)
+    }
+
+    /// Present one plain-text export as a single static QR.
+    ///
+    /// Text shapes are already their wire representation, so there is no UR framing step. The
+    /// board holds the symbol until the two-key chord dismisses it; a single key cannot dismiss
+    /// it and a long K1 remains a cancel. `DumpFrames` validates that the text is drawable, then
+    /// prints it as the one-frame artifact stream. Returns false when encoding, painting or
+    /// dumping fails.
+    pub fn present_static_text(&mut self, text: &str) -> bool {
+        self.frames = None;
+        self.last_carousel_exit = None;
+        let playback = self.playback;
+        let (frames, last_carousel_exit) = match &mut self.platform {
+            Platform::Dump { .. } => {
+                eprintln!("static qr: no panel here (--dump-pages never exports)");
+                (None, None)
+            }
+            Platform::DumpFrames => {
+                let frame = match QrFrame::encode(text) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        return false;
+                    }
+                };
+                eprintln!(
+                    "static qr: chars={} version={} modules={} px={}",
+                    text.len(),
+                    frame.version(),
+                    frame.modules(),
+                    frame.drawn_px()
+                );
+                let stdout = io::stdout();
+                let mut sink = stdout.lock();
+                let printed = writeln!(sink, "{text}\nframes: 1").and_then(|()| sink.flush());
+                if let Err(error) = printed {
+                    eprintln!("dump-frames: {error}");
+                    return false;
+                }
+                (Some(1), None)
+            }
+            Platform::DryRun { .. } => {
+                let frame = match QrFrame::encode(text) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        return false;
+                    }
+                };
+                eprintln!(
+                    "static qr: chars={} version={} modules={} px={}",
+                    text.len(),
+                    frame.version(),
+                    frame.modules(),
+                    frame.drawn_px()
+                );
+                let stdout = io::stdout();
+                let mut sink = stdout.lock();
+                let printed = writeln!(sink, "{text}\nframes: 1").and_then(|()| sink.flush());
+                if let Err(error) = printed {
+                    eprintln!("product-dry-run: {error}");
+                    return false;
+                }
+                (Some(1), Some(CarouselExit::Chord))
+            }
+            Platform::Board { panel, keys } => {
+                let (version, modules) = match draw_static_text(panel, text) {
+                    Ok(drawn) => drawn,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        return false;
+                    }
+                };
+                eprintln!(
+                    "static qr: chars={} version={version} modules={modules} px={modules}",
+                    text.len()
+                );
+                if let Err(error) = panel.show() {
+                    eprintln!("panel: {error}");
+                    return false;
+                }
+                let exit = Self::wait_for_key(keys, playback.dwell_ms, EXPORT_CAROUSEL_POLICY);
+                Self::settle_keys(keys);
+                (Some(1), Some(exit))
+            }
+        };
+        self.frames = frames;
+        self.last_carousel_exit = last_carousel_exit;
+        frames.is_some()
+    }
+
+    /// Present a raw account-export payload through the existing UR carousel.
+    ///
+    /// Account exports are operator-paced and dismissible only by the two-key chord, regardless
+    /// of their UR type. Returns false when framing or rendering fails.
+    pub fn present_export_ur(&mut self, type_name: &str, payload: &[u8]) -> bool {
+        self.frames = None;
+        self.last_carousel_exit = None;
+        self.present_out(
+            &OutPiece {
+                type_name,
+                bytes: payload,
+            },
+            EXPORT_CAROUSEL_POLICY,
+        );
+        self.frames.is_some()
+    }
+
+    /// Drop a deferred artifact without displaying it and clear the presentation state.
+    ///
+    /// This is the failed-sign path: [`Carrier::sign_finished`] runs for refusals too, and the
+    /// flag must not leak into the next pairing reply. Taking the buffer drops its
+    /// [`Zeroizing`] owner immediately, so the bytes are wiped rather than merely unlinked.
+    pub fn discard_deferred_emit(&mut self) {
+        self.defer_next_emit = false;
+        drop(self.deferred.take());
+        self.frames = None;
+        self.last_carousel_exit = None;
+    }
+
     /// How many artifacts [`Carrier::emit`] has taken this run.
     ///
     /// A session may answer exchange legs before it signs (design 2026-11-30 §2 I5), so "what
@@ -959,7 +1391,7 @@ impl LuckyFoxCarrier {
     /// pairing reply and then the signed artifact. [`LuckyFoxCarrier::emitted`] keeps the last
     /// one, which is the one a wallet scans.
     pub fn emits(&self) -> usize {
-        self.emitted.len()
+        self.emitted_count
     }
 
     /// Bytes the UR decode pools hold (the memory a device build would put in statics).
@@ -972,6 +1404,72 @@ impl LuckyFoxCarrier {
             Transport::File(source) => source.pool_bytes(),
             Transport::Camera { pools, .. } => pools.total_bytes(),
         }
+    }
+
+    /// Scan with caller-owned product resources borrowed only for this session.
+    ///
+    /// Returns whether a request was assembled and staged for `next_request`.
+    pub fn scan_product(
+        &mut self,
+        session: &mut Option<KeySession>,
+        state: &mut ProductUiState,
+    ) -> bool {
+        self.staged = None;
+        self.staged_ready = false;
+        self.scan_failed = false;
+        state.clear_notice();
+        if self.is_dry_run() {
+            let Platform::DryRun { rows_per_page } = self.platform else {
+                unreachable!("is_dry_run selected the dry-run platform")
+            };
+            let Some(scan) = self.scripted_scans.pop_front() else {
+                self.dry_run_finished = true;
+                return false;
+            };
+            return match scan {
+                ScriptedScan::Plate(text) => {
+                    println!("DRY-SCAN plate");
+                    handle_text(text.as_str(), session, state);
+                    let notice = state.notice.unwrap_or("ready");
+                    Self::print_product_scan(rows_per_page, notice);
+                    false
+                }
+                ScriptedScan::Request(path) => {
+                    let mut source = RequestSource::file(path);
+                    if let Some((type_name, payload)) = source.take() {
+                        self.stage_request(type_name.to_owned(), payload.to_vec());
+                        self.staged_ready = true;
+                        Self::print_product_scan(rows_per_page, "request ready");
+                        true
+                    } else {
+                        self.scan_failed = true;
+                        Self::print_product_scan(rows_per_page, "request failed");
+                        false
+                    }
+                }
+                ScriptedScan::Cancel => {
+                    Self::print_product_scan(rows_per_page, "cancelled");
+                    false
+                }
+            };
+        }
+        if let Transport::Camera { page, .. } = &mut self.transport {
+            page.failure = None;
+            page.notice = None;
+        }
+        self.stage_scan_with_product(Some(ProductScan { session, state }));
+        self.staged_ready = self.staged.is_some();
+        self.staged_ready
+    }
+
+    /// Run one camera session and stage what it assembled (development transport).
+    fn stage_scan(&mut self) {
+        self.stage_scan_with_product(None);
+    }
+
+    /// Store an assembled request without marking it ready for deferred lending.
+    fn stage_request(&mut self, type_name: String, payload: Vec<u8>) {
+        self.staged = Some((type_name, payload));
     }
 
     /// Run one camera session and stage what it assembled.
@@ -988,7 +1486,7 @@ impl LuckyFoxCarrier {
     /// * [`Outcome::Failed`] — the set could not be finished; the scan page already carries
     ///   forms' fixed words for it ([`BoardScan::fail`]), and they are repeated on stderr so the
     ///   log says why the run stopped.
-    fn stage_scan(&mut self) {
+    fn stage_scan_with_product(&mut self, product: Option<ProductScan<'_>>) {
         let Transport::Camera {
             camera,
             sensor,
@@ -1008,15 +1506,16 @@ impl LuckyFoxCarrier {
         };
 
         let outcome = {
-            let mut frames = BoardScan::new(
+            let mut frames = BoardScan::new(BoardScanArgs {
                 camera,
                 sensor,
                 panel,
                 keys,
-                preview.as_mut(),
+                preview: preview.as_mut(),
                 page,
-                *decode_every,
-            );
+                product,
+                decode_every: *decode_every,
+            });
             let outcome = scan::assemble(pools, &mut frames);
             // The session's last act, while it still holds the glass: a failure stays on the
             // page, with its reason, after the loop that produced it is gone.
@@ -1026,10 +1525,14 @@ impl LuckyFoxCarrier {
             outcome
         };
 
+        self.scan_failed = matches!(&outcome, Outcome::Failed { .. });
         match outcome {
-            Outcome::Assembled { type_name, payload } => self.staged = Some((type_name, payload)),
-            Outcome::Cancelled | Outcome::Stopped => {
+            Outcome::Assembled { type_name, payload } => self.stage_request(type_name, payload),
+            Outcome::Cancelled => {
                 eprintln!("scan: cancelled at the scan page (nothing was assembled)");
+            }
+            Outcome::Stopped => {
+                eprintln!("scan: stopped after handling non-request text");
             }
             Outcome::Failed { words } => {
                 // One line, not the vocabulary's three: this is a log line, and the glass
@@ -1037,6 +1540,45 @@ impl LuckyFoxCarrier {
                 eprintln!("scan: {}", words.replace('\n', " / "));
             }
         }
+    }
+
+    /// Record one artifact and print its receipt on the platform's receipt stream.
+    fn note_artifact(&mut self, out: &OutPiece<'_>) {
+        // `fmt::Write` (not `io::Write`) is what formats into a String; both traits are in
+        // scope under their own names, so this one is imported anonymously.
+        use core::fmt::Write as _;
+
+        let digest = shlosilo::encoding::sha256::hash(out.bytes);
+        let mut hex = String::with_capacity(16);
+        match &digest {
+            Ok(bytes) => {
+                for byte in bytes.iter().take(8) {
+                    let _ = write!(hex, "{byte:02x}");
+                }
+            }
+            Err(error) => {
+                eprintln!("sha256: {:?}", error.kind);
+                hex.push('-');
+            }
+        }
+        let receipt = format!(
+            "emit: {} {} bytes sha256={hex}",
+            out.type_name,
+            out.bytes.len()
+        );
+        match &self.platform {
+            Platform::DumpFrames => eprintln!("{receipt}"),
+            _ => println!("{receipt}"),
+        }
+        self.emitted_count += 1;
+        if self.product_mode {
+            self.emitted.clear();
+        }
+        self.emitted.push(Emitted {
+            type_name: out.type_name.to_owned(),
+            bytes: out.bytes.len(),
+            digest: digest.ok(),
+        });
     }
 
     /// Paint a composed page on the glass.
@@ -1093,6 +1635,21 @@ impl LuckyFoxCarrier {
         out.flush()
     }
 
+    /// Print one fixed product-scan receipt through the same page format as `Dump`.
+    fn print_product_scan(rows_per_page: usize, notice: &str) {
+        let lines = ["scan qr", notice];
+        let page = Page {
+            lines: &lines,
+            page: 1,
+            pages: 1,
+            status: Some(SCAN_PRODUCT_FOOTER),
+        };
+        let composed = layout::compose(&page);
+        if let Err(error) = Self::print(rows_per_page, &composed, &page) {
+            eprintln!("product-dry-run: {error}");
+        }
+    }
+
     /// Print the frame texts, one per line, then `frames: N`.
     ///
     /// This is the stream `--dump-frames` exists for: the same frames the board would show,
@@ -1142,19 +1699,49 @@ impl LuckyFoxCarrier {
         Some(frames)
     }
 
+    /// Present one artifact immediately, recording the frame count and exit reason.
+    ///
+    /// The policy is a board concern: dumps keep their existing scripted behavior and never
+    /// report an interactive carousel exit.
+    fn present_out(&mut self, out: &OutPiece<'_>, policy: CarouselPolicy) {
+        let playback = self.playback;
+        let (frames, last_carousel_exit) = match &mut self.platform {
+            Platform::Dump { .. } => {
+                eprintln!("emit: no panel here (--dump-pages never signs, so this is a bug)");
+                (None, None)
+            }
+            Platform::DumpFrames => (Self::print_frames(out), None),
+            Platform::DryRun { .. } => {
+                let frames = Self::print_frames(out);
+                let exit = frames.is_some().then_some(CarouselExit::Chord);
+                (frames, exit)
+            }
+            Platform::Board { panel, keys } => {
+                match Self::run_carousel(panel, keys, out, playback, policy) {
+                    Some((frames, exit)) => (Some(frames), Some(exit)),
+                    None => (None, None),
+                }
+            }
+        };
+        self.frames = frames;
+        self.last_carousel_exit = last_carousel_exit;
+    }
+
     /// Run the frame set on the glass: each frame drawn for `playback.dwell_ms`, the set
-    /// repeated `playback.cycles` times (0 = until a key is pressed), one log line per frame.
+    /// repeated `playback.cycles` times (0 = until the policy's dismissing gesture), one log
+    /// line per frame.
     ///
     /// Every line names the frame and the numbers of the symbol that was actually drawn
     /// (`version=`, `modules=`, `px=`) -- a version that reads badly through a phone camera is
     /// then visible in the log instead of being a mystery on the glass. Returns the frame
-    /// count once the whole set has been shown, `None` if any frame failed.
+    /// count and how the carousel stopped, or `None` if any frame failed.
     fn run_carousel(
         panel: &mut Panel,
         keys: &mut Keys,
         out: &OutPiece<'_>,
         playback: Playback,
-    ) -> Option<usize> {
+        policy: CarouselPolicy,
+    ) -> Option<(usize, CarouselExit)> {
         let mut carousel = match Carousel::new(out.type_name, out.bytes) {
             Ok(carousel) => carousel,
             Err(error) => {
@@ -1205,53 +1792,84 @@ impl LuckyFoxCarrier {
                         return None;
                     }
                 }
-                // `--cycles 0` ends on a key press, so only that run watches the keys while
-                // the frame is up; a fixed run spends the dwell in one sleep.
+                // `--cycles 0` watches the keys while the frame is up; a fixed run spends
+                // the dwell in one sleep and completes without an interactive exit.
                 let watch = match playback.cycles {
                     0 => Some(&mut *keys),
                     _ => None,
                 };
-                if Self::dwell(playback.dwell_ms, watch) {
-                    // The press that dismisses the carousel is *this* page's key, not the scan
-                    // page's. It has to be let go of and taken off the queue here, or the scan
-                    // that resumes underneath reads the same press as its own cancel — which
-                    // ends the session and throws away the pairing leg's key-image records
-                    // (measured on the board: `scan: cancelled at the scan page` right after
-                    // the carousel, then a fresh session with nothing retained).
+                if let Some(exit) = Self::dwell(playback.dwell_ms, watch, policy) {
+                    // The gesture that dismisses the carousel is *this* page's key, not the
+                    // scan page's. It has to be let go of and taken off the queue here, or
+                    // the scan that resumes underneath reads the same press as its own
+                    // cancel — which ends the session and throws away the pairing leg's
+                    // key-image records (measured on the board: `scan: cancelled at the scan
+                    // page` right after the carousel, then a fresh session with nothing
+                    // retained).
                     Self::settle_keys(keys);
-                    return Some(frames);
+                    return Some((frames, exit));
                 }
             }
             passes += 1;
             if playback.cycles != 0 && passes >= playback.cycles {
-                return Some(frames);
+                return Some((frames, CarouselExit::Completed));
             }
         }
     }
 
     /// Spend one frame's dwell on the glass.
     ///
-    /// With `watch` the wait is sampled every 10 ms and `true` means the operator pressed a
-    /// key (the `--cycles 0` stop condition); a key device that fails also stops the run,
-    /// because a carousel nobody can stop is worse than a carousel that stopped early.
-    fn dwell(dwell_ms: u64, watch: Option<&mut Keys>) -> bool {
+    /// With `watch` the wait is sampled every 10 ms. Pending gesture events are drained on
+    /// every sample so a chord is still recognized when both keys have already been released;
+    /// a pressed edge also preserves an any-key tap that falls between two samples. A key
+    /// device that fails returns [`CarouselExit::Cancel`], because a carousel nobody can stop
+    /// is worse than a carousel that stopped early.
+    fn dwell(
+        dwell_ms: u64,
+        watch: Option<&mut Keys>,
+        policy: CarouselPolicy,
+    ) -> Option<CarouselExit> {
         let Some(keys) = watch else {
             thread::sleep(Duration::from_millis(dwell_ms));
-            return false;
+            return None;
         };
         let deadline = Instant::now() + Duration::from_millis(dwell_ms);
         while Instant::now() < deadline {
-            if let Err(error) = keys.sample() {
-                eprintln!("keys: {error}");
-                return true;
+            let mut state = match keys.sample() {
+                Ok(state) => state,
+                Err(error) => {
+                    eprintln!("keys: {error}");
+                    return Some(CarouselExit::Cancel);
+                }
+            };
+            let mut chord = false;
+            let mut hold = false;
+            while let Some(input) = keys.pending() {
+                match input {
+                    Input::Chord { .. } => chord = true,
+                    Input::K1Hold { .. } => hold = true,
+                    Input::Edge(event) if event.edge == KeyEdge::Pressed => match event.key {
+                        KeyId::K1 => state.k1_down = true,
+                        KeyId::K2 => state.k2_down = true,
+                    },
+                    Input::Edge(_) => {}
+                }
             }
-            let state = keys.state();
-            if state.k1_down || state.k2_down {
-                return true;
+            if let Some(exit) = carousel_exit(policy, state, chord, hold) {
+                return Some(exit);
             }
             thread::sleep(Duration::from_millis(10));
         }
-        false
+        None
+    }
+
+    /// Hold one static symbol until the selected key policy dismisses it.
+    fn wait_for_key(keys: &mut Keys, dwell_ms: u64, policy: CarouselPolicy) -> CarouselExit {
+        loop {
+            if let Some(exit) = Self::dwell(dwell_ms.max(1), Some(keys), policy) {
+                return exit;
+            }
+        }
     }
 
     /// Hand the keys back in the state the next page expects: nothing held, nothing queued.
@@ -1289,6 +1907,16 @@ impl LuckyFoxCarrier {
     }
 }
 
+/// Encode one static text export and blit its whole 128x128 frame.
+///
+/// The caller still owns [`Panel::show`] and the key wait; keeping the bus out of this
+/// helper lets a detached panel prove the exact QR geometry and pixels on a host.
+fn draw_static_text(panel: &mut Panel, text: &str) -> Result<(u8, usize), QrError> {
+    let frame = QrFrame::encode(text)?;
+    frame.blit(panel);
+    Ok((frame.version(), frame.modules()))
+}
+
 /// One ASCII line on stderr when a page needed more rows than the glass holds.
 ///
 /// The only permitted degradation: the rows that do not fit are not drawn, and this says so
@@ -1321,6 +1949,16 @@ impl Carrier for LuckyFoxCarrier {
     /// what the shell reads as the end of the session. A mode with no transport answers
     /// `None` too — the honest outcome.
     fn next_request(&mut self) -> Option<Request<'_>> {
+        // Product scans stage explicitly; lend that stage once before considering a new scan.
+        if self.staged_ready {
+            self.staged_ready = false;
+            let (type_name, payload) = self.staged.as_ref()?;
+            return Some(Request {
+                type_name: type_name.as_str(),
+                payload: payload.as_slice(),
+            });
+        }
+
         // The camera first, because its session needs the whole carrier and stages its request
         // into `self.staged`: a scan borrows the camera, the sensor, the glass and the keys
         // mutably for as long as it runs, and `Request` borrows its two fields, so the bytes have
@@ -1347,12 +1985,17 @@ impl Carrier for LuckyFoxCarrier {
     fn draw(&mut self, page: &Page<'_>) {
         // Wrapping first: the guard below must see the rows this page actually needs, not the
         // lines the shell paginated.
-        let composed = layout::compose(page);
+        let mut composed = layout::compose(page);
+        if let Some(status) =
+            contextual_status(self.product_mode, page.page, page.pages, page.status)
+        {
+            composed.footer = status.to_owned();
+        }
         report_overflow(&composed);
         self.last_page = Some((page.page, page.pages));
 
         match &mut self.platform {
-            Platform::Dump { rows_per_page } => {
+            Platform::Dump { rows_per_page } | Platform::DryRun { rows_per_page } => {
                 if let Err(error) = Self::print(*rows_per_page, &composed, page) {
                     eprintln!("dump: {error}");
                 }
@@ -1395,7 +2038,7 @@ impl Carrier for LuckyFoxCarrier {
     /// | K1 down and up (tap) | [`Action::Prev`] |
     /// | K2 down and up (tap) | [`Action::Next`] |
     /// | both keys down within 80 ms | [`Action::Confirm`] |
-    /// | K1 held for 800 ms | [`Action::Cancel`] |
+    /// | K1 held for 2000 ms | [`Action::Cancel`] |
     ///
     /// K1 is the back/abort key and K2 the forward/confirm key; the chord exists because
     /// confirming is the one action that must not be reachable by a single stray press, and
@@ -1419,6 +2062,7 @@ impl Carrier for LuckyFoxCarrier {
             Platform::Board { keys, .. } => keys,
             Platform::Dump { .. } => return Self::scripted(last_page, Action::Cancel),
             Platform::DumpFrames => return Self::scripted(last_page, Action::Confirm),
+            Platform::DryRun { .. } => return Self::scripted(last_page, Action::Confirm),
         };
         loop {
             match keys.next() {
@@ -1438,6 +2082,13 @@ impl Carrier for LuckyFoxCarrier {
         }
     }
 
+    /// The shell calls this after every signing attempt, before a refusal page or an emit.
+    /// A successful artifact is therefore retained until the caller has dropped its session;
+    /// a failed attempt is cleared by [`LuckyFoxCarrier::discard_deferred_emit`].
+    fn sign_finished(&mut self) {
+        self.defer_next_emit = self.product_mode;
+    }
+
     /// Take the artifact: say what arrived, then put it on the glass as a QR carousel.
     ///
     /// The first line is the checkable receipt (`type`, byte count, first 16 hex of the
@@ -1455,61 +2106,354 @@ impl Carrier for LuckyFoxCarrier {
     ///   signing, so this cannot be reached by construction; it says so instead of inventing
     ///   a carousel.
     fn emit(&mut self, out: &OutPiece<'_>) {
-        // `fmt::Write` (not `io::Write`) is what formats into a String; both traits are in
-        // scope under their own names, so this one is imported anonymously.
-        use core::fmt::Write as _;
+        self.note_artifact(out);
 
-        let digest = shlosilo::encoding::sha256::hash(out.bytes);
-        let mut hex = String::with_capacity(16);
-        match &digest {
-            Ok(bytes) => {
-                for byte in bytes.iter().take(8) {
-                    let _ = write!(hex, "{byte:02x}");
-                }
-            }
-            Err(error) => {
-                eprintln!("sha256: {:?}", error.kind);
-                hex.push('-');
-            }
+        if self.defer_next_emit {
+            self.defer_next_emit = false;
+            self.deferred = Some((out.type_name.to_owned(), Zeroizing::new(out.bytes.to_vec())));
+            self.frames = None;
+            self.last_carousel_exit = None;
+            return;
         }
-        let receipt = format!(
-            "emit: {} {} bytes sha256={hex}",
-            out.type_name,
-            out.bytes.len()
-        );
-        match &self.platform {
-            Platform::DumpFrames => eprintln!("{receipt}"),
-            _ => println!("{receipt}"),
-        }
-        self.emitted.push(Emitted {
-            type_name: out.type_name.to_owned(),
-            bytes: out.bytes.len(),
-            digest: digest.ok(),
-        });
-
-        let playback = self.playback;
-        let frames = match &mut self.platform {
-            Platform::Dump { .. } => {
-                eprintln!("emit: no panel here (--dump-pages never signs, so this is a bug)");
-                None
-            }
-            Platform::DumpFrames => Self::print_frames(out),
-            Platform::Board { panel, keys } => Self::run_carousel(panel, keys, out, playback),
-        };
-        self.frames = frames;
+        self.present_out(out, carousel_policy(out.type_name));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::keys::Keys;
+    use crate::product::ProductUiState;
+    use crate::scan::TextAction;
+    use shlosilo::types::key_session::KeySession;
 
     /// A carrier whose screen is a frame buffer and whose transport is empty: the page
     /// geometry — the one thing that could silently overflow the glass — is testable here
     /// without a bus, a camera or a request.
     fn detached() -> LuckyFoxCarrier {
         LuckyFoxCarrier::new(Panel::detached(), Keys::detached(), RequestSource::none())
+    }
+
+    /// A board carousel that draws one complete pass and cannot wait for input forever.
+    fn one_cycle() -> LuckyFoxCarrier {
+        detached().with_playback(Playback {
+            dwell_ms: 0,
+            cycles: 1,
+        })
+    }
+
+    #[test]
+    fn detached_static_text_draw_returns_qr_geometry_and_fills_the_frame() {
+        let text = "bitcoin:?xpub=test&label=shlosilo";
+        let frame = crate::qr::QrFrame::encode(text).expect("the static export fits the glass");
+        let mut expected = Panel::detached();
+        frame.blit(&mut expected);
+
+        let mut panel = Panel::detached();
+        let (version, modules) =
+            draw_static_text(&mut panel, text).expect("the static export draws");
+
+        assert_eq!(version, frame.version());
+        assert_eq!(modules, frame.modules());
+        assert_eq!((version, modules), (crate::qr::WORKING_VERSION, 113));
+        assert!(panel.frame().iter().any(|byte| *byte != 0));
+        assert_eq!(panel.frame(), expected.frame());
+    }
+
+    #[test]
+    fn dump_frames_static_text_reports_one_frame_and_refuses_an_undrawable_one() {
+        let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::none());
+        assert!(carrier.present_static_text("bitcoin:?xpub=test&label=shlosilo"));
+        assert_eq!(carrier.frames(), Some(1));
+        assert_eq!(carrier.last_carousel_exit(), None);
+
+        assert!(!carrier.present_static_text(&"x".repeat(3000)));
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+    }
+
+    #[test]
+    fn dump_static_text_refuses_because_it_has_no_panel() {
+        let mut carrier = LuckyFoxCarrier::dump(6, RequestSource::none());
+        assert!(!carrier.present_static_text("bitcoin:?xpub=test&label=shlosilo"));
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+    }
+
+    #[test]
+    fn sign_finished_defers_emit_until_flush_and_then_presents_once() {
+        let mut carrier = one_cycle();
+        carrier.product_mode = true;
+        let payload = b"signed artifact";
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: payload,
+        };
+
+        Carrier::sign_finished(&mut carrier);
+        assert!(carrier.defer_next_emit);
+        carrier.emit(&out);
+
+        assert_eq!(
+            carrier.emits(),
+            1,
+            "the receipt is still recorded immediately"
+        );
+        assert_eq!(
+            carrier.frames(),
+            None,
+            "the signed artifact is not shown yet"
+        );
+        assert_eq!(carrier.last_carousel_exit(), None);
+        let (type_name, bytes) = carrier.deferred.as_ref().expect("the artifact is retained");
+        assert_eq!(type_name, "xmr-txsigned");
+        assert_eq!(&**bytes, payload);
+
+        assert_eq!(
+            carrier.flush_deferred_emit().as_deref(),
+            None,
+            "the detached panel draws the frame but show() fails, so no presentation is reported"
+        );
+        assert!(!carrier.defer_next_emit);
+        assert!(carrier.deferred.is_none());
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+        let shown = {
+            let Platform::Board { panel, .. } = &carrier.platform else {
+                unreachable!("one_cycle() is a board carrier")
+            };
+            // `Panel::detached` has no DC/RST pins, so `show` refuses the transfer. The draw
+            // itself still reaches the frame buffer, which is the host-visible proof that the
+            // deferred artifact was presented exactly once.
+            assert!(panel.frame().iter().any(|byte| *byte != 0));
+            panel.frame().to_vec()
+        };
+
+        assert_eq!(carrier.flush_deferred_emit(), None);
+        assert_eq!(
+            carrier.emits(),
+            1,
+            "flushing does not emit a second artifact"
+        );
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("one_cycle() is a board carrier")
+        };
+        assert_eq!(
+            &panel.frame()[..],
+            shown.as_slice(),
+            "a second flush presents nothing"
+        );
+    }
+
+    #[test]
+    fn product_dump_frames_flush_reports_a_successful_presentation() {
+        let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::none());
+        carrier.product_mode = true;
+        Carrier::sign_finished(&mut carrier);
+        assert!(carrier.defer_next_emit);
+
+        carrier.emit(&OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: b"signed artifact",
+        });
+        assert!(carrier.deferred.is_some());
+        assert_eq!(carrier.frames(), None);
+
+        assert_eq!(
+            carrier.flush_deferred_emit().as_deref(),
+            Some("xmr-txsigned")
+        );
+        assert!(carrier.frames().is_some());
+        assert_eq!(carrier.last_carousel_exit(), None);
+        assert_eq!(carrier.flush_deferred_emit(), None);
+    }
+
+    #[test]
+    fn non_product_sign_finished_never_defers_a_one_shot_emit() {
+        let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::none());
+        Carrier::sign_finished(&mut carrier);
+        assert!(!carrier.defer_next_emit);
+
+        carrier.emit(&OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: b"signed artifact",
+        });
+        assert!(carrier.deferred.is_none());
+        assert!(
+            carrier.frames().is_some(),
+            "the one-shot mode presents immediately"
+        );
+        assert_eq!(carrier.flush_deferred_emit(), None);
+    }
+
+    #[test]
+    fn discard_clears_deferred_without_presenting() {
+        let mut carrier = one_cycle();
+        carrier.product_mode = true;
+        let before = {
+            let Platform::Board { panel, .. } = &mut carrier.platform else {
+                unreachable!("one_cycle() is a board carrier")
+            };
+            panel.clear();
+            panel.frame().to_vec()
+        };
+
+        Carrier::sign_finished(&mut carrier);
+        carrier.emit(&OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: b"signed artifact",
+        });
+        assert!(carrier.deferred.is_some());
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+
+        carrier.discard_deferred_emit();
+        assert!(!carrier.defer_next_emit);
+        assert!(carrier.deferred.is_none());
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+        assert_eq!(carrier.flush_deferred_emit(), None);
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("one_cycle() is a board carrier")
+        };
+        assert_eq!(
+            &panel.frame()[..],
+            before.as_slice(),
+            "discard must not draw the artifact"
+        );
+    }
+
+    #[test]
+    fn a_failed_sign_discard_does_not_defer_the_next_pairing_emit() {
+        let mut carrier = one_cycle();
+        carrier.product_mode = true;
+
+        // The shell calls sign_finished for a refused sign too. The product loop discards
+        // that attempt before it goes back to scanning.
+        Carrier::sign_finished(&mut carrier);
+        carrier.discard_deferred_emit();
+        carrier.emit(&OutPiece {
+            type_name: "xmr-keyimage",
+            bytes: b"pairing reply",
+        });
+
+        assert!(!carrier.defer_next_emit);
+        assert!(carrier.deferred.is_none());
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("one_cycle() is a board carrier")
+        };
+        assert!(
+            panel.frame().iter().any(|byte| *byte != 0),
+            "the pairing reply was drawn immediately rather than deferred"
+        );
+    }
+
+    #[test]
+    fn carousel_policy_requires_a_chord_only_for_pairing() {
+        assert_eq!(carousel_policy("xmr-keyimage"), CarouselPolicy::Chord);
+        for type_name in ["xmr-txsigned", "crypto-psbt", "eth-signature"] {
+            assert_eq!(
+                carousel_policy(type_name),
+                CarouselPolicy::AnyKey,
+                "{type_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn account_exports_use_the_deliberate_chord_policy() {
+        assert_eq!(EXPORT_CAROUSEL_POLICY, CarouselPolicy::Chord);
+        for state in [
+            KeyState {
+                k1_down: true,
+                ..KeyState::default()
+            },
+            KeyState {
+                k2_down: true,
+                ..KeyState::default()
+            },
+        ] {
+            assert_eq!(
+                carousel_exit(EXPORT_CAROUSEL_POLICY, state, false, false),
+                None,
+                "a single key cannot dismiss an account export"
+            );
+        }
+        assert_eq!(
+            carousel_exit(EXPORT_CAROUSEL_POLICY, KeyState::default(), true, false),
+            Some(CarouselExit::Chord)
+        );
+        assert_eq!(
+            carousel_exit(
+                EXPORT_CAROUSEL_POLICY,
+                KeyState {
+                    k1_down: true,
+                    ..KeyState::default()
+                },
+                false,
+                true,
+            ),
+            Some(CarouselExit::Cancel),
+            "long K1 remains Cancel"
+        );
+    }
+
+    #[test]
+    fn carousel_exit_pins_single_key_behavior_for_each_policy() {
+        let idle = KeyState::default();
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+
+        assert_eq!(
+            carousel_exit(CarouselPolicy::AnyKey, idle, false, false),
+            None
+        );
+        for state in [k1, k2, both] {
+            assert_eq!(
+                carousel_exit(CarouselPolicy::AnyKey, state, false, false),
+                Some(CarouselExit::AnyKey)
+            );
+            assert_eq!(
+                carousel_exit(CarouselPolicy::Chord, state, false, false),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn carousel_exit_pins_chord_and_cancel_for_each_policy() {
+        let idle = KeyState::default();
+        let held = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        for policy in [CarouselPolicy::AnyKey, CarouselPolicy::Chord] {
+            assert_eq!(
+                carousel_exit(policy, idle, true, false),
+                Some(CarouselExit::Chord)
+            );
+            assert_eq!(
+                carousel_exit(policy, held, false, true),
+                Some(CarouselExit::Cancel)
+            );
+            assert_eq!(
+                carousel_exit(policy, idle, true, true),
+                Some(CarouselExit::Cancel),
+                "a cancel hold wins over every other observation"
+            );
+        }
     }
 
     #[test]
@@ -1615,18 +2559,203 @@ mod tests {
     }
 
     #[test]
+    fn product_mode_counts_every_artifact_but_retains_only_the_latest() {
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), VecDeque::new());
+        carrier.emit(&OutPiece {
+            type_name: "xmr-keyimage",
+            bytes: &[1, 2, 3],
+        });
+        carrier.emit(&OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: &[4, 5, 6],
+        });
+        assert_eq!(carrier.emits(), 2);
+        assert_eq!(carrier.emitted_all().len(), 1);
+        assert_eq!(
+            carrier.emitted().expect("latest artifact").type_name,
+            "xmr-txsigned"
+        );
+    }
+
+    #[test]
+    fn dry_run_product_inputs_are_fifo_and_exhaustion_finishes() {
+        let inputs = VecDeque::from([
+            ProductInput::Camera,
+            ProductInput::Export,
+            ProductInput::Select,
+        ]);
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, inputs, VecDeque::new());
+        assert!(!carrier.dry_run_finished());
+        for expected in [
+            ProductInput::Camera,
+            ProductInput::Export,
+            ProductInput::Select,
+        ] {
+            assert_eq!(
+                carrier.next_product_input(ProductPage::Main).unwrap(),
+                expected
+            );
+        }
+        assert_eq!(
+            carrier.next_product_input(ProductPage::Main).unwrap(),
+            ProductInput::None
+        );
+        assert!(carrier.dry_run_finished());
+        assert_eq!(
+            carrier.next_product_input(ProductPage::Main).unwrap(),
+            ProductInput::None
+        );
+    }
+
+    #[test]
+    fn dry_run_scan_exhaustion_finishes_without_failure_or_notice() {
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), VecDeque::new());
+        let mut session = None;
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+        assert!(carrier.dry_run_finished());
+        assert!(!carrier.scan_failed());
+        assert_eq!(state.notice, None);
+        assert!(!carrier.staged_ready);
+        assert!(!carrier.scan_product(&mut session, &mut state));
+    }
+
+    #[test]
+    fn dry_run_review_actions_advance_then_confirm_only_the_last_page() {
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), VecDeque::new());
+        let lines = ["a", "b"];
+        carrier.draw(&Page {
+            lines: &lines,
+            page: 1,
+            pages: 2,
+            status: None,
+        });
+        assert_eq!(carrier.action(), Action::Next);
+        carrier.draw(&Page {
+            lines: &lines,
+            page: 2,
+            pages: 2,
+            status: None,
+        });
+        assert_eq!(carrier.action(), Action::Confirm);
+    }
+
+    #[test]
+    fn dry_run_plate_scan_replaces_session_without_latching_a_request() {
+        let scans = VecDeque::from([crate::dry_run::ScriptedScan::Plate(Zeroizing::new(
+            "0123456789abcdef".to_owned(),
+        ))]);
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), scans);
+        carrier.staged = Some((String::from("old"), vec![1, 2, 3]));
+        carrier.staged_ready = true;
+        carrier.scan_failed = true;
+        let mut session = None;
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+        assert!(session.is_some());
+        assert_eq!(carrier.staged, None);
+        assert!(!carrier.staged_ready);
+        assert!(!carrier.scan_failed());
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(
+            state.notice,
+            Some(shlosilo::failure_text::seed_scan_ready().to_str().unwrap())
+        );
+    }
+
+    #[test]
+    fn dry_run_request_scan_stages_one_message_and_cancel_has_no_notice() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sparrow_frames.txt"
+        );
+        let scans = VecDeque::from([
+            crate::dry_run::ScriptedScan::Request(PathBuf::from(path)),
+            crate::dry_run::ScriptedScan::Cancel,
+        ]);
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), scans);
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert!(carrier.scan_product(&mut session, &mut state));
+        assert!(carrier.staged_ready);
+        assert!(!carrier.scan_failed());
+        let (type_name, payload) = carrier.staged.as_ref().expect("the request is staged");
+        assert_eq!(type_name, "crypto-psbt");
+        assert!(payload.starts_with(b"psbt\xff"));
+        assert!(carrier.next_request().is_some());
+        assert!(!carrier.staged_ready);
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+        assert_eq!(state.notice, None);
+        assert_eq!(carrier.staged, None);
+        assert!(!carrier.staged_ready);
+        assert!(!carrier.scan_failed());
+    }
+
+    #[test]
+    fn dry_run_request_failure_sets_scan_failed_without_staging() {
+        let scans = VecDeque::from([crate::dry_run::ScriptedScan::Request(PathBuf::from(
+            "/definitely/missing/shlosilo-request.ur",
+        ))]);
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), scans);
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+        assert!(carrier.scan_failed());
+        assert!(!carrier.staged_ready);
+        assert_eq!(carrier.staged, None);
+    }
+
+    #[test]
+    fn product_scan_cancel_requires_a_hold_but_diagnostic_scan_accepts_a_tap() {
+        let tap = Input::Edge(crate::keys::KeyEvent {
+            key: KeyId::K1,
+            edge: KeyEdge::Pressed,
+            hold_ms: None,
+        });
+        assert!(
+            !scan_cancel(true, true, []),
+            "a held K1 level is not a product cancel"
+        );
+        assert!(
+            !scan_cancel(true, true, [tap]),
+            "a queued K1 tap is not a product cancel"
+        );
+        assert!(
+            scan_cancel(true, false, [Input::K1Hold { ms: 2000 }]),
+            "a product K1 hold cancels"
+        );
+        assert!(
+            scan_cancel(false, true, []),
+            "diagnostic K1 level still cancels"
+        );
+        assert!(
+            scan_cancel(false, false, [tap]),
+            "diagnostic K1 tap still cancels"
+        );
+    }
+
+    #[test]
     fn product_scan_page_keeps_the_live_view_and_changes_only_product_text() {
         let mut page = ScanPage::product();
         assert!(page.product);
         assert_eq!(page.notice, None);
-        page.set_notice(shlosilo::failure_text::seed_scan_ready().to_str().unwrap());
+        page.notice = Some(shlosilo::failure_text::seed_scan_ready().to_str().unwrap());
         assert_eq!(
             scan_status_lines_with_notice(page.failure, page.notice, 99, SCAN_STATUS_ROWS),
             vec![String::from("key session live")]
         );
         assert_eq!(scan_prompt(&page), "scan qr");
         assert_eq!(scan_footer(&page), "hold k1=home");
-        page.clear_notice();
+        page.notice = None;
         assert_eq!(page.notice, None);
         assert_eq!(
             scan_status_lines_with_notice(page.failure, page.notice, 99, SCAN_STATUS_ROWS),
@@ -1647,6 +2776,202 @@ mod tests {
         assert!(product.frame()[..view_bytes].iter().any(|byte| *byte != 0));
         assert_eq!(product.frame()[..view_bytes], dev.frame()[..view_bytes]);
         assert_ne!(product.frame(), dev.frame(), "prompt and footer differ");
+    }
+
+    /// The pre-UR product step stays host-testable without a camera or panel.
+    #[test]
+    fn product_text_action_imports_a_plate_and_sets_the_ready_notice() {
+        let mut page = ScanPage::product();
+        let mut session = None;
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert_eq!(
+            product_before_ur(
+                "0123456789abcdef",
+                Some(&mut session),
+                &mut state,
+                &mut page
+            ),
+            TextAction::Stop
+        );
+        assert!(session.is_some());
+        assert_eq!(page.notice, Some("key session live"));
+        assert_eq!(state.notice, page.notice);
+    }
+
+    #[test]
+    fn invalid_plate_preserves_the_old_session_and_sets_unreadable() {
+        let mut page = ScanPage::product();
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let expected = session.as_ref().unwrap().seed().expose().to_vec();
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert_eq!(
+            product_before_ur(
+                &"9999".repeat(12),
+                Some(&mut session),
+                &mut state,
+                &mut page
+            ),
+            TextAction::ConsumedWith("seed plate unreadable")
+        );
+        assert_eq!(
+            session.as_ref().unwrap().seed().expose(),
+            expected.as_slice()
+        );
+        assert_eq!(page.notice, state.notice);
+        assert_eq!(page.notice, Some("seed plate unreadable"));
+    }
+
+    #[test]
+    fn ur_without_session_sets_need_session() {
+        let mut page = ScanPage::product();
+        let mut session = None;
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert_eq!(
+            product_before_ur(
+                "ur:crypto-psbt/not-a-frame",
+                Some(&mut session),
+                &mut state,
+                &mut page
+            ),
+            TextAction::ConsumedWith("scan seed plate first")
+        );
+        assert!(session.is_none());
+        assert_eq!(page.notice, state.notice);
+        assert_eq!(page.notice, Some("scan seed plate first"));
+    }
+
+    #[test]
+    fn ur_with_session_passes_and_clears_notice() {
+        let mut page = ScanPage::product();
+        page.notice = Some("old notice");
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.not_plate();
+
+        assert_eq!(
+            product_before_ur(
+                "ur:crypto-psbt/not-a-frame",
+                Some(&mut session),
+                &mut state,
+                &mut page
+            ),
+            TextAction::Pass
+        );
+        assert!(session.is_some());
+        assert_eq!(state.notice, None);
+        assert_eq!(page.notice, None);
+    }
+
+    #[test]
+    fn product_review_footer_is_contextual_and_explicit_statuses_are_preserved() {
+        assert_eq!(contextual_status(false, 1, 3, None), None);
+        assert_eq!(
+            contextual_status(false, 1, 1, Some("shell status")),
+            Some("shell status")
+        );
+        assert_eq!(
+            contextual_status(true, 1, 1, Some("shell status")),
+            Some("shell status")
+        );
+        assert_eq!(contextual_status(true, 1, 3, None), Some("k1 back k2 next"));
+        for status in ["shell status", "k1 prev k2 next", "export status"] {
+            assert_eq!(
+                contextual_status(true, 2, 3, Some(status)),
+                Some(status),
+                "an explicit product/export footer must survive"
+            );
+        }
+        assert_eq!(
+            contextual_status(true, 3, 3, None),
+            Some("k1 back both sign")
+        );
+        for status in ["shell status", "k1 back both sign", "export status"] {
+            assert_eq!(contextual_status(true, 3, 3, Some(status)), Some(status));
+        }
+    }
+
+    #[test]
+    fn product_export_footer_survives_the_multi_page_review_context() {
+        assert_eq!(
+            contextual_status(true, 1, 5, Some("k1 prev k2 next")),
+            Some("k1 prev k2 next"),
+            "the export footer must not become the review footer"
+        );
+        assert_eq!(
+            contextual_status(true, 1, 5, Some("export status")),
+            Some("export status"),
+            "an explicit export status is not an empty slot"
+        );
+    }
+
+    #[test]
+    fn scan_failed_is_false_in_host_constructors_and_resets_at_scan_start() {
+        let mut carriers = [
+            detached(),
+            LuckyFoxCarrier::dump(6, RequestSource::none()),
+            LuckyFoxCarrier::dump_frames(RequestSource::none()),
+        ];
+        for carrier in &mut carriers {
+            assert!(!carrier.scan_failed());
+            carrier.scan_failed = true;
+            assert!(carrier.scan_failed());
+        }
+
+        let mut carrier = detached();
+        carrier.scan_failed = true;
+        let mut session = None;
+        let mut state = ProductUiState::new();
+        state.not_plate();
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+        assert!(
+            !carrier.scan_failed(),
+            "a new product scan must not inherit the previous scan's failure"
+        );
+        assert_eq!(state.notice, None, "a new scan clears the prior notice");
+    }
+
+    #[test]
+    fn product_input_requires_a_board() {
+        let mut carrier = LuckyFoxCarrier::dump(6, RequestSource::none());
+        let error = carrier.next_product_input(ProductPage::Main).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn dev_staging_does_not_mark_staged_ready() {
+        let mut carrier = detached();
+        carrier.stage_request("crypto-psbt".to_owned(), b"psbt\xff".to_vec());
+
+        assert!(carrier.staged.is_some());
+        assert!(
+            !carrier.staged_ready,
+            "development scans lend their stage directly instead of marking it ready"
+        );
+    }
+
+    #[test]
+    fn staged_ready_is_consumed_exactly_once_without_rescanning() {
+        let mut carrier = detached();
+        carrier.transport = Transport::File(RequestSource::none());
+        carrier.staged = Some(("crypto-psbt".to_owned(), b"psbt\xff".to_vec()));
+        carrier.staged_ready = true;
+
+        let first = carrier.next_request().expect("the staged request");
+        assert_eq!(first.type_name, "crypto-psbt");
+        assert_eq!(first.payload, b"psbt\xff");
+        assert!(!carrier.staged_ready);
+        assert!(
+            carrier.next_request().is_none(),
+            "a consumed stage must not be lent twice"
+        );
     }
 
     /// The scan page's status block, as the operator reads it: one count, or the failure's own
