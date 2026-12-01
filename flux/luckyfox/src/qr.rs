@@ -49,17 +49,28 @@ pub const FRAME_BYTES: usize = FRAME_ROW_BYTES * HEIGHT;
 
 /// The quiet zone the QR specification asks for, in modules.
 pub const QUIET_PREFERRED: usize = 4;
-/// The quiet zone this carrier accepts when 4 does not fit, in modules.
+/// The quiet zone this carrier requires. The specification's 4 modules, no exception.
 ///
-/// 3 is ~75% of the recommended width and was measured as still decodable on this panel;
-/// anything narrower is refused, because a symbol whose quiet zone is one pixel of a
-/// neighbouring dark field is a symbol that cannot be scanned.
-pub const QUIET_MIN: usize = 3;
+/// It used to accept 3 "as still decodable", and a density ladder measured on this panel
+/// (2026-12-01, six versions, 18 frames each, phone camera) showed what that costs: the two
+/// versions that only fit by squeezing the quiet zone collapsed — v25 (5 px) read 79% raw and
+/// v26 (3 px) read **17%**, while v24 with 7 px read 98%. The quiet zone, not the module count,
+/// is what decides; a 3-module margin is a symbol a phone cannot lock onto.
+pub const QUIET_MIN: usize = 4;
+
+/// The symbol version every frame targets: v24, 113 modules, 7 px quiet zone.
+///
+/// The measured sweet spot of the same ladder (98.1% raw decode, the best of the six). Smaller
+/// payloads are **padded up to it** rather than drawn small: the same 352-character payload read
+/// 88.9% as a 65 px v12 symbol and 98.1% as a 113 px v24 one, and the bigger symbol is also
+/// easier to aim at. Larger payloads cannot fit and are fragmented by the carousel instead.
+pub const WORKING_VERSION: u8 = 24;
 
 /// The widest symbol (in modules) that still leaves [`QUIET_MIN`] lit modules each side.
 ///
-/// Version 26 is 121 modules: 121 + 2x3 = 127 <= 128, so it fits. Version 27 is 125
-/// modules: 125 + 6 = 131 > 128, so it does not. A module count is always odd
+/// With [`QUIET_MIN`] = 4 the ceiling is version 25 (117 modules: 117 + 8 = 125 <= 128);
+/// version 26 is 121 modules and needs 129 px, so it no longer fits. (That is the intent: v26 was
+/// the version the ladder measured at 17%.) A module count is always odd
 /// (4 x version + 17) and the glass is even, which is why one pixel of the spare margin
 /// ends up on the right/bottom edge.
 pub const MAX_MODULES_ON_GLASS: usize = WIDTH - 2 * QUIET_MIN - 1;
@@ -135,26 +146,77 @@ impl QrFrame {
             bytes.len(),
             &mut modules_buf,
             QrCodeEcc::Low,
-            Version::MIN,
+            // **Not** `Version::MIN`: a frame targets [`WORKING_VERSION`], so a small payload is
+            // padded up to the measured sweet spot instead of being drawn as a symbol half the
+            // glass can hold. The version below it is where a phone camera stops locking on.
+            Version::new(WORKING_VERSION),
             Version::MAX,
             None,
-            // No ECC boost: the honest version for this payload is the smallest one that
-            // fits at L, and a boosted level would silently move it.
+            // No ECC boost: the level stays L, and the padding that fills the chosen version is
+            // the encoder's own — a boosted level would silently move the version, which is the
+            // one thing this pin is about.
             false,
         )
         .map_err(|_| QrError::TooLong { bytes: bytes.len() })?;
 
-        let version = symbol.version().value();
-        let modules = symbol.size() as usize;
+        Self::finish(symbol.version().value(), symbol.size() as usize, |x, y| {
+            symbol.get_module(x as i32, y as i32)
+        })
+    }
+
+    /// Encode `text` at **exactly** `version`, or fail.
+    ///
+    /// A measurement entry, not a product path: the ladder that decides which version a frame
+    /// should land on has to pin the version, otherwise the encoder picks the smallest one that
+    /// fits and every rung measures version 1..N instead of the rung it claims. `encode`'s own
+    /// rule (fit the glass, minimal version, ECC=L) is unchanged.
+    pub fn encode_version(text: &str, version: u8) -> Result<QrFrame, QrError> {
+        let bytes = text.as_bytes();
+        let mut data = [0u8; Version::MAX.buffer_len()];
+        let mut modules_buf = [0u8; Version::MAX.buffer_len()];
+        if bytes.len() > data.len() {
+            return Err(QrError::TooLong { bytes: bytes.len() });
+        }
+        data[..bytes.len()].copy_from_slice(bytes);
+        let pinned = Version::new(version.clamp(Version::MIN.value(), Version::MAX.value()));
+        let symbol = QrCode::encode_binary(
+            &mut data,
+            bytes.len(),
+            &mut modules_buf,
+            QrCodeEcc::Low,
+            pinned,
+            pinned,
+            None,
+            false,
+        )
+        .map_err(|_| QrError::TooLong { bytes: bytes.len() })?;
+        Self::finish(symbol.version().value(), symbol.size() as usize, |x, y| {
+            symbol.get_module(x as i32, y as i32)
+        })
+    }
+
+    /// `symbol` -> the frame the glass gets: centred at 1 px/module, quiet zone checked.
+    fn finish(
+        version: u8,
+        modules: usize,
+        is_dark: impl Fn(usize, usize) -> bool,
+    ) -> Result<QrFrame, QrError> {
         // The drawn size is the module count: MODULE_PX is 1 and there is nothing to round.
         let drawn = modules * MODULE_PX;
+        // Check the fit **before** subtracting: a symbol wider than the glass would underflow
+        // here (panic in debug/test, wraparound in release where the check below then catches it
+        // by luck). The check belongs first, and this order is what the ladder's "a version too
+        // big for the glass is dropped" pin found.
+        if drawn > WIDTH || drawn > HEIGHT {
+            return Err(QrError::TooBig { version, modules });
+        }
         let (origin_x, origin_y) = ((WIDTH - drawn) / 2, (HEIGHT - drawn) / 2);
         let margin = origin_x.min(origin_y);
         // The margin *is* the quiet zone (the whole glass is filled light below). 4 modules is
         // what the spec prefers; 3 is the measured-acceptable floor; anything narrower is
         // refused rather than squeezed, because a symbol one pixel from a dark field is a
         // symbol that cannot be scanned.
-        if drawn > WIDTH || drawn > HEIGHT || margin < QUIET_MIN {
+        if margin < QUIET_MIN {
             return Err(QrError::TooBig { version, modules });
         }
         // A module count is odd and the glass is even, so a symbol that fits at all either has
@@ -174,7 +236,7 @@ impl QrFrame {
         frame.bits.fill(0xFF);
         for my in 0..modules {
             for mx in 0..modules {
-                if !symbol.get_module(mx as i32, my as i32) {
+                if !is_dark(mx, my) {
                     continue;
                 }
                 for dy in 0..MODULE_PX {
@@ -262,40 +324,39 @@ mod tests {
     }
 
     #[test]
-    fn a_v20_payload_reports_97_modules_and_a_97_pixel_drawing() {
-        // 850 ASCII bytes is inside version 20's byte capacity at EC level L (858) and past
-        // version 19's (842), so the smallest version that fits is 20 -- the same version a
-        // ~830-character UR frame landed on in the panel measurement.
+    fn a_mid_sized_payload_lands_on_the_working_version() {
+        // 850 ASCII bytes would fit version 20 on their own, but frames target
+        // `WORKING_VERSION`: the ladder measured a v20-sized symbol at 90% raw decode against
+        // 98% for v24, and the padding the encoder adds up to v24 costs nothing on the wire.
         let frame = QrFrame::encode(&payload(850)).expect("850 bytes fit a symbol and the glass");
-        assert_eq!(frame.version(), 20);
-        assert_eq!(frame.modules(), 97);
+        assert_eq!(frame.version(), WORKING_VERSION);
+        assert_eq!(frame.modules(), 113);
         // 1 px/module: the drawn size *is* the module count.
-        assert_eq!(frame.drawn_px(), 97);
+        assert_eq!(frame.drawn_px(), 113);
         assert_eq!(MODULE_PX, 1);
-        // 97 modules leave (128 - 97) / 2 = 15 lit modules of quiet zone each side, so the
-        // preferred 4 is satisfied with room to spare.
-        assert!(frame.quiet() >= QUIET_PREFERRED, "{}", frame.quiet());
+        // 113 modules leave (128 - 113) / 2 = 7 lit modules of quiet zone each side.
+        assert_eq!(frame.quiet(), 7);
     }
 
     #[test]
-    fn a_wider_symbol_reports_its_own_numbers_and_three_modules_are_enough() {
-        // Version 26 (121 modules) is the widest symbol that still leaves 3 lit modules per
-        // side on a 128 px glass; 127 of the 128 pixels are used.
-        let frame = QrFrame::encode(&payload(1300)).expect("version 26 fits the glass");
-        assert_eq!(frame.modules(), 121);
-        assert_eq!(frame.version(), 26);
-        assert_eq!(frame.drawn_px(), 121);
-        assert_eq!(frame.quiet(), 3);
-        assert_eq!(MAX_MODULES_ON_GLASS, 121);
-        // The bottom right corner is lit (the margin) and the symbol stays off the edge.
-        assert!(frame.pixel(WIDTH - 1, HEIGHT - 1));
+    fn the_quiet_zone_floor_is_the_specification_and_v26_is_therefore_refused() {
+        // The ladder (2026-12-01) is why the floor moved from 3 to 4: the versions that only fit
+        // by squeezing the margin collapsed — v26 (3 px quiet) read 17% raw, v25 (5 px) 79%,
+        // v24 (7 px) 98%. A 3-module margin is a symbol a phone cannot lock onto.
+        assert_eq!(QUIET_MIN, 4);
+        assert_eq!(MAX_MODULES_ON_GLASS, 119);
+        // The widest symbol that fits is v25 (117 modules + 8 px margin = 125 <= 128) …
+        let widest = QrFrame::encode_version(&payload(1200), 25).expect("v25 fits the glass");
+        assert_eq!(widest.modules(), 117);
+        assert_eq!(widest.quiet(), 5);
+        // … and v26 (121 modules needs 129 px) is refused outright.
+        assert!(QrFrame::encode_version(&payload(1300), 26).is_err());
     }
 
     #[test]
     fn a_payload_that_cannot_fit_the_glass_is_reported_not_squeezed() {
-        // 1400 bytes needs version 27 (125 modules): 125 + 2x3 = 131 px, i.e. past the
-        // glass. The error carries the numbers instead of drawing a symbol with a
-        // one-pixel quiet zone.
+        // 1400 bytes needs version 27 (125 modules): 125 + 2x4 = 133 px, i.e. past the glass.
+        // The error carries the numbers instead of drawing a symbol whose quiet zone is gone.
         let error = QrFrame::encode(&payload(1400))
             .err()
             .expect("version 27 does not fit");

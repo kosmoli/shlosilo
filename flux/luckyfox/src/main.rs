@@ -136,6 +136,7 @@ mod entropy;
 mod font;
 mod gpio;
 mod keys;
+mod ladder;
 mod layout;
 mod memory;
 mod panel;
@@ -149,7 +150,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use shlosilo::network::Network;
 use shlosilo_flux_shell::{run_once, Carrier as _, ShellConfig, ShellError};
@@ -206,6 +207,9 @@ enum Mode {
     CarrierDemo,
     /// The whole review flow on the board, from a fixture request.
     Review,
+    /// The QR density ladder: one symbol version per rung, held for `--hold-ms`, so an operator
+    /// video can measure which densities this glass actually delivers to a phone camera.
+    QrLadder,
     /// The same pages, printed instead of drawn; no hardware, no signing.
     DumpPages,
     /// The signed artifact's UR frames, printed instead of shown; no hardware, no keys.
@@ -226,6 +230,7 @@ impl Mode {
             "--keys" => Mode::Keys,
             "--carrier-demo" => Mode::CarrierDemo,
             "--review" => Mode::Review,
+            "--qr-ladder" => Mode::QrLadder,
             "--dump-pages" => Mode::DumpPages,
             "--dump-frames" => Mode::DumpFrames,
             "--preview" => Mode::Preview,
@@ -281,6 +286,26 @@ struct Options {
     dwell_ms: u64,
     /// `--cycles`: passes over the frame set; 0 = until a key is pressed.
     cycles: usize,
+    /// `--rungs`: the symbol versions `--qr-ladder` shows (comma separated).
+    rungs: Vec<u8>,
+    /// `--wait-key`: hold the ladder until a key is pressed.
+    ///
+    /// The operator has to be recording before the first rung appears, and a run that starts the
+    /// moment the command returns is a race the operator loses (measured: the first run finished
+    /// while the phone was still being pointed). With this, the protocol is "start recording,
+    /// then press".
+    wait_key: bool,
+    /// `--gap-ms`: blank glass between `--qr-ladder` rungs.
+    ///
+    /// A dark frame between rungs is what makes the recording segmentable: with no gap, the only
+    /// signal for "the screen changed" is the symbol itself changing, and panel refresh noise
+    /// splits the video into fragments that cannot be attributed (measured: a scene-cut pass
+    /// produced 1-3 frame slivers and mislabelled whole rungs).
+    gap_ms: Option<u64>,
+    /// `--hold-ms`: how long `--qr-ladder` holds one rung. The measurement protocol wants the
+    /// frame up long enough for a phone's autofocus hunting not to eat it, so the default is
+    /// seconds rather than the carousel's 120 ms.
+    hold_ms: Option<u64>,
     /// `--capture-frame`: the file the raw Y planes are appended to.
     capture_path: Option<PathBuf>,
     /// `--frames`: how many frames that file gets.
@@ -355,6 +380,7 @@ fn main() -> ExitCode {
         Mode::Keys => keys_mode(),
         Mode::CarrierDemo => carrier_demo(),
         Mode::Review => review(&options),
+        Mode::QrLadder => qr_ladder(&options),
         Mode::DumpPages => dump_pages(&options),
         Mode::DumpFrames => dump_frames(&options),
         Mode::CaptureFrame => capture_frame(&options),
@@ -383,6 +409,10 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut master_fingerprint: Option<[u8; 4]> = None;
     let mut dwell_ms = carrier::DEFAULT_DWELL_MS;
     let mut cycles = carrier::DEFAULT_CYCLES;
+    let mut rungs: Vec<u8> = Vec::new();
+    let mut hold_ms: Option<u64> = None;
+    let mut gap_ms: Option<u64> = None;
+    let mut wait_key = false;
     let mut capture_path: Option<PathBuf> = None;
     let mut frames = DEFAULT_FRAMES;
     let mut device = String::from(camera::DEFAULT_DEVICE);
@@ -437,6 +467,38 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
             }
             "--width" => width = parse_dimension(&mut arguments, "--width")?,
             "--height" => height = parse_dimension(&mut arguments, "--height")?,
+            "--rungs" => {
+                let raw = value(&mut arguments, "--rungs")?;
+                let mut parsed = Vec::new();
+                for part in raw.split(',') {
+                    let part = part.trim();
+                    if part.is_empty() {
+                        continue;
+                    }
+                    match part.parse::<u8>() {
+                        Ok(v) if (1..=40).contains(&v) => parsed.push(v),
+                        _ => {
+                            return Err(ParseError::Message(format!(
+                                "--rungs: {part:?} is not a QR version (1..=40)"
+                            )))
+                        }
+                    }
+                }
+                rungs = parsed;
+            }
+            "--wait-key" => wait_key = true,
+            "--gap-ms" => {
+                let raw = value(&mut arguments, "--gap-ms")?;
+                gap_ms = Some(raw.parse::<u64>().map_err(|_| {
+                    ParseError::Message(format!("--gap-ms: {raw:?} is not milliseconds"))
+                })?);
+            }
+            "--hold-ms" => {
+                let raw = value(&mut arguments, "--hold-ms")?;
+                hold_ms = Some(raw.parse::<u64>().map_err(|_| {
+                    ParseError::Message(format!("--hold-ms: {raw:?} is not milliseconds"))
+                })?);
+            }
             "--in" => input = Some(PathBuf::from(value(&mut arguments, "--in")?)),
             // Not a mode: the camera is the other transport `--review` can read a request from,
             // and which one a run uses is decided below, once, by name.
@@ -579,6 +641,10 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
         master_fingerprint,
         dwell_ms,
         cycles,
+        rungs,
+        hold_ms,
+        gap_ms,
+        wait_key,
         capture_path,
         frames,
         device,
@@ -706,6 +772,93 @@ fn panel_test() -> Result<ExitCode, String> {
         thread::sleep(Duration::from_secs(1));
     }
     println!("panel-test: done (one pass)");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The QR density ladder: one symbol version per rung, held long enough to be measured.
+///
+/// The report attributes decodes by the version tag inside each payload, so what this prints is
+/// the rung table a reader needs in order to map `V26P1` back to "121 modules, 1367 characters".
+/// Cycles default to 2 (the protocol wants >= 2 passes: phone autofocus hunts in bursts and can
+/// eat a whole pass), and `--cycles 0` means "until a key is pressed", like the carousel.
+fn qr_ladder(options: &Options) -> Result<ExitCode, String> {
+    let requested: Vec<u8> = if options.rungs.is_empty() {
+        // The versions this panel's decision actually turns on: what the pairing reply lands on
+        // today (v12), the measured rungs either side of the known dead spot (v20/v22/v24/v25),
+        // and the largest the glass can hold (v26).
+        vec![12, 20, 22, 24, 25, 26]
+    } else {
+        options.rungs.clone()
+    };
+    let rungs = ladder::plan(&requested);
+    if rungs.is_empty() {
+        return Err(String::from(
+            "--qr-ladder: no requested version fits this glass (see --rungs)",
+        ));
+    }
+    let hold = options.hold_ms.unwrap_or(4000);
+    let gap = options.gap_ms.unwrap_or(600);
+    let cycles = if options.cycles == 0 {
+        2
+    } else {
+        options.cycles
+    };
+    println!(
+        "qr-ladder: {} rung(s), hold {hold} ms, {cycles} cycle(s)",
+        rungs.len()
+    );
+    for (index, rung) in rungs.iter().enumerate() {
+        println!(
+            "rung {}/{}: V{:02}P1 modules={} chars={} px={}",
+            index + 1,
+            rungs.len(),
+            rung.version,
+            rung.modules,
+            rung.chars,
+            rung.modules * qr::MODULE_PX
+        );
+    }
+    let mut panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
+    if options.wait_key {
+        let mut keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
+        println!("waiting: start recording, then press a key");
+        loop {
+            match keys.next() {
+                Ok(_) => break,
+                Err(e) => return Err(format!("keys: {e}")),
+            }
+        }
+    }
+    let started = Instant::now();
+    let last_rung = cycles * rungs.len();
+    let mut shown = 0usize;
+    for cycle in 0..cycles {
+        for rung in &rungs {
+            let frame = ladder::frame(rung);
+            frame.blit(&mut panel);
+            panel.show().map_err(|e| format!("panel: {e}"))?;
+            println!(
+                "shown: V{:02}P1 modules={} cycle={}/{} t_ms={}",
+                rung.version,
+                rung.modules,
+                cycle + 1,
+                cycles,
+                started.elapsed().as_millis()
+            );
+            thread::sleep(Duration::from_millis(hold));
+            shown += 1;
+            // Blank between rungs: the cut in the recording is then unambiguous. Without it the
+            // only "the screen changed" signal is the symbol itself, and a measurement cannot
+            // tell a rung boundary from panel refresh noise. The **last** rung is left on the
+            // glass instead: clearing it is how a finished run came to look like a dead panel.
+            if shown < last_rung {
+                panel.clear();
+                panel.show().map_err(|e| format!("panel: {e}"))?;
+                thread::sleep(Duration::from_millis(gap));
+            }
+        }
+    }
+    println!("qr-ladder: done ({cycles} cycle(s), nothing was signed)");
     Ok(ExitCode::SUCCESS)
 }
 
