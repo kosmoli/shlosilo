@@ -102,7 +102,6 @@ mod tests {
         // v26 is not among them: 121 modules need 129 px of glass once the quiet zone is the
         // specification's 4 modules — and the ladder measured that version at 17% anyway.
         assert!(plan(&[26]).is_empty(), "v26 must not be plannable");
-        let rungs = rungs;
         for rung in &rungs {
             let frame = frame(rung);
             assert_eq!(frame.version(), rung.version, "rung {rung:?}");

@@ -822,12 +822,9 @@ fn qr_ladder(options: &Options) -> Result<ExitCode, String> {
     if options.wait_key {
         let mut keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
         println!("waiting: start recording, then press a key");
-        loop {
-            match keys.next() {
-                Ok(_) => break,
-                Err(e) => return Err(format!("keys: {e}")),
-            }
-        }
+        // One blocking read: `next()` waits for the next key event, so a loop around it would
+        // only ever run once.
+        keys.next().map_err(|e| format!("keys: {e}"))?;
     }
     let started = Instant::now();
     let last_rung = cycles * rungs.len();
