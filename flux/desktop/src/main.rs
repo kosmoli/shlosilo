@@ -63,7 +63,7 @@
 //!
 //! | key | action  |
 //! |-----|---------|
-//! | `y` | confirm |
+//! | `y` | confirm on final page (redraws the current page earlier) |
 //! | `n` | next page |
 //! | `p` | previous page |
 //! | `q` | cancel |
@@ -99,7 +99,7 @@ use shlosilo::ur::ur_encode::{self, UrTypeTag};
 use shlosilo::ur::ur_multipart;
 use shlosilo_flux_shell::{
     run_once, workspace_bytes, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError,
-    Workspaces,
+    ShellKeys, Workspaces,
 };
 
 const USAGE: &str =
@@ -466,7 +466,7 @@ impl Carrier for DesktopCarrier {
     fn action(&mut self) -> Action {
         loop {
             // Prompts go to stderr so stdout stays a clean page dump.
-            eprint!("action [y=confirm n=next p=prev q=cancel] > ");
+            eprint!("action [y=confirm-final n=next p=prev q=cancel] > ");
             let _ = io::stderr().flush();
             let mut line = String::new();
             match self.stdin.read_line(&mut line) {
@@ -600,7 +600,7 @@ fn main() -> ExitCode {
 
     let mut carrier = DesktopCarrier::new(request, args.out, args.frag);
     let config = ShellConfig {
-        seed: &seed,
+        keys: ShellKeys::Seed(&seed),
         network: args.network,
         master_fingerprint: args.master_fingerprint,
         rows_per_page: args.rows,

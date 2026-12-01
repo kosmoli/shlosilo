@@ -1727,7 +1727,7 @@ mod tests {
             let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(fixture));
             let mut memory = crate::memory::ShellMemory::new();
             let config = shlosilo_flux_shell::ShellConfig {
-                seed: &seed,
+                keys: shlosilo_flux_shell::ShellKeys::Seed(&seed),
                 network: shlosilo::network::Network::BitcoinTestnet,
                 master_fingerprint: None,
                 rows_per_page: 6,
@@ -1979,7 +1979,7 @@ mod tests {
         entropy: &'a [u8],
     ) -> shlosilo_flux_shell::ShellConfig<'a> {
         shlosilo_flux_shell::ShellConfig {
-            seed,
+            keys: shlosilo_flux_shell::ShellKeys::Seed(seed),
             network: shlosilo::network::Network::BitcoinTestnet,
             master_fingerprint: None,
             rows_per_page: 6,

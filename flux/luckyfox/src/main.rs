@@ -153,7 +153,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use shlosilo::network::Network;
-use shlosilo_flux_shell::{run_once, Carrier as _, ShellConfig, ShellError};
+use shlosilo_flux_shell::{run_once, Carrier as _, ShellConfig, ShellError, ShellKeys};
 
 use crate::camera::{Camera, SensorControls};
 use crate::carrier::LuckyFoxCarrier;
@@ -1043,7 +1043,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
     // leg and the signing leg without either of them sharing a nonce.
     let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
-        seed: &seed,
+        keys: ShellKeys::Seed(&seed),
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
@@ -1088,7 +1088,7 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
     // same one-shot read the signing modes make (an exchange leg could be the first request).
     let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
-        seed: &seed,
+        keys: ShellKeys::Seed(&seed),
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,
@@ -1141,7 +1141,7 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
     // must never be the thing that discovers the source is missing.
     let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
-        seed: &seed,
+        keys: ShellKeys::Seed(&seed),
         network: options.network,
         master_fingerprint: options.master_fingerprint,
         rows_per_page: options.rows,

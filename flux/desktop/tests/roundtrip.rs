@@ -26,7 +26,8 @@ use shlosilo::network::Network;
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
 use shlosilo_flux_shell::{
-    run_once, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError, Workspaces,
+    run_once, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError, ShellKeys,
+    Workspaces,
 };
 
 /// The unsigned fixture, exactly as Bitcoin Core produced it.
@@ -155,7 +156,7 @@ fn config() -> ShellConfig<'static> {
     // particular: the seed is a published test vector, and this keeps the helper simple.
     static SEED: std::sync::OnceLock<[u8; 64]> = std::sync::OnceLock::new();
     ShellConfig {
-        seed: SEED.get_or_init(seed),
+        keys: ShellKeys::Seed(SEED.get_or_init(seed)),
         network: Network::BitcoinTestnet,
         master_fingerprint: None,
         rows_per_page: ROWS,
@@ -270,6 +271,9 @@ fn the_review_pages_through_when_the_screen_is_small() {
             Action::Next,
             Action::Prev,
             Action::Next,
+            Action::Next,
+            Action::Next,
+            Action::Next,
             Action::Confirm,
         ],
     );
@@ -284,8 +288,8 @@ fn the_review_pages_through_when_the_screen_is_small() {
         drawn > 2,
         "a one-row screen needs several pages, drew {drawn}"
     );
-    // Page 1, 2, 3, then back to 2, then 3 again: the last page drawn before Confirm is
-    // page 3 of the same set.
+    // Page 1, 2, 3, then back to 2, then 3 again: the remaining Next actions walk to
+    // page 6, where Confirm is allowed to sign.
     for (i, page) in carrier.pages.iter().enumerate() {
         println!("--- page {i} ---\n{page}");
     }
@@ -313,6 +317,15 @@ fn the_review_pages_through_when_the_screen_is_small() {
         carrier.pages[4].starts_with("[page 3/"),
         "{}",
         carrier.pages[4]
+    );
+    assert!(
+        carrier
+            .pages
+            .last()
+            .expect("a final page")
+            .starts_with("[page 6/6]"),
+        "Confirm signs only after the final page: {:?}",
+        carrier.pages.last()
     );
     assert!(carrier.emitted.is_some(), "the flow still signs");
 }

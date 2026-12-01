@@ -61,7 +61,10 @@ pub struct Page<'a> {
 /// four meanings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Sign this request (the operator has seen the pages the shell drew).
+    /// Sign this request after its last review page.
+    ///
+    /// On a non-final page, Confirm redraws the current page without advancing or
+    /// signing; only Confirm on the final page authorizes the request.
     Confirm,
     /// Abandon this request without signing.
     Cancel,

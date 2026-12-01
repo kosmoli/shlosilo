@@ -12,7 +12,7 @@
 //!                 |   forms review::build_xmr_request (ws.sign_ws: pools + CN scratchpad)
 //!                 forms review::page_count/span                        -> this page's rows
 //!                 carrier.draw(page) / carrier.action()
-//!                   Confirm -> forms sign_reviewed_ws (ws.sign_ws, ws.pairing_ki, entropy, ws.out)
+//!                   Confirm on last page -> forms sign_reviewed_ws (ws.sign_ws, ws.pairing_ki, entropy, ws.out)
 //!                              -> carrier.emit(out piece)        -> return
 //!                   refusal -> forms failure_text words          -> carrier.draw(fixed page)
 //!       Unsupported: forms' fixed words                                -> return Err
@@ -39,6 +39,7 @@ use shlosilo::business::sign::{carve_sign_ws, sign_reviewed_ws, SignInput, Walle
 use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
 };
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::signing_rng::{export_encrypt_rng, EXPORT_CTX_DOMAIN};
 use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive as derive_monero, MoneroPath};
@@ -47,6 +48,8 @@ use shlosilo::encoding::sha256;
 use shlosilo::error::{ErrorContext, ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text;
 use shlosilo::network::Network;
+use shlosilo::profile::{profile_current, tail_view};
+use shlosilo::types::key_session::KeySession;
 use shlosilo::types::SecretBytes;
 use shlosilo::ur::type_table;
 use shlosilo::ur::ur_encode::UrTypeTag;
@@ -71,21 +74,57 @@ const ANSWERED_MAX: usize = 8;
 /// *different* name, and the type table would answer for the wrong request.
 pub const TYPE_NAME_MAX: usize = 64;
 
+/// Borrowed key material for one shell run.
+pub enum ShellKeys<'a> {
+    /// A caller-lent BIP-39 seed.
+    Seed(&'a [u8; 64]),
+    /// A live key session owned by the caller.
+    Session(&'a KeySession),
+}
+
+impl<'a> ShellKeys<'a> {
+    /// Borrow the seed bytes from the selected source without copying them.
+    pub fn seed(&self) -> &'a [u8; 64] {
+        match self {
+            Self::Seed(seed) => seed,
+            Self::Session(session) => session.seed().expose(),
+        }
+    }
+
+    /// Refuse a bound session whose protocol profile would produce a non-Cake
+    /// XMR wire shape. Seed keys and unbound sessions keep historical behavior.
+    ///
+    /// Mirrors the forms C-ABI invariant: a profile declared at pairing time
+    /// must not be contradicted by a later Cake-shaped pairing or signing leg.
+    pub fn validate_cake_profile(&self) -> Result<(), ShlosiloError> {
+        let Self::Session(session) = self else {
+            return Ok(());
+        };
+        if let Some(bound) = profile_current(session) {
+            if tail_view(bound)? != TailView::CAKE {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What the flow needs that no carrier seam provides yet.
 ///
 /// Design §4 freezes four carrier calls and defers `persist`/`entropy`/`now_ms`/
 /// `settings`; key material, the wallet's network and the screen's row count are in
 /// neither list. Until those seams exist, the caller of [`run_once`] lends them here —
-/// which is also why this struct, not the carrier, is where a future `KeySource`,
-/// `Settings` and `Entropy` seam will be threaded through.
+/// which is also why this struct, not the carrier, is where the borrowed key source
+/// and the future `Settings` and `Entropy` seams are threaded through.
 pub struct ShellConfig<'a> {
-    /// BIP-39 seed for this run, borrowed. The shell never copies it; forms' sign entry
-    /// takes `SignInput::Seed` by reference and derives nothing of its own here.
+    /// Key source for this run, borrowed. The current seed-backed flow reads it through
+    /// [`ShellKeys::seed`] and never copies it; forms' sign entry takes
+    /// `SignInput::Seed` by reference and derives nothing of its own here.
     ///
     /// The pairing leg derives the wallet's Monero spend/view keys from these same bytes
     /// (forms' own derivation, `business::sign`'s path), so a pairing reply and a signature
     /// in one session always belong to one wallet.
-    pub seed: &'a [u8; 64],
+    pub keys: ShellKeys<'a>,
     /// Wallet network, used by the review renderer when the request cannot tell its own
     /// network (forms prefers the request's derivation when present).
     pub network: Network,
@@ -326,15 +365,20 @@ pub fn run_once<C: Carrier>(
             || type_table::review_needs_key(type_name.as_str())
         {
             let view = if review::needs_view_key(tag) {
+                // The signing leg below is Cake-shaped. Check a session-declared
+                // dialect before deriving keys, parsing the txset or drawing review.
+                if let Err(e) = config.keys.validate_cake_profile() {
+                    return Err(refuse(carrier, e));
+                }
                 // forms says this page cannot be built from the payload alone: the XMR
                 // container is encrypted with `ChaCha20(CN(view_sk))`. Derive the wallet's
                 // view key here, from the run's seed, through forms' own derivation — the
                 // same one the signing leg uses — and hand it straight into forms' keyed
                 // review entry. The key lives in a zeroizing owner for the length of that
                 // call: it is not cached, not logged, and deliberately not a `ShellConfig`
-                // field (the config already borrows the seed; a key field would be a second
-                // home for it).
-                let keys = match monero_keys(config.seed) {
+                // field (the config already borrows key material; a key field would be a
+                // second home for it).
+                let keys = match monero_keys(config.keys.seed()) {
                     Ok(keys) => keys,
                     Err(e) => return Err(refuse(carrier, e)),
                 };
@@ -393,7 +437,11 @@ pub fn run_once<C: Carrier>(
                         page = page.saturating_sub(1);
                     }
                     Action::Cancel => return Err(ShellError::Cancelled),
-                    Action::Confirm => break,
+                    Action::Confirm => {
+                        if page + 1 == pages {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -427,7 +475,9 @@ pub fn run_once<C: Carrier>(
             Err(e) => return Err(refuse(carrier, e)),
         };
         let signed = sign_reviewed_ws(
-            SignInput::Seed { seed: config.seed },
+            SignInput::Seed {
+                seed: config.keys.seed(),
+            },
             tag,
             payload,
             reviewed,
@@ -486,6 +536,11 @@ fn pairing_leg<C: Carrier>(
     pairing_ki: &mut [WalletKiRecord],
     ki_count: &mut usize,
 ) -> Result<usize, ShellError> {
+    // Pairing produces Cake's key-image shape too; reject a contradictory
+    // session-declared dialect before carving, deriving keys or parsing.
+    if let Err(e) = config.keys.validate_cake_profile() {
+        return Err(refuse(carrier, e));
+    }
     // Workspace first (the same order forms' FFI entry uses): a span too small is a
     // capacity answer with forms' words, never a partial carve.
     let Some(mut pairing_ws) = carve_pairing_ws(sign_ws) else {
@@ -501,7 +556,7 @@ fn pairing_leg<C: Carrier>(
     // (`business::sign` derives the signing legs' keys from the same bytes and the same
     // path). Secret bytes are owned by forms' `SecretBytes` so every return path — including
     // the refusals below — zeroizes them.
-    let keys = match monero_keys(config.seed) {
+    let keys = match monero_keys(config.keys.seed()) {
         Ok(keys) => keys,
         Err(e) => return Err(refuse(carrier, e)),
     };
@@ -538,8 +593,8 @@ fn pairing_leg<C: Carrier>(
 /// mnemonic *entropy* — not from the seed a carrier lends this crate), so the derivation
 /// happens here, in forms' public API, and never in a carrier.
 ///
-/// A `KeySource` seam is what design §4 defers; when it lands, this function is what it
-/// replaces.
+/// [`ShellKeys`] selects where this seed comes from; the derivation remains shared by
+/// both variants.
 fn monero_keys(seed: &[u8; 64]) -> Result<MoneroKeys, ShlosiloError> {
     let keypair = derive_monero(seed, &MoneroPath::mainnet(0))?;
     let mut spend = scalar_to_bytes(keypair.spend_priv());
