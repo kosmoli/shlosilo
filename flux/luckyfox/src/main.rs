@@ -1191,9 +1191,6 @@ fn run_product_loop(
     let mut history = ExchangeHistory::default();
     let mut state = ProductUiState::new();
     let mut rendered_page: Option<ProductPage> = None;
-    let ready_notice = shlosilo::failure_text::seed_scan_ready()
-        .to_str()
-        .expect("forms scan notice is UTF-8");
 
     if carrier.is_dry_run() {
         eprintln!(
@@ -1385,6 +1382,9 @@ fn run_product_loop(
                 ProductPage::Scan => {
                     let staged = carrier.scan_product(&mut session, &mut state);
                     if !staged {
+                        if carrier.dry_run_finished() {
+                            continue;
+                        }
                         if carrier.scan_failed() {
                             teardown_product(
                                 &mut session,
@@ -1395,7 +1395,7 @@ fn run_product_loop(
                             );
                             // The scan page already carries forms' fixed failure words.
                             enter_product_error(&mut carrier, &mut state, false);
-                        } else if state.notice == Some(ready_notice) {
+                        } else if carrier.scan_stopped() {
                             // Handling the plate replaced the session inside the scanner. None of
                             // the old session's retained state may cross into the new one.
                             clear_product_retention(&mut memory, &mut ki_count, &mut history);

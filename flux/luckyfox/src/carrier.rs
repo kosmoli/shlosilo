@@ -53,8 +53,8 @@
 //! same controller `--preview` runs, over the same sensor controls), one rxing decode of the
 //! frame's Y plane, one page on the glass.
 //!
-//! The scan page is fixed text and the assembler's frame count, and that is a rule rather than a
-//! layout:
+//! The diagnostic scan page is fixed text and the assembler's frame count, and that is a rule
+//! rather than a layout:
 //!
 //! ```text
 //! scan request          the prompt row, always
@@ -66,12 +66,14 @@
 //! `frames 1/1`. Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte,
 //! no error code — because a QR the camera happens to be pointed at carries whatever its author
 //! chose, and the glass is not a place to draw another party's characters (the same red line
-//! `forms::failure_text` draws). [`Progress`] is counts and [`Outcome::Failed`] is forms' fixed
-//! words; those are the only two inputs the page has.
+//! `forms::failure_text` draws).
 //!
-//! A session that fails replaces the count row with those fixed words and keeps them: the words
-//! are the reason the operator is looking at a dead screen, so no later frame may paint a count
-//! over them ([`ScanPage::failure`] is sticky for exactly that reason).
+//! Product scanning keeps the same live view but uses the fixed six-row composer documented at
+//! [`product_scan_lines`]: prompt, context, frames, decoded/duplicates, actual-session liveness
+//! and footer. Its non-count words come only from forms' fixed vocabulary. A session that fails
+//! replaces the running block with those fixed words and keeps them: the words are the reason the
+//! operator is looking at a dead screen, so no later frame may paint a count over them
+//! ([`ScanPage::failure`] is sticky for exactly that reason).
 //!
 //! Every capture leaves one line on stderr, because the board has no console and the glass
 //! cannot say why a scan is not finishing:
@@ -269,9 +271,9 @@ const SCAN_PRODUCT_FAILURE_FOOTER: &str = "any key=home";
 const SCAN_VIEW_TOP: usize = 0;
 /// Rows the view occupies: preview's own 128x72 — the whole 16:9 field, downsampled 15x.
 const SCAN_VIEW_HEIGHT: usize = preview::VIEW_HEIGHT;
-/// Pixel row the count sits at when the view is up (one blank row under the picture).
+/// Pixel row the scan text block starts at when the view is up (one blank row under the picture).
 const SCAN_STATUS_TOP: i32 = (SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT) as i32 + 2;
-/// Rows the count block may use with the view up — everything between it and the footer.
+/// Rows the scan text block may use with the view up — everything between it and the footer.
 const SCAN_STATUS_ROWS: usize = ((layout::FOOTER_TOP - SCAN_STATUS_TOP) / CELL_H) as usize;
 /// Rows a *failure* may use: the whole body, because a failure page drops the view.
 ///
@@ -310,9 +312,9 @@ const SCAN_WORDS_ROWS: usize = layout::ROWS_MAX;
 /// decode-per-capture for a measurement.
 pub const DEFAULT_DECODE_EVERY: usize = 4;
 
-// Compile-time receipts for the page above: the count block always has at least its own row, and
-// neither block can reach the footer row — the one line that gets the operator off this screen.
-const _: () = assert!(SCAN_STATUS_ROWS >= 3);
+// Compile-time receipts for the page above: the fixed product status has four rows under its
+// prompt, and neither the running block nor the failure words can reach the footer row.
+const _: () = assert!(SCAN_STATUS_ROWS >= 4);
 const _: () = assert!(SCAN_STATUS_TOP + SCAN_STATUS_ROWS as i32 * CELL_H <= layout::FOOTER_TOP);
 const _: () = assert!(SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT <= SCAN_STATUS_TOP as usize);
 // The prompt row and the count row both fit under the picture, and a failure page has strictly
@@ -333,7 +335,8 @@ enum Qr {
     Skip,
 }
 
-/// The scan page's state that has to outlive one session: the failure, once there is one.
+/// The scan page's state that has to outlive one capture: failure, notices and actual-session
+/// liveness.
 ///
 /// It lives beside the camera (not inside the session loop) because the words are only known
 /// when [`scan::assemble`] *returns*, i.e. after the loop that printed the counts is over, and
@@ -348,8 +351,11 @@ struct ScanPage {
     failure: Option<&'static str>,
     /// Sticky product notice, chosen from forms' fixed vocabulary by the caller.
     notice: Option<&'static str>,
-    /// Product mode changes the prompt and footer, never the live view.
+    /// Product mode keeps the live view, selects the product prompt/footer, and enables the
+    /// fixed six-row status composer.
     product: bool,
+    /// Whether the caller's actual `Option<KeySession>` was live at scan entry or classification.
+    session_live: bool,
     /// Frames declared by the current UR set, once its first usable header arrives.
     total: Option<usize>,
     /// Repeated valid UR frames observed during the current product scan.
@@ -362,6 +368,7 @@ impl ScanPage {
             failure: None,
             notice: None,
             product: true,
+            session_live: false,
             total: None,
             duplicates: 0,
         }
@@ -375,11 +382,9 @@ fn product_before_ur(
     state: &mut ProductUiState,
     page: &mut ScanPage,
 ) -> TextAction {
-    let action = handle_text(
-        bytes,
-        session.expect("product scan has a session slot"),
-        state,
-    );
+    let session = session.expect("product scan has a session slot");
+    let action = handle_text(bytes, session, state);
+    page.session_live = session.is_some();
     page.notice = state.notice;
     action
 }
@@ -468,8 +473,51 @@ fn scan_status_lines_with_total(
     rows
 }
 
+/// Compose the running product scan as five fixed text rows; the separately drawn footer is
+/// row six: prompt, context, frames, decoded and actual-session liveness.
+///
+/// The context row is the transient notice when one exists; otherwise it is the need-session
+/// hint while no actual session exists, or blank. Counts and liveness never move when that
+/// notice changes.
+fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
+    let need_session = shlosilo::failure_text::seed_scan_need_session()
+        .to_str()
+        .expect("forms scan notice is UTF-8");
+    let alive = shlosilo::failure_text::seed_scan_alive()
+        .to_str()
+        .expect("forms scan notice is UTF-8");
+    let context = page
+        .notice
+        .unwrap_or(if page.session_live { "" } else { need_session });
+    let frames = match page.total {
+        Some(total) => format!("frames {accepted}/{total}"),
+        None => format!("frames {accepted}"),
+    };
+    let mut lines = std::array::from_fn(|_| String::new());
+    lines[0] = scan_prompt(page).to_owned();
+    lines[1] = context.to_owned();
+    lines[2] = frames;
+    lines[3] = format!(
+        "decoded {} dup {}",
+        accepted + page.duplicates,
+        page.duplicates
+    );
+    lines[4] = if page.session_live {
+        alive.to_owned()
+    } else {
+        String::new()
+    };
+    lines
+}
+
 /// Compose the running scan status from the same page state the renderer draws.
 fn scan_status_lines_for_page(page: &ScanPage, accepted: usize) -> Vec<String> {
+    if page.product && page.failure.is_none() {
+        return product_scan_lines(page, accepted)
+            .into_iter()
+            .skip(1)
+            .collect();
+    }
     scan_status_lines_with_total(
         page.failure,
         page.notice,
@@ -478,6 +526,21 @@ fn scan_status_lines_for_page(page: &ScanPage, accepted: usize) -> Vec<String> {
         page.product.then_some(page.duplicates),
         SCAN_STATUS_ROWS,
     )
+}
+
+/// Compose every text row a scan page draws, in draw order.
+///
+/// Product scanning uses the fixed product composer above and adds the footer separately.
+/// Diagnostic scanning keeps its compact prompt/count layout. A failure keeps forms' words only
+/// and drops the prompt, matching the board's preview-free failure page.
+fn scan_page_lines(page: &ScanPage, accepted: usize) -> Vec<String> {
+    if page.failure.is_some() {
+        return scan_status_lines_for_page(page, accepted);
+    }
+    let mut lines = Vec::with_capacity(6);
+    lines.push(scan_prompt(page).to_owned());
+    lines.extend(scan_status_lines_for_page(page, accepted));
+    lines
 }
 
 /// Paint the scan page: the live view, the count or the failure's words, and the footer.
@@ -913,13 +976,20 @@ impl Frames for BoardScan<'_> {
     ///
     /// The line itself is [`scan_log_line`], pinned by a test: the board has no console, so
     /// this line *is* the run's record and its shape is a contract.
-    fn progress(&mut self, progress: &Progress, _step: Option<Step>) {
+    fn progress(&mut self, progress: &Progress, step: Option<Step>) {
         eprintln!(
             "{}",
             scan_log_line(self.captures, self.decode_ms, self.qr, progress)
         );
         self.page.total = progress.total;
         self.page.duplicates = progress.duplicates;
+        if self.page.product && step == Some(Step::Complete) {
+            self.page.notice = Some(
+                shlosilo::failure_text::seed_scan_computing()
+                    .to_str()
+                    .expect("forms scan notice is UTF-8"),
+            );
+        }
         self.show_page(progress.accepted);
     }
 }
@@ -995,6 +1065,8 @@ pub struct LuckyFoxCarrier {
     staged_ready: bool,
     /// The latest product scan ended in forms' fixed failure vocabulary.
     scan_failed: bool,
+    /// The latest product scan stopped after completing a plate import, not a request.
+    scan_stopped: bool,
     /// Product page and scan behavior, selected by the product controller.
     product_mode: bool,
     /// Scripted product-page inputs, in their original order.
@@ -1042,6 +1114,7 @@ impl LuckyFoxCarrier {
             staged: None,
             staged_ready: false,
             scan_failed: false,
+            scan_stopped: false,
             product_mode: false,
             scripted_inputs: VecDeque::new(),
             scripted_scans: VecDeque::new(),
@@ -1135,6 +1208,7 @@ impl LuckyFoxCarrier {
             staged: None,
             staged_ready: false,
             scan_failed: false,
+            scan_stopped: false,
             product_mode: false,
             scripted_inputs: VecDeque::new(),
             scripted_scans: VecDeque::new(),
@@ -1185,6 +1259,7 @@ impl LuckyFoxCarrier {
             staged: None,
             staged_ready: false,
             scan_failed: false,
+            scan_stopped: false,
             product_mode: false,
             scripted_inputs: VecDeque::new(),
             scripted_scans: VecDeque::new(),
@@ -1211,6 +1286,7 @@ impl LuckyFoxCarrier {
             staged: None,
             staged_ready: false,
             scan_failed: false,
+            scan_stopped: false,
             product_mode: false,
             scripted_inputs: VecDeque::new(),
             scripted_scans: VecDeque::new(),
@@ -1238,6 +1314,7 @@ impl LuckyFoxCarrier {
             staged: None,
             staged_ready: false,
             scan_failed: false,
+            scan_stopped: false,
             product_mode: true,
             scripted_inputs: inputs,
             scripted_scans: scans,
@@ -1285,6 +1362,13 @@ impl LuckyFoxCarrier {
     /// Whether the latest product scan ended with forms' fixed failure vocabulary.
     pub fn scan_failed(&self) -> bool {
         self.scan_failed
+    }
+
+    /// Whether the latest product scan stopped after a completed plate import.
+    ///
+    /// Request assembly, cancellation, failure and scripted exhaustion all leave this false.
+    pub fn scan_stopped(&self) -> bool {
+        self.scan_stopped
     }
 
     /// Whether this carrier is the hardware-free product dry-run platform.
@@ -1497,45 +1581,90 @@ impl LuckyFoxCarrier {
         self.staged = None;
         self.staged_ready = false;
         self.scan_failed = false;
+        self.scan_stopped = false;
         state.clear_notice();
         if self.is_dry_run() {
             let Platform::DryRun { rows_per_page } = self.platform else {
                 unreachable!("is_dry_run selected the dry-run platform")
             };
-            let Some(scan) = self.scripted_scans.pop_front() else {
-                self.dry_run_finished = true;
-                return false;
-            };
-            return match scan {
-                ScriptedScan::Plate(text) => {
-                    println!("DRY-SCAN plate");
-                    handle_text(text.as_bytes(), session, state);
-                    let notice = state.notice.unwrap_or("ready");
-                    Self::print_product_scan(rows_per_page, notice, false);
-                    false
-                }
-                ScriptedScan::Request(path) => {
-                    let mut source = RequestSource::file(path);
-                    if let Some((type_name, payload)) = source.take() {
-                        self.stage_request(type_name.to_owned(), payload.to_vec());
-                        self.staged_ready = true;
-                        Self::print_product_scan(rows_per_page, "request ready", false);
-                        true
-                    } else {
-                        self.scan_failed = true;
-                        Self::print_product_scan(rows_per_page, "request failed", true);
-                        false
+            loop {
+                let Some(scan) = self.scripted_scans.pop_front() else {
+                    self.dry_run_finished = true;
+                    return false;
+                };
+                match scan {
+                    ScriptedScan::Plate(text) => {
+                        println!("DRY-SCAN plate");
+                        let action = handle_text(text.as_bytes(), session, state);
+                        self.scan_stopped = matches!(action, TextAction::Stop);
+                        let page = ScanPage {
+                            notice: state.notice,
+                            session_live: session.is_some(),
+                            ..ScanPage::product()
+                        };
+                        Self::print_product_scan(rows_per_page, &page, 0);
+                        if self.scan_stopped {
+                            return false;
+                        }
+                        continue;
+                    }
+                    ScriptedScan::Request(path) => {
+                        if session.is_none() {
+                            state.need_session();
+                            let page = ScanPage {
+                                notice: state.notice,
+                                session_live: false,
+                                ..ScanPage::product()
+                            };
+                            Self::print_product_scan(rows_per_page, &page, 0);
+                            continue;
+                        }
+                        let mut source = RequestSource::file(path);
+                        if let Some((type_name, payload)) = source.take() {
+                            self.stage_request(type_name.to_owned(), payload.to_vec());
+                            self.staged_ready = true;
+                            let progress = source.progress();
+                            let computing = shlosilo::failure_text::seed_scan_computing()
+                                .to_str()
+                                .expect("forms scan notice is UTF-8");
+                            let page = ScanPage {
+                                notice: Some(computing),
+                                session_live: session.is_some(),
+                                total: progress.total,
+                                duplicates: progress.duplicates,
+                                ..ScanPage::product()
+                            };
+                            Self::print_product_scan(rows_per_page, &page, progress.accepted);
+                            return true;
+                        } else {
+                            self.scan_failed = true;
+                            let page = ScanPage {
+                                failure: Some(scan::words(
+                                    shlosilo::error::ShlosiloErrorKind::UrPayloadInvalidCbor,
+                                )),
+                                session_live: session.is_some(),
+                                ..ScanPage::product()
+                            };
+                            Self::print_product_scan(rows_per_page, &page, 0);
+                            return false;
+                        }
+                    }
+                    ScriptedScan::Cancel => {
+                        let page = ScanPage {
+                            notice: Some("cancelled"),
+                            session_live: session.is_some(),
+                            ..ScanPage::product()
+                        };
+                        Self::print_product_scan(rows_per_page, &page, 0);
+                        return false;
                     }
                 }
-                ScriptedScan::Cancel => {
-                    Self::print_product_scan(rows_per_page, "cancelled", false);
-                    false
-                }
-            };
+            }
         }
         if let Transport::Camera { page, .. } = &mut self.transport {
             page.failure = None;
             page.notice = None;
+            page.session_live = session.is_some();
             page.total = None;
             page.duplicates = 0;
         }
@@ -1608,6 +1737,7 @@ impl LuckyFoxCarrier {
         };
 
         self.scan_failed = matches!(&outcome, Outcome::Failed { .. });
+        self.scan_stopped = matches!(&outcome, Outcome::Stopped);
         match outcome {
             Outcome::Assembled { type_name, payload } => self.stage_request(type_name, payload),
             Outcome::Cancelled => {
@@ -1717,14 +1847,15 @@ impl LuckyFoxCarrier {
         out.flush()
     }
 
-    /// Print one fixed product-scan receipt through the same page format as `Dump`.
-    fn print_product_scan(rows_per_page: usize, notice: &str, failed: bool) {
-        let lines = ["scan qr", notice];
+    /// Print one product-scan receipt through the same row composer and page format as `Dump`.
+    fn print_product_scan(rows_per_page: usize, scan_page: &ScanPage, accepted: usize) {
+        let rows = scan_page_lines(scan_page, accepted);
+        let lines: Vec<&str> = rows.iter().map(String::as_str).collect();
         let page = Page {
             lines: &lines,
             page: 1,
             pages: 1,
-            status: Some(scan_product_footer(failed)),
+            status: Some(scan_footer(scan_page)),
         };
         let composed = layout::compose(&page);
         if let Err(error) = Self::print(rows_per_page, &composed, &page) {
@@ -2769,7 +2900,9 @@ mod tests {
         assert!(!carrier.scan_failed());
         assert_eq!(state.notice, None);
         assert!(!carrier.staged_ready);
+        assert!(!carrier.scan_stopped());
         assert!(!carrier.scan_product(&mut session, &mut state));
+        assert!(!carrier.scan_stopped());
     }
 
     #[test]
@@ -2811,10 +2944,30 @@ mod tests {
         assert!(!carrier.staged_ready);
         assert!(!carrier.scan_failed());
         assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, None);
+        assert!(carrier.scan_stopped());
+    }
+
+    #[test]
+    fn dry_run_invalid_plate_keeps_the_session_and_does_not_signal_a_stop() {
+        let scans = VecDeque::from([crate::dry_run::ScriptedScan::Plate(Zeroizing::new(
+            "9999".repeat(12),
+        ))]);
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), scans);
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let expected = session.as_ref().unwrap().seed().expose().to_vec();
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
         assert_eq!(
-            state.notice,
-            Some(shlosilo::failure_text::seed_scan_ready().to_str().unwrap())
+            session.as_ref().unwrap().seed().expose(),
+            expected.as_slice(),
+            "an invalid plate keeps the old session"
         );
+        assert_eq!(state.notice, Some("seed plate unreadable"));
+        assert!(!carrier.scan_stopped());
+        assert!(!carrier.scan_failed());
     }
 
     #[test]
@@ -2835,6 +2988,7 @@ mod tests {
         assert!(carrier.scan_product(&mut session, &mut state));
         assert!(carrier.staged_ready);
         assert!(!carrier.scan_failed());
+        assert!(!carrier.scan_stopped());
         let (type_name, payload) = carrier.staged.as_ref().expect("the request is staged");
         assert_eq!(type_name, "crypto-psbt");
         assert!(payload.starts_with(b"psbt\xff"));
@@ -2846,6 +3000,7 @@ mod tests {
         assert_eq!(carrier.staged, None);
         assert!(!carrier.staged_ready);
         assert!(!carrier.scan_failed());
+        assert!(!carrier.scan_stopped());
     }
 
     #[test]
@@ -2862,6 +3017,7 @@ mod tests {
         assert!(carrier.scan_failed());
         assert!(!carrier.staged_ready);
         assert_eq!(carrier.staged, None);
+        assert!(!carrier.scan_stopped());
     }
 
     #[test]
@@ -2904,22 +3060,64 @@ mod tests {
         let mut page = ScanPage::product();
         assert!(page.product);
         assert_eq!(page.notice, None);
-        page.notice = Some(shlosilo::failure_text::seed_scan_ready().to_str().unwrap());
+        page.notice = Some(
+            shlosilo::failure_text::seed_scan_need_session()
+                .to_str()
+                .unwrap(),
+        );
         assert_eq!(
             scan_status_lines_for_page(&page, 99),
             vec![
-                String::from("key session live"),
+                String::from("scan seed plate first"),
                 String::from("frames 99"),
                 String::from("decoded 99 dup 0"),
+                String::new(),
             ]
         );
         assert_eq!(scan_prompt(&page), "scan qr");
         assert_eq!(scan_footer(&page), "hold k1=home");
         page.notice = None;
+        page.session_live = true;
         assert_eq!(page.notice, None);
         assert_eq!(
             scan_status_lines_for_page(&page, 99),
-            vec![String::from("frames 99"), String::from("decoded 99 dup 0")]
+            vec![
+                String::new(),
+                String::from("frames 99"),
+                String::from("decoded 99 dup 0"),
+                String::from("key session alive"),
+            ]
+        );
+        page.notice = Some(
+            shlosilo::failure_text::seed_scan_computing()
+                .to_str()
+                .unwrap(),
+        );
+        assert_eq!(
+            scan_status_lines_for_page(&page, 99),
+            vec![
+                String::from("computing"),
+                String::from("frames 99"),
+                String::from("decoded 99 dup 0"),
+                String::from("key session alive"),
+            ]
+        );
+        page.notice = None;
+        page.session_live = false;
+        page.duplicates = 0;
+        page.notice = Some(
+            shlosilo::failure_text::seed_scan_need_session()
+                .to_str()
+                .unwrap(),
+        );
+        assert_eq!(
+            scan_status_lines_for_page(&page, 0),
+            vec![
+                String::from("scan seed plate first"),
+                String::from("frames 0"),
+                String::from("decoded 0 dup 0"),
+                String::new(),
+            ]
         );
         let failed = ScanPage {
             failure: Some("request failed"),
@@ -2947,9 +3145,78 @@ mod tests {
         assert_ne!(product.frame(), dev.frame(), "prompt and footer differ");
     }
 
+    #[test]
+    fn product_scan_notice_overrides_the_default_hint_without_a_session() {
+        let page = ScanPage {
+            notice: Some("seed plate unreadable"),
+            ..ScanPage::product()
+        };
+        assert_eq!(
+            scan_status_lines_for_page(&page, 0),
+            vec![
+                String::from("seed plate unreadable"),
+                String::from("frames 0"),
+                String::from("decoded 0 dup 0"),
+                String::new(),
+            ]
+        );
+    }
+
+    #[test]
+    fn product_scan_notice_and_computing_only_change_the_status_pixel_band() {
+        fn band(frame: &[u8], top: i32) -> &[u8] {
+            let start = top as usize * crate::panel::ROW_BYTES;
+            &frame[start..start + CELL_H as usize * crate::panel::ROW_BYTES]
+        }
+
+        let mut page = ScanPage::product();
+        page.session_live = true;
+        page.total = Some(23);
+        page.duplicates = 4;
+        let mut plain = Panel::detached();
+        draw_scan_product(&mut plain, None, &page, 11);
+
+        page.notice = Some("seed plate unreadable");
+        let mut noticed = Panel::detached();
+        draw_scan_product(&mut noticed, None, &page, 11);
+
+        page.notice = Some("computing");
+        let mut computing = Panel::detached();
+        draw_scan_product(&mut computing, None, &page, 11);
+
+        for (index, top) in (0..5).map(|row| SCAN_STATUS_TOP + row * CELL_H).enumerate() {
+            let plain_band = band(plain.frame(), top);
+            let noticed_band = band(noticed.frame(), top);
+            let computing_band = band(computing.frame(), top);
+            if index == 1 {
+                assert_ne!(
+                    plain_band, noticed_band,
+                    "the notice changes the status row"
+                );
+                assert_ne!(
+                    plain_band, computing_band,
+                    "computing changes the status row"
+                );
+                assert_ne!(
+                    noticed_band, computing_band,
+                    "the notice and computing are distinct status rows"
+                );
+            } else {
+                assert_eq!(
+                    plain_band, noticed_band,
+                    "the notice moved pixel row band {index}"
+                );
+                assert_eq!(
+                    plain_band, computing_band,
+                    "computing moved pixel row band {index}"
+                );
+            }
+        }
+    }
+
     /// The pre-UR product step stays host-testable without a camera or panel.
     #[test]
-    fn product_text_action_imports_a_plate_and_sets_the_ready_notice() {
+    fn product_text_action_imports_a_plate_and_sets_liveness_without_a_notice() {
         let mut page = ScanPage::product();
         let mut session = None;
         let mut state = ProductUiState::new();
@@ -2965,13 +3232,15 @@ mod tests {
             TextAction::Stop
         );
         assert!(session.is_some());
-        assert_eq!(page.notice, Some("key session live"));
-        assert_eq!(state.notice, page.notice);
+        assert!(page.session_live);
+        assert_eq!(page.notice, None);
+        assert_eq!(state.notice, None);
     }
 
     #[test]
     fn invalid_plate_preserves_the_old_session_and_sets_unreadable() {
         let mut page = ScanPage::product();
+        page.session_live = true;
         let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
         let expected = session.as_ref().unwrap().seed().expose().to_vec();
         let mut state = ProductUiState::new();
@@ -2992,6 +3261,7 @@ mod tests {
         );
         assert_eq!(page.notice, state.notice);
         assert_eq!(page.notice, Some("seed plate unreadable"));
+        assert!(page.session_live);
     }
 
     #[test]
@@ -3011,6 +3281,7 @@ mod tests {
             TextAction::ConsumedWith("scan seed plate first")
         );
         assert!(session.is_none());
+        assert!(!page.session_live);
         assert_eq!(page.notice, state.notice);
         assert_eq!(page.notice, Some("scan seed plate first"));
     }
@@ -3018,6 +3289,7 @@ mod tests {
     #[test]
     fn ur_with_session_passes_and_clears_notice() {
         let mut page = ScanPage::product();
+        page.session_live = true;
         page.notice = Some("old notice");
         let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
         let mut state = ProductUiState::new();
@@ -3034,6 +3306,7 @@ mod tests {
             TextAction::Pass
         );
         assert!(session.is_some());
+        assert!(page.session_live);
         assert_eq!(state.notice, None);
         assert_eq!(page.notice, None);
     }
@@ -3474,14 +3747,14 @@ mod tests {
         assert_eq!(
             scan_status_lines_with_total(
                 None,
-                Some("key session live"),
+                Some("computing"),
                 3,
                 Some(23),
                 Some(2),
                 SCAN_STATUS_ROWS,
             ),
             vec![
-                String::from("key session live"),
+                String::from("computing"),
                 String::from("frames 3/23"),
                 String::from("decoded 5 dup 2"),
             ]

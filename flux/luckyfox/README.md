@@ -45,15 +45,17 @@ pairing count and deduplication history while the operator scans the next reques
 artifact is deferred until the session has been dropped, then presented on an operator-paced
 carousel (`cycles = 0`).
 
-The product scan page keeps the live camera view and shows `frames accepted/total` once the
-first usable UR header arrives (`frames 3/23`); before that the `frames` line has no denominator,
-and a single-frame message shows `frames 1/1`. Product mode also shows
-`decoded <accepted + duplicates> dup <duplicates>` (`decoded 7 dup 2`): `decoded` counts valid UR
-frames fed to the assembler, including repeats, and `dup` counts the repeats, matching forgebox's
-`fr`/`dup` semantics. A sticky product notice stays above these counts instead of replacing them.
-While scanning, the footer is `hold k1=home`. If the scan fails, the fixed failure words replace
-the counts and the footer becomes `any key=home`; either key returns to MAIN after the session
-has been torn down.
+The product scan page keeps the live camera view and uses six fixed rows: `scan qr`, context
+status, `frames`, `decoded`/`dup`, actual-session liveness, and the footer. The context row shows a
+transient fixed notice when present, otherwise `scan seed plate first` while no session exists,
+otherwise blank; after the request set completes it shows `computing` while review is prepared.
+The `frames` line has no denominator until the first usable UR header arrives (`frames 3/23`), and
+a single-frame message shows `frames 1/1`. `decoded <accepted + duplicates> dup <duplicates>`
+(`decoded 7 dup 2`) counts valid UR frames fed to the assembler, including repeats, matching
+forgebox's `fr`/`dup` semantics. `key session alive` remains visible for as long as the caller's
+actual `Option<KeySession>` is populated. While scanning, the footer is `hold k1=home`. If the scan
+fails, the fixed failure words replace the running block and the footer becomes `any key=home`;
+either key returns to MAIN after the session has been torn down.
 
 K1 opens export. With a live session it goes straight to the five-format list; otherwise the
 camera first scans a seed plate. K1/K2 move the clamped selection, the key chord selects, and
@@ -110,9 +112,10 @@ Stdout is the host receipt stream: every drawn page uses the same `PAGE n/m (row
 artifacts print their real `ur:` frames followed by `frames: N`; static text prints its real QR
 payload followed by `frames: 1`. Each consumed plate prints one fixed `DRY-SCAN plate` marker
 (no plate text, index, or other data), which lets a receipt prove that a post-sign export
-plate was actually requested. Scripted scan pages print only fixed words such as `scan qr`,
-`key session live`, `request ready`, or `cancelled`, never plate text. Diagnostics and errors
-go to stderr.
+plate was actually requested. Scripted scan receipts use the board's fixed six-row composer:
+`scan qr`, context status, frames, decoded/duplicates, actual-session liveness, and the footer.
+The fixed words include `key session alive` and `computing`, never plate text. Diagnostics and
+errors go to stderr.
 
 This exercises the real product state machine, signing and rendering code without hardware. It
 is not a claim of real-wallet acceptance, radio/camera behaviour, or on-device timing.

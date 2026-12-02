@@ -62,6 +62,8 @@ pub struct RequestSource {
     frames: Option<Vec<String>>,
     /// Index of the first frame the next message starts at.
     next: usize,
+    /// Assembler counts for the most recent [`RequestSource::take`].
+    progress: Progress,
     /// The message [`RequestSource::take`] is currently lending.
     staged: Option<(String, Vec<u8>)>,
     /// Set once the file is exhausted or its next message could not be assembled: every
@@ -77,6 +79,7 @@ impl RequestSource {
             pools: Pools::new(),
             frames: None,
             next: 0,
+            progress: Progress::default(),
             staged: None,
             done: false,
         }
@@ -89,6 +92,7 @@ impl RequestSource {
             pools: Pools::new(),
             frames: None,
             next: 0,
+            progress: Progress::default(),
             staged: None,
             done: false,
         }
@@ -99,6 +103,11 @@ impl RequestSource {
         self.pools.total_bytes()
     }
 
+    /// Assembler counts for the most recent [`RequestSource::take`].
+    pub fn progress(&self) -> Progress {
+        self.progress
+    }
+
     /// Hand out the file's next message; [`None`] when there is none left to assemble.
     ///
     /// A transport failure prints one ASCII line on stderr naming the file and forms' fixed
@@ -106,6 +115,7 @@ impl RequestSource {
     /// review", which is the honest outcome of a message that never assembled. No payload
     /// byte and no error code reaches the message (`failure_text`'s split-code red line).
     pub fn take(&mut self) -> Option<(&str, &[u8])> {
+        self.progress = Progress::default();
         if self.done || self.path.is_none() {
             self.done = true;
             return None;
@@ -133,9 +143,11 @@ impl RequestSource {
             let mut lines = Lines {
                 frames: &frames,
                 next: start,
+                progress: Progress::default(),
             };
             let outcome = scan::assemble(&mut self.pools, &mut lines);
             self.next = lines.next;
+            self.progress = lines.progress;
             outcome
         };
 
@@ -237,6 +249,7 @@ impl RequestSource {
 struct Lines<'a> {
     frames: &'a [String],
     next: usize,
+    progress: Progress,
 }
 
 impl Frames for Lines<'_> {
@@ -250,8 +263,10 @@ impl Frames for Lines<'_> {
         self.next >= self.frames.len()
     }
 
-    /// A file has no glass: the counts the camera path shows are simply dropped here.
-    fn progress(&mut self, _progress: &Progress, _step: Option<Step>) {}
+    /// Retain the assembler's counts for the dry-run scan receipt.
+    fn progress(&mut self, progress: &Progress, _step: Option<Step>) {
+        self.progress = *progress;
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +299,64 @@ mod tests {
         );
         // One message in the file, so the session gets one request and then the end of it.
         assert!(source.take().is_none(), "one message, one request");
+    }
+
+    #[test]
+    fn progress_tracks_each_assembled_message_and_resets_per_take() {
+        let mut lines: Vec<String> = include_str!("../../../tests/fixtures/sparrow_frames.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.len() > 3 && line[..3].eq_ignore_ascii_case("ur:"))
+            .map(str::to_owned)
+            .collect();
+        lines.insert(1, lines[0].clone());
+        let next =
+            shlosilo::ur::ur_encode::encode(shlosilo::ur::ur_encode::UrTypeTag::Bytes, b"next")
+                .expect("the next message encodes");
+        lines.push(next.as_str().to_owned());
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "shlosilo-luckyfox-request-progress-{}-{nonce}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&path, lines.join("\n")).expect("write the request recording");
+        let mut source = RequestSource::file(&path);
+        assert_eq!(source.progress(), Progress::default());
+
+        source.take().expect("the duplicated Sparrow set assembles");
+        assert_eq!(
+            source.progress(),
+            Progress {
+                seen: 3,
+                accepted: 2,
+                duplicates: 1,
+                ignored: 0,
+                total: Some(2),
+            },
+            "the receipt counts come from the assembler, including the repeated frame"
+        );
+
+        let (type_name, payload) = source.take().expect("the second message assembles");
+        assert_eq!(type_name, "bytes");
+        assert_eq!(payload, b"next");
+        assert_eq!(
+            source.progress(),
+            Progress {
+                seen: 1,
+                accepted: 1,
+                duplicates: 0,
+                ignored: 0,
+                total: Some(1),
+            },
+            "the second take must not inherit the first message's counts"
+        );
+
+        assert!(source.take().is_none());
+        assert_eq!(source.progress(), Progress::default());
+        std::fs::remove_file(path).expect("remove the temporary request recording");
     }
 
     #[test]

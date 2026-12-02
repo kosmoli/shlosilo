@@ -165,9 +165,14 @@ pub fn seed_scan_prompt() -> &'static CStr {
     c"scan qr"
 }
 
-/// Notice shown after a seed plate has been accepted.
-pub fn seed_scan_ready() -> &'static CStr {
-    c"key session live"
+/// Persistent liveness row for an actual key session.
+pub fn seed_scan_alive() -> &'static CStr {
+    c"key session alive"
+}
+
+/// Transient status while a completed request is being prepared for review.
+pub fn seed_scan_computing() -> &'static CStr {
+    c"computing"
 }
 
 /// A decoded text was not a supported seed plate.

@@ -163,7 +163,7 @@ impl ProductUiState {
             ProductPage::Scan
         };
         self.export_pending = false;
-        self.notice = Some(fixed_words(failure_text::seed_scan_ready()));
+        self.clear_notice();
     }
 
     pub fn not_plate(&mut self) -> &'static str {
@@ -635,10 +635,7 @@ mod tests {
         assert_eq!(state.page, ProductPage::Scan);
         assert_eq!(state.intent, ScanIntent::Sign);
         assert!(!state.export_pending);
-        assert_eq!(
-            state.notice,
-            Some(failure_text::seed_scan_ready().to_str().unwrap())
-        );
+        assert_eq!(state.notice, None);
     }
 
     #[test]
@@ -658,10 +655,7 @@ mod tests {
             expected.seed().expose()
         );
         assert_eq!(state.page, ProductPage::Scan);
-        assert_eq!(
-            state.notice,
-            Some(shlosilo::failure_text::seed_scan_ready().to_str().unwrap())
-        );
+        assert_eq!(state.notice, None);
 
         assert_eq!(
             handle_text(BIP39, &mut session, &mut state),
@@ -714,10 +708,7 @@ mod tests {
         );
         assert_session(&session, PLATE_B);
         assert_eq!(state.page, ProductPage::Scan);
-        assert_eq!(
-            state.notice,
-            Some(failure_text::seed_scan_ready().to_str().unwrap())
-        );
+        assert_eq!(state.notice, None);
     }
 
     #[test]
@@ -804,10 +795,7 @@ mod tests {
         assert_eq!(state.intent, ScanIntent::Export);
         assert!(!state.export_pending);
         assert_eq!(state.export_index, 0);
-        assert_eq!(
-            state.notice,
-            Some(failure_text::seed_scan_ready().to_str().unwrap())
-        );
+        assert_eq!(state.notice, None);
     }
 
     #[test]

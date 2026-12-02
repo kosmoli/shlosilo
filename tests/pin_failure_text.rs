@@ -27,8 +27,9 @@ use shlosilo::chain::xmr::key_image_export::{encrypt_export_payload_into, OUTPUT
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text::{
-    pairing_failure_hint, pairing_failure_reason, seed_scan_need_session, seed_scan_not_plate,
-    seed_scan_prompt, seed_scan_ready, seed_scan_rejected, seed_scan_unreadable, sign_failure_text,
+    pairing_failure_hint, pairing_failure_reason, seed_scan_alive, seed_scan_computing,
+    seed_scan_need_session, seed_scan_not_plate, seed_scan_prompt, seed_scan_rejected,
+    seed_scan_unreadable, sign_failure_text,
 };
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
@@ -119,7 +120,8 @@ fn sign_failure_text_matches_fixed_vocabulary() {
 #[test]
 fn seed_scan_words_match_fixed_vocabulary() {
     assert_eq!(seed_scan_prompt().to_bytes(), b"scan qr");
-    assert_eq!(seed_scan_ready().to_bytes(), b"key session live");
+    assert_eq!(seed_scan_alive().to_bytes(), b"key session alive");
+    assert_eq!(seed_scan_computing().to_bytes(), b"computing");
     assert_eq!(seed_scan_not_plate().to_bytes(), b"not a seed plate");
     assert_eq!(seed_scan_unreadable().to_bytes(), b"seed plate unreadable");
     assert_eq!(seed_scan_rejected().to_bytes(), b"seed plate rejected");

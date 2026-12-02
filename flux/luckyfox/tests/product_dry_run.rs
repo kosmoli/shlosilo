@@ -27,6 +27,41 @@ fn fixture_plate() -> String {
         .join(" ")
 }
 
+fn request_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/sparrow_frames.txt")
+        .canonicalize()
+        .expect("the Sparrow fixture exists")
+}
+
+fn run_dry_run(script: &str) -> std::process::Output {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time")
+        .as_nanos();
+    let script_path = std::env::temp_dir().join(format!(
+        "shlosilo-luckyfox-product-dry-run-{}-{nonce}.txt",
+        std::process::id()
+    ));
+    fs::write(&script_path, script).expect("write the dry-run script");
+    let output = Command::new(env!("CARGO_BIN_EXE_shlosilo-flux-luckyfox"))
+        .arg("--product-dry-run")
+        .arg(&script_path)
+        .arg("--network")
+        .arg("testnet")
+        .output()
+        .expect("run the product dry-run");
+    fs::remove_file(&script_path).expect("remove the temporary script");
+    output
+}
+
+fn scan_receipts(stdout: &str) -> Vec<&str> {
+    stdout
+        .split("PAGE ")
+        .filter(|block| block.contains("000|scan qr"))
+        .collect()
+}
+
 #[test]
 fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
     let request = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -77,6 +112,41 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
             "stdout is missing {wanted:?}\nstderr:\n{stderr}"
         );
     }
+    let scan_blocks: Vec<&str> = stdout
+        .split("PAGE ")
+        .filter(|block| block.contains("000|scan qr"))
+        .collect();
+    assert_eq!(
+        scan_blocks.len(),
+        4,
+        "three plates and one request print scan receipts"
+    );
+    for block in &scan_blocks {
+        for row in 0..5 {
+            assert!(
+                block.contains(&format!("{row:03}|")),
+                "scan receipt is missing fixed row {row}:\n{block}"
+            );
+        }
+        assert!(
+            block.contains("FOOT|hold k1=home"),
+            "scan receipt lost its footer:\n{block}"
+        );
+    }
+    for block in &scan_blocks[..3] {
+        assert!(
+            block.contains("004|key session alive"),
+            "accepted plate receipt must show actual-session liveness:\n{block}"
+        );
+    }
+    assert_eq!(
+        scan_blocks
+            .iter()
+            .filter(|block| block.contains("001|computing"))
+            .count(),
+        1,
+        "the completed request receipt shows computing"
+    );
     // Three plates are consumed: the first is replaced by the fixture owner, and the third is
     // requested only because signing dropped the live session. The marker proves the post-sign
     // export path observed no session; KeySession's zeroizing drop owns the byte-level wipe.
@@ -104,5 +174,145 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
     assert!(
         stderr.contains("/dev/urandom"),
         "dry-run must name its host entropy source\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn product_dry_run_one_plate_request_reports_real_progress_and_keeps_the_session() {
+    let request = request_path();
+    let script = format!(
+        "input camera\nscan plate {}\nscan request {}\n",
+        fixture_plate(),
+        request.display()
+    );
+    let output = run_dry_run(&script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstderr:\n{stderr}"
+    );
+
+    let receipts = scan_receipts(&stdout);
+    assert_eq!(receipts.len(), 2, "one plate and one request are consumed");
+    assert!(
+        receipts[0].contains("004|key session alive"),
+        "the plate must establish the session before the request:\n{}",
+        receipts[0]
+    );
+    for wanted in [
+        "001|computing",
+        "002|frames 2/2",
+        "003|decoded 2 dup 0",
+        "004|key session alive",
+    ] {
+        assert!(
+            receipts[1].contains(wanted),
+            "request receipt is missing {wanted:?}:\n{}",
+            receipts[1]
+        );
+    }
+    assert_eq!(stdout.matches("DRY-SCAN plate").count(), 1);
+    assert!(
+        stdout.contains("ur:crypto-psbt"),
+        "the request must reach signing after one plate import"
+    );
+    assert!(
+        !stderr.contains("misconfigured")
+            && !stderr.contains("a request arrived without a scanned key session"),
+        "the imported session was lost before the request:\n{stderr}"
+    );
+}
+
+#[test]
+fn product_dry_run_invalid_plate_is_consumed_and_the_request_keeps_the_session() {
+    let request = request_path();
+    let invalid_plate = "9999".repeat(12);
+    let script = format!(
+        "input camera\nscan plate {}\nscan plate {invalid_plate}\nscan request {}\n",
+        fixture_plate(),
+        request.display()
+    );
+    let output = run_dry_run(&script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstderr:\n{stderr}"
+    );
+
+    let receipts = scan_receipts(&stdout);
+    assert_eq!(
+        receipts.len(),
+        3,
+        "valid plate, invalid plate and request must all be consumed:\n{stdout}"
+    );
+    assert!(
+        receipts[1].contains("001|seed plate unreadable")
+            && receipts[1].contains("004|key session alive"),
+        "the invalid plate must preserve the session and show its notice:\n{}",
+        receipts[1]
+    );
+    assert!(
+        receipts[2].contains("001|computing") && receipts[2].contains("004|key session alive"),
+        "the request after the invalid plate must retain the session:\n{}",
+        receipts[2]
+    );
+    assert_eq!(stdout.matches("DRY-SCAN plate").count(), 2);
+    assert!(
+        stdout.contains("ur:crypto-psbt"),
+        "the request after the invalid plate must reach signing"
+    );
+    assert!(
+        !stdout.to_ascii_lowercase().contains("cancelled")
+            && !stderr.to_ascii_lowercase().contains("cancel"),
+        "the invalid plate must not tear down the product loop"
+    );
+}
+
+#[test]
+fn product_dry_run_request_without_session_is_consumed_before_the_next_plate() {
+    let request = request_path();
+    let script = format!(
+        "input camera\nscan request {}\nscan plate {}\n",
+        request.display(),
+        fixture_plate()
+    );
+    let output = run_dry_run(&script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstderr:\n{stderr}"
+    );
+
+    let receipts = scan_receipts(&stdout);
+    assert_eq!(
+        receipts.len(),
+        2,
+        "the sessionless request and the following plate must both be consumed:\n{stdout}"
+    );
+    assert!(
+        receipts[0].contains("001|scan seed plate first")
+            && receipts[0].contains("004|")
+            && !receipts[0].contains("key session alive")
+            && !receipts[0].contains("computing"),
+        "the sessionless request must print the board's need-session receipt:\n{}",
+        receipts[0]
+    );
+    assert!(
+        receipts[1].contains("004|key session alive"),
+        "the plate after the sessionless request must still import:\n{}",
+        receipts[1]
+    );
+    assert_eq!(stdout.matches("DRY-SCAN plate").count(), 1);
+    assert!(
+        !stdout.contains("ur:crypto-psbt") && !stdout.contains("emit:"),
+        "the sessionless request must never be staged or signed"
+    );
+    assert!(
+        !stderr.contains("misconfigured")
+            && !stderr.contains("a request arrived without a scanned key session"),
+        "the sessionless request must not reach the misconfiguration path:\n{stderr}"
     );
 }
