@@ -28,9 +28,9 @@ use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text::{
     pairing_failure_hint, pairing_failure_reason, seed_scan_alive, seed_scan_computing,
-    seed_scan_need_session, seed_scan_point_to_qr, seed_scan_prompt, seed_scan_rejected,
-    seed_scan_scanning, seed_scan_unreadable, seed_scan_wrong_plate, seed_scan_wrong_qr,
-    seed_scan_wrong_unsigned, sign_failure_text,
+    seed_scan_key_loaded, seed_scan_key_replaced, seed_scan_need_session, seed_scan_point_to_qr,
+    seed_scan_prompt, seed_scan_rejected, seed_scan_scanning, seed_scan_unreadable,
+    seed_scan_wrong_plate, seed_scan_wrong_qr, seed_scan_wrong_unsigned, sign_failure_text,
 };
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
@@ -124,6 +124,8 @@ fn seed_scan_words_match_fixed_vocabulary() {
     assert_eq!(seed_scan_alive().to_bytes(), b"key session alive");
     assert_eq!(seed_scan_computing().to_bytes(), b"computing");
     assert_eq!(seed_scan_scanning().to_bytes(), b"scanning");
+    assert_eq!(seed_scan_key_loaded().to_bytes(), b"KEY LOADED");
+    assert_eq!(seed_scan_key_replaced().to_bytes(), b"KEY REPLACED");
     assert_eq!(seed_scan_point_to_qr().to_bytes(), b"point camera at QR");
     assert_eq!(seed_scan_wrong_plate().to_bytes(), b"wrong qr: seed plate");
     assert_eq!(seed_scan_wrong_qr().to_bytes(), b"wrong qr");
@@ -144,6 +146,8 @@ fn seed_scan_words_match_fixed_vocabulary() {
         seed_scan_wrong_plate(),
         seed_scan_wrong_qr(),
         seed_scan_wrong_unsigned(),
+        seed_scan_key_loaded(),
+        seed_scan_key_replaced(),
     ] {
         let text = words.to_str().unwrap();
         assert!(text.is_ascii(), "{text}");

@@ -34,6 +34,27 @@ fn request_path() -> std::path::PathBuf {
         .expect("the Sparrow fixture exists")
 }
 
+fn rejected_request_path() -> std::path::PathBuf {
+    let fixture = fs::read_to_string(request_path()).expect("read the Sparrow fixture");
+    let rejected = fixture
+        .to_ascii_uppercase()
+        .replace("UR:CRYPTO-PSBT", "UR:ETH-BATCH-SIGN-REQUEST");
+    assert!(
+        rejected.contains("UR:ETH-BATCH-SIGN-REQUEST/"),
+        "the rejected request must retain the fixture payload under a rejected type"
+    );
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "shlosilo-luckyfox-rejected-request-{}-{nonce}.txt",
+        std::process::id()
+    ));
+    fs::write(&path, rejected).expect("write the rejected request fixture");
+    path
+}
+
 fn run_dry_run(script: &str) -> std::process::Output {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -133,10 +154,22 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
             "scan receipt lost its footer:\n{block}"
         );
     }
-    for block in &scan_blocks[..3] {
+    for index in [0, 1, 3] {
+        let block = scan_blocks[index];
         assert!(
             block.contains("004|key session alive"),
             "accepted plate receipt must show actual-session liveness:\n{block}"
+        );
+    }
+    for (index, expected) in [0, 1, 3]
+        .into_iter()
+        .zip(["KEY LOADED", "KEY REPLACED", "KEY LOADED"])
+    {
+        let block = scan_blocks[index];
+        assert!(
+            block.contains(&format!("001|{expected}")),
+            "plate receipt {index} must show {expected}; all receipts:\n{}",
+            scan_blocks.join("\n---\n")
         );
     }
     assert_eq!(
@@ -196,7 +229,7 @@ fn product_dry_run_one_plate_request_reports_real_progress_and_keeps_the_session
     let receipts = scan_receipts(&stdout);
     assert_eq!(receipts.len(), 2, "one plate and one request are consumed");
     assert!(
-        receipts[0].contains("004|key session alive"),
+        receipts[0].contains("001|KEY LOADED") && receipts[0].contains("004|key session alive"),
         "the plate must establish the session before the request:\n{}",
         receipts[0]
     );
@@ -248,9 +281,10 @@ fn product_dry_run_invalid_plate_is_consumed_and_the_request_keeps_the_session()
         "valid plate, invalid plate and request must all be consumed:\n{stdout}"
     );
     assert!(
-        receipts[1].contains("001|seed plate unreadable")
+        receipts[0].contains("001|KEY LOADED")
+            && receipts[1].contains("001|seed plate unreadable")
             && receipts[1].contains("004|key session alive"),
-        "the invalid plate must preserve the session and show its notice:\n{}",
+        "the valid plate must load, then the invalid plate must preserve the session and show its notice:\n{}",
         receipts[1]
     );
     assert!(
@@ -301,7 +335,7 @@ fn product_dry_run_request_without_session_is_consumed_before_the_next_plate() {
         receipts[0]
     );
     assert!(
-        receipts[1].contains("004|key session alive"),
+        receipts[1].contains("001|KEY LOADED") && receipts[1].contains("004|key session alive"),
         "the plate after the sessionless request must still import:\n{}",
         receipts[1]
     );
@@ -314,5 +348,73 @@ fn product_dry_run_request_without_session_is_consumed_before_the_next_plate() {
         !stderr.contains("misconfigured")
             && !stderr.contains("a request arrived without a scanned key session"),
         "the sessionless request must not reach the misconfiguration path:\n{stderr}"
+    );
+}
+
+#[test]
+fn product_dry_run_repeated_plate_reports_loaded_without_replacing_session() {
+    let plate = fixture_plate();
+    let script = format!("input camera\nscan plate {plate}\nscan plate {plate}\n");
+    let output = run_dry_run(&script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstderr:\n{stderr}"
+    );
+
+    let receipts = scan_receipts(&stdout);
+    assert_eq!(receipts.len(), 2, "both plate captures must be consumed");
+    for receipt in receipts {
+        assert!(
+            receipt.contains("001|KEY LOADED") && receipt.contains("004|key session alive"),
+            "the repeated plate must keep the loaded-session notice:\n{receipt}"
+        );
+    }
+    assert_eq!(stdout.matches("DRY-SCAN plate").count(), 2);
+    assert!(
+        !stdout.to_ascii_lowercase().contains("cancelled")
+            && !stderr.to_ascii_lowercase().contains("cancel"),
+        "the repeated plate must not tear down the product loop"
+    );
+}
+
+#[test]
+fn product_dry_run_rejected_request_clears_plate_notice_before_repeat() {
+    let plate = fixture_plate();
+    let request = rejected_request_path();
+    let script = format!(
+        "input camera\nscan plate {plate}\nscan request {}\nscan plate {plate}\n",
+        request.display()
+    );
+    let output = run_dry_run(&script);
+    fs::remove_file(&request).expect("remove the rejected request fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstderr:\n{stderr}"
+    );
+
+    let receipts = scan_receipts(&stdout);
+    assert_eq!(
+        receipts.len(),
+        3,
+        "plate, rejected request and repeated plate must all be consumed:\n{stdout}"
+    );
+    for (receipt, expected) in receipts
+        .iter()
+        .zip(["KEY LOADED", "wrong qr", "KEY LOADED"])
+    {
+        assert!(
+            receipt.contains(&format!("001|{expected}")),
+            "scan receipt must show {expected}:\n{receipt}"
+        );
+    }
+    assert_eq!(stdout.matches("DRY-SCAN plate").count(), 2);
+    assert!(
+        !stdout.to_ascii_lowercase().contains("cancelled")
+            && !stderr.to_ascii_lowercase().contains("cancel"),
+        "the rejected request must not tear down the product loop"
     );
 }

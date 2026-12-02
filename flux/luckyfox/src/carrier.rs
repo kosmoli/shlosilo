@@ -354,13 +354,34 @@ fn decode_idle(misses: usize, idle: bool, qr: Qr) -> (usize, bool) {
     }
 }
 
+/// Advance the idle debounce and clear a transient product notice only after two
+/// consecutive decoded captures held no symbol.
+fn advance_decode_idle(
+    page: &mut ScanPage,
+    product: Option<&mut ProductScan<'_>>,
+    misses: usize,
+    qr: Qr,
+) -> (usize, bool) {
+    let next = decode_idle(misses, page.idle, qr);
+    page.idle = next.1;
+    if qr == Qr::None && next.0 >= 2 && page.product {
+        page.notice = None;
+        if let Some(product) = product {
+            product.state.clear_notice();
+        }
+    }
+    next
+}
+
 /// The scan page's state that has to outlive one capture: failure, notices and actual-session
 /// liveness.
 ///
 /// It lives beside the camera (not inside the session loop) because the words are only known
 /// when [`scan::assemble`] *returns*, i.e. after the loop that printed the counts is over, and
-/// the page has to keep showing them afterwards. Sticky by construction: nothing clears this
-/// field, so a later frame's count cannot paint over the reason the scan stopped.
+/// the page has to keep showing them afterwards. Failure words remain sticky so a later frame's
+/// count cannot paint over the reason the scan stopped. Transient product notices clear after
+/// two consecutive decoded captures with no symbol; `COMPUTING` is set after assembly and is
+/// unaffected.
 #[derive(Default)]
 struct ScanPage {
     /// forms' fixed failure words, once the session has failed; `None` while it is running.
@@ -368,7 +389,8 @@ struct ScanPage {
     /// `&'static str` and not a `String` on purpose: the only text that may reach this page is
     /// compile-time vocabulary ([`scan::words`]), so the type is the red line.
     failure: Option<&'static str>,
-    /// Sticky product notice, chosen from forms' fixed vocabulary by the caller.
+    /// Transient product notice, chosen from forms' fixed vocabulary by the caller.
+    /// Failure words are the sticky field; this notice clears when the product notice lifecycle ends.
     notice: Option<&'static str>,
     /// Product mode keeps the live view, selects the product prompt/footer, and enables the
     /// fixed six-row status composer.
@@ -393,6 +415,18 @@ impl ScanPage {
             idle: true,
             total: None,
             duplicates: 0,
+        }
+    }
+
+    fn product_scan(state: &ProductUiState, session_live: bool) -> ScanPage {
+        ScanPage {
+            notice: if state.plate_latched {
+                state.notice
+            } else {
+                None
+            },
+            session_live,
+            ..ScanPage::product()
         }
     }
 }
@@ -987,8 +1021,9 @@ impl Frames for BoardScan<'_> {
         if !decode_now {
             self.qr = Qr::Skip;
             self.decode_ms = None;
-            (self.idle_misses, self.page.idle) =
-                decode_idle(self.idle_misses, self.page.idle, self.qr);
+            let (misses, idle) =
+                advance_decode_idle(self.page, self.product.as_mut(), self.idle_misses, self.qr);
+            (self.idle_misses, self.page.idle) = (misses, idle);
             // No symbol read this turn, but not a failure either: the assembler keeps scanning.
             return None;
         }
@@ -997,7 +1032,9 @@ impl Frames for BoardScan<'_> {
         let bytes = decode_symbol(self.preview.frame(), width, height);
         self.decode_ms = Some(started.elapsed().as_millis());
         self.qr = if bytes.is_some() { Qr::Ok } else { Qr::None };
-        (self.idle_misses, self.page.idle) = decode_idle(self.idle_misses, self.page.idle, self.qr);
+        let (misses, idle) =
+            advance_decode_idle(self.page, self.product.as_mut(), self.idle_misses, self.qr);
+        (self.idle_misses, self.page.idle) = (misses, idle);
         bytes
     }
 
@@ -1635,8 +1672,7 @@ impl LuckyFoxCarrier {
         self.staged_ready = false;
         self.scan_failed = false;
         self.scan_stopped = false;
-        state.clear_notice();
-        state.clear_active_type();
+        state.begin_scan();
         if self.is_dry_run() {
             let Platform::DryRun { rows_per_page } = self.platform else {
                 unreachable!("is_dry_run selected the dry-run platform")
@@ -1663,6 +1699,7 @@ impl LuckyFoxCarrier {
                         continue;
                     }
                     ScriptedScan::Request(path) => {
+                        state.clear_notice();
                         if session.is_none() {
                             state.wrong_plate();
                             let page = ScanPage {
@@ -1730,12 +1767,7 @@ impl LuckyFoxCarrier {
             }
         }
         if let Transport::Camera { page, .. } = &mut self.transport {
-            page.failure = None;
-            page.notice = None;
-            page.session_live = session.is_some();
-            page.idle = true;
-            page.total = None;
-            page.duplicates = 0;
+            *page = ScanPage::product_scan(state, session.is_some());
         }
         self.stage_scan_with_product(Some(ProductScan { session, state }));
         self.staged_ready = self.staged.is_some();
@@ -2434,6 +2466,95 @@ mod tests {
     }
 
     #[test]
+    fn wrong_stage_notice_clears_after_two_no_symbol_captures() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        let words = state.wrong_unsigned();
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let mut page = ScanPage {
+            notice: Some(words),
+            session_live: true,
+            idle: false,
+            ..ScanPage::product()
+        };
+        let mut product = ProductScan {
+            session: &mut session,
+            state: &mut state,
+        };
+
+        assert_eq!(
+            advance_decode_idle(&mut page, Some(&mut product), 0, Qr::None),
+            (1, false)
+        );
+        assert_eq!(page.notice, Some("wrong qr: unsigned tx"));
+        assert_eq!(product.state.notice, Some("wrong qr: unsigned tx"));
+
+        assert_eq!(
+            advance_decode_idle(&mut page, Some(&mut product), 1, Qr::None),
+            (2, true)
+        );
+        assert_eq!(page.notice, None);
+        assert_eq!(product.state.notice, None);
+        assert!(!product.state.plate_latched);
+        assert_eq!(product_scan_lines(&page, 0)[1], "point camera at QR");
+    }
+
+    #[test]
+    fn latched_plate_notice_clears_after_two_no_symbol_captures() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.latch_plate("KEY LOADED");
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let mut page = ScanPage {
+            notice: Some("KEY LOADED"),
+            session_live: true,
+            idle: false,
+            ..ScanPage::product()
+        };
+        let mut product = ProductScan {
+            session: &mut session,
+            state: &mut state,
+        };
+
+        assert!(product.state.plate_latched);
+        assert_eq!(
+            advance_decode_idle(&mut page, Some(&mut product), 0, Qr::None),
+            (1, false)
+        );
+        assert_eq!(page.notice, Some("KEY LOADED"));
+        assert_eq!(product.state.notice, Some("KEY LOADED"));
+        assert!(product.state.plate_latched);
+
+        assert_eq!(
+            advance_decode_idle(&mut page, Some(&mut product), 1, Qr::None),
+            (2, true)
+        );
+        assert_eq!(page.notice, None);
+        assert_eq!(product.state.notice, None);
+        assert!(!product.state.plate_latched);
+        assert_eq!(product_scan_lines(&page, 0)[1], "point camera at QR");
+    }
+
+    #[test]
+    fn latched_plate_notice_survives_scan_restart() {
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), VecDeque::new());
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.accept_type("crypto-psbt");
+        state.latch_plate("KEY LOADED");
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+
+        assert_eq!(state.notice, Some("KEY LOADED"));
+        assert!(state.plate_latched);
+        assert!(state.type_matches_active("xmr-output"));
+        let page = ScanPage::product_scan(&state, session.is_some());
+        assert_eq!(page.notice, Some("KEY LOADED"));
+        assert!(page.session_live);
+    }
+
+    #[test]
     fn product_scan_entry_clears_the_active_type() {
         let scans = VecDeque::from([crate::dry_run::ScriptedScan::Cancel]);
         let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), scans);
@@ -3050,7 +3171,7 @@ mod tests {
         assert!(!carrier.staged_ready);
         assert!(!carrier.scan_failed());
         assert_eq!(state.page, ProductPage::Scan);
-        assert_eq!(state.notice, None);
+        assert_eq!(state.notice, Some("KEY LOADED"));
         assert!(carrier.scan_stopped());
     }
 
@@ -3454,7 +3575,7 @@ mod tests {
 
     /// The pre-UR product step stays host-testable without a camera or panel.
     #[test]
-    fn product_text_action_imports_a_plate_and_sets_liveness_without_a_notice() {
+    fn product_text_action_imports_a_plate_and_reports_loaded() {
         let mut page = ScanPage::product();
         let mut session = None;
         let mut state = ProductUiState::new();
@@ -3471,8 +3592,9 @@ mod tests {
         );
         assert!(session.is_some());
         assert!(page.session_live);
-        assert_eq!(page.notice, None);
-        assert_eq!(state.notice, None);
+        assert_eq!(page.notice, Some("KEY LOADED"));
+        assert_eq!(state.notice, Some("KEY LOADED"));
+        assert!(state.plate_latched);
     }
 
     #[test]

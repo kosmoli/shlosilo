@@ -49,15 +49,18 @@ The product scan page keeps the live camera view and uses six fixed rows: `scan 
 status, `frames`, `decoded`/`dup`, actual-session liveness, and the footer. The context row shows a
 transient fixed notice when present, otherwise `scan seed plate first` while no session exists,
 otherwise `point camera at QR` while the live session is idle, and `scanning` once a symbol has
-been decoded. The idle prompt stays in place before the first symbol. Once active, two
-consecutive decoded captures with no symbol return the row to `point camera at QR`; captures
-skipped by the view cadence do not count. After the request set
-completes it shows `computing` while review is prepared. A request or unrelated QR before a seed
-plate shows `wrong qr: seed plate`; an unrelated or unknown QR with a live session shows
-`wrong qr`. The `frames` line has no denominator until the first usable UR header arrives
-(`frames 3/23`), and a single-frame message shows `frames 1/1`.
-`decoded <accepted + duplicates> dup <duplicates>` (`decoded 7 dup 2`) counts valid UR frames fed
-to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics.
+been decoded. A plate that creates a session shows `KEY LOADED`; a different plate that replaces
+a live session shows `KEY REPLACED`. Re-scanning the same seed keeps the session and its latched
+plate notice without restarting the scan, while a different seed still replaces immediately.
+The plate notice survives the required stop/restart boundary. Any decoded non-plate clears that
+latch before stage validation, and two consecutive decoded captures with no symbol clear a
+transient notice and return an active page to `point camera at QR`; captures skipped by the view
+cadence do not count. After the request set completes it shows `computing` while review is
+prepared. A request or unrelated QR before a seed plate shows `wrong qr: seed plate`; an
+unrelated or unknown QR with a live session shows `wrong qr`. The `frames` line has no denominator
+until the first usable UR header arrives (`frames 3/23`), and a single-frame message shows
+`frames 1/1`. `decoded <accepted + duplicates> dup <duplicates>` (`decoded 7 dup 2`) counts valid UR
+frames fed to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics.
 
 The first assembler-accepted frame latches its exact UR type for the active set. A later frame
 with a different known type is consumed as `wrong qr` before assembly, preserving both the set

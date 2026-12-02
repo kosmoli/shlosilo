@@ -58,6 +58,10 @@ pub struct ProductUiState {
     pub export_pending: bool,
     pub export_index: usize,
     pub notice: Option<&'static str>,
+    /// Preserve a successful plate notice across the stop/restart scan boundary.
+    /// This is not an identity lock: a different decoded plate still replaces the
+    /// session immediately.
+    pub plate_latched: bool,
     /// The XMR output -> key-image exchange completed; only an unsigned transaction may follow.
     pub xmr_paired: bool,
     /// Exact bytes of the first assembler-accepted UR type in the current scan.
@@ -74,6 +78,7 @@ impl ProductUiState {
             export_pending: false,
             export_index: 0,
             notice: None,
+            plate_latched: false,
             xmr_paired: false,
             active_type: [0; 64],
             active_type_len: 0,
@@ -201,6 +206,14 @@ impl ProductUiState {
         self.active_type_len = 0;
     }
 
+    /// Start a fresh camera scan, retaining only a latched successful plate notice.
+    pub fn begin_scan(&mut self) {
+        self.clear_active_type();
+        if !self.plate_latched {
+            self.clear_notice();
+        }
+    }
+
     /// Latch the first assembler-accepted type exactly as it arrived.
     pub fn accept_type(&mut self, type_name: &str) {
         if self.active_type_len != 0 || type_name.len() > self.active_type.len() {
@@ -215,6 +228,14 @@ impl ProductUiState {
     pub fn type_matches_active(&self, type_name: &str) -> bool {
         self.active_type_len == 0
             || self.active_type[..self.active_type_len].eq_ignore_ascii_case(type_name.as_bytes())
+    }
+
+    pub fn key_loaded(&self) -> &'static str {
+        fixed_words(failure_text::seed_scan_key_loaded())
+    }
+
+    pub fn key_replaced(&self) -> &'static str {
+        fixed_words(failure_text::seed_scan_key_replaced())
     }
 
     pub fn wrong_qr(&mut self) -> &'static str {
@@ -247,8 +268,16 @@ impl ProductUiState {
         words
     }
 
+    /// Keep a successful plate notice across the scan stop/restart boundary.
+    pub fn latch_plate(&mut self, words: &'static str) {
+        self.notice = Some(words);
+        self.plate_latched = true;
+    }
+
+    /// Clear a transient scan notice and its stop/restart preservation latch.
     pub fn clear_notice(&mut self) {
         self.notice = None;
+        self.plate_latched = false;
     }
 }
 
@@ -355,45 +384,80 @@ pub(crate) fn request_type_allowed(type_name: &str, xmr_paired: bool) -> bool {
     info != shlosilo::ur::type_table::UNKNOWN && !info.unsupported
 }
 
+/// Import one decoded plate, preserving an identical live seed and reporting replacements.
+fn import_plate(
+    entropy: &[u8],
+    session: &mut Option<KeySession>,
+    state: &mut ProductUiState,
+) -> TextAction {
+    let next = match KeySession::from_entropy(entropy, b"") {
+        Ok(next) => next,
+        Err(_) => {
+            state.clear_notice();
+            return TextAction::ConsumedWith(state.rejected());
+        }
+    };
+    if session
+        .as_ref()
+        .is_some_and(|live| live.seed().expose() == next.seed().expose())
+    {
+        drop(next);
+        if !state.plate_latched {
+            let words = state.key_loaded();
+            state.latch_plate(words);
+        }
+        return TextAction::ConsumedWith(state.notice.unwrap_or_else(|| state.key_loaded()));
+    }
+
+    let replaced = session.is_some();
+    drop(session.replace(next));
+    state.plate_imported();
+    let words = if replaced {
+        state.key_replaced()
+    } else {
+        state.key_loaded()
+    };
+    if state.page == ProductPage::Scan {
+        state.latch_plate(words);
+    } else {
+        state.notice = Some(words);
+    }
+    TextAction::Stop
+}
+
 /// Classify one decoded QR payload before normal UR assembly.
 ///
-/// A valid plate creates or replaces the caller's session and stops the current scan. Invalid
-/// plates leave the old session untouched. UR text is passed through only when a session exists
-/// and its type is known and supported. After XMR pairing, only `xmr-txunsigned` may enter the
-/// assembler: a stale output carousel must not latch the session's type and total before the
-/// operator switches screens.
+/// A valid plate creates or replaces the caller's session and stops the current scan. An
+/// identical plate leaves the session untouched and is consumed without stopping. Invalid plates
+/// leave the old session untouched. UR text is passed through only when a session exists and its
+/// type is known and supported. After XMR pairing, only `xmr-txunsigned` may enter the assembler:
+/// a stale output carousel must not latch the session's type and total before the operator
+/// switches screens.
 pub fn handle_text(
     bytes: &[u8],
     session: &mut Option<KeySession>,
     state: &mut ProductUiState,
 ) -> TextAction {
-    state.clear_notice();
     if let Some((entropy, entropy_len)) = decode_bip39_plate(bytes) {
-        let next = match KeySession::from_entropy(&entropy[..entropy_len], b"") {
-            Ok(next) => next,
-            Err(_) => return TextAction::ConsumedWith(state.rejected()),
-        };
+        let action = import_plate(&entropy[..entropy_len], session, state);
         drop(entropy);
-        drop(session.replace(next));
-        state.plate_imported();
-        return TextAction::Stop;
+        return action;
     }
     match seed_qr::classify(bytes) {
         SeedQrClass::Standard | SeedQrClass::Compact => {
             let entropy = match seed_qr::decode(bytes) {
                 Ok(entropy) => entropy,
-                Err(_) => return TextAction::ConsumedWith(state.unreadable()),
+                Err(_) => {
+                    state.clear_notice();
+                    return TextAction::ConsumedWith(state.unreadable());
+                }
             };
-            let next = match KeySession::from_entropy(entropy.expose(), b"") {
-                Ok(next) => next,
-                Err(_) => return TextAction::ConsumedWith(state.rejected()),
-            };
+            let action = import_plate(entropy.expose(), session, state);
             drop(entropy);
-            drop(session.replace(next));
-            state.plate_imported();
-            TextAction::Stop
+            action
         }
         SeedQrClass::UrTransport => {
+            state.clear_notice();
             if session.is_none() {
                 return TextAction::ConsumedWith(state.wrong_plate());
             }
@@ -411,6 +475,7 @@ pub fn handle_text(
             TextAction::Pass
         }
         SeedQrClass::NotSeed => {
+            state.clear_notice();
             if session.is_some() {
                 TextAction::ConsumedWith(state.wrong_qr())
             } else {
@@ -835,7 +900,24 @@ mod tests {
         assert_eq!(state.page, ProductPage::Scan);
         assert_eq!(state.intent, ScanIntent::Sign);
         assert!(!state.export_pending);
-        assert_eq!(state.notice, None);
+        assert_eq!(state.notice, Some("KEY LOADED"));
+        assert!(state.plate_latched);
+    }
+
+    #[test]
+    fn export_without_session_import_keeps_notice_unlatched() {
+        let mut state = ProductUiState::new();
+        state.export_without_session();
+        let mut session = None;
+
+        assert_eq!(
+            handle_text(PLATE_A, &mut session, &mut state),
+            TextAction::Stop
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.page, ProductPage::ExportList);
+        assert_eq!(state.notice, Some("KEY LOADED"));
+        assert!(!state.plate_latched);
     }
 
     #[test]
@@ -857,7 +939,7 @@ mod tests {
             expected.seed().expose()
         );
         assert_eq!(state.page, ProductPage::Scan);
-        assert_eq!(state.notice, None);
+        assert_eq!(state.notice, Some("KEY LOADED"));
         let old_seed = session
             .as_ref()
             .expect("live session")
@@ -909,6 +991,7 @@ mod tests {
         );
         assert_session(&session, PLATE_A);
         assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some("KEY LOADED"));
     }
 
     #[test]
@@ -923,7 +1006,107 @@ mod tests {
         );
         assert_session(&session, PLATE_B);
         assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some("KEY REPLACED"));
+    }
+
+    #[test]
+    fn same_plate_reports_loaded_without_replacing_session() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        let mut session = None;
+
+        assert_eq!(
+            handle_text(PLATE_A, &mut session, &mut state),
+            TextAction::Stop
+        );
+        assert_session(&session, PLATE_A);
+        let first_notice = state.notice;
+        let original_seed = session
+            .as_ref()
+            .expect("live session")
+            .seed()
+            .expose()
+            .to_vec();
+
+        assert_eq!(
+            handle_text(PLATE_A, &mut session, &mut state),
+            TextAction::ConsumedWith("KEY LOADED")
+        );
+        assert_eq!(first_notice, Some("KEY LOADED"));
+        assert_eq!(state.notice, Some("KEY LOADED"));
+        assert!(state.plate_latched);
+        assert_eq!(
+            session.as_ref().expect("live session").seed().expose(),
+            original_seed.as_slice()
+        );
+    }
+
+    #[test]
+    fn different_plate_replaces_even_while_notice_is_active() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        let mut session = None;
+
+        assert_eq!(
+            handle_text(PLATE_A, &mut session, &mut state),
+            TextAction::Stop
+        );
+        assert_session(&session, PLATE_A);
+        let first_notice = state.notice;
+
+        assert_eq!(
+            handle_text(PLATE_B, &mut session, &mut state),
+            TextAction::Stop
+        );
+        assert_session(&session, PLATE_B);
+        assert_eq!(first_notice, Some("KEY LOADED"));
+        assert_eq!(state.notice, Some("KEY REPLACED"));
+        assert!(state.plate_latched);
+    }
+
+    #[test]
+    fn non_plate_symbol_clears_plate_latch() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        let mut session = None;
+        assert_eq!(
+            handle_text(PLATE_A, &mut session, &mut state),
+            TextAction::Stop
+        );
+        assert!(state.plate_latched);
+
+        assert_eq!(
+            handle_text("https://example.com/not-a-seed", &mut session, &mut state),
+            TextAction::ConsumedWith("wrong qr")
+        );
+        assert!(!state.plate_latched);
+        assert_eq!(state.notice, Some("wrong qr"));
+        assert_session(&session, PLATE_A);
+    }
+
+    #[test]
+    fn begin_scan_preserves_latched_notice_but_clears_active_type() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.accept_type("crypto-psbt");
+        state.latch_plate("KEY LOADED");
+
+        state.begin_scan();
+
+        assert_eq!(state.notice, Some("KEY LOADED"));
+        assert!(state.plate_latched);
+        assert!(state.type_matches_active("xmr-output"));
+    }
+
+    #[test]
+    fn clear_notice_clears_plate_latch() {
+        let mut state = ProductUiState::new();
+        state.latch_plate("KEY REPLACED");
+
+        state.clear_notice();
+
         assert_eq!(state.notice, None);
+        assert!(!state.plate_latched);
     }
 
     #[test]
@@ -1270,7 +1453,7 @@ mod tests {
         assert_eq!(state.intent, ScanIntent::Export);
         assert!(!state.export_pending);
         assert_eq!(state.export_index, 0);
-        assert_eq!(state.notice, None);
+        assert_eq!(state.notice, Some("KEY LOADED"));
     }
 
     #[test]

@@ -180,6 +180,16 @@ pub fn seed_scan_scanning() -> &'static CStr {
     c"scanning"
 }
 
+/// A seed plate created or confirmed the live key session.
+pub fn seed_scan_key_loaded() -> &'static CStr {
+    c"KEY LOADED"
+}
+
+/// A different seed plate replaced the live key session.
+pub fn seed_scan_key_replaced() -> &'static CStr {
+    c"KEY REPLACED"
+}
+
 /// Idle product scanning: the live view is waiting for a decoded QR symbol.
 pub const fn seed_scan_point_to_qr() -> &'static CStr {
     c"point camera at QR"
