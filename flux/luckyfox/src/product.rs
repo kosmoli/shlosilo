@@ -58,6 +58,8 @@ pub struct ProductUiState {
     pub export_pending: bool,
     pub export_index: usize,
     pub notice: Option<&'static str>,
+    /// The XMR output -> key-image exchange completed; only an unsigned transaction may follow.
+    pub xmr_paired: bool,
 }
 
 impl ProductUiState {
@@ -69,6 +71,7 @@ impl ProductUiState {
             export_pending: false,
             export_index: 0,
             notice: None,
+            xmr_paired: false,
         }
     }
 
@@ -76,6 +79,7 @@ impl ProductUiState {
         self.page = ProductPage::Main;
         self.export_pending = false;
         self.export_index = 0;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
@@ -83,6 +87,7 @@ impl ProductUiState {
         self.page = ProductPage::Scan;
         self.intent = ScanIntent::Sign;
         self.export_pending = false;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
@@ -91,6 +96,7 @@ impl ProductUiState {
         self.intent = ScanIntent::Export;
         self.export_pending = true;
         self.export_index = 0;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
@@ -99,6 +105,7 @@ impl ProductUiState {
         self.intent = ScanIntent::Export;
         self.export_pending = false;
         self.export_index = 0;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
@@ -122,6 +129,7 @@ impl ProductUiState {
 
     pub fn sign_finished(&mut self) {
         self.page = ProductPage::SignDone;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
@@ -129,11 +137,15 @@ impl ProductUiState {
         self.page = ProductPage::Scan;
         self.intent = ScanIntent::Sign;
         self.export_pending = false;
+        // The only exchange leg today is XMR output -> key-image. Its follow-up
+        // must be the unsigned transaction, never a stale output carousel.
+        self.xmr_paired = true;
         self.clear_notice();
     }
 
     pub fn signed_tx(&mut self) {
         self.page = ProductPage::SignedTx;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
@@ -147,11 +159,13 @@ impl ProductUiState {
 
     pub fn export_emit(&mut self) {
         self.page = ProductPage::ExportEmit;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
     pub fn error(&mut self) {
         self.page = ProductPage::Error;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
@@ -163,6 +177,7 @@ impl ProductUiState {
             ProductPage::Scan
         };
         self.export_pending = false;
+        self.xmr_paired = false;
         self.clear_notice();
     }
 
@@ -186,6 +201,12 @@ impl ProductUiState {
 
     pub fn need_session(&mut self) -> &'static str {
         let words = fixed_words(failure_text::seed_scan_need_session());
+        self.notice = Some(words);
+        words
+    }
+
+    pub fn need_unsigned(&mut self) -> &'static str {
+        let words = fixed_words(failure_text::seed_scan_need_unsigned());
         self.notice = Some(words);
         words
     }
@@ -276,10 +297,24 @@ fn decode_bip39_plate(text: &[u8]) -> Option<(Zeroizing<[u8; 32]>, usize)> {
     Some((entropy, entropy_len))
 }
 
+/// Whether a decoded UR names `expected`, case-insensitively, without decoding its payload.
+fn ur_type_eq(bytes: &[u8], expected: &str) -> bool {
+    if bytes.len() < 4 || !bytes[..3].eq_ignore_ascii_case(b"ur:") {
+        return false;
+    }
+    let rest = &bytes[3..];
+    let Some(end) = rest.iter().position(|byte| *byte == b'/') else {
+        return false;
+    };
+    rest[..end].eq_ignore_ascii_case(expected.as_bytes())
+}
+
 /// Classify one decoded QR payload before normal UR assembly.
 ///
 /// A valid plate creates or replaces the caller's session and stops the current scan. Invalid
 /// plates leave the old session untouched. UR text is passed through only when a session exists.
+/// After XMR pairing, only `xmr-txunsigned` may enter the assembler: a stale output carousel must
+/// not latch the session's type and total before the operator switches screens.
 pub fn handle_text(
     bytes: &[u8],
     session: &mut Option<KeySession>,
@@ -313,6 +348,9 @@ pub fn handle_text(
         }
         SeedQrClass::UrTransport => {
             if session.is_some() {
+                if state.xmr_paired && !ur_type_eq(bytes, "xmr-txunsigned") {
+                    return TextAction::ConsumedWith(state.need_unsigned());
+                }
                 TextAction::Pass
             } else {
                 TextAction::ConsumedWith(state.need_session())
@@ -761,6 +799,124 @@ mod tests {
         assert_session(&session, PLATE_A);
         assert_eq!(state.page, ProductPage::Scan);
         assert_eq!(state.notice, None);
+    }
+
+    #[test]
+    fn output_frames_cannot_poison_the_post_pairing_unsigned_scan() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(
+                "ur:xmr-output/1-22/stale-output-frame",
+                &mut session,
+                &mut state
+            ),
+            TextAction::ConsumedWith("scan unsigned tx")
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some("scan unsigned tx"));
+    }
+
+    #[test]
+    fn keyimage_frames_cannot_poison_the_post_pairing_unsigned_scan() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(
+                "ur:xmr-keyimage/1-22/stale-keyimage-frame",
+                &mut session,
+                &mut state
+            ),
+            TextAction::ConsumedWith("scan unsigned tx")
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.notice, Some("scan unsigned tx"));
+    }
+
+    #[test]
+    fn unsigned_frames_pass_after_pairing_even_when_upper_case() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(
+                "UR:XMR-TXUNSIGNED/1-18/unsigned-frame",
+                &mut session,
+                &mut state
+            ),
+            TextAction::Pass
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.notice, None);
+    }
+
+    #[test]
+    fn a_valid_unsigned_frame_clears_the_wrong_leg_notice() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(
+                "ur:xmr-output/1-22/stale-output-frame",
+                &mut session,
+                &mut state
+            ),
+            TextAction::ConsumedWith("scan unsigned tx")
+        );
+        assert_eq!(
+            handle_text(
+                "ur:xmr-txunsigned/1-18/unsigned-frame",
+                &mut session,
+                &mut state
+            ),
+            TextAction::Pass
+        );
+        assert_eq!(state.notice, None);
+    }
+
+    #[test]
+    fn home_and_camera_reset_the_post_pairing_filter() {
+        let mut state = ProductUiState::new();
+        state.pairing_finished();
+        state.main();
+        assert!(!state.xmr_paired);
+
+        state.pairing_finished();
+        state.camera();
+        assert!(!state.xmr_paired);
+    }
+
+    #[test]
+    fn replacing_the_plate_resets_the_post_pairing_filter() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(PLATE_B, &mut session, &mut state),
+            TextAction::Stop
+        );
+        assert_session(&session, PLATE_B);
+        assert_eq!(
+            handle_text(
+                "ur:xmr-output/1-22/new-session-output",
+                &mut session,
+                &mut state
+            ),
+            TextAction::Pass
+        );
     }
 
     #[test]

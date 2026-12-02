@@ -195,6 +195,11 @@ pub fn seed_scan_need_session() -> &'static CStr {
     c"scan seed plate first"
 }
 
+/// The XMR pairing leg finished; the scanner is waiting for its unsigned transaction.
+pub fn seed_scan_need_unsigned() -> &'static CStr {
+    c"scan unsigned tx"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

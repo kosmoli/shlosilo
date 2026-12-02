@@ -52,10 +52,13 @@ otherwise blank; after the request set completes it shows `computing` while revi
 The `frames` line has no denominator until the first usable UR header arrives (`frames 3/23`), and
 a single-frame message shows `frames 1/1`. `decoded <accepted + duplicates> dup <duplicates>`
 (`decoded 7 dup 2`) counts valid UR frames fed to the assembler, including repeats, matching
-forgebox's `fr`/`dup` semantics. `key session alive` remains visible for as long as the caller's
-actual `Option<KeySession>` is populated. While scanning, the footer is `hold k1=home`. If the scan
-fails, the fixed failure words replace the running block and the footer becomes `any key=home`;
-either key returns to MAIN after the session has been torn down.
+forgebox's `fr`/`dup` semantics. After the XMR output -> key-image exchange, only
+`xmr-txunsigned` frames enter the assembler: a stale output or key-image carousel is consumed
+with the fixed `scan unsigned tx` notice and cannot latch the next request's type or total.
+`key session alive` remains visible for as long as the caller's actual `Option<KeySession>` is
+populated. While scanning, the footer is `hold k1=home`. If the scan fails, the fixed failure
+words replace the running block and the footer becomes `any key=home`; either key returns to
+MAIN after the session has been torn down.
 
 K1 opens export. With a live session it goes straight to the five-format list; otherwise the
 camera first scans a seed plate. K1/K2 move the clamped selection, the key chord selects, and

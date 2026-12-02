@@ -28,8 +28,8 @@ use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text::{
     pairing_failure_hint, pairing_failure_reason, seed_scan_alive, seed_scan_computing,
-    seed_scan_need_session, seed_scan_not_plate, seed_scan_prompt, seed_scan_rejected,
-    seed_scan_unreadable, sign_failure_text,
+    seed_scan_need_session, seed_scan_need_unsigned, seed_scan_not_plate, seed_scan_prompt,
+    seed_scan_rejected, seed_scan_unreadable, sign_failure_text,
 };
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
@@ -129,6 +129,7 @@ fn seed_scan_words_match_fixed_vocabulary() {
         seed_scan_need_session().to_bytes(),
         b"scan seed plate first"
     );
+    assert_eq!(seed_scan_need_unsigned().to_bytes(), b"scan unsigned tx");
 }
 
 // ---------------------------------------------------------------------------
