@@ -1,6 +1,6 @@
 # Scan input state machine hardening
 
-Status: awaiting decision on complete single-frame arrival during multipart collection.
+Status: approved; complete single-frame requests supersede incomplete multipart sets.
 
 ## Evidence
 
@@ -18,15 +18,11 @@ Status: awaiting decision on complete single-frame arrival during multipart coll
 4. The first accepted request frame records its exact UR type. Later frames with a different type are consumed as `wrong qr` before assembly, preserving the active set and key session.
 5. Malformed or contradictory frames of the same active type remain non-fatal and do not replace the active type.
 6. After XMR pairing, only `xmr-txunsigned` may enter assembly.
-7. A complete single-frame request arriving during multipart collection follows the pending decision below.
+7. A complete single-frame request arriving during multipart collection discards the incomplete set and is accepted.
 
-## Pending decision
+## Approved decision
 
-When a complete, valid single-frame request arrives while a multipart set is incomplete:
-
-- **Recommended:** discard the incomplete multipart set and accept the single-frame request. The scan continues normally and the operator does not need to cancel or rebuild the session.
-- Ignore the single-frame request, preserve multipart progress, and show `wrong qr`.
-- End the current scan but preserve the key session, requiring the operator to restart the multipart request.
+When a complete, valid single-frame request arrives while a multipart set is incomplete, discard the incomplete multipart set and accept the single-frame request. The scan continues normally and the operator does not need to cancel or rebuild the session.
 
 ## Security invariants
 
