@@ -12,13 +12,32 @@ extern crate alloc;
 
 use crate::encoding::bytewords;
 use crate::encoding::fountain::{
-    FountainDecoder, FountainEncoder, FountainWs, IdxKey, IdxSet, Part, MAX_SEQUENCE_COUNT,
+    FountainDecoder, FountainEncoder, FountainError, FountainWs, IdxKey, IdxSet, Part,
+    MAX_SEQUENCE_COUNT,
 };
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::ur::ur_encode::UrTypeTag;
 
 fn err(kind: ShlosiloErrorKind) -> ShlosiloError {
     ShlosiloError::new(kind)
+}
+
+/// Map a fountain failure to the wrapper's error class and whether the session must be reset.
+///
+/// Input contradictions are rejected before mutation and keep the active set. Capacity and
+/// internal failures may leave partial state, so they reset; internal failures are fatal rather
+/// than ignorable because product filtering may still retain the old active type.
+fn fountain_error_policy(error: FountainError) -> (ShlosiloErrorKind, bool) {
+    match error {
+        FountainError::OutputTooSmall => (ShlosiloErrorKind::BufferTooSmall, true),
+        FountainError::BudgetExceeded => (ShlosiloErrorKind::UrPayloadTooLarge, true),
+        FountainError::InconsistentPart
+        | FountainError::EmptyPart
+        | FountainError::InvalidFragmentLen => (ShlosiloErrorKind::EncodingInvalidFormat, false),
+        FountainError::EmptyMessage
+        | FountainError::InvalidPadding
+        | FountainError::ExpectedItem => (ShlosiloErrorKind::InvariantViolation, true),
+    }
 }
 
 /// P1-02 (audit #4): wire u64 → usize fallible conversion — anything above usize::MAX is rejected outright,
@@ -307,9 +326,17 @@ pub(crate) fn part_from_cbor(bytes: &[u8]) -> Result<Part> {
         return Err(err(ShlosiloErrorKind::UrPayloadTooLarge));
     }
     // Single piece completes: data.len() must be >= message_length (holds when the last piece is shorter than a fragment)
-    // Multiple pieces: message_length <= count * dlen (count pieces × dlen each covers everything)
-    if sequence_count > 1 && message_length > sequence_count * dlen {
-        return Err(err(ShlosiloErrorKind::UrPayloadInvalidCbor));
+    // Multiple pieces: message_length must fit between the shortest legal final fragment and
+    // count full fragments. Saturating arithmetic keeps forged wire values from overflowing.
+    if sequence_count > 1 {
+        let minimum = sequence_count
+            .saturating_sub(1)
+            .saturating_mul(dlen)
+            .saturating_add(1);
+        let maximum = sequence_count.saturating_mul(dlen);
+        if message_length < minimum || message_length > maximum {
+            return Err(err(ShlosiloErrorKind::UrPayloadInvalidCbor));
+        }
     }
     if sequence_count == 1 && dlen < message_length {
         return Err(err(ShlosiloErrorKind::UrPayloadInvalidCbor));
@@ -619,29 +646,27 @@ impl<'a> UrMultipartDecoder<'a> {
     /// intermediate part CBOR, ≥ PART_CBOR_SCRATCH_MAX).
     pub fn receive_frame_with(&mut self, uri: &str, scratch: &mut [u8]) -> Result<bool> {
         let frame = parse_frame(uri, scratch)?;
-        match &self.type_name {
-            None => {
-                // Normalize to lowercase: everything downstream (the C
-                // dispatch tables, UrTypeTag lookups) speaks lowercase names,
-                // and the wire may be upper-cased (see parse_frame).
-                let mut tn = heapless::String::new();
-                for ch in frame.type_name.chars() {
-                    let lower = ch.to_ascii_lowercase();
-                    tn.push(lower)
-                        .map_err(|_| err(ShlosiloErrorKind::EncodingInvalidFormat))?;
-                }
-                self.type_name = Some(tn);
-            }
-            Some(t) if !t.eq_ignore_ascii_case(frame.type_name) => {
+        // Type consistency is cheaper and stricter than part validation: a frame from another
+        // type is the wrong input regardless of whether its part metadata is also malformed.
+        if let Some(active) = &self.type_name {
+            if !active.eq_ignore_ascii_case(frame.type_name) {
                 return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
             }
-            _ => {}
         }
         let part = part_from_cbor(frame.part_cbor)?;
         // seq metadata consistency (fountain also validates internally; blocking here earlier gives more precise error semantics)
         if part.sequence_count != frame.sequence_count || part.sequence != frame.sequence {
             return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
         }
+
+        // Normalize once, but do not latch until the fountain accepts this as new information.
+        let mut normalized_type = heapless::String::new();
+        for ch in frame.type_name.chars() {
+            normalized_type
+                .push(ch.to_ascii_lowercase())
+                .map_err(|_| err(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        }
+
         let last_part_data_len = part.data.len();
         // Audit #6 P1-02: feed the fountain first to decide new/duplicate — only bookkeeping for unique equations that actually enter
         // the retained collections (duplicate frames do not count,
@@ -649,6 +674,7 @@ impl<'a> UrMultipartDecoder<'a> {
         // BudgetExceeded (XOR work) uniformly resets/poisons the session.
         match self.inner.receive(part) {
             Ok(true) => {
+                self.type_name = Some(normalized_type);
                 self.retained_bytes += last_part_data_len;
                 if self.retained_bytes > MULTIPART_SESSION_RETAINED_MAX {
                     self.reset();
@@ -656,13 +682,14 @@ impl<'a> UrMultipartDecoder<'a> {
                 }
                 Ok(true)
             }
-            Ok(false) => Ok(false), // duplicate frame: no bookkeeping
-            Err(crate::encoding::fountain::FountainError::BudgetExceeded) => {
-                // XOR work exceeded: reset the session; subsequent calls fail stably until restarted
-                self.reset();
-                Err(err(ShlosiloErrorKind::UrPayloadTooLarge))
+            Ok(false) => Ok(false), // duplicate frame: no type or byte-bookkeeping changes
+            Err(error) => {
+                let (kind, reset) = fountain_error_policy(error);
+                if reset {
+                    self.reset();
+                }
+                Err(err(kind))
             }
-            Err(_) => Err(err(ShlosiloErrorKind::EncodingInvalidFormat)),
         }
     }
 
@@ -982,6 +1009,169 @@ mod tests {
         assert!(guard > 0 || feed.len() >= enc.fragment_count() - 1);
         assert_eq!(dec.payload().unwrap().as_deref(), Some(&payload[..]));
         assert_ne!(dropped, ""); // silence unused
+    }
+
+    #[test]
+    fn fountain_error_policy_is_fatal_only_for_stateful_or_internal_failures() {
+        use FountainError::*;
+
+        assert_eq!(
+            fountain_error_policy(OutputTooSmall),
+            (ShlosiloErrorKind::BufferTooSmall, true)
+        );
+        assert_eq!(
+            fountain_error_policy(BudgetExceeded),
+            (ShlosiloErrorKind::UrPayloadTooLarge, true)
+        );
+        for error in [InconsistentPart, EmptyPart, InvalidFragmentLen] {
+            assert_eq!(
+                fountain_error_policy(error),
+                (ShlosiloErrorKind::EncodingInvalidFormat, false)
+            );
+        }
+        for error in [EmptyMessage, InvalidPadding, ExpectedItem] {
+            assert_eq!(
+                fountain_error_policy(error),
+                (ShlosiloErrorKind::InvariantViolation, true)
+            );
+        }
+    }
+
+    #[test]
+    fn output_too_small_resets_the_session_and_maps_to_buffer_too_small() {
+        use crate::encoding::fountain::{equation_arena_len, FountainWs};
+        use crate::types::caps;
+
+        let mut decoded = alloc::vec![None; caps::UR_WS_DECODED_SLOTS];
+        let mut buffer = alloc::vec![None; caps::UR_WS_BUFFER_SLOTS];
+        let mut queue = alloc::vec![None; caps::UR_WS_QUEUE_SLOTS];
+        let mut received = alloc::vec![None; caps::UR_WS_RECEIVED_SLOTS];
+        let mut message = alloc::vec![0u8; 1];
+        let mut equations = alloc::vec![0u8; equation_arena_len(caps::UR_WS_BUFFER_SLOTS)];
+        let mut index_scratch = alloc::vec![0u16; MAX_SEQUENCE_COUNT];
+        let mut dec = UrMultipartDecoder::with_ws(FountainWs {
+            decoded: &mut decoded,
+            buffer: &mut buffer,
+            queue: &mut queue,
+            received: &mut received,
+            message: &mut message,
+            equations: &mut equations,
+            index_scratch: &mut index_scratch,
+        });
+        let mut enc = UrMultipartEncoder::new("bytes", b"1234", 4).unwrap();
+        let first = enc.next_frame().unwrap();
+        let mut scratch = alloc::vec![0u8; PART_CBOR_SCRATCH_MAX];
+
+        let error = dec
+            .receive_frame_with(&first, &mut scratch)
+            .expect_err("the one-byte message arena cannot hold the first fragment");
+
+        assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall);
+        assert_eq!(dec.ur_type(), None);
+        assert!(!dec.complete());
+
+        // The failed receive mutated fountain bookkeeping before reporting OutputTooSmall.
+        // A reset session must accept this independent one-byte, one-fragment message.
+        let mut tiny = UrMultipartEncoder::new("crypto-account", b"\x00", 1).unwrap();
+        let tiny_frame = tiny.next_frame().unwrap();
+        assert!(dec.receive_frame_with(&tiny_frame, &mut scratch).unwrap());
+        assert!(dec.complete());
+        assert_eq!(dec.ur_type(), Some("crypto-account"));
+    }
+
+    #[test]
+    fn impossible_message_length_is_rejected_before_fountain_mutation() {
+        let count = MAX_SEQUENCE_COUNT;
+        let dlen = crate::encoding::fountain::FRAGMENT_MAX;
+        let message_length =
+            MULTIPART_MESSAGE_MAX_LEN.min(count.saturating_mul(dlen).saturating_sub(1));
+        assert!(message_length < count.saturating_sub(1).saturating_mul(dlen) + 1);
+        let data = alloc::vec![0x41u8; dlen];
+        let part_cbor = crate::encoding::cbor::encode_array(&[
+            crate::encoding::cbor::encode_uint(1),
+            crate::encoding::cbor::encode_uint(count as u64),
+            crate::encoding::cbor::encode_uint(message_length as u64),
+            crate::encoding::cbor::encode_uint(0),
+            crate::encoding::cbor::encode_bytes(&data),
+        ]);
+        let body = crate::encoding::bytewords::encode_minimal(&part_cbor);
+        let mut dec = UrMultipartDecoder::new();
+
+        let error = dec
+            .receive_frame(&alloc::format!("ur:bytes/1-{count}/{body}"))
+            .expect_err("an impossible message length must be rejected before fountain receive");
+
+        assert_eq!(error.kind, ShlosiloErrorKind::UrPayloadInvalidCbor);
+        assert_eq!(dec.ur_type(), None);
+        let mut enc = UrMultipartEncoder::new("bytes", b"12345678", 4).unwrap();
+        let first = enc.next_frame().unwrap();
+        assert!(dec.receive_frame(&first).unwrap());
+        assert_eq!(dec.ur_type(), Some("bytes"));
+    }
+
+    /// A frame whose bytewords decode but whose part CBOR is invalid must not latch the type.
+    #[test]
+    fn invalid_part_cbor_does_not_latch_type() {
+        let body = crate::encoding::bytewords::encode_minimal(b"not cbor");
+        let mut dec = UrMultipartDecoder::new();
+        assert!(dec
+            .receive_frame(&alloc::format!("ur:crypto-psbt/1-2/{body}"))
+            .is_err());
+        assert_eq!(dec.ur_type(), None);
+
+        let mut enc = UrMultipartEncoder::new("bytes", b"12345678", 4).unwrap();
+        let first = enc.next_frame().unwrap();
+        assert!(dec.receive_frame(&first).unwrap());
+        assert_eq!(dec.ur_type(), Some("bytes"));
+    }
+
+    /// URI seq/count metadata that contradicts valid part CBOR must not latch the type.
+    #[test]
+    fn metadata_mismatch_does_not_latch_type() {
+        let part_cbor = crate::encoding::cbor::encode_array(&[
+            crate::encoding::cbor::encode_uint(1),
+            crate::encoding::cbor::encode_uint(2),
+            crate::encoding::cbor::encode_uint(8),
+            crate::encoding::cbor::encode_uint(0),
+            crate::encoding::cbor::encode_bytes(b"abcd"),
+        ]);
+        let body = crate::encoding::bytewords::encode_minimal(&part_cbor);
+        let mut dec = UrMultipartDecoder::new();
+        assert!(dec
+            .receive_frame(&alloc::format!("ur:crypto-psbt/2-2/{body}"))
+            .is_err());
+        assert_eq!(dec.ur_type(), None);
+
+        let mut enc = UrMultipartEncoder::new("bytes", b"12345678", 4).unwrap();
+        let first = enc.next_frame().unwrap();
+        assert!(dec.receive_frame(&first).unwrap());
+        assert_eq!(dec.ur_type(), Some("bytes"));
+    }
+
+    #[test]
+    fn mixed_type_is_rejected_before_part_budget_validation() {
+        let mut enc = UrMultipartEncoder::new("crypto-psbt", b"1111", 4).unwrap();
+        let first = enc.next_frame().unwrap();
+        let second = enc.next_frame().unwrap();
+        let part_cbor = crate::encoding::cbor::encode_array(&[
+            crate::encoding::cbor::encode_uint(1),
+            crate::encoding::cbor::encode_uint(2),
+            crate::encoding::cbor::encode_uint(MULTIPART_MESSAGE_MAX_LEN as u64 + 1),
+            crate::encoding::cbor::encode_uint(0),
+            crate::encoding::cbor::encode_bytes(b"abcd"),
+        ]);
+        let body = crate::encoding::bytewords::encode_minimal(&part_cbor);
+        let mut dec = UrMultipartDecoder::new();
+        assert!(dec.receive_frame(&first).unwrap());
+
+        let error = dec
+            .receive_frame(&alloc::format!("ur:bytes/1-2/{body}"))
+            .expect_err("the wrong type must be rejected before its part budget");
+
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+        assert!(dec.receive_frame(&second).unwrap());
+        assert!(dec.complete());
+        assert_eq!(dec.payload().unwrap().as_deref(), Some(&b"1111"[..]));
     }
 
     /// Mixed frames across types rejected

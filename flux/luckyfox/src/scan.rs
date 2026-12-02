@@ -18,8 +18,9 @@
 //!   a single bad symbol is not a broken session (the sender repeats frames; resetting a
 //!   whole set because one capture was blurry is the expensive mistake);
 //! * a frame the fountain decoder has already seen is [`Step::Duplicate`] and changes nothing;
-//! * only a *structural* contradiction rejects the set ([`Step::Rejected`]): two different
-//!   shapes in one session, or a session forms itself poisons (retained-byte budget).
+//! * a valid complete single-frame request supersedes an incomplete multipart set;
+//! * only a structural contradiction inside the multipart decoder rejects the set
+//!   ([`Step::Rejected`]), or a session forms itself poisons (retained-byte budget).
 //!
 //! # Nothing here knows about a camera, a panel or a key
 //!
@@ -186,6 +187,9 @@ pub trait Frames {
     fn before_ur(&mut self, _bytes: &[u8]) -> TextAction {
         TextAction::Pass
     }
+
+    /// Observe the exact UR type the assembler accepted for the active message.
+    fn accepted_type(&mut self, _type_name: &str) {}
 }
 
 /// How the carrier handled a decoded QR payload before UR classification.
@@ -201,9 +205,15 @@ pub enum TextAction {
 
 /// What one scan session ended as.
 pub enum Outcome {
-    /// One assembled request: the type name forms' decoder settled on (lowercase) and the
-    /// payload bytes (the UR message with any CBOR byte-string shell stripped).
-    Assembled { type_name: String, payload: Vec<u8> },
+    /// One assembled request: the type name forms' decoder settled on (lowercase), the
+    /// payload bytes (the UR message with any CBOR byte-string shell stripped), and whether it
+    /// completed through the multipart assembler. A single-frame message that superseded a
+    /// partial set is still `false`: the following frames are not that set's redundancy.
+    Assembled {
+        type_name: String,
+        payload: Vec<u8>,
+        from_multipart: bool,
+    },
     /// The operator cancelled. Nothing was assembled; the pools carry no session afterwards.
     Cancelled,
     /// The pre-UR hook stopped the scan.
@@ -220,10 +230,6 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
     let (ws, scratch) = pools.ws();
     let mut decoder = UrMultipartDecoder::with_ws(ws);
     let mut progress = Progress::default();
-    // Set by the first *usable* multi-frame frame. A text that does not decode must not claim
-    // the session: a camera reads whatever is in front of it, including a QR on the wall, and
-    // that must not turn the next real frame into a "mixed shapes" rejection.
-    let mut multi = false;
 
     loop {
         if frames.cancelled() {
@@ -264,9 +270,11 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
                             }
                         }
                     }
-                    multi = true;
                     if is_new {
                         progress.accepted += 1;
+                        if let Some(type_name) = type_name_of(text) {
+                            frames.accepted_type(type_name);
+                        }
                         if decoder.complete() {
                             Step::Complete
                         } else {
@@ -276,12 +284,21 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
                         Step::Duplicate
                     }
                 }
-                // `EncodingInvalidFormat` covers both "not a frame" and "contradicts the set",
-                // and forms deliberately does not split them: a sender may legally repeat and
+                // `EncodingInvalidFormat` covers both "not a frame" and "contradicts the set";
+                // `UrPayloadInvalidCbor` covers bytewords that decoded but whose part CBOR is
+                // damaged. These are recoverable input errors: a sender may legally repeat and
                 // a camera may legally deliver a blurry read of a *different* symbol. Ignoring
                 // keeps one bad capture from costing a whole scan; the set simply does not
                 // complete while the operator keeps pointing at garbage.
-                Err(e) if e.kind == ShlosiloErrorKind::EncodingInvalidFormat => Step::Ignored,
+                Err(e)
+                    if matches!(
+                        e.kind,
+                        ShlosiloErrorKind::EncodingInvalidFormat
+                            | ShlosiloErrorKind::UrPayloadInvalidCbor
+                    ) =>
+                {
+                    Step::Ignored
+                }
                 // Everything else is the session itself going away (retained-byte budget) or a
                 // pool too small to hold the message: neither can be rescued by scanning on.
                 Err(e) => {
@@ -293,25 +310,30 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
             }
         } else if is_ur(text) {
             match single_frame(text) {
-                Some((type_name, payload)) => {
-                    if multi {
-                        // A multi-frame set is already in progress: this is a second message,
-                        // and neither can be assembled out of the two.
-                        frames.progress(&progress, Some(Step::Rejected));
-                        return Outcome::Failed {
-                            words: words(ShlosiloErrorKind::UrPayloadInvalidCbor),
-                        };
+                Ok(Some((type_name, payload))) => {
+                    // A complete single-frame message supersedes any incomplete multipart set.
+                    // Keep `seen` as the capture count, but make the visible accepted/duplicate
+                    // counts describe only the message that actually won.
+                    if progress.accepted > 0 {
+                        progress.accepted = 0;
+                        progress.duplicates = 0;
                     }
                     progress.accepted += 1;
                     progress.total = Some(1);
+                    frames.accepted_type(&type_name);
                     frames.progress(&progress, Some(Step::Complete));
                     // One frame is the whole message: take it and stop asking for more.
                     return Outcome::Assembled {
                         type_name: type_name.to_ascii_lowercase(),
                         payload,
+                        from_multipart: false,
                     };
                 }
-                None => Step::Ignored,
+                Ok(None) => Step::Ignored,
+                Err(kind) => {
+                    frames.progress(&progress, Some(Step::Rejected));
+                    return Outcome::Failed { words: words(kind) };
+                }
             }
         } else {
             Step::Ignored
@@ -395,10 +417,15 @@ fn type_name_of(uri: &str) -> Option<&str> {
 ///
 /// The type name is not needed by this half (the caller lowercases the one it keeps); it is
 /// returned so the two halves of a single frame stay together.
-fn single_frame(uri: &str) -> Option<(String, Vec<u8>)> {
-    let type_name = type_name_of(uri)?;
-    let decoded = ur_decode::decode(uri).ok()?;
-    Some((type_name.to_owned(), decoded.as_ref().to_vec()))
+fn single_frame(uri: &str) -> Result<Option<(String, Vec<u8>)>, ShlosiloErrorKind> {
+    let Some(type_name) = type_name_of(uri) else {
+        return Ok(None);
+    };
+    match ur_decode::decode(uri) {
+        Ok(decoded) => Ok(Some((type_name.to_owned(), decoded.as_ref().to_vec()))),
+        Err(e) if e.kind == ShlosiloErrorKind::EncodingInvalidFormat => Ok(None),
+        Err(e) => Err(e.kind),
+    }
 }
 
 /// Hand out the assembled message: type name plus the payload with its CBOR shell stripped.
@@ -420,7 +447,11 @@ fn take_message(decoder: &mut UrMultipartDecoder<'_>) -> Result<Outcome, Shlosil
         .map_err(|e| e.kind)?
         .ok_or(ShlosiloErrorKind::UrPayloadInvalidCbor)?;
     payload.truncate(written);
-    Ok(Outcome::Assembled { type_name, payload })
+    Ok(Outcome::Assembled {
+        type_name,
+        payload,
+        from_multipart: true,
+    })
 }
 
 /// forms' fixed words for a failure class — the only vocabulary a transport may print.
@@ -463,6 +494,7 @@ mod tests {
         calls: usize,
         progress: Vec<(Progress, Option<Step>)>,
         before_ur: Vec<Vec<u8>>,
+        accepted_types: Vec<String>,
         actions: std::collections::VecDeque<TextAction>,
     }
 
@@ -476,6 +508,7 @@ mod tests {
                 calls: 0,
                 progress: Vec::new(),
                 before_ur: Vec::new(),
+                accepted_types: Vec::new(),
                 actions: std::collections::VecDeque::new(),
             }
         }
@@ -510,6 +543,10 @@ mod tests {
         fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
             self.before_ur.push(bytes.to_vec());
             self.actions.pop_front().unwrap_or(TextAction::Pass)
+        }
+
+        fn accepted_type(&mut self, type_name: &str) {
+            self.accepted_types.push(type_name.to_owned());
         }
 
         fn progress(&mut self, progress: &Progress, step: Option<Step>) {
@@ -679,7 +716,9 @@ mod tests {
 
     fn assembled(outcome: Outcome) -> (String, Vec<u8>) {
         match outcome {
-            Outcome::Assembled { type_name, payload } => (type_name, payload),
+            Outcome::Assembled {
+                type_name, payload, ..
+            } => (type_name, payload),
             Outcome::Cancelled => panic!("cancelled, expected an assembled request"),
             Outcome::Stopped => panic!("stopped, expected an assembled request"),
             Outcome::Failed { words } => panic!("failed ({words}), expected an assembled request"),
@@ -747,6 +786,7 @@ mod tests {
             frames.last_progress().map(|p| p.1),
             Some(Some(Step::Complete))
         );
+        assert_eq!(frames.accepted_types, ["crypto-psbt"]);
     }
 
     #[test]
@@ -809,28 +849,110 @@ mod tests {
     }
 
     #[test]
-    fn two_shapes_in_one_session_are_rejected_with_forms_words() {
+    fn single_frame_capacity_error_stops_before_a_following_set() {
+        let payload = vec![0x5au8; 3000];
+        let mut body_buf = vec![0u8; payload.len() * 2 + 16];
+        let mut body_len = 0;
+        shlosilo::encoding::bytewords::encode_minimal_into(&payload, &mut body_buf, &mut body_len)
+            .unwrap();
+        let body = std::str::from_utf8(&body_buf[..body_len]).unwrap();
+        let frames = fixture_frames();
+        let mut source = Scripted::new(vec![
+            Some(format!("ur:bytes/{body}")),
+            Some(frames[0].clone()),
+            Some(frames[1].clone()),
+        ]);
+        let mut pools = Pools::new();
+
+        match assemble(&mut pools, &mut source) {
+            Outcome::Failed {
+                words: failure_words,
+            } => {
+                assert_eq!(
+                    failure_words,
+                    words(ShlosiloErrorKind::EncodingBufferOverflow)
+                );
+            }
+            Outcome::Assembled { .. } => {
+                panic!("an oversized single frame must not be ignored in favor of the next set")
+            }
+            Outcome::Cancelled | Outcome::Stopped => {
+                panic!("an oversized single frame must fail closed")
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_frame_message_supersedes_an_incomplete_multipart_set() {
         let frames = fixture_frames();
         let encoded = shlosilo::ur::ur_encode::encode(
             shlosilo::ur::ur_encode::UrTypeTag::CryptoPsbt,
             b"psbt\xffother message",
         )
         .expect("forms encodes it");
-        // One frame into the set (it takes two to complete), then a whole single-frame
-        // message: two messages, neither of which can be the answer.
-        let texts: Vec<Option<String>> =
-            vec![Some(frames[0].clone()), Some(encoded.as_str().to_owned())];
+        // One frame into the set (it takes two to complete), a repeated capture of that
+        // frame, then a whole single-frame message: the complete message wins and the
+        // incomplete set, including its duplicate count, is discarded.
+        let texts: Vec<Option<String>> = vec![
+            Some(frames[0].clone()),
+            Some(frames[0].clone()),
+            Some(encoded.as_str().to_owned()),
+        ];
 
+        let mut source = Scripted::new(texts);
         let mut pools = Pools::new();
-        match assemble(&mut pools, &mut Scripted::new(texts)) {
-            Outcome::Failed { words } => {
-                assert_eq!(words, super::words(ShlosiloErrorKind::UrPayloadInvalidCbor));
-            }
-            Outcome::Cancelled | Outcome::Stopped => {
-                panic!("neither shape completes, but this is a rejection")
-            }
-            Outcome::Assembled { .. } => panic!("two messages cannot assemble into one"),
-        }
+        let (type_name, payload) = assembled(assemble(&mut pools, &mut source));
+        assert_eq!(type_name, "crypto-psbt");
+        assert_eq!(payload, b"psbt\xffother message");
+        let (progress, step) = source.last_progress().expect("progress was reported");
+        assert_eq!(
+            progress.accepted, 1,
+            "the superseding single frame replaces the partial set's accepted count"
+        );
+        assert_eq!(
+            progress.duplicates, 0,
+            "the superseding single frame resets the partial set's duplicate count"
+        );
+        assert_eq!(progress.total, Some(1));
+        assert_eq!(progress.seen, 3, "seen still counts every decoded capture");
+        assert_eq!(step, Some(Step::Complete));
+    }
+
+    #[test]
+    fn invalid_part_cbor_between_valid_frames_is_ignored() {
+        let frames = fixture_frames();
+        let mut clean_pools = Pools::new();
+        let (_, clean_payload) = assembled(assemble(
+            &mut clean_pools,
+            &mut Scripted::new(vec![Some(frames[0].clone()), Some(frames[1].clone())]),
+        ));
+        let mut body_buf = vec![0u8; 64];
+        let mut body_len = 0;
+        shlosilo::encoding::bytewords::encode_minimal_into(
+            b"not cbor",
+            &mut body_buf,
+            &mut body_len,
+        )
+        .unwrap();
+        let body = std::str::from_utf8(&body_buf[..body_len]).unwrap();
+        let mut source = Scripted::new(vec![
+            Some(frames[0].clone()),
+            Some(format!("ur:crypto-psbt/1-2/{body}")),
+            Some(frames[1].clone()),
+        ]);
+        let mut pools = Pools::new();
+
+        let (type_name, payload) = assembled(assemble(&mut pools, &mut source));
+
+        assert_eq!(type_name, "crypto-psbt");
+        assert_eq!(payload, clean_payload);
+        let (progress, step) = source.last_progress().expect("progress was reported");
+        assert_eq!(progress.seen, 3);
+        assert_eq!(progress.accepted, 2);
+        assert_eq!(progress.ignored, 1);
+        assert_eq!(progress.duplicates, 0);
+        assert_eq!(progress.total, Some(2));
+        assert_eq!(step, Some(Step::Complete));
     }
 
     #[test]
@@ -880,6 +1002,11 @@ mod tests {
             Some(2),
             "the first frame declares the set size"
         );
+        assert_eq!(
+            source.accepted_types,
+            ["CRYPTO-PSBT", "CRYPTO-PSBT"],
+            "each new frame reports its exact type; the duplicate and non-UR text do not"
+        );
     }
 
     #[test]
@@ -892,6 +1019,141 @@ mod tests {
         let mut source = Scripted::new(vec![Some(encoded.as_str().to_owned())]);
         let _ = assembled(assemble(&mut Pools::new(), &mut source));
         assert_eq!(source.last_progress().unwrap().0.total, Some(1));
+    }
+
+    /// Product classification in front of the real assembler, with no camera or panel.
+    struct ProductCameraFrames {
+        texts: Vec<String>,
+        next: usize,
+        session: Option<shlosilo::types::key_session::KeySession>,
+        state: crate::product::ProductUiState,
+        accepted_types: Vec<String>,
+        actions: Vec<TextAction>,
+        notices: Vec<Option<&'static str>>,
+    }
+
+    impl ProductCameraFrames {
+        fn new(texts: Vec<String>) -> Self {
+            Self {
+                texts,
+                next: 0,
+                session: Some(
+                    shlosilo::types::key_session::KeySession::from_entropy(
+                        b"0123456789abcdef",
+                        b"",
+                    )
+                    .unwrap(),
+                ),
+                state: crate::product::ProductUiState::new(),
+                accepted_types: Vec::new(),
+                actions: Vec::new(),
+                notices: Vec::new(),
+            }
+        }
+    }
+
+    impl Frames for ProductCameraFrames {
+        fn cancelled(&mut self) -> bool {
+            self.next >= self.texts.len()
+        }
+
+        fn next_bytes(&mut self) -> Option<Zeroizing<Vec<u8>>> {
+            let text = self.texts.get(self.next)?.clone();
+            self.next += 1;
+            Some(Zeroizing::new(text.into_bytes()))
+        }
+
+        fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
+            let action = crate::product::handle_text(bytes, &mut self.session, &mut self.state);
+            self.actions.push(action);
+            self.notices.push(self.state.notice);
+            action
+        }
+
+        fn accepted_type(&mut self, type_name: &str) {
+            self.accepted_types.push(type_name.to_owned());
+            self.state.accept_type(type_name);
+        }
+
+        fn progress(&mut self, _progress: &Progress, _step: Option<Step>) {}
+    }
+
+    #[test]
+    fn product_accepted_type_callback_rejects_a_different_type_without_changing_the_session() {
+        let frames = fixture_frames();
+        let output = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::XmrOutput,
+            b"valid single-frame xmr output",
+        )
+        .expect("forms encodes it");
+        let mut source = ProductCameraFrames::new(vec![
+            frames[0].clone(),
+            output.as_str().to_owned(),
+            frames[1].clone(),
+        ]);
+        let expected_seed = source.session.as_ref().unwrap().seed().expose().to_vec();
+        let mut pools = Pools::new();
+
+        let (type_name, payload) = assembled(assemble(&mut pools, &mut source));
+
+        assert_eq!(type_name, "crypto-psbt");
+        assert!(payload.starts_with(b"psbt\xff"));
+        assert_eq!(
+            source.actions,
+            [
+                TextAction::Pass,
+                TextAction::ConsumedWith("wrong qr"),
+                TextAction::Pass,
+            ]
+        );
+        assert_eq!(
+            source.notices,
+            [None, Some("wrong qr"), None],
+            "the second matching frame clears the intervening wrong-qr notice"
+        );
+        assert_eq!(
+            source.accepted_types,
+            ["CRYPTO-PSBT", "CRYPTO-PSBT"],
+            "the rejected single-frame output never reaches the assembler"
+        );
+        assert!(source.state.type_matches_active("crypto-psbt"));
+        assert!(!source.state.type_matches_active("xmr-output"));
+        assert_eq!(
+            source.session.as_ref().unwrap().seed().expose(),
+            expected_seed.as_slice()
+        );
+    }
+
+    #[test]
+    fn product_rejected_first_frame_does_not_latch_the_active_type() {
+        let output = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::XmrOutput,
+            b"valid single-frame xmr output",
+        )
+        .expect("forms encodes it");
+        let mut source = ProductCameraFrames::new(vec![
+            "ur:crypto-psbt/not-a-frame".to_owned(),
+            output.as_str().to_owned(),
+        ]);
+        let expected_seed = source.session.as_ref().unwrap().seed().expose().to_vec();
+        let mut pools = Pools::new();
+
+        let (type_name, payload) = assembled(assemble(&mut pools, &mut source));
+
+        assert_eq!(type_name, "xmr-output");
+        assert_eq!(payload, b"valid single-frame xmr output");
+        assert_eq!(source.actions, [TextAction::Pass, TextAction::Pass]);
+        assert_eq!(
+            source.accepted_types,
+            ["xmr-output"],
+            "only the assembler-accepted single frame reports its type"
+        );
+        assert!(source.state.type_matches_active("xmr-output"));
+        assert!(!source.state.type_matches_active("crypto-psbt"));
+        assert_eq!(
+            source.session.as_ref().unwrap().seed().expose(),
+            expected_seed.as_slice()
+        );
     }
 
     #[test]

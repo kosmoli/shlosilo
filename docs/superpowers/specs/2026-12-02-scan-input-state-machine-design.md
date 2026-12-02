@@ -1,6 +1,6 @@
 # Scan input state machine hardening
 
-Status: approved; complete single-frame requests supersede incomplete multipart sets.
+Status: approved; complete single-frame requests allowed at the current stage and matching the active UR type supersede incomplete multipart sets.
 
 ## Evidence
 
@@ -13,16 +13,16 @@ Status: approved; complete single-frame requests supersede incomplete multipart 
 ## Proposed state machine
 
 1. Scan entry clears the active UR type and starts in `idle`.
-2. A successful decode leaves `idle` before classification. Two consecutive decoded captures with no symbol return to `idle`; skipped decode cadence turns do not count.
+2. A decoded symbol clears `idle` before classification. A decoded no-symbol capture leaves an already-idle page idle; once active, two consecutive decoded captures with no symbol return to `idle`. Skipped decode cadence turns do not count.
 3. The second row is, in priority order: transient fixed notice; `point camera at QR` while idle with a live session; `scanning` while a live session has decoded input; `scan seed plate first` without a session.
 4. The first accepted request frame records its exact UR type. Later frames with a different type are consumed as `wrong qr` before assembly, preserving the active set and key session.
 5. Malformed or contradictory frames of the same active type remain non-fatal and do not replace the active type.
 6. After XMR pairing, only `xmr-txunsigned` may enter assembly.
-7. A complete single-frame request arriving during multipart collection discards the incomplete set and is accepted.
+7. A complete single-frame request that is allowed at the current stage and matches the active UR type, arriving during multipart collection, discards the incomplete set and is accepted.
 
 ## Approved decision
 
-When a complete, valid single-frame request arrives while a multipart set is incomplete, discard the incomplete multipart set and accept the single-frame request. The scan continues normally and the operator does not need to cancel or rebuild the session.
+When a complete, valid single-frame request that is allowed at the current stage and matches the active UR type arrives while a multipart set is incomplete, discard the incomplete multipart set and accept the single-frame request. The scan continues normally and the operator does not need to cancel or rebuild the session.
 
 ## Security invariants
 

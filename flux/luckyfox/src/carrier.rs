@@ -337,6 +337,23 @@ enum Qr {
     Skip,
 }
 
+/// Advance the product scan's idle debounce for one capture.
+///
+/// Returns the next consecutive no-symbol count and whether the page should say it is idle.
+/// A symbol clears both. An already-idle page stays idle on the first no-symbol decode; an
+/// active page enters idle on the second consecutive no-symbol decode. A skipped cadence turn
+/// returns the incoming state unchanged.
+fn decode_idle(misses: usize, idle: bool, qr: Qr) -> (usize, bool) {
+    match qr {
+        Qr::Skip => (misses, idle),
+        Qr::Ok => (0, false),
+        Qr::None => {
+            let misses = misses.saturating_add(1);
+            (misses, idle || misses >= 2)
+        }
+    }
+}
+
 /// The scan page's state that has to outlive one capture: failure, notices and actual-session
 /// liveness.
 ///
@@ -358,6 +375,8 @@ struct ScanPage {
     product: bool,
     /// Whether the caller's actual `Option<KeySession>` was live at scan entry or classification.
     session_live: bool,
+    /// Product scanning is aiming rather than actively reading until a symbol is decoded.
+    idle: bool,
     /// Frames declared by the current UR set, once its first usable header arrives.
     total: Option<usize>,
     /// Repeated valid UR frames observed during the current product scan.
@@ -371,6 +390,7 @@ impl ScanPage {
             notice: None,
             product: true,
             session_live: false,
+            idle: true,
             total: None,
             duplicates: 0,
         }
@@ -385,6 +405,7 @@ fn product_before_ur(
     page: &mut ScanPage,
 ) -> TextAction {
     let session = session.expect("product scan has a session slot");
+    page.idle = false;
     let action = handle_text(bytes, session, state);
     page.session_live = session.is_some();
     page.notice = state.notice;
@@ -478,11 +499,14 @@ fn scan_status_lines_with_total(
 /// Compose the running product scan as five fixed text rows; the separately drawn footer is
 /// row six: prompt, context, frames, decoded and actual-session liveness.
 ///
-/// The context row is the transient notice when one exists; otherwise it is the normal scanning
-/// status while an actual session exists, or the need-session hint. Counts and liveness never move
-/// when that notice changes.
+/// The context row is the transient notice when one exists; otherwise a live session shows
+/// `point camera at QR` while idle and `scanning` after a decode, or the need-session hint.
+/// Counts and liveness never move when that notice changes.
 fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
     let need_session = shlosilo::failure_text::seed_scan_need_session()
+        .to_str()
+        .expect("forms scan notice is UTF-8");
+    let point_to_qr = shlosilo::failure_text::seed_scan_point_to_qr()
         .to_str()
         .expect("forms scan notice is UTF-8");
     let scanning = shlosilo::failure_text::seed_scan_scanning()
@@ -492,7 +516,11 @@ fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
         .to_str()
         .expect("forms scan notice is UTF-8");
     let context = page.notice.unwrap_or(if page.session_live {
-        scanning
+        if page.idle {
+            point_to_qr
+        } else {
+            scanning
+        }
     } else {
         need_session
     });
@@ -813,6 +841,8 @@ struct BoardScan<'a> {
     decode_every: usize,
     /// Milliseconds the last decode took; `None` on a capture that was not decoded.
     decode_ms: Option<u128>,
+    /// Consecutive decoded captures with no symbol; skipped cadence turns do not count.
+    idle_misses: usize,
     /// What the last capture's decode answered.
     qr: Qr,
     /// Set when a device failed. The loop's next [`Frames::cancelled`] poll answers `true`, so
@@ -849,6 +879,7 @@ impl<'a> BoardScan<'a> {
             captures: 0,
             decode_every: decode_every.max(1),
             decode_ms: None,
+            idle_misses: 0,
             qr: Qr::Skip,
             dead: false,
             panel_ok: true,
@@ -893,6 +924,18 @@ impl Frames for BoardScan<'_> {
         // The notice belongs to this capture, not to a later progress callback.
         self.show_page(0);
         action
+    }
+
+    /// Latch the first accepted UR type in product mode before another symbol arrives.
+    fn accepted_type(&mut self, type_name: &str) {
+        if !self.page.product {
+            return;
+        }
+        let product = self
+            .product
+            .as_mut()
+            .expect("product scan has session and UI state");
+        product.state.accept_type(type_name);
     }
 
     /// Capture one frame, keep the sensor in range, and read a symbol out of it.
@@ -944,6 +987,8 @@ impl Frames for BoardScan<'_> {
         if !decode_now {
             self.qr = Qr::Skip;
             self.decode_ms = None;
+            (self.idle_misses, self.page.idle) =
+                decode_idle(self.idle_misses, self.page.idle, self.qr);
             // No symbol read this turn, but not a failure either: the assembler keeps scanning.
             return None;
         }
@@ -952,6 +997,7 @@ impl Frames for BoardScan<'_> {
         let bytes = decode_symbol(self.preview.frame(), width, height);
         self.decode_ms = Some(started.elapsed().as_millis());
         self.qr = if bytes.is_some() { Qr::Ok } else { Qr::None };
+        (self.idle_misses, self.page.idle) = decode_idle(self.idle_misses, self.page.idle, self.qr);
         bytes
     }
 
@@ -1590,6 +1636,7 @@ impl LuckyFoxCarrier {
         self.scan_failed = false;
         self.scan_stopped = false;
         state.clear_notice();
+        state.clear_active_type();
         if self.is_dry_run() {
             let Platform::DryRun { rows_per_page } = self.platform else {
                 unreachable!("is_dry_run selected the dry-run platform")
@@ -1686,6 +1733,7 @@ impl LuckyFoxCarrier {
             page.failure = None;
             page.notice = None;
             page.session_live = session.is_some();
+            page.idle = true;
             page.total = None;
             page.duplicates = 0;
         }
@@ -1760,7 +1808,9 @@ impl LuckyFoxCarrier {
         self.scan_failed = matches!(&outcome, Outcome::Failed { .. });
         self.scan_stopped = matches!(&outcome, Outcome::Stopped);
         match outcome {
-            Outcome::Assembled { type_name, payload } => self.stage_request(type_name, payload),
+            Outcome::Assembled {
+                type_name, payload, ..
+            } => self.stage_request(type_name, payload),
             Outcome::Cancelled => {
                 eprintln!("scan: cancelled at the scan page (nothing was assembled)");
             }
@@ -2362,6 +2412,41 @@ mod tests {
     use crate::product::ProductUiState;
     use crate::scan::TextAction;
     use shlosilo::types::key_session::KeySession;
+
+    #[test]
+    fn decode_idle_requires_two_consecutive_no_symbol_decodes() {
+        assert_eq!(decode_idle(0, false, Qr::None), (1, false));
+        assert_eq!(decode_idle(1, false, Qr::None), (2, true));
+        assert_eq!(decode_idle(0, true, Qr::None), (1, true));
+        assert_eq!(decode_idle(1, true, Qr::None), (2, true));
+        assert_eq!(decode_idle(2, true, Qr::None), (3, true));
+    }
+
+    #[test]
+    fn decode_idle_symbol_resets_misses_and_clears_idle() {
+        assert_eq!(decode_idle(2, true, Qr::Ok), (0, false));
+    }
+
+    #[test]
+    fn skipped_decode_cadence_does_not_change_idle_state() {
+        assert_eq!(decode_idle(1, false, Qr::Skip), (1, false));
+        assert_eq!(decode_idle(2, true, Qr::Skip), (2, true));
+    }
+
+    #[test]
+    fn product_scan_entry_clears_the_active_type() {
+        let scans = VecDeque::from([crate::dry_run::ScriptedScan::Cancel]);
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), scans);
+        let mut session = None;
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.accept_type("crypto-psbt");
+        assert!(!state.type_matches_active("xmr-output"));
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+
+        assert!(state.type_matches_active("xmr-output"));
+    }
 
     /// A carrier whose screen is a frame buffer and whose transport is empty: the page
     /// geometry — the one thing that could silently overflow the glass — is testable here
@@ -3130,6 +3215,7 @@ mod tests {
     fn product_scan_page_keeps_the_live_view_and_changes_only_product_text() {
         let mut page = ScanPage::product();
         assert!(page.product);
+        assert!(page.idle);
         assert_eq!(page.notice, None);
         page.notice = Some(
             shlosilo::failure_text::seed_scan_need_session()
@@ -3149,6 +3235,16 @@ mod tests {
         assert_eq!(scan_footer(&page), "hold k1=home");
         page.notice = None;
         page.session_live = true;
+        assert_eq!(
+            scan_status_lines_for_page(&page, 99),
+            vec![
+                String::from("point camera at QR"),
+                String::from("frames 99"),
+                String::from("decoded 99 dup 0"),
+                String::from("key session alive"),
+            ]
+        );
+        page.idle = false;
         assert_eq!(page.notice, None);
         assert_eq!(
             scan_status_lines_for_page(&page, 99),
@@ -3242,6 +3338,49 @@ mod tests {
         );
         assert_eq!(page.notice, None);
         assert_eq!(scan_status_lines_for_page(&page, 0)[0], "scanning");
+    }
+
+    #[test]
+    fn product_camera_rejects_a_different_type_after_the_first_accepted_frame() {
+        let fixture = fixture_text("../../tests/fixtures/sparrow_frames.txt");
+        let frame = fixture.lines().next().unwrap();
+        let output = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::XmrOutput,
+            b"output export",
+        )
+        .unwrap();
+        let mut page = ScanPage::product();
+        page.session_live = true;
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let expected = session.as_ref().unwrap().seed().expose().to_vec();
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert_eq!(
+            product_before_ur(frame.as_bytes(), Some(&mut session), &mut state, &mut page),
+            TextAction::Pass
+        );
+        assert!(!page.idle, "every decoded symbol ends idle aiming");
+        state.accept_type("crypto-psbt");
+
+        assert_eq!(
+            product_before_ur(
+                output.as_str().as_bytes(),
+                Some(&mut session),
+                &mut state,
+                &mut page
+            ),
+            TextAction::ConsumedWith("wrong qr")
+        );
+        assert_eq!(page.notice, Some("wrong qr"));
+        assert!(page.session_live);
+        assert!(state.type_matches_active("crypto-psbt"));
+        assert!(!state.type_matches_active("xmr-output"));
+        assert_eq!(
+            session.as_ref().unwrap().seed().expose(),
+            expected.as_slice(),
+            "a wrong-type frame must preserve the active session"
+        );
     }
 
     #[test]

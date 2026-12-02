@@ -152,30 +152,37 @@ impl RequestSource {
         };
 
         let message = match outcome {
-            Outcome::Assembled { type_name, payload } => {
+            Outcome::Assembled {
+                type_name,
+                payload,
+                from_multipart,
+            } => {
                 // A completed set's remaining frames are its sender's redundancy: a 60-frame
                 // recording of a two-fragment message would otherwise hand the same request
                 // over thirty times. A **repeated fragment index** is the exception — that is
                 // a sender restarting its set (a second copy in the same recording), i.e. the
-                // next message.
-                if let Some((want_type, want_total)) = group.as_ref() {
-                    let mut consumed: Vec<&str> = Vec::new();
-                    for frame in frames.iter().take(self.next).skip(start) {
-                        if let Some((_t, seq, _n)) = scan::set_header(frame) {
-                            if !consumed.contains(&seq) {
-                                consumed.push(seq);
+                // next message. A single-frame supersession did not complete the set it
+                // interrupted, so its following frames are not redundancy.
+                if from_multipart {
+                    if let Some((want_type, want_total)) = group.as_ref() {
+                        let mut consumed: Vec<&str> = Vec::new();
+                        for frame in frames.iter().take(self.next).skip(start) {
+                            if let Some((_t, seq, _n)) = scan::set_header(frame) {
+                                if !consumed.contains(&seq) {
+                                    consumed.push(seq);
+                                }
                             }
                         }
-                    }
-                    while let Some((type_name, seq, total)) =
-                        frames.get(self.next).and_then(|f| scan::set_header(f))
-                    {
-                        let same_set =
-                            type_name.eq_ignore_ascii_case(want_type) && total == want_total;
-                        if !same_set || consumed.contains(&seq) {
-                            break;
+                        while let Some((type_name, seq, total)) =
+                            frames.get(self.next).and_then(|f| scan::set_header(f))
+                        {
+                            let same_set =
+                                type_name.eq_ignore_ascii_case(want_type) && total == want_total;
+                            if !same_set || consumed.contains(&seq) {
+                                break;
+                            }
+                            self.next += 1;
                         }
-                        self.next += 1;
                     }
                 }
                 Some((type_name, payload))
@@ -299,6 +306,61 @@ mod tests {
         );
         // One message in the file, so the session gets one request and then the end of it.
         assert!(source.take().is_none(), "one message, one request");
+    }
+
+    #[test]
+    fn single_frame_supersession_does_not_skip_the_next_multipart_set() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sparrow_frames.txt"
+        );
+        let mut original = RequestSource::file(fixture);
+        let (_, clean_payload) = original.take().expect("the recorded set assembles");
+        let single = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::CryptoPsbt,
+            b"psbt\xffsingle-frame",
+        )
+        .expect("the complete payload encodes as one frame");
+        let frames: Vec<String> = include_str!("../../../tests/fixtures/sparrow_frames.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.len() > 3 && line[..3].eq_ignore_ascii_case("ur:"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(scan::set_header(&frames[0]).unwrap().2, "2");
+        assert_eq!(scan::set_header(&frames[1]).unwrap().2, "2");
+        assert_ne!(
+            scan::set_header(&frames[0]).unwrap().1,
+            scan::set_header(&frames[1]).unwrap().1
+        );
+        let lines = [
+            frames[1].clone(),
+            single.as_str().to_owned(),
+            frames[0].clone(),
+            frames[1].clone(),
+        ];
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "shlosilo-luckyfox-request-supersession-{}-{nonce}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&path, lines.join("\n")).expect("write the request recording");
+        let mut source = RequestSource::file(&path);
+
+        let (type_name, payload) = source.take().expect("the single frame supersedes seq2");
+        assert_eq!(type_name, "crypto-psbt");
+        assert_eq!(payload, b"psbt\xffsingle-frame");
+
+        let (type_name, payload) = source
+            .take()
+            .expect("the following complete Sparrow set still assembles");
+        assert_eq!(type_name, "crypto-psbt");
+        assert_eq!(payload, clean_payload);
+        assert!(source.take().is_none());
+        std::fs::remove_file(path).expect("remove the temporary request recording");
     }
 
     #[test]

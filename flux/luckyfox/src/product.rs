@@ -60,6 +60,9 @@ pub struct ProductUiState {
     pub notice: Option<&'static str>,
     /// The XMR output -> key-image exchange completed; only an unsigned transaction may follow.
     pub xmr_paired: bool,
+    /// Exact bytes of the first assembler-accepted UR type in the current scan.
+    active_type: [u8; 64],
+    active_type_len: usize,
 }
 
 impl ProductUiState {
@@ -72,6 +75,8 @@ impl ProductUiState {
             export_index: 0,
             notice: None,
             xmr_paired: false,
+            active_type: [0; 64],
+            active_type_len: 0,
         }
     }
 
@@ -80,6 +85,7 @@ impl ProductUiState {
         self.export_pending = false;
         self.export_index = 0;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
     }
 
@@ -88,6 +94,7 @@ impl ProductUiState {
         self.intent = ScanIntent::Sign;
         self.export_pending = false;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
     }
 
@@ -97,6 +104,7 @@ impl ProductUiState {
         self.export_pending = true;
         self.export_index = 0;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
     }
 
@@ -106,6 +114,7 @@ impl ProductUiState {
         self.export_pending = false;
         self.export_index = 0;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
     }
 
@@ -130,6 +139,7 @@ impl ProductUiState {
     pub fn sign_finished(&mut self) {
         self.page = ProductPage::SignDone;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
     }
 
@@ -140,12 +150,14 @@ impl ProductUiState {
         // The only exchange leg today is XMR output -> key-image. Its follow-up
         // must be the unsigned transaction, never a stale output carousel.
         self.xmr_paired = true;
+        self.clear_active_type();
         self.clear_notice();
     }
 
     pub fn signed_tx(&mut self) {
         self.page = ProductPage::SignedTx;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
     }
 
@@ -160,12 +172,14 @@ impl ProductUiState {
     pub fn export_emit(&mut self) {
         self.page = ProductPage::ExportEmit;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
     }
 
     pub fn error(&mut self) {
         self.page = ProductPage::Error;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
     }
 
@@ -178,7 +192,29 @@ impl ProductUiState {
         };
         self.export_pending = false;
         self.xmr_paired = false;
+        self.clear_active_type();
         self.clear_notice();
+    }
+
+    /// Forget the UR type latched by the current assembler session.
+    pub fn clear_active_type(&mut self) {
+        self.active_type_len = 0;
+    }
+
+    /// Latch the first assembler-accepted type exactly as it arrived.
+    pub fn accept_type(&mut self, type_name: &str) {
+        if self.active_type_len != 0 || type_name.len() > self.active_type.len() {
+            return;
+        }
+        let len = type_name.len();
+        self.active_type[..len].copy_from_slice(type_name.as_bytes());
+        self.active_type_len = len;
+    }
+
+    /// Whether a type may join the active set; an empty active type accepts every type.
+    pub fn type_matches_active(&self, type_name: &str) -> bool {
+        self.active_type_len == 0
+            || self.active_type[..self.active_type_len].eq_ignore_ascii_case(type_name.as_bytes())
     }
 
     pub fn wrong_qr(&mut self) -> &'static str {
@@ -309,6 +345,9 @@ fn ur_type_name(bytes: &[u8]) -> Option<&str> {
 
 /// Whether a UR type may enter assembly at the current product stage.
 pub(crate) fn request_type_allowed(type_name: &str, xmr_paired: bool) -> bool {
+    if type_name.is_empty() || type_name.len() > 64 {
+        return false;
+    }
     if xmr_paired {
         return type_name.eq_ignore_ascii_case("xmr-txunsigned");
     }
@@ -365,6 +404,9 @@ pub fn handle_text(
                 } else {
                     state.wrong_qr()
                 });
+            }
+            if !state.type_matches_active(type_name) {
+                return TextAction::ConsumedWith(state.wrong_qr());
             }
             TextAction::Pass
         }
@@ -442,6 +484,58 @@ mod tests {
             "eth-batch-sign-request",
         ] {
             assert!(!request_type_allowed(type_name, true), "{type_name}");
+        }
+    }
+
+    #[test]
+    fn request_type_allowed_rejects_empty_and_overlong_type_names() {
+        let overlong = "x".repeat(65);
+        for xmr_paired in [false, true] {
+            assert!(!request_type_allowed("", xmr_paired));
+            assert!(!request_type_allowed(&overlong, xmr_paired));
+        }
+    }
+
+    #[test]
+    fn active_type_keeps_the_first_accepted_bytes_and_compares_case_insensitively() {
+        let mut state = ProductUiState::new();
+        assert!(state.type_matches_active("xmr-output"));
+
+        state.accept_type("XMR-OUTPUT");
+        assert_eq!(&state.active_type[..state.active_type_len], b"XMR-OUTPUT");
+        assert!(state.type_matches_active("xmr-output"));
+        assert!(state.type_matches_active("Xmr-Output"));
+        assert!(!state.type_matches_active("xmr-output-extra"));
+        assert!(!state.type_matches_active("xmr-txunsigned"));
+
+        state.accept_type("xmr-txunsigned");
+        assert_eq!(&state.active_type[..state.active_type_len], b"XMR-OUTPUT");
+        assert!(!state.type_matches_active("xmr-txunsigned"));
+    }
+
+    #[test]
+    fn new_scan_and_invalidating_transitions_clear_the_active_type() {
+        let transitions: [fn(&mut ProductUiState); 10] = [
+            ProductUiState::main,
+            ProductUiState::camera,
+            ProductUiState::export_without_session,
+            ProductUiState::export_with_session,
+            ProductUiState::sign_finished,
+            ProductUiState::pairing_finished,
+            ProductUiState::signed_tx,
+            ProductUiState::export_emit,
+            ProductUiState::error,
+            ProductUiState::plate_imported,
+        ];
+
+        for transition in transitions {
+            let mut state = ProductUiState::new();
+            state.accept_type("xmr-output");
+            assert!(!state.type_matches_active("xmr-txunsigned"));
+
+            transition(&mut state);
+
+            assert!(state.type_matches_active("xmr-txunsigned"));
         }
     }
 
@@ -747,6 +841,8 @@ mod tests {
     #[test]
     fn bip39_plate_creates_and_replaces_a_session() {
         const BIP39: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        const REPLACEMENT: &str =
+            "legal winner thank year wave sausage worth useful legal winner thank yellow";
         let mut state = ProductUiState::new();
         state.camera();
         let mut session = None;
@@ -762,12 +858,25 @@ mod tests {
         );
         assert_eq!(state.page, ProductPage::Scan);
         assert_eq!(state.notice, None);
+        let old_seed = session
+            .as_ref()
+            .expect("live session")
+            .seed()
+            .expose()
+            .to_vec();
+        let expected = KeySession::from_entropy(&[0x7f; 16], b"").expect("replacement entropy");
 
         assert_eq!(
-            handle_text(BIP39, &mut session, &mut state),
+            handle_text(REPLACEMENT, &mut session, &mut state),
             TextAction::Stop
         );
-        assert!(session.is_some());
+        let new_seed = session.as_ref().expect("live session").seed().expose();
+        assert_ne!(
+            new_seed,
+            old_seed.as_slice(),
+            "the replacement changes the seed"
+        );
+        assert_eq!(new_seed, expected.seed().expose());
     }
 
     #[test]
@@ -866,6 +975,73 @@ mod tests {
         );
         assert_session(&session, PLATE_A);
         assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, None);
+    }
+
+    #[test]
+    fn a_different_known_type_is_consumed_without_changing_the_active_set() {
+        let unsigned = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::XmrTxUnsigned,
+            b"unsigned transaction",
+        )
+        .unwrap();
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.accept_type("xmr-output");
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(unsigned.as_str(), &mut session, &mut state),
+            TextAction::ConsumedWith("wrong qr")
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some("wrong qr"));
+        assert!(state.type_matches_active("xmr-output"));
+        assert!(!state.type_matches_active("xmr-txunsigned"));
+        assert!(request_type_allowed("xmr-output", false));
+    }
+
+    #[test]
+    fn the_active_type_itself_passes_and_clears_the_prior_notice() {
+        let output = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::XmrOutput,
+            b"output export",
+        )
+        .unwrap();
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.accept_type("XMR-OUTPUT");
+        state.wrong_qr();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(output.as_str(), &mut session, &mut state),
+            TextAction::Pass
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.notice, None);
+        assert!(state.type_matches_active("xmr-output"));
+    }
+
+    #[test]
+    fn clearing_the_active_type_re_allows_a_different_known_type() {
+        let unsigned = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::XmrTxUnsigned,
+            b"unsigned transaction",
+        )
+        .unwrap();
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.accept_type("xmr-output");
+        state.clear_active_type();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(unsigned.as_str(), &mut session, &mut state),
+            TextAction::Pass
+        );
+        assert_session(&session, PLATE_A);
         assert_eq!(state.notice, None);
     }
 

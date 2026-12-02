@@ -175,9 +175,14 @@ pub fn seed_scan_computing() -> &'static CStr {
     c"computing"
 }
 
-/// Normal product scanning with a live key session.
+/// Normal product scanning after a symbol has been decoded.
 pub fn seed_scan_scanning() -> &'static CStr {
     c"scanning"
+}
+
+/// Idle product scanning: the live view is waiting for a decoded QR symbol.
+pub const fn seed_scan_point_to_qr() -> &'static CStr {
+    c"point camera at QR"
 }
 
 /// A seed plate could not be decoded.

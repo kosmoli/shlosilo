@@ -48,15 +48,24 @@ carousel (`cycles = 0`).
 The product scan page keeps the live camera view and uses six fixed rows: `scan qr`, context
 status, `frames`, `decoded`/`dup`, actual-session liveness, and the footer. The context row shows a
 transient fixed notice when present, otherwise `scan seed plate first` while no session exists,
-otherwise `scanning`; after the request set completes it shows `computing` while review is prepared.
-A request or unrelated QR before a seed plate shows `wrong qr: seed plate`; an unrelated or
-unknown QR with a live session shows `wrong qr`. The `frames` line has no denominator until the
-first usable UR header arrives (`frames 3/23`), and a single-frame message shows `frames 1/1`.
+otherwise `point camera at QR` while the live session is idle, and `scanning` once a symbol has
+been decoded. The idle prompt stays in place before the first symbol. Once active, two
+consecutive decoded captures with no symbol return the row to `point camera at QR`; captures
+skipped by the view cadence do not count. After the request set
+completes it shows `computing` while review is prepared. A request or unrelated QR before a seed
+plate shows `wrong qr: seed plate`; an unrelated or unknown QR with a live session shows
+`wrong qr`. The `frames` line has no denominator until the first usable UR header arrives
+(`frames 3/23`), and a single-frame message shows `frames 1/1`.
 `decoded <accepted + duplicates> dup <duplicates>` (`decoded 7 dup 2`) counts valid UR frames fed
-to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics. After the XMR
-output -> key-image exchange, only `xmr-txunsigned` frames enter the assembler: a stale output or
-key-image carousel is consumed with the fixed `wrong qr: unsigned tx` notice and cannot latch the
-next request's type or total.
+to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics.
+
+The first assembler-accepted frame latches its exact UR type for the active set. A later frame
+with a different known type is consumed as `wrong qr` before assembly, preserving both the set
+and the key session; matching types pass case-insensitively. After the XMR output -> key-image
+exchange, only `xmr-txunsigned` frames enter the assembler: a stale output or key-image carousel
+is consumed with the fixed `wrong qr: unsigned tx` notice and cannot latch the next request's
+type or total. A valid complete single-frame request supersedes an incomplete multipart set
+instead of failing the scan as a mixed-shape session.
 `key session alive` remains visible for as long as the caller's actual `Option<KeySession>` is
 populated. While scanning, the footer is `hold k1=home`. If the scan fails, the fixed failure
 words replace the running block and the footer becomes `any key=home`; either key returns to
@@ -208,9 +217,11 @@ is upper-case):
 - a whole multi-frame set, `ur:<type>/<seq>-<total>/<body>`, any order and with duplicates
   allowed (a fountain codec is order-free), decoded by `ur_multipart`'s zero-heap decoder.
 
-A set that never completes, a frame that does not decode and a file with mixed shapes are all
-refused with forms' fixed words on stderr, one ASCII line, and the flow then reports "no
-request" — no payload byte and no error code is ever printed.
+An incomplete multipart set ends with "no request". An undecodable tail is refused with forms'
+fixed words on stderr, one ASCII line — no payload byte and no error code is ever printed.
+Recoverable malformed or contradictory frames do not poison an active set. A valid complete
+single-frame request that is allowed at the current stage and matches the active UR type
+supersedes an incomplete multipart set; a shape change alone is not container damage.
 
 ### `--dump-pages` output format
 
