@@ -1554,6 +1554,7 @@ fn classify_product_result(
         }
         Ok(SingleOutcome::Exchange) => match (new_emit, carousel_exit) {
             (true, Some(CarouselExit::Chord)) => ProductDecision::ContinueScan,
+            (true, Some(CarouselExit::Next)) => ProductDecision::ContinueScan,
             (true, Some(CarouselExit::Cancel)) => ProductDecision::Main,
             _ => ProductDecision::Error,
         },
@@ -2760,6 +2761,13 @@ mod main {
                     Ok(SingleOutcome::Exchange),
                     true,
                     Some(crate::carrier::CarouselExit::Chord),
+                    false,
+                    ProductDecision::ContinueScan,
+                ),
+                (
+                    Ok(SingleOutcome::Exchange),
+                    true,
+                    Some(crate::carrier::CarouselExit::Next),
                     false,
                     ProductDecision::ContinueScan,
                 ),

@@ -133,6 +133,8 @@ impl Default for Playback {
 pub enum CarouselExit {
     /// A single key dismissed an any-key carousel.
     AnyKey,
+    /// K2 continued a pairing carousel so the product loop can scan the next leg.
+    Next,
     /// The two-key chord dismissed the carousel.
     Chord,
     /// K1's cancel hold or a key-read failure dismissed the carousel.
@@ -146,19 +148,21 @@ pub enum CarouselExit {
 enum CarouselPolicy {
     /// Either key down is enough (signed artifacts).
     AnyKey,
-    /// Only the deliberate two-key chord is enough (pairing replies and account exports).
+    /// K2 continues scanning; the two-key chord also confirms (pairing replies).
+    Pairing,
+    /// Only the deliberate two-key chord is enough (account exports).
     Chord,
 }
 
 /// Account exports are watched while another party copies them: one key cannot dismiss them.
 const EXPORT_CAROUSEL_POLICY: CarouselPolicy = CarouselPolicy::Chord;
 
-/// Pairing replies keep the scan page's records alive until the operator confirms with a chord;
-/// other signed artifacts may be dismissed with either key. Account exports bypass this helper
-/// and use [`CarouselPolicy::Chord`] directly.
+/// Pairing replies keep the scan page's records alive until the operator continues with K2 or
+/// confirms with a chord; other signed artifacts may be dismissed with either key. Account
+/// exports bypass this helper and use [`CarouselPolicy::Chord`] directly.
 fn carousel_policy(type_name: &str) -> CarouselPolicy {
     match type_name {
-        "xmr-keyimage" => CarouselPolicy::Chord,
+        "xmr-keyimage" => CarouselPolicy::Pairing,
         _ => CarouselPolicy::AnyKey,
     }
 }
@@ -178,7 +182,8 @@ fn carousel_exit(
     }
     match policy {
         CarouselPolicy::AnyKey if state.k1_down || state.k2_down => Some(CarouselExit::AnyKey),
-        CarouselPolicy::AnyKey | CarouselPolicy::Chord => None,
+        CarouselPolicy::Pairing if state.k2_down => Some(CarouselExit::Next),
+        CarouselPolicy::AnyKey | CarouselPolicy::Pairing | CarouselPolicy::Chord => None,
     }
 }
 
@@ -2433,8 +2438,8 @@ mod tests {
     }
 
     #[test]
-    fn carousel_policy_requires_a_chord_only_for_pairing() {
-        assert_eq!(carousel_policy("xmr-keyimage"), CarouselPolicy::Chord);
+    fn carousel_policy_uses_pairing_only_for_keyimages() {
+        assert_eq!(carousel_policy("xmr-keyimage"), CarouselPolicy::Pairing);
         for type_name in ["xmr-txsigned", "crypto-psbt", "eth-signature"] {
             assert_eq!(
                 carousel_policy(type_name),
@@ -2512,6 +2517,18 @@ mod tests {
                 None
             );
         }
+        assert_eq!(
+            carousel_exit(CarouselPolicy::Pairing, idle, false, false),
+            None
+        );
+        assert_eq!(
+            carousel_exit(CarouselPolicy::Pairing, k1, false, false),
+            None
+        );
+        assert_eq!(
+            carousel_exit(CarouselPolicy::Pairing, k2, false, false),
+            Some(CarouselExit::Next)
+        );
     }
 
     #[test]
@@ -2521,7 +2538,11 @@ mod tests {
             k1_down: true,
             ..KeyState::default()
         };
-        for policy in [CarouselPolicy::AnyKey, CarouselPolicy::Chord] {
+        for policy in [
+            CarouselPolicy::AnyKey,
+            CarouselPolicy::Chord,
+            CarouselPolicy::Pairing,
+        ] {
             assert_eq!(
                 carousel_exit(policy, idle, true, false),
                 Some(CarouselExit::Chord)
