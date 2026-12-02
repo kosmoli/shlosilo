@@ -53,17 +53,19 @@
 //! same controller `--preview` runs, over the same sensor controls), one rxing decode of the
 //! frame's Y plane, one page on the glass.
 //!
-//! The scan page is fixed text and one number, and that is a rule rather than a layout:
+//! The scan page is fixed text and the assembler's frame count, and that is a rule rather than a
+//! layout:
 //!
 //! ```text
 //! scan request          the prompt row, always
-//! frames 3              the count row: frames the assembler *accepted*
+//! frames 3/23           accepted / declared total, once the first UR header arrives
 //! home: cancel          the one gesture this page has
 //! ```
 //!
-//! Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte, no error
-//! code — because a QR the camera happens to be pointed at carries whatever its author chose,
-//! and the glass is not a place to draw another party's characters (the same red line
+//! Before a usable header arrives the count is just `frames 3`; a single-frame message reports
+//! `frames 1/1`. Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte,
+//! no error code — because a QR the camera happens to be pointed at carries whatever its author
+//! chose, and the glass is not a place to draw another party's characters (the same red line
 //! `forms::failure_text` draws). [`Progress`] is counts and [`Outcome::Failed`] is forms' fixed
 //! words; those are the only two inputs the page has.
 //!
@@ -75,7 +77,7 @@
 //! cannot say why a scan is not finishing:
 //!
 //! ```text
-//! scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4
+//! scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4 total=23
 //! ```
 //!
 //! That is the ordinal, how many milliseconds this frame's rxing decode took, whether it read a
@@ -259,6 +261,8 @@ const SCAN_PROMPT: &str = "scan request";
 const SCAN_FOOTER: &str = "home: cancel";
 /// Product scanning keeps the operator's home gesture available while a session is live.
 const SCAN_PRODUCT_FOOTER: &str = "hold k1=home";
+/// A failed scan has already ended the session normally, so either key returns home.
+const SCAN_PRODUCT_FAILURE_FOOTER: &str = "any key=home";
 /// Where the live view sits: the very top of the glass, so the rows it needs come off the top
 /// rather than out of the middle. `--preview` centres the same picture because its status line is
 /// one row; a scan has a prompt, a count and a footer underneath.
@@ -346,6 +350,8 @@ struct ScanPage {
     notice: Option<&'static str>,
     /// Product mode changes the prompt and footer, never the live view.
     product: bool,
+    /// Frames declared by the current UR set, once its first usable header arrives.
+    total: Option<usize>,
 }
 
 impl ScanPage {
@@ -354,6 +360,7 @@ impl ScanPage {
             failure: None,
             notice: None,
             product: true,
+            total: None,
         }
     }
 }
@@ -417,6 +424,17 @@ fn scan_status_lines_with_notice(
     accepted: usize,
     rows_cap: usize,
 ) -> Vec<String> {
+    scan_status_lines_with_total(failure, notice, accepted, None, rows_cap)
+}
+
+/// The same status block with the set size declared by the UR header.
+fn scan_status_lines_with_total(
+    failure: Option<&'static str>,
+    notice: Option<&'static str>,
+    accepted: usize,
+    total: Option<usize>,
+    rows_cap: usize,
+) -> Vec<String> {
     let mut rows = Vec::new();
     match failure {
         Some(words) => {
@@ -433,7 +451,10 @@ fn scan_status_lines_with_notice(
                     rows.push(row.to_owned());
                 }
             } else {
-                rows.push(format!("frames {accepted}"));
+                rows.push(match total {
+                    Some(total) => format!("frames {accepted}/{total}"),
+                    None => format!("frames {accepted}"),
+                });
             }
         }
     }
@@ -512,10 +533,19 @@ fn scan_prompt(page: &ScanPage) -> &'static str {
     }
 }
 
+/// The product scan footer changes once the scan has ended in failure.
+fn scan_product_footer(failed: bool) -> &'static str {
+    if failed {
+        SCAN_PRODUCT_FAILURE_FOOTER
+    } else {
+        SCAN_PRODUCT_FOOTER
+    }
+}
+
 /// The scan page's footer, selected by its layout.
 fn scan_footer(page: &ScanPage) -> &'static str {
     if page.product {
-        SCAN_PRODUCT_FOOTER
+        scan_product_footer(page.failure.is_some())
     } else {
         SCAN_FOOTER
     }
@@ -535,10 +565,11 @@ fn draw_scan_product(
                 preview.draw_view_at(panel, SCAN_VIEW_TOP);
             }
             panel.draw_text(TEXT_MARGIN, SCAN_STATUS_TOP, scan_prompt(page), BODY_SCALE);
-            let status = scan_status_lines_with_notice(
+            let status = scan_status_lines_with_total(
                 page.failure,
                 page.notice,
                 accepted,
+                page.total,
                 SCAN_STATUS_ROWS,
             );
             let rows: Vec<&str> = status.iter().map(String::as_str).collect();
@@ -878,6 +909,7 @@ impl Frames for BoardScan<'_> {
             "{}",
             scan_log_line(self.captures, self.decode_ms, self.qr, progress)
         );
+        self.page.total = progress.total;
         self.show_page(progress.accepted);
     }
 }
@@ -922,7 +954,7 @@ fn scan_log_line(captures: usize, decode_ms: Option<u128>, qr: Qr, progress: &Pr
     };
     format!(
         "scan {captures}: {ms} ms qr={qr} accepted={accepted} duplicate={duplicate} \
-         ignored={ignored} seen={seen}",
+         ignored={ignored} seen={seen} total={total}",
         qr = match qr {
             Qr::Ok => "ok",
             Qr::None => "none",
@@ -932,6 +964,9 @@ fn scan_log_line(captures: usize, decode_ms: Option<u128>, qr: Qr, progress: &Pr
         duplicate = progress.duplicates,
         ignored = progress.ignored,
         seen = progress.seen,
+        total = progress
+            .total
+            .map_or_else(|| String::from("-"), |total| total.to_string()),
     )
 }
 
@@ -1466,7 +1501,7 @@ impl LuckyFoxCarrier {
                     println!("DRY-SCAN plate");
                     handle_text(text.as_bytes(), session, state);
                     let notice = state.notice.unwrap_or("ready");
-                    Self::print_product_scan(rows_per_page, notice);
+                    Self::print_product_scan(rows_per_page, notice, false);
                     false
                 }
                 ScriptedScan::Request(path) => {
@@ -1474,16 +1509,16 @@ impl LuckyFoxCarrier {
                     if let Some((type_name, payload)) = source.take() {
                         self.stage_request(type_name.to_owned(), payload.to_vec());
                         self.staged_ready = true;
-                        Self::print_product_scan(rows_per_page, "request ready");
+                        Self::print_product_scan(rows_per_page, "request ready", false);
                         true
                     } else {
                         self.scan_failed = true;
-                        Self::print_product_scan(rows_per_page, "request failed");
+                        Self::print_product_scan(rows_per_page, "request failed", true);
                         false
                     }
                 }
                 ScriptedScan::Cancel => {
-                    Self::print_product_scan(rows_per_page, "cancelled");
+                    Self::print_product_scan(rows_per_page, "cancelled", false);
                     false
                 }
             };
@@ -1491,6 +1526,7 @@ impl LuckyFoxCarrier {
         if let Transport::Camera { page, .. } = &mut self.transport {
             page.failure = None;
             page.notice = None;
+            page.total = None;
         }
         self.stage_scan_with_product(Some(ProductScan { session, state }));
         self.staged_ready = self.staged.is_some();
@@ -1671,13 +1707,13 @@ impl LuckyFoxCarrier {
     }
 
     /// Print one fixed product-scan receipt through the same page format as `Dump`.
-    fn print_product_scan(rows_per_page: usize, notice: &str) {
+    fn print_product_scan(rows_per_page: usize, notice: &str, failed: bool) {
         let lines = ["scan qr", notice];
         let page = Page {
             lines: &lines,
             page: 1,
             pages: 1,
-            status: Some(SCAN_PRODUCT_FOOTER),
+            status: Some(scan_product_footer(failed)),
         };
         let composed = layout::compose(&page);
         if let Err(error) = Self::print(rows_per_page, &composed, &page) {
@@ -2847,6 +2883,12 @@ mod tests {
     }
 
     #[test]
+    fn the_product_scan_footer_changes_after_failure() {
+        assert_eq!(scan_product_footer(false), "hold k1=home");
+        assert_eq!(scan_product_footer(true), "any key=home");
+    }
+
+    #[test]
     fn product_scan_page_keeps_the_live_view_and_changes_only_product_text() {
         let mut page = ScanPage::product();
         assert!(page.product);
@@ -3392,6 +3434,18 @@ mod tests {
         assert!(SCAN_FOOTER.chars().count() <= layout::BODY_COLS);
     }
 
+    #[test]
+    fn the_scan_status_shows_accepted_over_declared_total() {
+        assert_eq!(
+            scan_status_lines_with_total(None, None, 11, Some(23), SCAN_STATUS_ROWS),
+            vec![String::from("frames 11/23")]
+        );
+        assert_eq!(
+            scan_status_lines_with_total(None, None, 0, None, SCAN_STATUS_ROWS),
+            vec![String::from("frames 0")]
+        );
+    }
+
     /// The per-frame log line, pinned field by field: it is the only record of a scan that
     /// survives the run (the board has no console, so stderr goes to a file under `/root`).
     #[test]
@@ -3401,10 +3455,11 @@ mod tests {
             accepted: 3,
             duplicates: 1,
             ignored: 0,
+            total: Some(23),
         };
         assert_eq!(
             scan_log_line(12, Some(7), Qr::None, &progress),
-            "scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4"
+            "scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4 total=23"
         );
         // A frame that decoded: `qr=ok`, and the counts are the assembler's, not this carrier's.
         assert_eq!(
@@ -3417,15 +3472,16 @@ mod tests {
                     accepted: 1,
                     duplicates: 0,
                     ignored: 0,
+                    total: None,
                 }
             ),
-            "scan 1: 0 ms qr=ok accepted=1 duplicate=0 ignored=0 seen=1"
+            "scan 1: 0 ms qr=ok accepted=1 duplicate=0 ignored=0 seen=1 total=-"
         );
         // A capture that held nothing still has a line: that is what tells "the camera is
         // delivering and the decoder is not seeing" from "the camera stopped".
         assert_eq!(
             scan_log_line(5, Some(132), Qr::None, &Progress::default()),
-            "scan 5: 132 ms qr=none accepted=0 duplicate=0 ignored=0 seen=0"
+            "scan 5: 132 ms qr=none accepted=0 duplicate=0 ignored=0 seen=0 total=-"
         );
         // A capture the view cadence asked for a picture from, without a decode: the ms field is
         // `-`, never the previous capture's number (that would report a measurement this frame
@@ -3433,7 +3489,7 @@ mod tests {
         // from "not looked at".
         assert_eq!(
             scan_log_line(6, None, Qr::Skip, &Progress::default()),
-            "scan 6: - ms qr=skip accepted=0 duplicate=0 ignored=0 seen=0"
+            "scan 6: - ms qr=skip accepted=0 duplicate=0 ignored=0 seen=0 total=-"
         );
     }
 

@@ -1623,7 +1623,7 @@ fn draw_product_page(carrier: &mut LuckyFoxCarrier, page: ProductPage, export_in
             }
             return;
         }
-        ProductPage::Error => (&["error", "both or hold k1"], "both=home hold=home"),
+        ProductPage::Error => (&["error", "any key home"], "any=home"),
         _ => return,
     };
     carrier.draw(&Page {

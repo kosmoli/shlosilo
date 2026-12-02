@@ -160,6 +160,8 @@ pub struct Progress {
     pub duplicates: usize,
     /// Texts that did not decode, or decoded to something this session cannot use.
     pub ignored: usize,
+    /// Total frames declared by the first usable UR header, `1` for a single-frame message.
+    pub total: Option<usize>,
 }
 
 /// What the carrier's camera side has to answer, and nothing more.
@@ -255,6 +257,13 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
         let step = if is_multipart(text) {
             match decoder.receive_frame_with(text, scratch) {
                 Ok(is_new) => {
+                    if let Some((_, _, total)) = set_header(text) {
+                        if let Ok(total) = total.parse::<usize>() {
+                            if total > 0 {
+                                progress.total.get_or_insert(total);
+                            }
+                        }
+                    }
                     multi = true;
                     if is_new {
                         progress.accepted += 1;
@@ -294,6 +303,7 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
                         };
                     }
                     progress.accepted += 1;
+                    progress.total = Some(1);
                     frames.progress(&progress, Some(Step::Complete));
                     // One frame is the whole message: take it and stop asking for more.
                     return Outcome::Assembled {
@@ -865,6 +875,23 @@ mod tests {
             "the repeat is a duplicate, not progress"
         );
         assert_eq!(progress.ignored, 1, "the non-UR text is counted, not fatal");
+        assert_eq!(
+            progress.total,
+            Some(2),
+            "the first frame declares the set size"
+        );
+    }
+
+    #[test]
+    fn a_single_frame_message_reports_one_total_frame() {
+        let encoded = shlosilo::ur::ur_encode::encode(
+            shlosilo::ur::ur_encode::UrTypeTag::CryptoPsbt,
+            b"psbt\xffsingle frame payload",
+        )
+        .expect("forms encodes it");
+        let mut source = Scripted::new(vec![Some(encoded.as_str().to_owned())]);
+        let _ = assembled(assemble(&mut Pools::new(), &mut source));
+        assert_eq!(source.last_progress().unwrap().0.total, Some(1));
     }
 
     #[test]

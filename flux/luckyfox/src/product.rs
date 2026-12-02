@@ -215,6 +215,9 @@ pub fn map_product_input(page: ProductPage, input: Input) -> ProductInput {
         },
         (ProductPage::ExportList, Input::Chord { .. }) => ProductInput::Select,
         (ProductPage::ExportList, Input::K1Hold { .. }) => ProductInput::Home,
+        (ProductPage::Error, Input::Edge(event)) if event.edge == KeyEdge::Released => {
+            ProductInput::Home
+        }
         (ProductPage::Error, Input::Chord { .. } | Input::K1Hold { .. }) => ProductInput::Home,
         _ => ProductInput::None,
     }
@@ -428,21 +431,14 @@ mod tests {
     }
 
     #[test]
-    fn error_key_mapping_confirms_or_goes_home() {
-        assert_eq!(
-            map_product_input(ProductPage::Error, chord()),
-            ProductInput::Home
-        );
-        assert_eq!(
-            map_product_input(ProductPage::Error, hold()),
-            ProductInput::Home
-        );
-        for input in [
-            press(KeyId::K1),
-            press(KeyId::K2),
-            tap(KeyId::K1),
-            tap(KeyId::K2),
-        ] {
+    fn error_key_mapping_goes_home_on_any_key() {
+        for input in [tap(KeyId::K1), tap(KeyId::K2), chord(), hold()] {
+            assert_eq!(
+                map_product_input(ProductPage::Error, input),
+                ProductInput::Home
+            );
+        }
+        for input in [press(KeyId::K1), press(KeyId::K2)] {
             assert_eq!(
                 map_product_input(ProductPage::Error, input),
                 ProductInput::None

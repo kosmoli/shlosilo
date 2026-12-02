@@ -45,6 +45,12 @@ pairing count and deduplication history while the operator scans the next reques
 artifact is deferred until the session has been dropped, then presented on an operator-paced
 carousel (`cycles = 0`).
 
+The product scan page keeps the live camera view and shows `frames accepted/total` once the
+first usable UR header arrives (`frames 3/23`); before that it shows only the accepted count, and
+a single-frame message shows `frames 1/1`. While scanning, the footer is `hold k1=home`. If the
+scan fails, the fixed failure words replace the count and the footer becomes `any key=home`;
+either key returns to MAIN after the session has been torn down.
+
 K1 opens export. With a live session it goes straight to the five-format list; otherwise the
 camera first scans a seed plate. K1/K2 move the clamped selection, the key chord selects, and
 holding K1 returns home. Selecting a format builds the real forms payload, then drops the seed,
@@ -149,9 +155,12 @@ frames form one message or which words a failure gets.
 
 ```text
 scan request          the prompt row
-frames 3              frames the assembler accepted (one integer, nothing else)
+frames 3/23           accepted / declared total once the first UR header arrives
 home: cancel          the one gesture this page has
 ```
+
+Before a usable header arrives the count is just `frames 3`; a single-frame message reports
+`frames 1/1`.
 
 Nothing decoded reaches the glass — no QR text, no UR type name, no payload byte, no error code,
 because a QR the camera is pointed at carries whatever its author chose. A session that fails
@@ -161,14 +170,15 @@ Every capture leaves one line on stderr; the board has no console, so redirect i
 `/root` and the run is readable afterwards:
 
 ```text
-scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4
+scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4 total=23
 ```
 
 `captures` counts this carrier's frames, `accepted` counts the ones that entered the message (the
-two differ on purpose: a capture that held nothing still advances the first). `ms` is rxing's
-decode time for that frame, which is the number that decides whether a scan feels instant or
-sluggish on this SoC. Decoding uses Otsu's level binarizer with `TryHarder`, QR only — measured
-against this camera's own frames in the M3b receipt.
+two differ on purpose: a capture that held nothing still advances the first). `total` is the set
+size declared by the first usable UR header, `-` before that header is available, and `1` for a
+single-frame message. `ms` is rxing's decode time for that frame, which is the number that decides
+whether a scan feels instant or sluggish on this SoC. Decoding uses Otsu's level binarizer with
+`TryHarder`, QR only — measured against this camera's own frames in the M3b receipt.
 
 `--dump-pages` needs no `/dev/spidev0.0`, opens no key device, pages through every page and
 stops before signing — so it takes no seed (a zero seed is lent to the shell because
