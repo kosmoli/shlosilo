@@ -352,6 +352,8 @@ struct ScanPage {
     product: bool,
     /// Frames declared by the current UR set, once its first usable header arrives.
     total: Option<usize>,
+    /// Repeated valid UR frames observed during the current product scan.
+    duplicates: usize,
 }
 
 impl ScanPage {
@@ -361,6 +363,7 @@ impl ScanPage {
             notice: None,
             product: true,
             total: None,
+            duplicates: 0,
         }
     }
 }
@@ -399,13 +402,16 @@ fn contextual_status(
     }
 }
 
-/// The scan page's status block: the accepted-frame count, or forms' failure words.
+/// The scan page's status block: the accepted-frame count, optional decode metrics, or forms'
+/// failure words.
 ///
 /// The failure branch is **verbatim**: forms' words *are* the user-facing vocabulary for a
 /// failure class, so they are wrapped to the glass and never edited, abbreviated or joined with
-/// anything this carrier invented. The count branch is `frames <n>` — one word and one integer,
-/// and the number is the *accepted* count, because that is the one that moves when the operator
-/// is aiming well (a `seen` count ticks on every capture, including the ones that held nothing).
+/// anything this carrier invented. The running branch keeps a sticky product notice above the
+/// counts. `frames <n>` is the *accepted* count, because that is the one that moves when the
+/// operator is aiming well (a `seen` count ticks on every capture, including the ones that held
+/// nothing). Product mode adds `decoded <accepted + duplicates> dup <duplicates>`: the same
+/// valid-UR-frame and repeat counts that forgebox labels `fr` and `dup`.
 ///
 /// Nothing decoded can reach this function: it takes counts and forms' `&'static str`, so the
 /// UR type name, the QR text and the payload bytes have no path here at all.
@@ -414,17 +420,7 @@ fn scan_status_lines(
     accepted: usize,
     rows_cap: usize,
 ) -> Vec<String> {
-    scan_status_lines_with_notice(failure, None, accepted, rows_cap)
-}
-
-/// The same status block with an optional sticky product notice.
-fn scan_status_lines_with_notice(
-    failure: Option<&'static str>,
-    notice: Option<&'static str>,
-    accepted: usize,
-    rows_cap: usize,
-) -> Vec<String> {
-    scan_status_lines_with_total(failure, notice, accepted, None, rows_cap)
+    scan_status_lines_with_total(failure, None, accepted, None, None, rows_cap)
 }
 
 /// The same status block with the set size declared by the UR header.
@@ -433,6 +429,7 @@ fn scan_status_lines_with_total(
     notice: Option<&'static str>,
     accepted: usize,
     total: Option<usize>,
+    duplicates: Option<usize>,
     rows_cap: usize,
 ) -> Vec<String> {
     let mut rows = Vec::new();
@@ -445,16 +442,22 @@ fn scan_status_lines_with_total(
             }
         }
         None => {
-            let text = notice.unwrap_or("frames");
-            if notice.is_some() {
+            if let Some(text) = notice {
                 for row in layout::wrap_line(text, layout::BODY_COLS) {
                     rows.push(row.to_owned());
                 }
-            } else {
+            }
+            if notice.is_none() || duplicates.is_some() {
                 rows.push(match total {
                     Some(total) => format!("frames {accepted}/{total}"),
                     None => format!("frames {accepted}"),
                 });
+            }
+            if let Some(duplicates) = duplicates {
+                rows.push(format!(
+                    "decoded {} dup {duplicates}",
+                    accepted + duplicates
+                ));
             }
         }
     }
@@ -463,6 +466,18 @@ fn scan_status_lines_with_total(
     // `the_scan_page_says_only_counts_and_forms_words` pins the entries this path can reach.
     rows.truncate(rows_cap);
     rows
+}
+
+/// Compose the running scan status from the same page state the renderer draws.
+fn scan_status_lines_for_page(page: &ScanPage, accepted: usize) -> Vec<String> {
+    scan_status_lines_with_total(
+        page.failure,
+        page.notice,
+        accepted,
+        page.total,
+        page.product.then_some(page.duplicates),
+        SCAN_STATUS_ROWS,
+    )
 }
 
 /// Paint the scan page: the live view, the count or the failure's words, and the footer.
@@ -565,13 +580,7 @@ fn draw_scan_product(
                 preview.draw_view_at(panel, SCAN_VIEW_TOP);
             }
             panel.draw_text(TEXT_MARGIN, SCAN_STATUS_TOP, scan_prompt(page), BODY_SCALE);
-            let status = scan_status_lines_with_total(
-                page.failure,
-                page.notice,
-                accepted,
-                page.total,
-                SCAN_STATUS_ROWS,
-            );
+            let status = scan_status_lines_for_page(page, accepted);
             let rows: Vec<&str> = status.iter().map(String::as_str).collect();
             panel.draw_lines_at(TEXT_MARGIN, SCAN_STATUS_TOP + CELL_H, &rows, BODY_SCALE);
         }
@@ -910,6 +919,7 @@ impl Frames for BoardScan<'_> {
             scan_log_line(self.captures, self.decode_ms, self.qr, progress)
         );
         self.page.total = progress.total;
+        self.page.duplicates = progress.duplicates;
         self.show_page(progress.accepted);
     }
 }
@@ -1527,6 +1537,7 @@ impl LuckyFoxCarrier {
             page.failure = None;
             page.notice = None;
             page.total = None;
+            page.duplicates = 0;
         }
         self.stage_scan_with_product(Some(ProductScan { session, state }));
         self.staged_ready = self.staged.is_some();
@@ -2895,16 +2906,29 @@ mod tests {
         assert_eq!(page.notice, None);
         page.notice = Some(shlosilo::failure_text::seed_scan_ready().to_str().unwrap());
         assert_eq!(
-            scan_status_lines_with_notice(page.failure, page.notice, 99, SCAN_STATUS_ROWS),
-            vec![String::from("key session live")]
+            scan_status_lines_for_page(&page, 99),
+            vec![
+                String::from("key session live"),
+                String::from("frames 99"),
+                String::from("decoded 99 dup 0"),
+            ]
         );
         assert_eq!(scan_prompt(&page), "scan qr");
         assert_eq!(scan_footer(&page), "hold k1=home");
         page.notice = None;
         assert_eq!(page.notice, None);
         assert_eq!(
-            scan_status_lines_with_notice(page.failure, page.notice, 99, SCAN_STATUS_ROWS),
-            vec![String::from("frames 99")]
+            scan_status_lines_for_page(&page, 99),
+            vec![String::from("frames 99"), String::from("decoded 99 dup 0")]
+        );
+        let failed = ScanPage {
+            failure: Some("request failed"),
+            duplicates: 9,
+            ..ScanPage::product()
+        };
+        assert_eq!(
+            scan_status_lines_for_page(&failed, 3),
+            vec![String::from("request failed")]
         );
         let mut product_preview = Preview::new(640, 360, 1000, 60000).unwrap();
         let mut dev_preview = Preview::new(640, 360, 1000, 60000).unwrap();
@@ -3437,12 +3461,30 @@ mod tests {
     #[test]
     fn the_scan_status_shows_accepted_over_declared_total() {
         assert_eq!(
-            scan_status_lines_with_total(None, None, 11, Some(23), SCAN_STATUS_ROWS),
-            vec![String::from("frames 11/23")]
+            scan_status_lines_with_total(None, None, 11, Some(23), Some(4), SCAN_STATUS_ROWS),
+            vec![
+                String::from("frames 11/23"),
+                String::from("decoded 15 dup 4")
+            ]
         );
         assert_eq!(
-            scan_status_lines_with_total(None, None, 0, None, SCAN_STATUS_ROWS),
-            vec![String::from("frames 0")]
+            scan_status_lines_with_total(None, None, 0, None, Some(0), SCAN_STATUS_ROWS),
+            vec![String::from("frames 0"), String::from("decoded 0 dup 0")]
+        );
+        assert_eq!(
+            scan_status_lines_with_total(
+                None,
+                Some("key session live"),
+                3,
+                Some(23),
+                Some(2),
+                SCAN_STATUS_ROWS,
+            ),
+            vec![
+                String::from("key session live"),
+                String::from("frames 3/23"),
+                String::from("decoded 5 dup 2"),
+            ]
         );
     }
 

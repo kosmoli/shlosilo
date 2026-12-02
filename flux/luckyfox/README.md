@@ -46,10 +46,14 @@ artifact is deferred until the session has been dropped, then presented on an op
 carousel (`cycles = 0`).
 
 The product scan page keeps the live camera view and shows `frames accepted/total` once the
-first usable UR header arrives (`frames 3/23`); before that it shows only the accepted count, and
-a single-frame message shows `frames 1/1`. While scanning, the footer is `hold k1=home`. If the
-scan fails, the fixed failure words replace the count and the footer becomes `any key=home`;
-either key returns to MAIN after the session has been torn down.
+first usable UR header arrives (`frames 3/23`); before that the `frames` line has no denominator,
+and a single-frame message shows `frames 1/1`. Product mode also shows
+`decoded <accepted + duplicates> dup <duplicates>` (`decoded 7 dup 2`): `decoded` counts valid UR
+frames fed to the assembler, including repeats, and `dup` counts the repeats, matching forgebox's
+`fr`/`dup` semantics. A sticky product notice stays above these counts instead of replacing them.
+While scanning, the footer is `hold k1=home`. If the scan fails, the fixed failure words replace
+the counts and the footer becomes `any key=home`; either key returns to MAIN after the session
+has been torn down.
 
 K1 opens export. With a live session it goes straight to the five-format list; otherwise the
 camera first scans a seed plate. K1/K2 move the clamped selection, the key chord selects, and
