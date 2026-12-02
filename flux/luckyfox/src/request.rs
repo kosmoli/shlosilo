@@ -240,10 +240,10 @@ struct Lines<'a> {
 }
 
 impl Frames for Lines<'_> {
-    fn next_text(&mut self) -> Option<String> {
-        let frame = self.frames.get(self.next)?.clone();
+    fn next_bytes(&mut self) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let frame = self.frames.get(self.next)?;
         self.next += 1;
-        Some(frame)
+        Some(zeroize::Zeroizing::new(frame.as_bytes().to_vec()))
     }
 
     fn cancelled(&mut self) -> bool {

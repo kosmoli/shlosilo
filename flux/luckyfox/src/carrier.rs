@@ -87,7 +87,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rxing::common::OtsuLevelBinarizer;
-use rxing::{BinaryBitmap, Luma8Source, MultiFormatReader, Reader};
+use rxing::{BinaryBitmap, Luma8Source, RXingResultMetadataType, RXingResultMetadataValue, Reader};
 use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
 use zeroize::Zeroizing;
 
@@ -355,13 +355,13 @@ impl ScanPage {
 
 /// Apply product classification and mirror its notice into the scan page.
 fn product_before_ur(
-    text: &str,
+    bytes: &[u8],
     session: Option<&mut Option<KeySession>>,
     state: &mut ProductUiState,
     page: &mut ScanPage,
 ) -> TextAction {
     let action = handle_text(
-        text,
+        bytes,
         session.expect("product scan has a session slot"),
         state,
     );
@@ -563,6 +563,27 @@ fn draw_scan_product(
     }
 }
 
+/// Extract the Java QR reader's decoded payload without round-tripping byte-mode data through a
+/// String. Its byte-segment metadata is the exact byte-mode content; numeric/alphanumeric symbols
+/// have no such segments and their text is ASCII by construction, so its UTF-8 bytes are already
+/// the original payload bytes.
+fn decoded_payload(result: &rxing::RXingResult) -> Zeroizing<Vec<u8>> {
+    match result
+        .getRXingResultMetadata()
+        .get(&RXingResultMetadataType::BYTE_SEGMENTS)
+    {
+        Some(RXingResultMetadataValue::ByteSegments(segments)) => {
+            let len = segments.iter().map(Vec::len).sum();
+            let mut bytes = Zeroizing::new(Vec::with_capacity(len));
+            for segment in segments {
+                bytes.extend_from_slice(segment);
+            }
+            bytes
+        }
+        _ => Zeroizing::new(result.getText().as_bytes().to_vec()),
+    }
+}
+
 /// Read a QR symbol out of one Y plane, or `None` when this frame holds no symbol.
 ///
 /// The three choices are the ones `~/works/rxing-probe` measured against this camera's own
@@ -573,7 +594,7 @@ fn draw_scan_product(
 ///
 /// The source **borrows** the capture buffer: a 1920x1080 plane is 2073600 B and this runs once
 /// per frame, so a copy here would be 2 MB of the capture path's budget spent on nothing.
-fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<String> {
+fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<Zeroizing<Vec<u8>>> {
     let source = Luma8Source::new_with_slice(plane, width, height).ok()?;
     let mut bitmap = BinaryBitmap::new(OtsuLevelBinarizer::new(source));
     // The crate's own defaults plus the two hints, in one initializer: a reassignment after
@@ -583,11 +604,20 @@ fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<String> {
         PossibleFormats: Some([rxing::BarcodeFormat::QR_CODE].into_iter().collect()),
         ..rxing::DecodeHints::default()
     };
-    let mut reader = MultiFormatReader::default();
-    reader
+    let mut reader = rxing::qrcode::cpp_port::QrReader;
+    if let Ok(result) = reader.decode_with_hints(&mut bitmap, &hints) {
+        // The C++ reader exposes ECIStringBuilder's accumulated input bytes as `rawBytes`, before
+        // charset guessing. This is the same first-choice reader MultiFormatReader uses.
+        return Some(Zeroizing::new(result.getRawBytes().to_vec()));
+    }
+
+    // Preserve MultiFormatReader's fallback. This reader reports QR codewords as `rawBytes`, so
+    // byte-mode payloads must come from its decoded byte segments instead.
+    let mut fallback = rxing::qrcode::QRCodeReader;
+    fallback
         .decode_with_hints(&mut bitmap, &hints)
         .ok()
-        .map(|result| result.getText().to_string())
+        .map(|result| decoded_payload(&result))
 }
 
 /// Where a request comes from: the recorded set, or the camera.
@@ -735,8 +765,8 @@ impl<'a> BoardScan<'a> {
 }
 
 impl Frames for BoardScan<'_> {
-    /// Classify plate text in product mode before the assembler sees it as UR.
-    fn before_ur(&mut self, text: &str) -> TextAction {
+    /// Classify plate bytes in product mode before the assembler sees them as UR.
+    fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
         if !self.page.product {
             return TextAction::Pass;
         }
@@ -744,7 +774,7 @@ impl Frames for BoardScan<'_> {
             .product
             .as_mut()
             .expect("product scan has session and UI state");
-        let action = product_before_ur(text, Some(&mut product.session), product.state, self.page);
+        let action = product_before_ur(bytes, Some(&mut product.session), product.state, self.page);
         // The notice belongs to this capture, not to a later progress callback.
         self.show_page(0);
         action
@@ -756,7 +786,7 @@ impl Frames for BoardScan<'_> {
     /// reported once on stderr and then ends the scan: a camera that stopped delivering, or a
     /// sensor that refuses a control, is not "this frame held no symbol", and answering `None`
     /// as if it were would leave the operator aiming at a picture that is not coming.
-    fn next_text(&mut self) -> Option<String> {
+    fn next_bytes(&mut self) -> Option<Zeroizing<Vec<u8>>> {
         let width = self.camera.width();
         let height = self.camera.height();
         if let Err(error) = self.camera.capture_y(self.preview.frame_mut()) {
@@ -804,10 +834,10 @@ impl Frames for BoardScan<'_> {
         }
 
         let started = Instant::now();
-        let text = decode_symbol(self.preview.frame(), width, height);
+        let bytes = decode_symbol(self.preview.frame(), width, height);
         self.decode_ms = Some(started.elapsed().as_millis());
-        self.qr = if text.is_some() { Qr::Ok } else { Qr::None };
-        text
+        self.qr = if bytes.is_some() { Qr::Ok } else { Qr::None };
+        bytes
     }
 
     /// Read the keys once and answer whether the operator asked to stop.
@@ -1429,7 +1459,7 @@ impl LuckyFoxCarrier {
             return match scan {
                 ScriptedScan::Plate(text) => {
                     println!("DRY-SCAN plate");
-                    handle_text(text.as_str(), session, state);
+                    handle_text(text.as_bytes(), session, state);
                     let notice = state.notice.unwrap_or("ready");
                     Self::print_product_scan(rows_per_page, notice);
                     false
@@ -2144,6 +2174,58 @@ mod tests {
         })
     }
 
+    /// Render a binary QR payload into a grayscale camera-like Y plane.
+    fn binary_qr_y_plane(payload: &[u8]) -> (Vec<u8>, u32, u32) {
+        use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
+
+        let mut data = vec![0u8; Version::MAX.buffer_len()];
+        data[..payload.len()].copy_from_slice(payload);
+        let mut modules = vec![0u8; Version::MAX.buffer_len()];
+        let symbol = QrCode::encode_binary(
+            &mut data,
+            payload.len(),
+            &mut modules,
+            QrCodeEcc::Low,
+            Version::MIN,
+            Version::MAX,
+            None,
+            false,
+        )
+        .expect("binary QR encodes");
+
+        const QUIET: i32 = 4;
+        const SCALE: i32 = 4;
+        let width = (symbol.size() + QUIET * 2) * SCALE;
+        let height = width;
+        let mut plane = vec![255u8; (width * height) as usize];
+        for y in 0..symbol.size() {
+            for x in 0..symbol.size() {
+                if !symbol.get_module(x, y) {
+                    continue;
+                }
+                for dy in 0..SCALE {
+                    for dx in 0..SCALE {
+                        let px = (QUIET + x) * SCALE + dx;
+                        let py = (QUIET + y) * SCALE + dy;
+                        plane[(py * width + px) as usize] = 0;
+                    }
+                }
+            }
+        }
+        (plane, width as u32, height as u32)
+    }
+
+    #[test]
+    fn decode_symbol_round_trips_binary_compact_seed_qr_bytes() {
+        let entropy = [
+            0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2,
+            0x29, 0x16,
+        ];
+        let (plane, width, height) = binary_qr_y_plane(&entropy);
+        let decoded = decode_symbol(&plane, width, height).expect("binary QR decodes");
+        assert_eq!(decoded.as_slice(), &entropy[..]);
+    }
+
     #[test]
     fn detached_static_text_draw_returns_qr_geometry_and_fills_the_frame() {
         let text = "bitcoin:?xpub=test&label=shlosilo";
@@ -2788,7 +2870,7 @@ mod tests {
 
         assert_eq!(
             product_before_ur(
-                "0123456789abcdef",
+                b"0123456789abcdef",
                 Some(&mut session),
                 &mut state,
                 &mut page
@@ -2810,7 +2892,7 @@ mod tests {
 
         assert_eq!(
             product_before_ur(
-                &"9999".repeat(12),
+                "9999".repeat(12).as_bytes(),
                 Some(&mut session),
                 &mut state,
                 &mut page
@@ -2834,7 +2916,7 @@ mod tests {
 
         assert_eq!(
             product_before_ur(
-                "ur:crypto-psbt/not-a-frame",
+                b"ur:crypto-psbt/not-a-frame",
                 Some(&mut session),
                 &mut state,
                 &mut page
@@ -2857,7 +2939,7 @@ mod tests {
 
         assert_eq!(
             product_before_ur(
-                "ur:crypto-psbt/not-a-frame",
+                b"ur:crypto-psbt/not-a-frame",
                 Some(&mut session),
                 &mut state,
                 &mut page
@@ -3395,8 +3477,10 @@ mod tests {
             }
         }
         assert_eq!(
-            decode_symbol(&plane, w as u32, h as u32).as_deref(),
-            Some(text),
+            decode_symbol(&plane, w as u32, h as u32)
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(text.as_bytes()),
             "the glass's own symbol must survive the round trip"
         );
 

@@ -1,8 +1,9 @@
-//! Inbound scanning: a stream of decoded QR texts becomes one assembled request.
+//! Inbound scanning: a stream of decoded QR payloads becomes one assembled request.
 //!
 //! Both transports run through [`assemble`]. The file transport ([`crate::request`]) already
-//! reads one `ur:` frame per line; the camera transport hands over the text rxing read off a
-//! capture. Keeping one assembler means the two can never disagree about which frames form a
+//! reads one `ur:` frame per line; the camera transport hands over the raw bytes rxing decoded.
+//! Bytes stay opaque through product plate classification; only the UR path converts them to
+//! UTF-8 text. Keeping one assembler means the two can never disagree about which frames form a
 //! message, what a duplicate is, when a set is complete, or which words a failure gets — and
 //! the parity is structural rather than something a test has to keep noticing.
 //!
@@ -13,7 +14,7 @@
 //! pre-validate a whole set the way a file can; it has to accumulate, and it has to survive
 //! garbage:
 //!
-//! * a text that is not a UR string, or whose body does not decode, is [`Step::Ignored`] —
+//! * a payload that is not UTF-8 UR text, or whose body does not decode, is [`Step::Ignored`] —
 //!   a single bad symbol is not a broken session (the sender repeats frames; resetting a
 //!   whole set because one capture was blurry is the expensive mistake);
 //! * a frame the fountain decoder has already seen is [`Step::Duplicate`] and changes nothing;
@@ -133,7 +134,7 @@ impl Default for Pools {
     }
 }
 
-/// How one decoded QR text moved the session.
+/// How one decoded QR payload moved the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     /// Not a UR string, or a body that does not decode: not this message, keep scanning.
@@ -164,11 +165,11 @@ pub struct Progress {
 /// What the carrier's camera side has to answer, and nothing more.
 ///
 /// The pacing is the implementation's: a camera blocks on a frame, a test hands over a list.
-/// [`Frames::next_text`] answering `None` means "this capture held no symbol" — the loop keeps
+/// [`Frames::next_bytes`] answering `None` means "this capture held no symbol" — the loop keeps
 /// asking, because only the operator (or a completed message) ends a scan.
 pub trait Frames {
-    /// The next decoded QR text, or `None` when this capture held no symbol.
-    fn next_text(&mut self) -> Option<String>;
+    /// The next decoded QR payload, or `None` when this capture held no symbol.
+    fn next_bytes(&mut self) -> Option<Zeroizing<Vec<u8>>>;
 
     /// Has the operator asked to stop? Polled once per capture.
     fn cancelled(&mut self) -> bool;
@@ -176,16 +177,16 @@ pub trait Frames {
     /// Report progress after every capture. `step` is `None` for a capture with no symbol.
     fn progress(&mut self, progress: &Progress, step: Option<Step>);
 
-    /// Inspect decoded text before UR classification.
+    /// Inspect decoded bytes before UR classification.
     ///
-    /// The borrow lasts only for this call; the assembler zeroizes the text before retaining
-    /// any URI-derived state or returning it to the caller.
-    fn before_ur(&mut self, _text: &str) -> TextAction {
+    /// The borrow lasts only for this call; the payload remains in its zeroizing owner for the
+    /// rest of this capture.
+    fn before_ur(&mut self, _bytes: &[u8]) -> TextAction {
         TextAction::Pass
     }
 }
 
-/// How the carrier handled decoded text before UR classification.
+/// How the carrier handled a decoded QR payload before UR classification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextAction {
     /// Continue normal UR assembly.
@@ -209,10 +210,10 @@ pub enum Outcome {
     Failed { words: &'static str },
 }
 
-/// Drive one request out of a stream of decoded QR texts.
+/// Drive one request out of a stream of decoded QR payloads.
 ///
 /// Ends on the first of: the message completing, the operator cancelling, or a rejection.
-/// The caller decides what its capture loop costs; this function only asks for texts.
+/// The caller decides what its capture loop costs; this function only asks for payloads.
 pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
     let (ws, scratch) = pools.ws();
     let mut decoder = UrMultipartDecoder::with_ws(ws);
@@ -226,13 +227,12 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
         if frames.cancelled() {
             return Outcome::Cancelled;
         }
-        let Some(text) = frames.next_text() else {
+        let Some(bytes) = frames.next_bytes() else {
             frames.progress(&progress, None);
             continue;
         };
-        let text = Zeroizing::new(text);
         progress.seen += 1;
-        match frames.before_ur(text.as_str()) {
+        match frames.before_ur(bytes.as_slice()) {
             TextAction::Pass => {}
             TextAction::ConsumedWith(_) => {
                 progress.ignored += 1;
@@ -242,8 +242,18 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
             TextAction::Stop => return Outcome::Stopped,
         }
 
-        let step = if is_multipart(&text) {
-            match decoder.receive_frame_with(&text, scratch) {
+        // Plate classification has finished. Only the UR path requires text, and conversion is
+        // fallible rather than lossy: arbitrary CompactSeedQR bytes never become a String.
+        let text = match std::str::from_utf8(bytes.as_slice()) {
+            Ok(text) => text,
+            Err(_) => {
+                progress.ignored += 1;
+                frames.progress(&progress, Some(Step::Ignored));
+                continue;
+            }
+        };
+        let step = if is_multipart(text) {
+            match decoder.receive_frame_with(text, scratch) {
                 Ok(is_new) => {
                     multi = true;
                     if is_new {
@@ -272,8 +282,8 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
                     };
                 }
             }
-        } else if is_ur(&text) {
-            match single_frame(&text) {
+        } else if is_ur(text) {
+            match single_frame(text) {
                 Some((type_name, payload)) => {
                     if multi {
                         // A multi-frame set is already in progress: this is a second message,
@@ -442,7 +452,7 @@ mod tests {
         cancel_after: usize,
         calls: usize,
         progress: Vec<(Progress, Option<Step>)>,
-        before_ur: Vec<String>,
+        before_ur: Vec<Vec<u8>>,
         actions: std::collections::VecDeque<TextAction>,
     }
 
@@ -471,7 +481,7 @@ mod tests {
     }
 
     impl Frames for Scripted {
-        fn next_text(&mut self) -> Option<String> {
+        fn next_bytes(&mut self) -> Option<Zeroizing<Vec<u8>>> {
             self.calls += 1;
             let answer = self.texts.get(self.next).cloned().flatten();
             if answer.is_some() {
@@ -480,15 +490,15 @@ mod tests {
                 // A capture with nothing in it: consume it so the script can end.
                 self.next += 1;
             }
-            answer
+            answer.map(|text| Zeroizing::new(text.into_bytes()))
         }
 
         fn cancelled(&mut self) -> bool {
             self.calls >= self.cancel_after
         }
 
-        fn before_ur(&mut self, text: &str) -> TextAction {
-            self.before_ur.push(text.to_owned());
+        fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
+            self.before_ur.push(bytes.to_vec());
             self.actions.pop_front().unwrap_or(TextAction::Pass)
         }
 
@@ -499,6 +509,70 @@ mod tests {
             );
             self.progress.push((*progress, step));
         }
+    }
+
+    /// Drive the real product plate hook through the assembler with one binary capture.
+    struct ProductPlateFrames {
+        payload: Zeroizing<Vec<u8>>,
+        session: Option<shlosilo::types::key_session::KeySession>,
+        state: crate::product::ProductUiState,
+        observed: Zeroizing<Vec<u8>>,
+        calls: usize,
+    }
+
+    impl Frames for ProductPlateFrames {
+        fn next_bytes(&mut self) -> Option<Zeroizing<Vec<u8>>> {
+            self.calls += 1;
+            if self.calls == 1 {
+                Some(self.payload.clone())
+            } else {
+                None
+            }
+        }
+
+        fn cancelled(&mut self) -> bool {
+            self.calls >= 2
+        }
+
+        fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
+            self.observed = Zeroizing::new(bytes.to_vec());
+            crate::product::handle_text(bytes, &mut self.session, &mut self.state)
+        }
+
+        fn progress(&mut self, _progress: &Progress, _step: Option<Step>) {}
+    }
+
+    #[test]
+    fn assemble_preserves_binary_compact_plate_bytes_through_the_product_hook() {
+        let entropy = [
+            0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2,
+            0x29, 0x16,
+        ];
+        let mut source = ProductPlateFrames {
+            payload: Zeroizing::new(entropy.to_vec()),
+            session: None,
+            state: crate::product::ProductUiState::new(),
+            observed: Zeroizing::new(Vec::new()),
+            calls: 0,
+        };
+        source.state.camera();
+
+        let outcome = assemble(&mut Pools::new(), &mut source);
+        assert_eq!(
+            &*source.observed,
+            &entropy[..],
+            "the pre-UR hook must see raw QR bytes"
+        );
+        assert!(
+            matches!(outcome, Outcome::Stopped),
+            "a valid compact plate must stop UR assembly"
+        );
+        let expected =
+            shlosilo::types::key_session::KeySession::from_entropy(&entropy, b"").expect("session");
+        assert_eq!(
+            source.session.expect("imported session").seed().expose(),
+            expected.seed().expose()
+        );
     }
 
     #[test]
@@ -513,7 +587,13 @@ mod tests {
                 panic!("nothing should assemble or fail")
             }
         }
-        assert_eq!(source.before_ur, texts);
+        assert_eq!(
+            source.before_ur,
+            texts
+                .iter()
+                .map(|text| text.as_bytes().to_vec())
+                .collect::<Vec<_>>()
+        );
         let (progress, _) = source.last_progress().unwrap();
         assert_eq!(progress.seen, 2);
         assert_eq!(progress.ignored, 2);

@@ -228,14 +228,25 @@ type PlateIndices = Zeroizing<[u16; 24]>;
 /// The checksum is verified by rebuilding the mnemonic from the recovered entropy with forms'
 /// canonical encoder. Both the entropy and the mnemonic-equivalent word indices stay in
 /// zeroizing owners for the whole decode.
-fn decode_bip39_plate(text: &str) -> Option<(Zeroizing<[u8; 32]>, usize)> {
+fn decode_bip39_plate(text: &[u8]) -> Option<(Zeroizing<[u8; 32]>, usize)> {
+    // This legacy phrase form is ASCII-only. CompactSeedQR's arbitrary bytes fail here without
+    // any charset guessing and continue to the byte-oriented SeedQR classifier below.
+    if !text.is_ascii() {
+        return None;
+    }
     let mut indices = PlateIndices::new([0u16; 24]);
     let mut count = 0usize;
-    for word in text.split_whitespace() {
+    for word in text
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|word| !word.is_empty())
+    {
         if count == indices.len() {
             return None;
         }
-        indices[count] = bip39_words::get_index_by_word(word)?;
+        indices[count] = bip39_words::BIP39_WORDLIST
+            .iter()
+            .position(|candidate| candidate.as_bytes() == word)
+            .map(|index| index as u16)?;
         count += 1;
     }
     let entropy_len = match count {
@@ -262,17 +273,17 @@ fn decode_bip39_plate(text: &str) -> Option<(Zeroizing<[u8; 32]>, usize)> {
     Some((entropy, entropy_len))
 }
 
-/// Classify one decoded QR text before normal UR assembly.
+/// Classify one decoded QR payload before normal UR assembly.
 ///
 /// A valid plate creates or replaces the caller's session and stops the current scan. Invalid
 /// plates leave the old session untouched. UR text is passed through only when a session exists.
 pub fn handle_text(
-    text: &str,
+    bytes: &[u8],
     session: &mut Option<KeySession>,
     state: &mut ProductUiState,
 ) -> TextAction {
     state.clear_notice();
-    if let Some((entropy, entropy_len)) = decode_bip39_plate(text) {
+    if let Some((entropy, entropy_len)) = decode_bip39_plate(bytes) {
         let next = match KeySession::from_entropy(&entropy[..entropy_len], b"") {
             Ok(next) => next,
             Err(_) => return TextAction::ConsumedWith(state.rejected()),
@@ -282,9 +293,9 @@ pub fn handle_text(
         state.plate_imported();
         return TextAction::Stop;
     }
-    match seed_qr::classify(text.as_bytes()) {
+    match seed_qr::classify(bytes) {
         SeedQrClass::Standard | SeedQrClass::Compact => {
-            let entropy = match seed_qr::decode(text.as_bytes()) {
+            let entropy = match seed_qr::decode(bytes) {
                 Ok(entropy) => entropy,
                 Err(_) => return TextAction::ConsumedWith(state.unreadable()),
             };
@@ -315,6 +326,15 @@ mod tests {
     use shlosilo::business::export_format;
     use shlosilo::entropy::mnemonic::Mnemonic;
     use zeroize::ZeroizeOnDrop;
+
+    /// Keep the existing string fixtures readable while production consumes raw QR bytes.
+    fn handle_text(
+        text: &str,
+        session: &mut Option<KeySession>,
+        state: &mut ProductUiState,
+    ) -> TextAction {
+        super::handle_text(text.as_bytes(), session, state)
+    }
 
     #[test]
     fn plate_indices_use_a_zeroizing_owner() {
