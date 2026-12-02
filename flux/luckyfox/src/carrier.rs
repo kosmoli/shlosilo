@@ -102,7 +102,9 @@ use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
 use crate::panel::{Panel, CELL_H, TEXT_MARGIN};
 use crate::preview::{self, Preview};
-use crate::product::{handle_text, ProductInput, ProductPage, ProductUiState};
+use crate::product::{
+    handle_text, request_type_allowed, ProductInput, ProductPage, ProductUiState,
+};
 use crate::qr::{QrError, QrFrame};
 use crate::request::RequestSource;
 use crate::scan::{self, Frames, Outcome, Pools, Progress, Step, TextAction};
@@ -476,19 +478,24 @@ fn scan_status_lines_with_total(
 /// Compose the running product scan as five fixed text rows; the separately drawn footer is
 /// row six: prompt, context, frames, decoded and actual-session liveness.
 ///
-/// The context row is the transient notice when one exists; otherwise it is the need-session
-/// hint while no actual session exists, or blank. Counts and liveness never move when that
-/// notice changes.
+/// The context row is the transient notice when one exists; otherwise it is the normal scanning
+/// status while an actual session exists, or the need-session hint. Counts and liveness never move
+/// when that notice changes.
 fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
     let need_session = shlosilo::failure_text::seed_scan_need_session()
+        .to_str()
+        .expect("forms scan notice is UTF-8");
+    let scanning = shlosilo::failure_text::seed_scan_scanning()
         .to_str()
         .expect("forms scan notice is UTF-8");
     let alive = shlosilo::failure_text::seed_scan_alive()
         .to_str()
         .expect("forms scan notice is UTF-8");
-    let context = page
-        .notice
-        .unwrap_or(if page.session_live { "" } else { need_session });
+    let context = page.notice.unwrap_or(if page.session_live {
+        scanning
+    } else {
+        need_session
+    });
     let frames = match page.total {
         Some(total) => format!("frames {accepted}/{total}"),
         None => format!("frames {accepted}"),
@@ -1610,7 +1617,7 @@ impl LuckyFoxCarrier {
                     }
                     ScriptedScan::Request(path) => {
                         if session.is_none() {
-                            state.need_session();
+                            state.wrong_plate();
                             let page = ScanPage {
                                 notice: state.notice,
                                 session_live: false,
@@ -1621,6 +1628,20 @@ impl LuckyFoxCarrier {
                         }
                         let mut source = RequestSource::file(path);
                         if let Some((type_name, payload)) = source.take() {
+                            if !request_type_allowed(type_name, state.xmr_paired) {
+                                let notice = if state.xmr_paired {
+                                    state.wrong_unsigned()
+                                } else {
+                                    state.wrong_qr()
+                                };
+                                let page = ScanPage {
+                                    notice: Some(notice),
+                                    session_live: session.is_some(),
+                                    ..ScanPage::product()
+                                };
+                                Self::print_product_scan(rows_per_page, &page, 0);
+                                continue;
+                            }
                             self.stage_request(type_name.to_owned(), payload.to_vec());
                             self.staged_ready = true;
                             let progress = source.progress();
@@ -3004,6 +3025,56 @@ mod tests {
     }
 
     #[test]
+    fn dry_run_request_without_session_uses_wrong_plate() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sparrow_frames.txt"
+        );
+        let scans = VecDeque::from([crate::dry_run::ScriptedScan::Request(PathBuf::from(path))]);
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), scans);
+        let mut session = None;
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+        assert!(session.is_none());
+        assert_eq!(state.notice, Some("wrong qr: seed plate"));
+        assert_eq!(carrier.staged, None);
+        assert!(!carrier.staged_ready);
+        assert!(!carrier.scan_failed());
+        assert!(!carrier.scan_stopped());
+        assert!(carrier.dry_run_finished());
+    }
+
+    #[test]
+    fn dry_run_request_after_pairing_rejects_output_without_staging() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/ki1020_req_frames.txt"
+        );
+        let scans = VecDeque::from([crate::dry_run::ScriptedScan::Request(PathBuf::from(path))]);
+        let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), scans);
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let expected = session.as_ref().unwrap().seed().expose().to_vec();
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+
+        assert!(!carrier.scan_product(&mut session, &mut state));
+        assert_eq!(
+            session.as_ref().unwrap().seed().expose(),
+            expected.as_slice(),
+            "a wrong-stage request keeps the session alive"
+        );
+        assert_eq!(state.notice, Some("wrong qr: unsigned tx"));
+        assert_eq!(carrier.staged, None);
+        assert!(!carrier.staged_ready);
+        assert!(!carrier.scan_failed());
+        assert!(!carrier.scan_stopped());
+        assert!(carrier.dry_run_finished());
+    }
+
+    #[test]
     fn dry_run_request_failure_sets_scan_failed_without_staging() {
         let scans = VecDeque::from([crate::dry_run::ScriptedScan::Request(PathBuf::from(
             "/definitely/missing/shlosilo-request.ur",
@@ -3082,7 +3153,7 @@ mod tests {
         assert_eq!(
             scan_status_lines_for_page(&page, 99),
             vec![
-                String::new(),
+                String::from("scanning"),
                 String::from("frames 99"),
                 String::from("decoded 99 dup 0"),
                 String::from("key session alive"),
@@ -3143,6 +3214,34 @@ mod tests {
         assert!(product.frame()[..view_bytes].iter().any(|byte| *byte != 0));
         assert_eq!(product.frame()[..view_bytes], dev.frame()[..view_bytes]);
         assert_ne!(product.frame(), dev.frame(), "prompt and footer differ");
+    }
+
+    #[test]
+    fn product_scan_wrong_notice_overrides_scanning_until_a_valid_frame() {
+        let mut page = ScanPage::product();
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let mut state = ProductUiState::new();
+        state.camera();
+
+        assert_eq!(
+            product_before_ur(
+                b"https://example.com/not-a-seed",
+                Some(&mut session),
+                &mut state,
+                &mut page
+            ),
+            TextAction::ConsumedWith("wrong qr")
+        );
+        assert_eq!(scan_status_lines_for_page(&page, 0)[0], "wrong qr");
+
+        let fixture = fixture_text("../../tests/fixtures/sparrow_frames.txt");
+        let frame = fixture.lines().next().unwrap();
+        assert_eq!(
+            product_before_ur(frame.as_bytes(), Some(&mut session), &mut state, &mut page),
+            TextAction::Pass
+        );
+        assert_eq!(page.notice, None);
+        assert_eq!(scan_status_lines_for_page(&page, 0)[0], "scanning");
     }
 
     #[test]
@@ -3265,7 +3364,7 @@ mod tests {
     }
 
     #[test]
-    fn ur_without_session_sets_need_session() {
+    fn ur_without_session_uses_wrong_plate() {
         let mut page = ScanPage::product();
         let mut session = None;
         let mut state = ProductUiState::new();
@@ -3278,12 +3377,12 @@ mod tests {
                 &mut state,
                 &mut page
             ),
-            TextAction::ConsumedWith("scan seed plate first")
+            TextAction::ConsumedWith("wrong qr: seed plate")
         );
         assert!(session.is_none());
         assert!(!page.session_live);
         assert_eq!(page.notice, state.notice);
-        assert_eq!(page.notice, Some("scan seed plate first"));
+        assert_eq!(page.notice, Some("wrong qr: seed plate"));
     }
 
     #[test]
@@ -3294,7 +3393,7 @@ mod tests {
         let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
         let mut state = ProductUiState::new();
         state.camera();
-        state.not_plate();
+        state.wrong_qr();
 
         assert_eq!(
             product_before_ur(
@@ -3370,7 +3469,7 @@ mod tests {
         carrier.scan_failed = true;
         let mut session = None;
         let mut state = ProductUiState::new();
-        state.not_plate();
+        state.wrong_qr();
 
         assert!(!carrier.scan_product(&mut session, &mut state));
         assert!(

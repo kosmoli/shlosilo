@@ -175,9 +175,9 @@ pub fn seed_scan_computing() -> &'static CStr {
     c"computing"
 }
 
-/// A decoded text was not a supported seed plate.
-pub fn seed_scan_not_plate() -> &'static CStr {
-    c"not a seed plate"
+/// Normal product scanning with a live key session.
+pub fn seed_scan_scanning() -> &'static CStr {
+    c"scanning"
 }
 
 /// A seed plate could not be decoded.
@@ -195,9 +195,19 @@ pub fn seed_scan_need_session() -> &'static CStr {
     c"scan seed plate first"
 }
 
-/// The XMR pairing leg finished; the scanner is waiting for its unsigned transaction.
-pub fn seed_scan_need_unsigned() -> &'static CStr {
-    c"scan unsigned tx"
+/// A decoded QR was not valid for the current stage.
+pub fn seed_scan_wrong_qr() -> &'static CStr {
+    c"wrong qr"
+}
+
+/// A request or unrelated QR arrived before a seed plate.
+pub fn seed_scan_wrong_plate() -> &'static CStr {
+    c"wrong qr: seed plate"
+}
+
+/// XMR pairing completed; a different UR type arrived.
+pub fn seed_scan_wrong_unsigned() -> &'static CStr {
+    c"wrong qr: unsigned tx"
 }
 
 #[cfg(test)]

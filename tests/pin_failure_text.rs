@@ -28,8 +28,9 @@ use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text::{
     pairing_failure_hint, pairing_failure_reason, seed_scan_alive, seed_scan_computing,
-    seed_scan_need_session, seed_scan_need_unsigned, seed_scan_not_plate, seed_scan_prompt,
-    seed_scan_rejected, seed_scan_unreadable, sign_failure_text,
+    seed_scan_need_session, seed_scan_prompt, seed_scan_rejected, seed_scan_scanning,
+    seed_scan_unreadable, seed_scan_wrong_plate, seed_scan_wrong_qr, seed_scan_wrong_unsigned,
+    sign_failure_text,
 };
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
@@ -122,14 +123,30 @@ fn seed_scan_words_match_fixed_vocabulary() {
     assert_eq!(seed_scan_prompt().to_bytes(), b"scan qr");
     assert_eq!(seed_scan_alive().to_bytes(), b"key session alive");
     assert_eq!(seed_scan_computing().to_bytes(), b"computing");
-    assert_eq!(seed_scan_not_plate().to_bytes(), b"not a seed plate");
+    assert_eq!(seed_scan_scanning().to_bytes(), b"scanning");
+    assert_eq!(seed_scan_wrong_plate().to_bytes(), b"wrong qr: seed plate");
+    assert_eq!(seed_scan_wrong_qr().to_bytes(), b"wrong qr");
+    assert_eq!(
+        seed_scan_wrong_unsigned().to_bytes(),
+        b"wrong qr: unsigned tx"
+    );
     assert_eq!(seed_scan_unreadable().to_bytes(), b"seed plate unreadable");
     assert_eq!(seed_scan_rejected().to_bytes(), b"seed plate rejected");
     assert_eq!(
         seed_scan_need_session().to_bytes(),
         b"scan seed plate first"
     );
-    assert_eq!(seed_scan_need_unsigned().to_bytes(), b"scan unsigned tx");
+
+    for words in [
+        seed_scan_scanning(),
+        seed_scan_wrong_plate(),
+        seed_scan_wrong_qr(),
+        seed_scan_wrong_unsigned(),
+    ] {
+        let text = words.to_str().unwrap();
+        assert!(text.is_ascii(), "{text}");
+        assert!(text.len() <= 21, "{text}");
+    }
 }
 
 // ---------------------------------------------------------------------------

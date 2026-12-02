@@ -293,11 +293,11 @@ fn product_dry_run_request_without_session_is_consumed_before_the_next_plate() {
         "the sessionless request and the following plate must both be consumed:\n{stdout}"
     );
     assert!(
-        receipts[0].contains("001|scan seed plate first")
+        receipts[0].contains("001|wrong qr: seed plate")
             && receipts[0].contains("004|")
             && !receipts[0].contains("key session alive")
             && !receipts[0].contains("computing"),
-        "the sessionless request must print the board's need-session receipt:\n{}",
+        "the sessionless request must print the board's wrong-plate receipt:\n{}",
         receipts[0]
     );
     assert!(

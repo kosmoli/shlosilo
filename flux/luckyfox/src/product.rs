@@ -181,8 +181,8 @@ impl ProductUiState {
         self.clear_notice();
     }
 
-    pub fn not_plate(&mut self) -> &'static str {
-        let words = fixed_words(failure_text::seed_scan_not_plate());
+    pub fn wrong_qr(&mut self) -> &'static str {
+        let words = fixed_words(failure_text::seed_scan_wrong_qr());
         self.notice = Some(words);
         words
     }
@@ -199,14 +199,14 @@ impl ProductUiState {
         words
     }
 
-    pub fn need_session(&mut self) -> &'static str {
-        let words = fixed_words(failure_text::seed_scan_need_session());
+    pub fn wrong_plate(&mut self) -> &'static str {
+        let words = fixed_words(failure_text::seed_scan_wrong_plate());
         self.notice = Some(words);
         words
     }
 
-    pub fn need_unsigned(&mut self) -> &'static str {
-        let words = fixed_words(failure_text::seed_scan_need_unsigned());
+    pub fn wrong_unsigned(&mut self) -> &'static str {
+        let words = fixed_words(failure_text::seed_scan_wrong_unsigned());
         self.notice = Some(words);
         words
     }
@@ -297,24 +297,32 @@ fn decode_bip39_plate(text: &[u8]) -> Option<(Zeroizing<[u8; 32]>, usize)> {
     Some((entropy, entropy_len))
 }
 
-/// Whether a decoded UR names `expected`, case-insensitively, without decoding its payload.
-fn ur_type_eq(bytes: &[u8], expected: &str) -> bool {
+/// Extract the UR type token before the first payload slash without decoding the payload.
+fn ur_type_name(bytes: &[u8]) -> Option<&str> {
     if bytes.len() < 4 || !bytes[..3].eq_ignore_ascii_case(b"ur:") {
-        return false;
+        return None;
     }
     let rest = &bytes[3..];
-    let Some(end) = rest.iter().position(|byte| *byte == b'/') else {
-        return false;
-    };
-    rest[..end].eq_ignore_ascii_case(expected.as_bytes())
+    let end = rest.iter().position(|byte| *byte == b'/')?;
+    core::str::from_utf8(&rest[..end]).ok()
+}
+
+/// Whether a UR type may enter assembly at the current product stage.
+pub(crate) fn request_type_allowed(type_name: &str, xmr_paired: bool) -> bool {
+    if xmr_paired {
+        return type_name.eq_ignore_ascii_case("xmr-txunsigned");
+    }
+    let info = shlosilo::ur::type_table::info(type_name);
+    info != shlosilo::ur::type_table::UNKNOWN && !info.unsupported
 }
 
 /// Classify one decoded QR payload before normal UR assembly.
 ///
 /// A valid plate creates or replaces the caller's session and stops the current scan. Invalid
-/// plates leave the old session untouched. UR text is passed through only when a session exists.
-/// After XMR pairing, only `xmr-txunsigned` may enter the assembler: a stale output carousel must
-/// not latch the session's type and total before the operator switches screens.
+/// plates leave the old session untouched. UR text is passed through only when a session exists
+/// and its type is known and supported. After XMR pairing, only `xmr-txunsigned` may enter the
+/// assembler: a stale output carousel must not latch the session's type and total before the
+/// operator switches screens.
 pub fn handle_text(
     bytes: &[u8],
     session: &mut Option<KeySession>,
@@ -347,16 +355,26 @@ pub fn handle_text(
             TextAction::Stop
         }
         SeedQrClass::UrTransport => {
+            if session.is_none() {
+                return TextAction::ConsumedWith(state.wrong_plate());
+            }
+            let type_name = ur_type_name(bytes).unwrap_or_default();
+            if !request_type_allowed(type_name, state.xmr_paired) {
+                return TextAction::ConsumedWith(if state.xmr_paired {
+                    state.wrong_unsigned()
+                } else {
+                    state.wrong_qr()
+                });
+            }
+            TextAction::Pass
+        }
+        SeedQrClass::NotSeed => {
             if session.is_some() {
-                if state.xmr_paired && !ur_type_eq(bytes, "xmr-txunsigned") {
-                    return TextAction::ConsumedWith(state.need_unsigned());
-                }
-                TextAction::Pass
+                TextAction::ConsumedWith(state.wrong_qr())
             } else {
-                TextAction::ConsumedWith(state.need_session())
+                TextAction::ConsumedWith(state.wrong_plate())
             }
         }
-        SeedQrClass::NotSeed => TextAction::ConsumedWith(state.not_plate()),
     }
 }
 
@@ -375,6 +393,56 @@ mod tests {
         state: &mut ProductUiState,
     ) -> TextAction {
         super::handle_text(text.as_bytes(), session, state)
+    }
+
+    #[test]
+    fn ur_type_name_extracts_the_ascii_folded_prefix_and_type_token() {
+        assert_eq!(
+            ur_type_name(b"ur:crypto-psbt/1-2/payload"),
+            Some("crypto-psbt")
+        );
+        assert_eq!(
+            ur_type_name(b"UR:XMR-TXUNSIGNED/1-18/payload"),
+            Some("XMR-TXUNSIGNED")
+        );
+        assert_eq!(ur_type_name(b"ur:xmr-output/payload"), Some("xmr-output"));
+        assert_eq!(ur_type_name(b"ur:crypto-psbt"), None);
+        assert_eq!(ur_type_name(b"https://example.com/not-a-ur"), None);
+        assert_eq!(ur_type_name(b"ur:\xff/payload"), None);
+    }
+
+    #[test]
+    fn request_type_allowed_distinguishes_stage_and_known_types() {
+        for type_name in [
+            "crypto-psbt",
+            "xmr-txunsigned",
+            "crypto-monero-tx",
+            "eth-sign-request",
+            "psbt",
+            "xmr-output",
+            "xmr-keyimage",
+            "xmr-txsigned",
+            "XMR-OUTPUT",
+        ] {
+            assert!(request_type_allowed(type_name, false), "{type_name}");
+        }
+        for type_name in ["unknown-type", "eth-batch-sign-request"] {
+            assert!(!request_type_allowed(type_name, false), "{type_name}");
+        }
+
+        assert!(request_type_allowed("xmr-txunsigned", true));
+        assert!(request_type_allowed("XMR-TXUNSIGNED", true));
+        for type_name in [
+            "crypto-psbt",
+            "crypto-monero-tx",
+            "xmr-output",
+            "xmr-keyimage",
+            "xmr-txsigned",
+            "unknown-type",
+            "eth-batch-sign-request",
+        ] {
+            assert!(!request_type_allowed(type_name, true), "{type_name}");
+        }
     }
 
     #[test]
@@ -546,7 +614,7 @@ mod tests {
         assert_eq!(state.notice, None);
 
         state.export_pending = true;
-        state.not_plate();
+        state.wrong_qr();
         state.export_finished();
         assert_eq!(state.page, ProductPage::Main);
         assert!(!state.export_pending);
@@ -614,7 +682,7 @@ mod tests {
     fn signed_path_marks_sign_done_then_signed_tx_then_main() {
         let mut state = ProductUiState::new();
         state.review();
-        state.not_plate();
+        state.wrong_qr();
 
         state.sign_finished();
         assert_eq!(state.page, ProductPage::SignDone);
@@ -650,7 +718,7 @@ mod tests {
 
         for transition in transitions {
             let mut state = ProductUiState::new();
-            state.not_plate();
+            state.wrong_qr();
             assert!(state.notice.is_some());
 
             transition(&mut state);
@@ -711,7 +779,7 @@ mod tests {
 
         assert_eq!(
             handle_text(BAD_BIP39, &mut session, &mut state),
-            TextAction::ConsumedWith(state.not_plate())
+            TextAction::ConsumedWith(state.wrong_qr())
         );
         assert_session(&session, PLATE_A);
     }
@@ -770,11 +838,11 @@ mod tests {
     }
 
     #[test]
-    fn ur_without_session_requests_a_plate() {
+    fn ur_without_session_uses_wrong_plate() {
         let mut state = ProductUiState::new();
         state.camera();
         let mut session = None;
-        let words = failure_text::seed_scan_need_session().to_str().unwrap();
+        let words = failure_text::seed_scan_wrong_plate().to_str().unwrap();
 
         assert_eq!(
             handle_text("ur:crypto-psbt/not-a-frame", &mut session, &mut state),
@@ -789,7 +857,7 @@ mod tests {
     fn ur_with_session_passes_and_clears_the_prior_notice() {
         let mut state = ProductUiState::new();
         state.camera();
-        state.not_plate();
+        state.wrong_qr();
         let mut session = Some(expected_session(PLATE_A));
 
         assert_eq!(
@@ -814,11 +882,11 @@ mod tests {
                 &mut session,
                 &mut state
             ),
-            TextAction::ConsumedWith("scan unsigned tx")
+            TextAction::ConsumedWith("wrong qr: unsigned tx")
         );
         assert_session(&session, PLATE_A);
         assert_eq!(state.page, ProductPage::Scan);
-        assert_eq!(state.notice, Some("scan unsigned tx"));
+        assert_eq!(state.notice, Some("wrong qr: unsigned tx"));
     }
 
     #[test]
@@ -834,10 +902,10 @@ mod tests {
                 &mut session,
                 &mut state
             ),
-            TextAction::ConsumedWith("scan unsigned tx")
+            TextAction::ConsumedWith("wrong qr: unsigned tx")
         );
         assert_session(&session, PLATE_A);
-        assert_eq!(state.notice, Some("scan unsigned tx"));
+        assert_eq!(state.notice, Some("wrong qr: unsigned tx"));
     }
 
     #[test]
@@ -872,7 +940,7 @@ mod tests {
                 &mut session,
                 &mut state
             ),
-            TextAction::ConsumedWith("scan unsigned tx")
+            TextAction::ConsumedWith("wrong qr: unsigned tx")
         );
         assert_eq!(
             handle_text(
@@ -920,11 +988,11 @@ mod tests {
     }
 
     #[test]
-    fn non_plate_uses_fixed_words() {
+    fn unrelated_qr_without_session_uses_wrong_plate() {
         let mut state = ProductUiState::new();
         state.camera();
         let mut session = None;
-        let words = failure_text::seed_scan_not_plate().to_str().unwrap();
+        let words = failure_text::seed_scan_wrong_plate().to_str().unwrap();
 
         assert_eq!(
             handle_text("https://example.com/not-a-seed", &mut session, &mut state),
@@ -933,6 +1001,81 @@ mod tests {
         assert!(session.is_none());
         assert_eq!(state.page, ProductPage::Scan);
         assert_eq!(state.notice, Some(words));
+    }
+
+    #[test]
+    fn unrelated_qr_with_session_uses_wrong_qr() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        let mut session = Some(expected_session(PLATE_A));
+        let words = failure_text::seed_scan_wrong_qr().to_str().unwrap();
+
+        assert_eq!(
+            handle_text("https://example.com/not-a-seed", &mut session, &mut state),
+            TextAction::ConsumedWith(words)
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some(words));
+    }
+
+    #[test]
+    fn unknown_ur_with_session_uses_wrong_qr() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        let mut session = Some(expected_session(PLATE_A));
+        let words = failure_text::seed_scan_wrong_qr().to_str().unwrap();
+
+        assert_eq!(
+            handle_text("ur:unknown-type/1-1/not-a-frame", &mut session, &mut state),
+            TextAction::ConsumedWith(words)
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some(words));
+    }
+
+    #[test]
+    fn unsupported_ur_with_session_uses_wrong_qr() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        let mut session = Some(expected_session(PLATE_A));
+        let words = failure_text::seed_scan_wrong_qr().to_str().unwrap();
+
+        assert_eq!(
+            handle_text(
+                "ur:eth-batch-sign-request/1-1/not-a-frame",
+                &mut session,
+                &mut state
+            ),
+            TextAction::ConsumedWith(words)
+        );
+        assert_session(&session, PLATE_A);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some(words));
+    }
+
+    #[test]
+    fn known_pairing_ur_still_passes() {
+        for text in [
+            "ur:xmr-output/1-22/output-frame",
+            "ur:xmr-keyimage/1-22/keyimage-frame",
+            "ur:xmr-txsigned/1-1/signed-frame",
+        ] {
+            let mut state = ProductUiState::new();
+            state.camera();
+            state.notice = Some("old notice");
+            let mut session = Some(expected_session(PLATE_A));
+
+            assert_eq!(
+                handle_text(text, &mut session, &mut state),
+                TextAction::Pass,
+                "{text}"
+            );
+            assert_session(&session, PLATE_A);
+            assert_eq!(state.page, ProductPage::Scan);
+            assert_eq!(state.notice, None);
+        }
     }
 
     #[test]
@@ -958,7 +1101,7 @@ mod tests {
     fn home_clears_export_pending_and_notice() {
         let mut state = ProductUiState::new();
         state.export_without_session();
-        state.not_plate();
+        state.wrong_qr();
 
         state.main();
 
