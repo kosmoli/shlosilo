@@ -70,11 +70,11 @@ const CASES: &[Case] = &[
         ur: "ur:eth-sign-request/onadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohdehaowsadatlrhkisdlaelpamztcnpsaelfgmaymwbybybybybybybybybybybybybybybybybybybybyltcnlnwzjlseaeaelartaxaaaaadahtaaddyoeadlecsdwykcsfnykaeykaewkaewkaoahtbdiiykb",
         expect: Expect::Sign {
             review_has: &[
-                "eth send request",
-                "chain 1 ethereum mainnet",
-                "value 10000000000000000 wei",
-                "max fee 30000000000 wei",
-                "max cost 10630000000000000 wei",
+                "ETH SEND REQUEST",
+                "CHAIN 1 ethereum mainnet",
+                "VALUE 10000000000000000 WEI",
+                "MAX FEE 30000000000 WEI",
+                "MAX COST 10630000000000000 WEI",
             ],
             v_domain: VDomain::YParity,
         },
@@ -84,8 +84,8 @@ const CASES: &[Case] = &[
         ur: "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohdctfekshsjnjojzihcxhnjoihjpjkjljthsjzhejkiniojthncxjnihjkjkhsioihaxaxahtaaddyoeadlecsdwykcsfnykaeykaewkaewkaoahntkomdre",
         expect: Expect::Sign {
             review_has: &[
-                "eth message sign",
-                "message 31 bytes",
+                "ETH MESSAGE SIGN",
+                "MESSAGE 31 BYTES",
                 "Example `personal_sign` message",
             ],
             v_domain: VDomain::Eip191,
@@ -96,10 +96,10 @@ const CASES: &[Case] = &[
         ur: "ur:eth-sign-request/onadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohdjoaoyajnadaylrhkisdlaelpamztcnpsaelfwdhnmwnbroinmeswclluensettntgedmnnpftoenamwmfdlarofyashyosqdaeaeaeaeaeaeaeaeaeaeaeaetiaxltueneissoiedmdatysemwtbvytocneneortaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaebsfwfzrtaxaaaaadahtaaddyoeadlecsdwykcsfnykaeykaewkaewkaoahdygdpkla",
         expect: Expect::Sign {
             review_has: &[
-                "eth send request",
+                "ETH SEND REQUEST",
                 // shared selector: the review names no token standard (Sepolia 2026-11-25)
-                "approve",
-                "spender",
+                "APPROVE",
+                "SPENDER",
                 "0xd00387de9f68C9642e25d4c194d6e1cE233633C0",
                 "1000000",
             ],
@@ -110,7 +110,7 @@ const CASES: &[Case] = &[
         kind: "approve-unlimited",
         ur: "ur:eth-sign-request/onadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohdjoaoyajnadaylrhkisdlaelpamztcnpsaelfwdhnmwnbroinmeswclluensettntgedmnnpftoenamwmfdlarofyashyosqdaeaeaeaeaeaeaeaeaeaeaeaetiaxltueneissoiedmdatysemwtbvytocneneortzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmzmrtaxaaaaadahtaaddyoeadlecsdwykcsfnykaeykaewkaewkaoahjpfrwdeo",
         expect: Expect::Sign {
-            review_has: &["approve", "amount or token id", "unlimited"],
+            review_has: &["APPROVE", "AMOUNT OR TOKEN ID", "UNLIMITED"],
             v_domain: VDomain::YParity,
         },
     },
@@ -123,11 +123,11 @@ const CASES: &[Case] = &[
         ur: "ur:eth-sign-request/onadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohkaooxkgcpjykkjoihjkcpftkgcpfegagdemeheyfyjljnhsinjtcpfthpkgcpjthsjnihcpftcpjthsjnihcpdwcpjykkjoihcpftcpjkjyjpinjtiocpkidwkgcpjthsjnihcpftcpkoihjpjkinjljtcpdwcpjykkjoihcpftcpjkjyjpinjtiocpkidwkgcpjthsjnihcpftcpiaishsinjtgaiecpdwcpjykkjoihcpftcpkpinjtjyeyecencpkidwkgcpjthsjnihcpftcpkoihjpiniykkinjtiofxjljtjyjphsiajycpdwcpjykkjoihcpftcphsieiejpihjkjkcpkihldwcpgdihjpjninjycpfthpkgcpjthsjnihcpftcpjlktjtihjpcpdwcpjykkjoihcpftcphsieiejpihjkjkcpkidwkgcpjthsjnihcpftcpjkjoihjtieihjpcpdwcpjykkjoihcpftcphsieiejpihjkjkcpkidwkgcpjthsjnihcpftcpkohsjzkpihcpdwcpjykkjoihcpftcpkpinjtjyeyecencpkidwkgcpjthsjnihcpftcpjtjljtiaihcpdwcpjykkjoihcpftcpkpinjtjyeyecencpkidwkgcpjthsjnihcpftcpieihhsiejzinjtihcpdwcpjykkjoihcpftcpkpinjtjyeyecencpkihlkidwcpjojpinjnhsjpkkghkkjoihcpftcpgdihjpjninjycpdwcpiejljnhsinjtcpftkgcpjthsjnihcpftcpgogufycxfxjlinjtcpdwcpkoihjpjkinjljtcpftcpeycpdwcpiaishsinjtgaiecpftehdwcpkoihjpiniykkinjtiofxjljtjyjphsiajycpftcpdyksfpdyidetenesesehiaeneyehetideoeniaehieehesfyeehseyihesfeiddyiafeeoendyenihfweeetcpkidwcpjnihjkjkhsioihcpftkgcpjlktjtihjpcpftcpdyksehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehehcpdwcpjkjoihjtieihjpcpftcpdykseyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeyeycpdwcpkohsjzkpihcpftcpehdydydydydydycpdwcpjtjljtiaihcpftdydwcpieihhsiejzinjtihcpftehemdydydydydydydydykikiaxaoaaadahtaaddyoeadlecsdwykcsfnykaeykaewkaewkaoahbbrygtbs",
         expect: Expect::Sign {
             review_has: &[
-                "eth typed data",
-                "sign Permit",
+                "ETH TYPED DATA",
+                "SIGN Permit",
                 "name USD Coin",
-                "chain 1 ethereum mainnet",
-                "verifying contract",
+                "CHAIN 1 ethereum mainnet",
+                "VERIFYING CONTRACT",
                 "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
                 "owner",
                 "spender",
@@ -154,12 +154,12 @@ const CASES: &[Case] = &[
         // protected v = chain_id*2 + 35 + parity = 37/38.
         expect: Expect::Sign {
             review_has: &[
-                "eth send request",
-                "chain 1 ethereum mainnet",
-                "value 0 wei",
-                "gas limit 21000",
-                "gas price 30000000000 wei",
-                "data: none",
+                "ETH SEND REQUEST",
+                "CHAIN 1 ethereum mainnet",
+                "VALUE 0 WEI",
+                "GAS LIMIT 21000",
+                "GAS PRICE 30000000000 WEI",
+                "DATA: NONE",
             ],
             v_domain: VDomain::Eip155 { chain_id: 1 },
         },

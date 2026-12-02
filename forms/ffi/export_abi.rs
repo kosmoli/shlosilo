@@ -365,7 +365,7 @@ mod tests {
             .to_str()
             .unwrap()
             .to_string();
-        assert_eq!(s, "ur:crypto-account");
+        assert_eq!(s, "UR:CRYPTO-ACCOUNT");
         assert!(shlosilo_export_format_label(5).is_null());
         assert_eq!(
             shlosilo_export_format_max_len() as usize,

@@ -121,11 +121,11 @@ mod tests {
     #[test]
     fn export_list_matches_forms_labels_and_count() {
         let expected = [
-            "ur:crypto-account",
-            "bitcoin:?xpub=&label=",
-            "ur:crypto-hdkey",
-            "json: monero (feather)",
-            "json: monero (cake)",
+            "UR:CRYPTO-ACCOUNT",
+            "BITCOIN:?XPUB=&LABEL=",
+            "UR:CRYPTO-HDKEY",
+            "JSON: MONERO (FEATHER)",
+            "JSON: MONERO (CAKE)",
         ];
         assert_eq!(export_format::format_count(), expected.len());
         for (index, label) in expected.iter().enumerate() {

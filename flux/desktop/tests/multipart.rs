@@ -372,7 +372,7 @@ fn psbt_43_inputs_assembles_reviews_signs_and_measures_the_outbound_ceiling() {
     let request = write_frames(&dir, "request.ur", &frames, "psbt_43_inputs");
 
     let reply = dir.join("reply.ur");
-    // The 43-input review fits one page (`in 43 / out 1` plus the fee block), so a plain
+    // The 43-input review fits one page (`IN 43 / OUT 1` plus the fee block), so a plain
     // confirm is the whole keystroke script.
     let output = run(&request, &reply, "y\n");
     let stdout = stdout_of(&output);
@@ -388,7 +388,7 @@ fn psbt_43_inputs_assembles_reviews_signs_and_measures_the_outbound_ceiling() {
         "the carrier assembled the full 61 KB request: {stderr:?}"
     );
     assert!(
-        stdout.contains("in 43 / out"),
+        stdout.contains("IN 43 / OUT"),
         "the review carries forms' in/out line for a 43-input request: {stdout:?}"
     );
     assert!(
@@ -425,7 +425,7 @@ fn psbt_43_inputs_assembles_reviews_signs_and_measures_the_outbound_ceiling() {
         "flow finished, artifact could not be framed (exit 5): {stderr:?}"
     );
     assert!(
-        stderr.contains("sign failed") && stderr.contains("request too large"),
+        stderr.contains("SIGN FAILED") && stderr.contains("REQUEST TOO LARGE"),
         "the refusal uses forms' fixed capacity words: {stderr:?}"
     );
     assert!(
@@ -486,9 +486,9 @@ fn a_missing_frame_is_a_scan_failure_in_fixed_words() {
         "missing",
         &lossy,
         &[
-            "sign failed",
-            "request container damaged",
-            "re-scan the request",
+            "SIGN FAILED",
+            "REQUEST CONTAINER DAMAGED",
+            "RE-SCAN THE REQUEST",
         ],
     );
     // The whole point of the fixed-word table: no code, no frame text, no payload byte.
@@ -510,7 +510,7 @@ fn a_frame_whose_sequence_disagrees_with_its_part_is_refused() {
     assert_refused_without_frames(
         "sequence",
         &relabelled,
-        &["sign failed", "request data not recognized"],
+        &["SIGN FAILED", "REQUEST DATA NOT RECOGNIZED"],
     );
 }
 
@@ -528,7 +528,7 @@ fn a_corrupted_frame_body_is_refused_by_the_checksum() {
     assert_refused_without_frames(
         "checksum",
         &corrupted,
-        &["sign failed", "request data not recognized"],
+        &["SIGN FAILED", "REQUEST DATA NOT RECOGNIZED"],
     );
 }
 

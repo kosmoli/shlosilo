@@ -34,7 +34,7 @@ because it is a pixel fact, not a pagination decision.
 ```
 
 No arguments means the product MAIN page, not the diagnostic identity page. MAIN shows
-`SHLOSILI / ready` with `k1 export k2 camera`: K1 opens export and K2 scans a request for
+`SHLOSILI / READY` with `K1 EXPORT K2 CAMERA`: K1 opens export and K2 scans a request for
 signing. With no live session, K1 first scans a seed plate; otherwise export uses the retained
 session. `--seed-hex` and `--in` are usage errors in this mode. `--identity` remains available
 for the diagnostic page.
@@ -45,33 +45,33 @@ pairing count and deduplication history while the operator scans the next reques
 artifact is deferred until the session has been dropped, then presented on an operator-paced
 carousel (`cycles = 0`).
 
-The product scan page keeps the live camera view and uses six fixed rows: `scan qr`, context
-status, `frames`, `decoded`/`dup`, actual-session liveness, and the footer. The context row shows a
-transient fixed notice when present, otherwise `scan seed plate first` while no session exists,
-otherwise `point camera at QR` while the live session is idle, and `scanning` once a symbol has
+The product scan page keeps the live camera view and uses six fixed rows: `SCAN QR`, context
+status, `FRAMES`, `DECODED`/`DUP`, actual-session liveness, and the footer. The context row shows a
+transient fixed notice when present, otherwise `SCAN SEED PLATE FIRST` while no session exists,
+otherwise `POINT CAMERA AT QR` while the live session is idle, and `SCANNING` once a symbol has
 been decoded. A plate that creates a session shows `KEY LOADED`; a different plate that replaces
 a live session shows `KEY REPLACED`. Re-scanning the same seed keeps the session and its latched
 plate notice without restarting the scan, while a different seed still replaces immediately.
 The plate notice survives the required stop/restart boundary. Any decoded non-plate clears that
 latch before stage validation, and two consecutive decoded captures with no symbol clear a
-transient notice and return an active page to `point camera at QR`; captures skipped by the view
-cadence do not count. After the request set completes it shows `computing` while review is
-prepared. A request or unrelated QR before a seed plate shows `wrong qr: seed plate`; an
-unrelated or unknown QR with a live session shows `wrong qr`. The `frames` line has no denominator
-until the first usable UR header arrives (`frames 3/23`), and a single-frame message shows
-`frames 1/1`. `decoded <accepted + duplicates> dup <duplicates>` (`decoded 7 dup 2`) counts valid UR
+transient notice and return an active page to `POINT CAMERA AT QR`; captures skipped by the view
+cadence do not count. After the request set completes it shows `COMPUTING` while review is
+prepared. A request or unrelated QR before a seed plate shows `WRONG QR: SEED PLATE`; an
+unrelated or unknown QR with a live session shows `WRONG QR`. The `FRAMES` line has no denominator
+until the first usable UR header arrives (`FRAMES 3/23`), and a single-frame message shows
+`FRAMES 1/1`. `DECODED <accepted + duplicates> DUP <duplicates>` (`DECODED 7 DUP 2`) counts valid UR
 frames fed to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics.
 
 The first assembler-accepted frame latches its exact UR type for the active set. A later frame
-with a different known type is consumed as `wrong qr` before assembly, preserving both the set
+with a different known type is consumed as `WRONG QR` before assembly, preserving both the set
 and the key session; matching types pass case-insensitively. After the XMR output -> key-image
 exchange, only `xmr-txunsigned` frames enter the assembler: a stale output or key-image carousel
-is consumed with the fixed `wrong qr: unsigned tx` notice and cannot latch the next request's
+is consumed with the fixed `WRONG QR: UNSIGNED TX` notice and cannot latch the next request's
 type or total. A valid complete single-frame request supersedes an incomplete multipart set
 instead of failing the scan as a mixed-shape session.
-`key session alive` remains visible for as long as the caller's actual `Option<KeySession>` is
-populated. While scanning, the footer is `hold k1=home`. If the scan fails, the fixed failure
-words replace the running block and the footer becomes `any key=home`; either key returns to
+`KEY SESSION ALIVE` remains visible for as long as the caller's actual `Option<KeySession>` is
+populated. While scanning, the footer is `HOLD K1=HOME`. If the scan fails, the fixed failure
+words replace the running block and the footer becomes `ANY KEY=HOME`; either key returns to
 MAIN after the session has been torn down.
 
 K1 opens export. With a live session it goes straight to the five-format list; otherwise the
@@ -130,8 +130,8 @@ artifacts print their real `ur:` frames followed by `frames: N`; static text pri
 payload followed by `frames: 1`. Each consumed plate prints one fixed `DRY-SCAN plate` marker
 (no plate text, index, or other data), which lets a receipt prove that a post-sign export
 plate was actually requested. Scripted scan receipts use the board's fixed six-row composer:
-`scan qr`, context status, frames, decoded/duplicates, actual-session liveness, and the footer.
-The fixed words include `key session alive` and `computing`, never plate text. Diagnostics and
+`SCAN QR`, context status, frames, decoded/duplicates, actual-session liveness, and the footer.
+The fixed words include `KEY SESSION ALIVE` and `COMPUTING`, never plate text. Diagnostics and
 errors go to stderr.
 
 This exercises the real product state machine, signing and rendering code without hardware. It
@@ -178,13 +178,13 @@ frames form one message or which words a failure gets.
 ### `--scan`: the camera as the inbound leg (M3b)
 
 ```text
-scan request          the prompt row
-frames 3/23           accepted / declared total once the first UR header arrives
-home: cancel          the one gesture this page has
+SCAN REQUEST          the prompt row
+FRAMES 3/23           accepted / declared total once the first UR header arrives
+HOME: CANCEL          the one gesture this page has
 ```
 
-Before a usable header arrives the count is just `frames 3`; a single-frame message reports
-`frames 1/1`.
+Before a usable header arrives the count is just `FRAMES 3`; a single-frame message reports
+`FRAMES 1/1`.
 
 Nothing decoded reaches the glass — no QR text, no UR type name, no payload byte, no error code,
 because a QR the camera is pointed at carries whatever its author chose. A session that fails
@@ -233,19 +233,19 @@ row (the `n/m` indicator right-aligned on the cell grid, so the leading spaces a
 
 ```text
 PAGE 1/2 (rows=6)
-000|in 1 / out 2
-001|fee >= 70 sats
-002|fee rate ~0.50 sat/vB
-003|locktime 329315 heigh
-004|t
-005|replaceable yes
-006|send 500 sats
+000|IN 1 / OUT 2
+001|FEE >= 70 SATS
+002|FEE RATE ~0.50 SAT/VB
+003|LOCKTIME 329315
+004|HEIGHT
+005|REPLACEABLE YES
+006|SEND 500 SATS
 FOOT|                  1/2
 
 PAGE 2/2 (rows=6)
 000|tb1qmtkx2x9h9aujew23n
 001|ck578g83z7cpuk06rwktc
-002|send 649017 sats
+002|SEND 649017 SATS
 003|tb1qn6g3u4cp7zsxf22cd
 004|z3f8fmrtxgf4xuuanaped
 FOOT|                  2/2

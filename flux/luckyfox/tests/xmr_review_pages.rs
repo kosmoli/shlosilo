@@ -95,12 +95,12 @@ fn dump_pages_prints_the_lab_review_page() {
     );
     let rows = row_texts(&stdout);
     for wanted in [
-        "xmr send",
-        "in 1 / out 1",
-        "send 0.001 xmr",
-        "change 0.09896958 xmr",
-        "fee 0.00003042 xmr",
-        "amount 0.001 xmr",
+        "XMR SEND",
+        "IN 1 / OUT 1",
+        "SEND 0.001 XMR",
+        "CHANGE 0.09896958 XMR",
+        "FEE 0.00003042 XMR",
+        "AMOUNT 0.001 XMR",
     ] {
         assert!(
             rows.iter().any(|row| row == wanted),
@@ -120,7 +120,7 @@ fn dump_pages_prints_the_lab_review_page() {
     // them (every other row is words), and concatenated they ARE the address.
     let mut shown = String::new();
     for row in &rows {
-        if let Some(rest) = row.strip_prefix("to: ") {
+        if let Some(rest) = row.strip_prefix("TO: ") {
             shown.push_str(rest);
         } else if !row.contains(' ') && row.bytes().all(|b| LAB_ADDRESS.as_bytes().contains(&b)) {
             shown.push_str(row);
@@ -164,22 +164,22 @@ fn a_wrong_seed_refuses_without_printing_a_review() {
     );
     let rows = row_texts(&stdout);
     assert!(
-        !rows.iter().any(|row| row == "xmr send"),
+        !rows.iter().any(|row| row == "XMR SEND"),
         "no review page may exist for a refused request\nrows: {rows:#?}"
     );
     assert!(
-        !rows.iter().any(|row| row.starts_with("send ")),
+        !rows.iter().any(|row| row.starts_with("SEND ")),
         "no amount row may exist for a refused request\nrows: {rows:#?}"
     );
     // forms' word table for the encoding class, verbatim — never a code, never the payload.
     // Reassembled from the rows because the glass wraps at 21 columns.
     let words = rows.join(" ");
     assert!(
-        words.contains("sign failed"),
+        words.contains("SIGN FAILED"),
         "the refusal must print forms' fixed words\nrows: {rows:#?}"
     );
     assert!(
-        words.contains("request data not recognized"),
+        words.contains("REQUEST DATA NOT RECOGNIZED"),
         "the encoding-class phrase, not a diagnostic\nrows: {rows:#?}"
     );
     assert!(

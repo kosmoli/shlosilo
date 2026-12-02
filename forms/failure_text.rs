@@ -4,7 +4,7 @@
 //! ambiguous phrase per failure class, no rc codes, no QR-derived strings, no
 //! internal detail on screen. The 2026-10-29 KI-cap case proved why the
 //! mapping needs its own test face: a `-20` (buffer/cap) failure was wearing
-//! the `-34` ("key images out of date") wording on the only diagnostic
+//! the `-34` ("KEY IMAGES OUT OF DATE") wording on the only diagnostic
 //! channel we have — the screen.
 //!
 //! Single source of truth: the table lives HERE as `CStr` literals (one
@@ -14,7 +14,7 @@
 //! keeps only glue (ki_store precedent). Pinned byte-exactly by
 //! `tests/pin_failure_text.rs`.
 //!
-//! Scope note: the QR-type vocabulary (`ur`-derived strings -> "unknown code"
+//! Scope note: the QR-type vocabulary (`ur`-derived strings -> "UNKNOWN CODE"
 //! class words, product_task.c) is the same red line family but an input-side
 //! table; it stays on the C side for now (pool #57 note).
 
@@ -23,7 +23,7 @@ use core::ffi::CStr;
 use crate::error::ShlosiloErrorCode;
 
 /// Sign-page failure text: the complete fixed three-line template for a C-ABI
-/// error code. Unmapped codes collapse to the generic "unknown code" entry
+/// error code. Unmapped codes collapse to the generic "UNKNOWN CODE" entry
 /// (class only — the split-code rule keeps diagnostics out of user text).
 pub fn sign_failure_text(code: i32) -> &'static CStr {
     match code {
@@ -33,59 +33,59 @@ pub fn sign_failure_text(code: i32) -> &'static CStr {
         x if x == ShlosiloErrorCode::KeyImageRecordsMissing as i32
             || x == ShlosiloErrorCode::KeyImageRecordsMismatch as i32 =>
         {
-            c"sign failed
-wallet key images out of date
-re-run the wallet key image sync, then retry"
+            c"SIGN FAILED
+WALLET KEY IMAGES OUT OF DATE
+RE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
         }
         // ReviewedPayloadMismatch: the request mutated between the review page and the
         // signature. Not a request-shape problem (the same bytes would have signed a
         // moment earlier), so the hint is to start over rather than to change the
         // payment. One phrase, no diagnostics: the code itself is the diagnostic.
         x if x == ShlosiloErrorCode::ReviewedPayloadMismatch as i32 => {
-            c"sign failed
-request changed after review
-scan the request again from your wallet"
+            c"SIGN FAILED
+REQUEST CHANGED AFTER REVIEW
+SCAN THE REQUEST AGAIN FROM YOUR WALLET"
         }
         // BufferTooSmall: signed output or request exceeded a fixed buffer
         // (too many inputs / outputs for one transaction).
         x if x == ShlosiloErrorCode::BufferTooSmall as i32 => {
-            c"sign failed
-request too large
-pay with fewer inputs, or split the payment"
+            c"SIGN FAILED
+REQUEST TOO LARGE
+PAY WITH FEWER INPUTS, OR SPLIT THE PAYMENT"
         }
         // EncodingError: the scanned request could not be decoded or parsed.
         x if x == ShlosiloErrorCode::EncodingError as i32 => {
-            c"sign failed
-request data not recognized
-re-create the payment and retry"
+            c"SIGN FAILED
+REQUEST DATA NOT RECOGNIZED
+RE-CREATE THE PAYMENT AND RETRY"
         }
         // InvalidArgument: the request was parsed but rejected by the
         // signer's input contract.
         x if x == ShlosiloErrorCode::InvalidArgument as i32 => {
-            c"sign failed
-request not accepted
-re-create the payment and retry"
+            c"SIGN FAILED
+REQUEST NOT ACCEPTED
+RE-CREATE THE PAYMENT AND RETRY"
         }
         // InvalidUrPayload: the UR container itself was torn (fountain
         // reassembly produced a message that is not our container).
         x if x == ShlosiloErrorCode::InvalidUrPayload as i32 => {
-            c"sign failed
-request container damaged
-re-scan the request"
+            c"SIGN FAILED
+REQUEST CONTAINER DAMAGED
+RE-SCAN THE REQUEST"
         }
         // InvalidDerivationPath: the request asked for a path this device does
         // not derive (foreign purpose / wrong account depth). Retrying the same
         // request cannot help, so the hint must send the user back to the wallet.
         x if x == ShlosiloErrorCode::InvalidDerivationPath as i32 => {
-            c"sign failed
-request path not supported
-use a standard account from this wallet"
+            c"SIGN FAILED
+REQUEST PATH NOT SUPPORTED
+USE A STANDARD ACCOUNT FROM THIS WALLET"
         }
         // UnsupportedNetwork: the request's network does not match the wallet's.
         x if x == ShlosiloErrorCode::UnsupportedNetwork as i32 => {
-            c"sign failed
-network not recognized
-check the wallet network setting"
+            c"SIGN FAILED
+NETWORK NOT RECOGNIZED
+CHECK THE WALLET NETWORK SETTING"
         }
         // UnsupportedChainKind / MultisigNotSupported / FeatureNotImplemented:
         // a shape this firmware does not sign yet (e.g. a multisig account or a
@@ -95,39 +95,39 @@ check the wallet network setting"
             || x == ShlosiloErrorCode::MultisigNotSupported as i32
             || x == ShlosiloErrorCode::FeatureNotImplemented as i32 =>
         {
-            c"sign failed
-request type not supported
-use a single-key account"
+            c"SIGN FAILED
+REQUEST TYPE NOT SUPPORTED
+USE A SINGLE-KEY ACCOUNT"
         }
         // CryptoError: the signing math itself failed (bad request key material
         // or an internal fault). A retry is worth one attempt.
         x if x == ShlosiloErrorCode::CryptoError as i32 => {
-            c"sign failed
-device could not complete the signature
-retry once, then report the device"
+            c"SIGN FAILED
+DEVICE COULD NOT COMPLETE THE SIGNATURE
+RETRY ONCE, THEN REPORT THE DEVICE"
         }
         // PsbtOwnershipRejected: the request's derivation records name a
-        // different wallet. Distinct from "network not recognized" - this is
+        // different wallet. Distinct from "NETWORK NOT RECOGNIZED" - this is
         // about WHOSE keys, not which chain.
         x if x == ShlosiloErrorCode::PsbtOwnershipRejected as i32 => {
-            c"sign failed
-request not from this wallet
-use the wallet this device was set up for"
+            c"SIGN FAILED
+REQUEST NOT FROM THIS WALLET
+USE THE WALLET THIS DEVICE WAS SET UP FOR"
         }
         // PrevoutMissing: an input arrived with no prevout data, so the device
         // cannot tell which script it would be satisfying. Not a normal request
         // shape (the wallet could not fetch the previous transaction); the user's
         // move is to re-create the payment, not to retry this one.
         x if x == ShlosiloErrorCode::PrevoutMissing as i32 => {
-            c"sign failed
-request input data missing
-re-create the payment and retry"
+            c"SIGN FAILED
+REQUEST INPUT DATA MISSING
+RE-CREATE THE PAYMENT AND RETRY"
         }
-        // Unmapped code -- fixed "unknown code" entry, class only.
+        // Unmapped code -- fixed "UNKNOWN CODE" entry, class only.
         _ => {
-            c"sign failed
-internal error (unknown code)
-reboot the device and retry"
+            c"SIGN FAILED
+INTERNAL ERROR (UNKNOWN CODE)
+REBOOT THE DEVICE AND RETRY"
         }
     }
 }
@@ -137,16 +137,16 @@ reboot the device and retry"
 pub fn pairing_failure_reason(code: i32) -> &'static CStr {
     match code {
         // -20: wallet too large for pairing (record/details cap).
-        x if x == ShlosiloErrorCode::BufferTooSmall as i32 => c"too many outputs for this device",
+        x if x == ShlosiloErrorCode::BufferTooSmall as i32 => c"TOO MANY OUTPUTS FOR THIS DEVICE",
         // -21: container shape.
-        x if x == ShlosiloErrorCode::EncodingError as i32 => c"output format not recognized",
+        x if x == ShlosiloErrorCode::EncodingError as i32 => c"OUTPUT FORMAT NOT RECOGNIZED",
         // -40: envelope signature.
-        x if x == ShlosiloErrorCode::CryptoError as i32 => c"output signature check failed",
+        x if x == ShlosiloErrorCode::CryptoError as i32 => c"OUTPUT SIGNATURE CHECK FAILED",
         // -15: pk1/pk2 ownership binding.
-        x if x == ShlosiloErrorCode::PsbtOwnershipRejected as i32 => c"output not from this wallet",
+        x if x == ShlosiloErrorCode::PsbtOwnershipRejected as i32 => c"OUTPUT NOT FROM THIS WALLET",
         // -2: data error.
-        x if x == ShlosiloErrorCode::InvalidArgument as i32 => c"data error",
-        _ => c"unrecognized output",
+        x if x == ShlosiloErrorCode::InvalidArgument as i32 => c"DATA ERROR",
+        _ => c"UNRECOGNIZED OUTPUT",
     }
 }
 
@@ -154,30 +154,30 @@ pub fn pairing_failure_reason(code: i32) -> &'static CStr {
 /// must NOT suggest retrying — the cap does not clear on retry).
 pub fn pairing_failure_hint(code: i32) -> &'static CStr {
     if code == ShlosiloErrorCode::BufferTooSmall as i32 {
-        c"device limit reached"
+        c"DEVICE LIMIT REACHED"
     } else {
-        c"move camera away, retry"
+        c"MOVE CAMERA AWAY, RETRY"
     }
 }
 
 /// Prompt for the seed-plate scan page.
 pub fn seed_scan_prompt() -> &'static CStr {
-    c"scan qr"
+    c"SCAN QR"
 }
 
 /// Persistent liveness row for an actual key session.
 pub fn seed_scan_alive() -> &'static CStr {
-    c"key session alive"
+    c"KEY SESSION ALIVE"
 }
 
 /// Transient status while a completed request is being prepared for review.
 pub fn seed_scan_computing() -> &'static CStr {
-    c"computing"
+    c"COMPUTING"
 }
 
 /// Normal product scanning after a symbol has been decoded.
 pub fn seed_scan_scanning() -> &'static CStr {
-    c"scanning"
+    c"SCANNING"
 }
 
 /// A seed plate created or confirmed the live key session.
@@ -192,37 +192,37 @@ pub fn seed_scan_key_replaced() -> &'static CStr {
 
 /// Idle product scanning: the live view is waiting for a decoded QR symbol.
 pub const fn seed_scan_point_to_qr() -> &'static CStr {
-    c"point camera at QR"
+    c"POINT CAMERA AT QR"
 }
 
 /// A seed plate could not be decoded.
 pub fn seed_scan_unreadable() -> &'static CStr {
-    c"seed plate unreadable"
+    c"SEED PLATE UNREADABLE"
 }
 
 /// A decoded seed plate was rejected.
 pub fn seed_scan_rejected() -> &'static CStr {
-    c"seed plate rejected"
+    c"SEED PLATE REJECTED"
 }
 
 /// A request needs a live key session first.
 pub fn seed_scan_need_session() -> &'static CStr {
-    c"scan seed plate first"
+    c"SCAN SEED PLATE FIRST"
 }
 
 /// A decoded QR was not valid for the current stage.
 pub fn seed_scan_wrong_qr() -> &'static CStr {
-    c"wrong qr"
+    c"WRONG QR"
 }
 
 /// A request or unrelated QR arrived before a seed plate.
 pub fn seed_scan_wrong_plate() -> &'static CStr {
-    c"wrong qr: seed plate"
+    c"WRONG QR: SEED PLATE"
 }
 
 /// XMR pairing completed; a different UR type arrived.
 pub fn seed_scan_wrong_unsigned() -> &'static CStr {
-    c"wrong qr: unsigned tx"
+    c"WRONG QR: UNSIGNED TX"
 }
 
 #[cfg(test)]
@@ -230,7 +230,7 @@ mod tests {
     use super::*;
 
     /// The review-mismatch code must reach its own page, not the generic
-    /// "unknown code" one: the operator needs to know the request changed, and
+    /// "UNKNOWN CODE" one: the operator needs to know the request changed, and
     /// the generic page would send them looking for a different problem.
     #[test]
     fn reviewed_payload_mismatch_has_its_own_page() {
@@ -238,12 +238,12 @@ mod tests {
             .to_str()
             .unwrap();
         let generic = sign_failure_text(-12345).to_str().unwrap();
-        assert!(own.contains("request changed after review"), "{own}");
-        assert!(own.contains("scan the request again"), "{own}");
+        assert!(own.contains("REQUEST CHANGED AFTER REVIEW"), "{own}");
+        assert!(own.contains("SCAN THE REQUEST AGAIN"), "{own}");
         assert_ne!(own, generic);
         // Whatever else happens, the page must never leak the numeric code or an
         // internal path: the first line is always the same fixed opener.
-        assert!(own.starts_with("sign failed\n"), "{own}");
+        assert!(own.starts_with("SIGN FAILED\n"), "{own}");
         assert!(!own.contains("-17"), "{own}");
     }
 }

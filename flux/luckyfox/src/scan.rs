@@ -454,6 +454,8 @@ fn take_message(decoder: &mut UrMultipartDecoder<'_>) -> Result<Outcome, Shlosil
     })
 }
 
+const SIGN_FAILURE_FALLBACK: &str = "SIGN FAILED";
+
 /// forms' fixed words for a failure class — the only vocabulary a transport may print.
 ///
 /// A UR type name is attacker-controlled text (a forged QR carries whatever it likes), so a
@@ -464,12 +466,17 @@ pub fn words(kind: ShlosiloErrorKind) -> &'static str {
     failure_text::sign_failure_text(code)
         .to_str()
         // Fallback keeps fail-closed if forms' CStr ever stops being UTF-8.
-        .unwrap_or("sign failed")
+        .unwrap_or(SIGN_FAILURE_FALLBACK)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_failure_fallback_is_exact_uppercase() {
+        assert_eq!(SIGN_FAILURE_FALLBACK, "SIGN FAILED");
+    }
 
     /// The recorded request the whole carrier is tested against: a Sparrow signet PSBT sent
     /// as a multi-frame UR set (`UR:CRYPTO-PSBT/…`, upper-cased because QR alphanumeric mode
@@ -1102,13 +1109,13 @@ mod tests {
             source.actions,
             [
                 TextAction::Pass,
-                TextAction::ConsumedWith("wrong qr"),
+                TextAction::ConsumedWith("WRONG QR"),
                 TextAction::Pass,
             ]
         );
         assert_eq!(
             source.notices,
-            [None, Some("wrong qr"), None],
+            [None, Some("WRONG QR"), None],
             "the second matching frame clears the intervening wrong-qr notice"
         );
         assert_eq!(

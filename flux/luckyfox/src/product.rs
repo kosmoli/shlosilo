@@ -1077,10 +1077,10 @@ mod tests {
 
         assert_eq!(
             handle_text("https://example.com/not-a-seed", &mut session, &mut state),
-            TextAction::ConsumedWith("wrong qr")
+            TextAction::ConsumedWith("WRONG QR")
         );
         assert!(!state.plate_latched);
-        assert_eq!(state.notice, Some("wrong qr"));
+        assert_eq!(state.notice, Some("WRONG QR"));
         assert_session(&session, PLATE_A);
     }
 
@@ -1175,11 +1175,11 @@ mod tests {
 
         assert_eq!(
             handle_text(unsigned.as_str(), &mut session, &mut state),
-            TextAction::ConsumedWith("wrong qr")
+            TextAction::ConsumedWith("WRONG QR")
         );
         assert_session(&session, PLATE_A);
         assert_eq!(state.page, ProductPage::Scan);
-        assert_eq!(state.notice, Some("wrong qr"));
+        assert_eq!(state.notice, Some("WRONG QR"));
         assert!(state.type_matches_active("xmr-output"));
         assert!(!state.type_matches_active("xmr-txunsigned"));
         assert!(request_type_allowed("xmr-output", false));
@@ -1241,11 +1241,11 @@ mod tests {
                 &mut session,
                 &mut state
             ),
-            TextAction::ConsumedWith("wrong qr: unsigned tx")
+            TextAction::ConsumedWith("WRONG QR: UNSIGNED TX")
         );
         assert_session(&session, PLATE_A);
         assert_eq!(state.page, ProductPage::Scan);
-        assert_eq!(state.notice, Some("wrong qr: unsigned tx"));
+        assert_eq!(state.notice, Some("WRONG QR: UNSIGNED TX"));
     }
 
     #[test]
@@ -1261,10 +1261,10 @@ mod tests {
                 &mut session,
                 &mut state
             ),
-            TextAction::ConsumedWith("wrong qr: unsigned tx")
+            TextAction::ConsumedWith("WRONG QR: UNSIGNED TX")
         );
         assert_session(&session, PLATE_A);
-        assert_eq!(state.notice, Some("wrong qr: unsigned tx"));
+        assert_eq!(state.notice, Some("WRONG QR: UNSIGNED TX"));
     }
 
     #[test]
@@ -1299,7 +1299,7 @@ mod tests {
                 &mut session,
                 &mut state
             ),
-            TextAction::ConsumedWith("wrong qr: unsigned tx")
+            TextAction::ConsumedWith("WRONG QR: UNSIGNED TX")
         );
         assert_eq!(
             handle_text(

@@ -16,8 +16,8 @@
 //!
 //! ## Display safety (UI red line, read this before adding text)
 //!
-//! Every line here is either a **fixed vocabulary** word ("fee", "fee >=", "in",
-//! "out", "to:", "warn: high fee") or a string **re-encoded from decoded structure**
+//! Every line here is either a **fixed vocabulary** word ("FEE", "FEE >=", "IN",
+//! "OUT", "TO:", "WARN: HIGH FEE") or a string **re-encoded from decoded structure**
 //! (an address rendered from a scriptPubKey, a decimal amount). We never echo
 //! raw payload bytes, the UR type name, internal error codes or paths — an
 //! attacker controls the request, so anything echoed verbatim becomes a way to
@@ -26,7 +26,7 @@
 //! and it is safe to show *because* it is canonically re-encoded (charset and
 //! length constrained by base58check / bech32 / hex rules), not because the
 //! payload said so. Anything that cannot be canonically rendered degrades to
-//! the fixed words `unknown script` / `address unavailable`.
+//! the fixed words `UNKNOWN SCRIPT` / `ADDRESS UNAVAILABLE`.
 //!
 //! ## Scope
 //!
@@ -76,7 +76,7 @@ pub const REVIEW_LINES_MAX: usize = crate::limits::REVIEW_LINES_MAX;
 ///
 /// The platform wraps a line to its own width (LuckyFox's glass is 21 columns), so this buffer
 /// only has to hold the longest thing the builders emit as *one* line. That is an XMR address:
-/// 95 characters, plus the `to: ` label, because the address and its label are deliberately one
+/// 95 characters, plus the `TO: ` label, because the address and its label are deliberately one
 /// item (see `push_prefixed_wrapped`). It used to be 48, which quietly split every address into
 /// 48-character pieces that the glass then re-wrapped at 21 — so the row boundaries came from
 /// this number instead of from the screen, and the operator saw ragged fragments (`bd`, `EBDdVA`)
@@ -165,10 +165,7 @@ impl ReviewView {
         self.glue_next = true;
     }
 
-    fn push_str(&mut self, s: &str) -> Result<()> {
-        let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
-        text.push_str(s)
-            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    fn push_text(&mut self, text: heapless::String<REVIEW_LINE_MAX>) -> Result<()> {
         let no_break_before = core::mem::replace(&mut self.glue_next, false);
         self.lines
             .push(Line {
@@ -178,18 +175,36 @@ impl ReviewView {
             .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))
     }
 
+    fn push_str(&mut self, s: &str) -> Result<()> {
+        let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
+        text.push_str(s)
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        text.make_ascii_uppercase();
+        self.push_text(text)
+    }
+
+    fn push_str_preserve_case(&mut self, s: &str) -> Result<()> {
+        let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
+        text.push_str(s)
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        self.push_text(text)
+    }
+
     fn push_fmt(&mut self, args: core::fmt::Arguments<'_>) -> Result<()> {
         use core::fmt::Write;
         let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
         text.write_fmt(args)
             .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-        let no_break_before = core::mem::replace(&mut self.glue_next, false);
-        self.lines
-            .push(Line {
-                text,
-                no_break_before,
-            })
-            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))
+        text.make_ascii_uppercase();
+        self.push_text(text)
+    }
+
+    fn push_fmt_preserve_case(&mut self, args: core::fmt::Arguments<'_>) -> Result<()> {
+        use core::fmt::Write;
+        let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
+        text.write_fmt(args)
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        self.push_text(text)
     }
 
     /// Push a string, splitting it across lines rather than truncating it.
@@ -198,23 +213,23 @@ impl ReviewView {
     /// a truncated address is worse than no address (nobody can verify a prefix).
     fn push_wrapped(&mut self, s: &str) -> Result<()> {
         if s.len() <= REVIEW_LINE_MAX {
-            return self.push_str(s);
+            return self.push_str_preserve_case(s);
         }
-        // Only the FIRST chunk carries the glue flag (push_str consumes it); the
+        // Only the FIRST chunk carries the glue flag (push_str_preserve_case consumes it); the
         // continuation chunks may break, or one long address could own a whole page.
         for chunk in s.as_bytes().chunks(REVIEW_LINE_MAX) {
             let part = core::str::from_utf8(chunk)
                 .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-            self.push_str(part)?;
+            self.push_str_preserve_case(part)?;
         }
         Ok(())
     }
 
     /// Push `prefix` + `text` as ONE logical line, wrapped at the frame width.
     ///
-    /// A Monero address is 95 characters, so `to: <address>` cannot fit one 48-column row and
+    /// A Monero address is 95 characters, so `TO: <address>` cannot fit one 48-column row and
     /// must not be truncated (the operator verifies the whole string). Splitting it into a
-    /// separate `to:` row and a bare address row would break the label-value pairing the
+    /// separate `TO:` row and a bare address row would break the label-value pairing the
     /// glue flag exists for; this keeps them one item that wraps, with the prefix on the first
     /// row only. **Every** row of the item carries the glue flag, so the paginator can never
     /// put the first half of an address on one page and the rest on the next — an address read
@@ -230,7 +245,7 @@ impl ReviewView {
     fn push_prefixed_wrapped(&mut self, prefix: &str, text: &str) -> Result<()> {
         if prefix.len() >= REVIEW_LINE_MAX {
             // A label that alone fills a row: push it, then wrap the value under it.
-            self.push_str(prefix)?;
+            self.push_str_preserve_case(prefix)?;
             return self.push_wrapped(text);
         }
         let bytes = text.as_bytes();
@@ -252,16 +267,16 @@ impl ReviewView {
                 // A continuation row belongs with the rows above it (see above).
                 self.glue_next_line();
             }
-            self.push_str(line.as_str())?;
+            self.push_str_preserve_case(line.as_str())?;
             offset += take;
             budget = REVIEW_LINE_MAX;
             first = false;
         }
         if text.is_empty() {
-            // An empty value must still draw the label: a bare `to:` row reads as a truncated
+            // An empty value must still draw the label: a bare `TO:` row reads as a truncated
             // address, while the caller's own degradation ("address unavailable") is not this
             // helper's decision.
-            self.push_str(prefix)?;
+            self.push_str_preserve_case(prefix)?;
         }
         Ok(())
     }
@@ -382,7 +397,7 @@ fn push_sanitized_message(view: &mut ReviewView, msg: &[u8]) -> Result<()> {
             .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
     }
     if shown < msg.len() {
-        text.push_str(" ..truncated")
+        text.push_str(" ..TRUNCATED")
             .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
     }
     view.push_wrapped(&text)
@@ -507,8 +522,8 @@ fn summarize_psbt(
                 // A request the device already knows it cannot sign must not be
                 // presented for confirmation: refuse here, at the boundary, so the
                 // operator is never asked to authorise the impossible. The platform
-                // shows the failure page for this code ("request input data
-                // missing") and the flow ends at welcome.
+                // shows the failure page for this code ("REQUEST INPUT DATA
+                // MISSING") and the flow ends at welcome.
                 return Err(ShlosiloError::new(ShlosiloErrorKind::PrevoutMissing));
             }
         }
@@ -591,6 +606,7 @@ fn summarize_psbt(
         let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
         text.write_fmt(args)
             .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        text.make_ascii_uppercase();
         head.push(Line {
             text,
             no_break_before: false,
@@ -918,27 +934,27 @@ pub fn locktime_domain(lock_time: u32) -> LocktimeDomain {
 fn warn_lines(flags: u16) -> [Option<&'static str>; 5] {
     [
         if flags & flag::SIGHASH_UNSAFE != 0 {
-            Some("warn: sighash not all")
+            Some("WARN: SIGHASH NOT ALL")
         } else {
             None
         },
         if flags & flag::FEE_GT_AMOUNT != 0 {
-            Some("warn: fee over amount")
+            Some("WARN: FEE OVER AMOUNT")
         } else {
             None
         },
         if flags & flag::HIGH_FEE != 0 {
-            Some("warn: high fee")
+            Some("WARN: HIGH FEE")
         } else {
             None
         },
         if flags & flag::UNKNOWN_CALLDATA != 0 {
-            Some("warn: unknown call")
+            Some("WARN: UNKNOWN CALL")
         } else {
             None
         },
         if flags & flag::MANY_OUTPUTS != 0 {
-            Some("warn: outputs not listed")
+            Some("WARN: OUTPUTS NOT LISTED")
         } else {
             None
         },
@@ -974,7 +990,7 @@ enum Ownership {
 /// The chain index (second-to-last path element) is the wallet's own statement
 /// about what the output is for: 0 = receive chain, 1 = change chain. Trusting
 /// "has our fingerprint" alone lumps a self-payment together with change — the
-/// first real-device review (2026-11-05) showed both outputs labelled `change`
+/// first real-device review (2026-11-05) showed both outputs labelled `CHANGE`
 /// on a payment to our own receive address.
 #[cfg(feature = "chain-btc")]
 fn output_ownership(map: psbt::KvMap<'_>, ours: &[u8; 4]) -> Ownership {
@@ -982,7 +998,7 @@ fn output_ownership(map: psbt::KvMap<'_>, ours: &[u8; 4]) -> Ownership {
     // change of a P2TR spend comes back as a fresh payment - the operator sees an
     // outgoing amount that is really their own money returning.
     // A malformed/ambiguous record is not evidence about ownership (F-6): the review row says
-    // `unclassified` instead of picking one record by map order.
+    // `UNCLASSIFIED` instead of picking one record by map order.
     if let Ok(Some((fingerprint, path))) = psbt::get_output_tap_bip32_derivation(map) {
         if fingerprint == *ours || psbt::fingerprint_is_unspecified(fingerprint) {
             let depth = path.depth as usize;
@@ -1045,11 +1061,11 @@ fn ownership_from_elements(elements: &[u32]) -> Ownership {
 /// Render a decoded EVM call so the operator sees WHO and HOW MUCH, not just a method
 /// name.
 ///
-/// ETH-10 (external audit 2026-11-19): the review page printed `call erc20 transfer` and
+/// ETH-10 (external audit 2026-11-19): the review page printed `CALL ERC20 TRANSFER` and
 /// nothing else. Two different recipients — or an `approve` of 1 unit versus an unlimited
 /// allowance — produced byte-identical screens, so the confirmation gate could not tell a
 /// payment from a different payment. Amounts are printed as RAW integers (hex, or the
-/// words "unlimited" for 2^256-1); token decimals are not guessed, because a wrong decimal
+/// words "UNLIMITED" for 2^256-1); token decimals are not guessed, because a wrong decimal
 /// point is worse than no decimal point.
 #[cfg(feature = "chain-eth")]
 fn push_decoded_calldata(
@@ -1066,7 +1082,7 @@ fn push_decoded_calldata(
         view.push_wrapped(<_ as AsRef<str>>::as_ref(&rendered))
     }
 
-    /// The raw 4-byte selector as `selector 0x????????`.
+    /// The raw 4-byte selector as `SELECTOR 0X????????`.
     ///
     /// Printed whenever the name alone does not settle what the call is — unknown
     /// selector, known name with an unexpected shape, or a name whose arguments were
@@ -1075,23 +1091,23 @@ fn push_decoded_calldata(
     fn push_selector(view: &mut ReviewView, selector: &[u8; 4]) -> Result<()> {
         let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
         use core::fmt::Write as _;
-        text.push_str("selector 0x")
+        text.push_str("SELECTOR 0X")
             .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
         for b in selector {
             write!(&mut text, "{b:02x}")
                 .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
         }
-        view.push_str(text.as_str())
+        view.push_str_preserve_case(text.as_str())
     }
 
-    /// 256-bit big-endian → **decimal** raw units, or "unlimited" for 2^256-1.
+    /// 256-bit big-endian → **decimal** raw units, or "UNLIMITED" for 2^256-1.
     ///
     /// Decimal, not hex: this is the number the token contract will move, and the
     /// operator compares it against "1.0 USDC" by eye. Hex (`0x0f4240`) is exact but
     /// forces mental arithmetic on the one screen that must be readable at a glance —
     /// measured on the real acceptance run (2026-11-24), where a 1.0 USDC transfer
     /// rendered as `0x0f4240`. Token decimals are still not guessed (a wrong decimal
-    /// point is a wrong amount), so the figure stays in raw units; a `max cost`-style
+    /// point is a wrong amount), so the figure stays in raw units; a `MAX COST`-style
     /// fail-closed applies when 78 digits cannot fit the line.
     fn push_amount(view: &mut ReviewView, label: &str, amount: &[u8; 32]) -> Result<()> {
         view.push_str(label)?;
@@ -1178,14 +1194,14 @@ fn push_decoded_calldata(
         // Selector recognised, arguments NOT split: say so instead of implying a full
         // decode (an NFT transfer and an NFT approval must not look the same).
         D::KnownSelector { name, selector } => {
-            view.push_str(name)?;
+            view.push_str_preserve_case(name)?;
             view.push_str("args not decoded")?;
             push_selector(view, selector)
         }
         // A3c-F12 (2026-11-20): the calldata has a known selector but NOT that call's canonical
         // length. The extra bytes are signed too, so this must not read like a clean transfer.
         D::ShapeMismatch { selector, name } => {
-            view.push_str(name)?;
+            view.push_str_preserve_case(name)?;
             view.push_str("shape does not match")?;
             push_selector(view, selector)
         }
@@ -1198,23 +1214,23 @@ fn push_decoded_calldata(
     }
 }
 
-/// One chain line: `chain <id> <name>`, or just the id when this firmware does not
+/// One chain line: `CHAIN <id> <name>`, or just the id when this firmware does not
 /// know the chain.
 ///
-/// `chain 1` alone does not tell the operator which network they are spending on,
+/// `CHAIN 1` alone does not tell the operator which network they are spending on,
 /// and a wrong-network send is not recoverable; an unknown id is printed raw because
 /// we do not guess names. Shared by the typed and the legacy send pages so the two
 /// cannot name the same chain differently.
 #[cfg(feature = "chain-eth")]
 fn push_chain(view: &mut ReviewView, chain_id: u64) -> Result<()> {
     match crate::chain::eth::chain_names::chain_name(chain_id) {
-        Some(name) => view.push_fmt(format_args!("chain {} {}", chain_id, name)),
-        None => view.push_fmt(format_args!("chain {}", chain_id)),
+        Some(name) => view.push_fmt_preserve_case(format_args!("CHAIN {} {}", chain_id, name)),
+        None => view.push_fmt(format_args!("CHAIN {}", chain_id)),
     }
 }
 
-/// Destination line: `to:` + EIP-55 address (glued, so the label never opens a page
-/// alone), or `to: contract creation` when there is no callee.
+/// Destination line: `TO:` + EIP-55 address (glued, so the label never opens a page
+/// alone), or `TO: CONTRACT CREATION` when there is no callee.
 ///
 /// Shared by both send pages: the destination is the single thing the operator must
 /// verify, so it is rendered identically no matter which transaction type carried it.
@@ -1281,15 +1297,15 @@ fn push_calldata(
 // EIP-712 signature actually authorizes — which primary type, which domain (chain,
 // contract, name), which top-level fields and their values — plus the SIZE of anything
 // the page does not itemize. Nothing on this page is chosen by the payload: labels are
-// a fixed vocabulary (`sign`, `domain`, `chain`, `verifying contract`, `<field name>`,
-// `items`, `and N more`), and values are re-encoded (EIP-55 addresses, decimal
+// a fixed vocabulary (`SIGN`, `DOMAIN`, `CHAIN`, `VERIFYING CONTRACT`, `<field name>`,
+// `ITEMS`, `AND N MORE`), and values are re-encoded (EIP-55 addresses, decimal
 // integers) or sanitized ASCII, never echoed raw.
 
-/// Array elements the page itemizes before it folds the rest into `and N more`.
+/// Array elements the page itemizes before it folds the rest into `AND N MORE`.
 #[cfg(feature = "chain-eth")]
 const TD_SHOWN_MAX: usize = 3;
 /// Struct nesting the page expands below the message root. A struct met at this depth is
-/// printed as `struct <Type>` plus its field count instead of being expanded.
+/// printed as `STRUCT <Type>` plus its field count instead of being expanded.
 #[cfg(feature = "chain-eth")]
 const TD_EXPAND_MAX: usize = 2;
 /// Bytes of one value the page renders (three lines) before it marks the tail.
@@ -1300,7 +1316,7 @@ const TD_VALUE_MAX: usize = REVIEW_LINE_MAX * 3;
 ///
 /// **A struct-element array longer than [`TD_SHOWN_MAX`] is refused** — the whole request
 /// with `FeatureNotImplemented`. **An atom array of the same length is folded and stays
-/// signable**, with `and N more (3 of 8)` printed. **A struct deeper than
+/// signable**, with `AND N MORE (3 OF 8)` printed. **A struct deeper than
 /// [`TD_EXPAND_MAX`] is truncated, not refused**, and the page still names its type and
 /// field count.
 ///
@@ -1362,7 +1378,7 @@ pub(crate) fn typed_data_request_chain_gate(req_chain_id: Option<i128>, json: &[
 #[cfg(feature = "chain-eth")]
 fn td_fmt(view: &mut Option<&mut ReviewView>, args: core::fmt::Arguments<'_>) -> Result<()> {
     match view.as_deref_mut() {
-        Some(view) => view.push_fmt(args),
+        Some(view) => view.push_fmt_preserve_case(args),
         None => Ok(()),
     }
 }
@@ -1370,7 +1386,7 @@ fn td_fmt(view: &mut Option<&mut ReviewView>, args: core::fmt::Arguments<'_>) ->
 #[cfg(feature = "chain-eth")]
 fn td_str(view: &mut Option<&mut ReviewView>, s: &str) -> Result<()> {
     match view.as_deref_mut() {
-        Some(view) => view.push_str(s),
+        Some(view) => view.push_str_preserve_case(s),
         None => Ok(()),
     }
 }
@@ -1517,7 +1533,7 @@ fn hex_nibble(byte: Option<u8>) -> Option<u8> {
     }
 }
 
-/// The message tree: `primaryType`, one `sign` line, then every top-level field.
+/// The message tree: `primaryType`, one `SIGN` line, then every top-level field.
 #[cfg(feature = "chain-eth")]
 fn walk_typed_data(
     pool: &Eip712Pool<'_>,
@@ -1525,8 +1541,8 @@ fn walk_typed_data(
     display: &mut [u8],
 ) -> Result<()> {
     let primary = pool.primary_type()?;
-    td_str(view, "eth typed data")?;
-    td_labeled(view, "sign", primary)?;
+    td_str(view, "ETH TYPED DATA")?;
+    td_labeled(view, "SIGN", primary)?;
     walk_domain(pool, view, display)?;
     let root = pool.message()?;
     let root_idx = pool
@@ -1562,7 +1578,7 @@ fn walk_domain(
     if root.kind != KIND_STRUCT {
         return Err(invalid_doc());
     }
-    td_str(view, "domain")?;
+    td_str(view, "DOMAIN")?;
     let mask = pool.domain_mask();
     let children = pool.children_of(root_idx)?;
     // The children hold only the filled slots, in canonical order, so the nth set bit
@@ -1589,11 +1605,11 @@ fn walk_domain(
                 // The shared chain renderer, so an id reads the same on every page.
                 Some(id) => td_chain(view, id)?,
                 // A chain id outside u64 cannot be named; it is still shown, raw.
-                None => td_labeled(view, "chain", text)?,
+                None => td_labeled(view, "CHAIN", text)?,
             },
             "verifyingContract" => {
                 contract_shown = true;
-                td_labeled(view, "verifying contract", text)?;
+                td_labeled(view, "VERIFYING CONTRACT", text)?;
             }
             other => td_labeled(view, other, text)?,
         }
@@ -1603,7 +1619,7 @@ fn walk_domain(
         // all. Saying so is not decoration: a line that is simply absent reads like a
         // page that ran out of room, and this is the one domain field that decides which
         // contract will accept the signature.
-        td_str(view, "verifying contract none")?;
+        td_str(view, "VERIFYING CONTRACT NONE")?;
     }
     Ok(())
 }
@@ -1729,7 +1745,7 @@ fn walk_array(
     if elem_is_struct && len > TD_SHOWN_MAX {
         return Err(ShlosiloError::new(ShlosiloErrorKind::FeatureNotImplemented));
     }
-    td_fmt(view, format_args!("{} {} items", label, len))?;
+    td_fmt(view, format_args!("{} {} ITEMS", label, len))?;
     let shown = len.min(TD_SHOWN_MAX);
     for i in 0..shown {
         let child_idx = first.checked_add(i).ok_or_else(invalid_doc)?;
@@ -1752,7 +1768,7 @@ fn walk_array(
     if len > TD_SHOWN_MAX {
         td_fmt(
             view,
-            format_args!("and {} more ({} of {})", len - shown, shown, len),
+            format_args!("AND {} MORE ({} OF {})", len - shown, shown, len),
         )?;
     }
     Ok(())
@@ -1774,7 +1790,7 @@ fn walk_struct_value(
     if node.kind != KIND_STRUCT {
         return Err(invalid_doc());
     }
-    td_fmt(view, format_args!("{} struct {}", label, ty_name))?;
+    td_fmt(view, format_args!("{} STRUCT {}", label, ty_name))?;
     if depth >= TD_EXPAND_MAX {
         // Depth truncation, NOT a refusal: the type is named and the number of values
         // hidden behind it is printed (see `typed_data_fold_gate` for why this is
@@ -1784,7 +1800,7 @@ fn walk_struct_value(
         let n_fields = pool.fields_of(&declared)?.len();
         return td_fmt(
             view,
-            format_args!("{} {} fields not shown", label, n_fields),
+            format_args!("{} {} FIELDS NOT SHOWN", label, n_fields),
         );
     }
     walk_struct_fields(pool, ty_name, node_idx, label, depth + 1, view, display)
@@ -1882,7 +1898,7 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
         //
         // E-1 (2026-11-25): this used to be refused as unimplemented. The page is the
         // same skeleton as the typed send with ONE fee — legacy has no base fee and no
-        // priority tip, only `gas price`, so calling it "max fee" would describe a
+        // priority tip, only `GAS PRICE`, so calling it "MAX FEE" would describe a
         // scheme the operator is not signing.
         crate::chain::eth::scheme::EthScheme::Legacy => {
             let tx = from_rlp::parse_eip155_signing_request(req.sign_data)?;
@@ -1894,20 +1910,20 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
                     return Err(ShlosiloError::new(ShlosiloErrorKind::NetworkUnrecognized));
                 }
             }
-            view.push_str("eth send request")?;
+            view.push_str("ETH SEND REQUEST")?;
             push_chain(&mut view, tx.chain_id)?;
             push_destination(&mut view, tx.destination)?;
-            push_wei(&mut view, "value", tx.amount)?;
-            view.push_fmt(format_args!("gas limit {}", tx.gas_limit))?;
+            push_wei(&mut view, "VALUE", tx.amount)?;
+            view.push_fmt(format_args!("GAS LIMIT {}", tx.gas_limit))?;
             // The single fee this scheme pays, in the units the wire carries.
-            push_wei(&mut view, "gas price", tx.gas_price)?;
-            // Worst case the operator is authorizing: gas_limit × gas price + value.
+            push_wei(&mut view, "GAS PRICE", tx.gas_price)?;
+            // Worst case the operator is authorizing: gas_limit × GAS PRICE + value.
             let fee_ceiling = tx
                 .gas_price
                 .checked_mul(u128::from(tx.gas_limit))
                 .and_then(|ceiling| ceiling.checked_add(tx.amount));
             match fee_ceiling {
-                Some(total) => push_wei(&mut view, "max cost", total)?,
+                Some(total) => push_wei(&mut view, "MAX COST", total)?,
                 // Same rule as the typed page: a number nobody can print is a
                 // transaction nobody may confirm.
                 None => return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
@@ -1953,8 +1969,8 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
             // message the screen cannot show is a message nobody can judge. The bytes
             // are rendered as printable ASCII with everything else escaped, wrapped
             // across lines, and capped so a huge payload cannot crowd out the rest.
-            view.push_str("eth message sign")?;
-            view.push_fmt(format_args!("message {} bytes", req.sign_data.len()))?;
+            view.push_str("ETH MESSAGE SIGN")?;
+            view.push_fmt(format_args!("MESSAGE {} BYTES", req.sign_data.len()))?;
             push_sanitized_message(&mut view, req.sign_data)?;
             return Ok(view);
         }
@@ -1962,20 +1978,20 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
 
     // Review mirrors the sign path's policy: a pre-signed payload is not a request.
     let tx = from_rlp::parse_eip1559_signing_request(req.sign_data)?;
-    view.push_str("eth send request")?;
+    view.push_str("ETH SEND REQUEST")?;
     // Name the chain when we know it (shared with the legacy page).
     push_chain(&mut view, tx.chain_id)?;
     push_destination(&mut view, tx.destination)?;
-    push_wei(&mut view, "value", tx.amount)?;
-    view.push_fmt(format_args!("gas limit {}", tx.gas_limit))?;
+    push_wei(&mut view, "VALUE", tx.amount)?;
+    view.push_fmt(format_args!("GAS LIMIT {}", tx.gas_limit))?;
     // EIP-1559 pays two fees, and the one that decides what a send actually costs is
-    // the max fee. Both are printed in wei as the wire carries them: no unit
+    // the MAX FEE. Both are printed in wei as the wire carries them: no unit
     // conversion, because a rounded gwei figure would be a guess where the operator
     // needs the exact number they are authorizing.
-    push_wei(&mut view, "max fee", tx.max_fee_per_gas)?;
-    push_wei(&mut view, "priority fee", tx.max_priority_fee_per_gas)?;
+    push_wei(&mut view, "MAX FEE", tx.max_fee_per_gas)?;
+    push_wei(&mut view, "PRIORITY FEE", tx.max_priority_fee_per_gas)?;
     // The worst case is what the operator is actually authorizing: the fee ceiling
-    // multiplied by the gas limit, plus the value. Shown whenever it is representable;
+    // multiplied by the GAS LIMIT, plus the value. Shown whenever it is representable;
     // an amount that would overflow u128 is refused below rather than guessed.
     let gas_limit_u128 = u128::from(tx.gas_limit);
     let fee_ceiling = tx
@@ -1983,7 +1999,7 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
         .checked_mul(gas_limit_u128)
         .and_then(|ceiling| ceiling.checked_add(tx.amount));
     match fee_ceiling {
-        Some(total) => push_wei(&mut view, "max cost", total)?,
+        Some(total) => push_wei(&mut view, "MAX COST", total)?,
         // A value the model cannot represent is not a transaction this device may
         // review: the operator would be confirming a number nobody can show them.
         None => return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
@@ -2069,14 +2085,14 @@ pub fn build_xmr_request(view_sk: &[u8; 32], payload: &[u8], ws: &mut [u8]) -> R
 ///
 /// | line | content |
 /// |---|---|
-/// | 1 | `xmr send` (fixed title; the glass draws row 1 at 2x) |
-/// | 2 | `in <N> / out <M>` |
-/// | 3 | `send <amount> xmr` — the money leaving, change excluded |
-/// | 4 | `change <amount> xmr` — absent exactly when there is no change |
-/// | 5 | `fee <amount> xmr` — absent when it cannot be computed |
-/// | 6 | `unlock <N>` — absent when the wallet set no lock |
-/// | 7.. | `to: <address>` then `amount <n> xmr` (a subaddress adds `sub`) |
-/// | … | `and <N> more` when there are more destinations than the page itemizes |
+/// | 1 | `XMR SEND` (fixed title; the glass draws row 1 at 2x) |
+/// | 2 | `IN <N> / OUT <M>` |
+/// | 3 | `SEND <amount> XMR` — the money leaving, change excluded |
+/// | 4 | `CHANGE <amount> XMR` — absent exactly when there is no change |
+/// | 5 | `FEE <amount> XMR` — absent when it cannot be computed |
+/// | 6 | `UNLOCK <N>` — absent when the wallet set no lock |
+/// | 7.. | `TO: <address>` then `amount <n> xmr` (a subaddress adds `sub`) |
+/// | … | `AND <N> MORE` when there are more destinations than the page itemizes |
 ///
 /// Amounts always carry the `xmr` unit (a bare number was the topic of the 2026-11-05 review
 /// page review round), and addresses are shown in full, wrapped rather than abbreviated: the
@@ -2087,20 +2103,20 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
     view.input_count = u8::try_from(facts.in_count).unwrap_or(u8::MAX);
     view.output_count = u8::try_from(facts.out_count).unwrap_or(u8::MAX);
 
-    view.push_str("xmr send")?;
+    view.push_str("XMR SEND")?;
     view.push_fmt(format_args!(
         "in {} / out {}",
         facts.in_count, facts.out_count
     ))?;
-    push_xmr_amount(&mut view, "send", facts.send_total, "")?;
+    push_xmr_amount(&mut view, "SEND", facts.send_total, "")?;
     if facts.change != 0 {
-        push_xmr_amount(&mut view, "change", facts.change, "")?;
+        push_xmr_amount(&mut view, "CHANGE", facts.change, "")?;
     }
     if let Some(fee) = facts.fee {
-        push_xmr_amount(&mut view, "fee", fee, "")?;
+        push_xmr_amount(&mut view, "FEE", fee, "")?;
     }
     if facts.unlock_time != 0 {
-        view.push_fmt(format_args!("unlock {}", facts.unlock_time))?;
+        view.push_fmt(format_args!("UNLOCK {}", facts.unlock_time))?;
     }
 
     // Destinations, in wire order. The address texts sit back to back in `addr_text` in the
@@ -2115,15 +2131,15 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
         if address.is_empty() {
             // No displayable text (the wallet's `original` was empty or not printable ASCII):
             // fixed words, never payload bytes. The amount row still rides with it.
-            view.push_str("to: address unavailable")?;
+            view.push_str("TO: ADDRESS UNAVAILABLE")?;
         } else {
-            view.push_prefixed_wrapped("to: ", address)?;
+            view.push_prefixed_wrapped("TO: ", address)?;
         }
         // The amount belongs to the destination above it: no page break may separate them.
         view.glue_next_line();
         push_xmr_amount(
             &mut view,
-            "amount",
+            "AMOUNT",
             dest.amount,
             if dest.is_subaddress { " sub" } else { "" },
         )?;
@@ -2132,7 +2148,7 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
         // A fold, not a truncation: the number of destinations the page does not itemize is
         // printed, and the totals above already account for every one of them.
         view.push_fmt(format_args!(
-            "and {} more",
+            "AND {} MORE",
             facts.out_count - facts.dests_listed
         ))?;
     }
@@ -2215,7 +2231,7 @@ mod output_ownership_pins {
 
     /// A2-05 (external audit 2026-11-19): a path tail that is not a whole `u32` must not be
     /// chopped off and classified anyway — that invents a chain index out of a short read.
-    /// The row says `unclassified` instead of claiming `change` or `send`.
+    /// The row says `UNCLASSIFIED` instead of claiming `CHANGE` or `SEND`.
     #[test]
     fn truncated_path_is_not_classified() {
         // fingerprint(4) || one full element || 3 stray bytes
@@ -2264,8 +2280,8 @@ mod calldata_render_pins {
     use super::*;
 
     /// ETH-10 (external audit 2026-11-19): the confirmation page must distinguish
-    /// payments. Before this pin it printed only `call erc20 transfer`, so two different
-    /// recipients — or an approve of 1 vs. an unlimited allowance — were the same screen.
+    /// payments. Before this pin it printed only `call ERC20 TRANSFER`, so two different
+    /// recipients — or an approve of 1 vs. an UNLIMITED allowance — were the same screen.
     #[test]
     fn eth_calldata_rendering_distinguishes_who_and_how_much() {
         use crate::chain::eth::calldata::DecodedCalldata as D;
@@ -2298,22 +2314,22 @@ mod calldata_render_pins {
             amount: one,
         });
         assert_ne!(ta, ap);
-        assert!(ta.contains("erc20 transfer"), "{ta}");
+        assert!(ta.contains("ERC20 TRANSFER"), "{ta}");
         // `approve(address,uint256)` is shared by ERC-20 and ERC-721, so the label names
         // no family and the value is not called an allowance. (Before 2026-11-25 this
         // asserted "erc20 approve" — the Sepolia run showed an ERC-721 approve wearing
         // that label, which tells the operator the wrong thing.)
-        assert!(ap.contains("approve"), "{ap}");
-        assert!(!ap.contains("erc20"), "{ap}");
-        assert!(ap.contains("amount or token id"), "{ap}");
+        assert!(ap.contains("APPROVE"), "{ap}");
+        assert!(!ap.contains("ERC20"), "{ap}");
+        assert!(ap.contains("AMOUNT OR TOKEN ID"), "{ap}");
 
         let un = render(&D::Approve {
             spender: a,
             amount: unlimited,
         });
         assert!(
-            un.contains("unlimited"),
-            "unlimited allowance not called out: {un}"
+            un.contains("UNLIMITED"),
+            "UNLIMITED allowance not called out: {un}"
         );
         assert_ne!(un, ap, "1 unit and 2^256-1 rendered identically");
 
@@ -2321,7 +2337,7 @@ mod calldata_render_pins {
             name: "nft transfer",
             selector: [1, 2, 3, 4],
         });
-        assert!(ks.contains("args not decoded"), "{ks}");
+        assert!(ks.contains("ARGS NOT DECODED"), "{ks}");
     }
 }
 
@@ -2412,7 +2428,7 @@ mod review_pagination_pins {
         use crate::chain::eth::calldata::DecodedCalldata;
         use crate::encoding::cbor;
 
-        // ETH send with an approve calldata: `to:` + address and `spender` + value are
+        // ETH send with an approve calldata: `TO:` + address and `SPENDER` + `VALUE` are
         // the two pairs that were split on the real device.
         let mut data = alloc::vec![0x09, 0x5e, 0xa7, 0xb3];
         data.extend_from_slice(&[0u8; 12]);
@@ -2451,7 +2467,7 @@ mod review_pagination_pins {
 
         // every "label then value" pair: the value line must carry the glue bit
         for (i, t) in texts.iter().enumerate() {
-            if *t == "to:" || *t == "spender" || *t == "amount or token id" {
+            if *t == "TO:" || *t == "SPENDER" || *t == "AMOUNT OR TOKEN ID" {
                 assert!(
                     i + 1 < texts.len(),
                     "{t} is the last line — nothing to glue"
@@ -2475,7 +2491,7 @@ mod erc20_transfer_layout_pins {
     //! The page layout the operator actually saw on the mainnet acceptance run
     //! (2026-11-25, tx 0xb29c50b4…2ff0, firmware `e303033`): page 1 ends at the
     //! calldata label because the next line is a label whose value is glued to it, so
-    //! the whole `recipient` pair travels to page 2. Pinned as a layout, not as an
+    //! the whole `RECIPIENT` pair travels to page 2. Pinned as a layout, not as an
     //! implementation detail: if a line is added or the glue rules change, this test
     //! makes someone look at the screen again.
     use super::*;
@@ -2534,13 +2550,13 @@ mod erc20_transfer_layout_pins {
         assert_eq!(page_span(15, mask, 12, 1), (11, 4), "page 2: {texts:?}");
 
         // page 1 ends on the calldata label; its value pair opens page 2
-        assert_eq!(texts[10], "erc20 transfer");
-        assert_eq!(texts[11], "recipient");
+        assert_eq!(texts[10], "ERC20 TRANSFER");
+        assert_eq!(texts[11], "RECIPIENT");
         assert_eq!(texts[12], "0xd00387de9f68C9642e25d4c194d6e1cE233633C0");
-        assert_eq!(texts[13], "amount");
+        assert_eq!(texts[13], "AMOUNT");
         assert_eq!(texts[14], "1000000");
         // …and the destination pair sits together on page 1
-        assert_eq!(texts[2], "to:");
+        assert_eq!(texts[2], "TO:");
         assert_eq!(texts[3], "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
     }
 }
@@ -2598,9 +2614,9 @@ mod sepolia_acceptance_pins {
             amount: word(1),
         });
         for t in [&erc20, &erc721] {
-            assert!(!t.contains("erc20"), "no token-standard claim: {t}");
-            assert!(t.contains("approve"), "{t}");
-            assert!(t.contains("amount or token id"), "{t}");
+            assert!(!t.contains("ERC20"), "no token-standard claim: {t}");
+            assert!(t.contains("APPROVE"), "{t}");
+            assert!(t.contains("AMOUNT OR TOKEN ID"), "{t}");
             assert!(
                 t.contains("0x9bc5baF874d2DA8D216aE9f137804184EE5AfEF4"),
                 "spender must be the EIP-55 form: {t}"
@@ -2611,7 +2627,7 @@ mod sepolia_acceptance_pins {
     }
 
     /// `setApprovalForAll` (Sepolia tx 0xabfd5b23…): operator + the boolean verdict must
-    /// both be on the screen — "approved: no" is a revoke and reads differently.
+    /// both be on the screen — "APPROVED: NO" is a revoke and reads differently.
     #[test]
     fn set_approval_for_all_shows_the_verdict() {
         let operator = addr("9bc5baf874d2da8d216ae9f137804184ee5afef4");
@@ -2619,14 +2635,14 @@ mod sepolia_acceptance_pins {
             operator,
             approved: true,
         });
-        assert!(yes.contains("set approval for all"), "{yes}");
-        assert!(yes.contains("operator"), "{yes}");
-        assert!(yes.contains("approved: yes"), "{yes}");
+        assert!(yes.contains("SET APPROVAL FOR ALL"), "{yes}");
+        assert!(yes.contains("OPERATOR"), "{yes}");
+        assert!(yes.contains("APPROVED: YES"), "{yes}");
         let no = render(&DecodedCalldata::SetApprovalForAll {
             operator,
             approved: false,
         });
-        assert!(no.contains("approved: no"), "{no}");
+        assert!(no.contains("APPROVED: NO"), "{no}");
     }
 
     /// `increaseAllowance` (Sepolia tx 0x6da06d0d…) is ERC-20 only, so it keeps the
@@ -2637,7 +2653,7 @@ mod sepolia_acceptance_pins {
             spender: addr("9bc5baf874d2da8d216ae9f137804184ee5afef4"),
             added: word(10_000),
         });
-        assert!(t.contains("erc20 increase allowance"), "{t}");
+        assert!(t.contains("ERC20 INCREASE ALLOWANCE"), "{t}");
         assert!(t.contains("\n10000\n"), "{t}");
     }
 }
@@ -2689,14 +2705,14 @@ mod eth_unknown_call_pins {
         s
     }
 
-    /// Sepolia 2026-11-25: a deploy was labelled `call: unknown contract`, which reads
+    /// Sepolia 2026-11-25: a deploy was labelled `CALL: UNKNOWN CONTRACT`, which reads
     /// like a failed lookup against a contract that exists. There is no callee at all.
     #[test]
     fn contract_creation_says_deploy_not_unknown_contract() {
         let t = text(&request_with(&[0x61, 0x01, 0x40, 0x60, 0x80], None));
-        assert!(t.contains("to: contract creation"), "{t}");
-        assert!(t.contains("call: contract deploy"), "{t}");
-        assert!(!t.contains("unknown contract"), "{t}");
+        assert!(t.contains("TO: CONTRACT CREATION"), "{t}");
+        assert!(t.contains("CALL: CONTRACT DEPLOY"), "{t}");
+        assert!(!t.contains("UNKNOWN CONTRACT"), "{t}");
     }
 
     /// Same run: a non-standard selector (the dApp's `mint`) printed only
@@ -2707,11 +2723,11 @@ mod eth_unknown_call_pins {
         let mut cd = alloc::vec![0x3b, 0xb1, 0x38, 0x1bu8]; // mint-ish, not in our table
         cd.extend_from_slice(&[0u8; 32]);
         let t = text(&request_with(&cd, Some([0x86u8; 20])));
-        assert!(t.contains("call: unknown contract"), "{t}");
-        assert!(t.contains("selector 0x3bb1381b"), "{t}");
+        assert!(t.contains("CALL: UNKNOWN CONTRACT"), "{t}");
+        assert!(t.contains("SELECTOR 0X3bb1381b"), "{t}");
     }
 
-    /// A known selector with the wrong argument count keeps its "shape does not match"
+    /// A known selector with the wrong argument count keeps its "SHAPE DOES NOT MATCH"
     /// verdict and now also shows the selector, so a photo of the screen identifies the
     /// call without a debug channel.
     #[test]
@@ -2720,8 +2736,8 @@ mod eth_unknown_call_pins {
         let mut cd = alloc::vec![0x09, 0x5e, 0xa7, 0xb3];
         cd.extend_from_slice(&[0u8; 32]);
         let t = text(&request_with(&cd, Some([0x11u8; 20])));
-        assert!(t.contains("shape does not match"), "{t}");
-        assert!(t.contains("selector 0x095ea7b3"), "{t}");
+        assert!(t.contains("SHAPE DOES NOT MATCH"), "{t}");
+        assert!(t.contains("SELECTOR 0X095ea7b3"), "{t}");
     }
 }
 
@@ -2792,34 +2808,34 @@ mod eth_data_type_dispatch_pins {
     /// E-1 (2026-11-25): `data_type` 1 = legacy EIP-155 is reviewable now, and the
     /// page names the ONE fee this scheme pays.
     ///
-    /// A legacy transaction has a `gas price`, not a base fee and not a priority tip:
-    /// printing "max fee" here would describe a 1559 send the operator is not
-    /// approving. The worst case (gas_limit × gas price + value) is still shown,
+    /// A legacy transaction has a `GAS PRICE`, not a base fee and not a priority tip:
+    /// printing "MAX FEE" here would describe a 1559 send the operator is not
+    /// approving. The worst case (gas_limit × GAS PRICE + value) is still shown,
     /// because that is the ceiling they are authorizing either way.
     #[test]
     fn eth_review_renders_a_legacy_send_with_gas_price() {
         let payload = request_map(&legacy_preimage(1), 1, 1);
         let view = build_eth_ws(&payload).expect("legacy sends render");
         let text = joined(&view);
-        assert!(text.contains("eth send request"), "{text}");
-        assert!(text.contains("chain 1 ethereum mainnet"), "{text}");
-        assert!(text.contains("to:"), "{text}");
-        assert!(text.contains("value 1000000000000000 wei"), "{text}");
-        assert!(text.contains("gas limit 21000"), "{text}");
+        assert!(text.contains("ETH SEND REQUEST"), "{text}");
+        assert!(text.contains("CHAIN 1 ethereum mainnet"), "{text}");
+        assert!(text.contains("TO:"), "{text}");
+        assert!(text.contains("VALUE 1000000000000000 WEI"), "{text}");
+        assert!(text.contains("GAS LIMIT 21000"), "{text}");
         assert!(
-            text.contains("gas price 30000000000 wei"),
-            "legacy pays gas price, in wei: {text}"
+            text.contains("GAS PRICE 30000000000 WEI"),
+            "legacy pays GAS PRICE, in wei: {text}"
         );
         // 21000 * 30 gwei + 0.001 ETH
         assert!(
-            text.contains("max cost 1630000000000000 wei"),
-            "worst case = gas_limit × gas price + value: {text}"
+            text.contains("MAX COST 1630000000000000 WEI"),
+            "worst case = gas_limit × GAS PRICE + value: {text}"
         );
-        assert!(text.contains("data: none"), "{text}");
+        assert!(text.contains("DATA: NONE"), "{text}");
         // the two 1559-only fee words must not appear on a legacy page
         assert!(
-            !text.contains("max fee") && !text.contains("priority fee"),
-            "legacy has no max fee / priority fee: {text}"
+            !text.contains("MAX FEE") && !text.contains("PRIORITY FEE"),
+            "legacy has no MAX FEE / PRIORITY FEE: {text}"
         );
     }
 
@@ -2879,7 +2895,7 @@ mod eth_data_type_dispatch_pins {
         // control: the matching pairing renders
         let view =
             build_eth_ws(&request_map(&legacy_preimage(1), 1, 1)).expect("matching chain renders");
-        assert!(joined(&view).contains("chain 1 ethereum mainnet"));
+        assert!(joined(&view).contains("CHAIN 1 ethereum mainnet"));
     }
 
     /// `data_type` 4 dispatches on the first payload byte, mirroring the sign path: the
@@ -2959,9 +2975,9 @@ mod eth_personal_message_review_pins {
         let msg = b"Example `personal_sign` message";
         let view = build_eth_ws(&personal_request(msg)).expect("review");
         let joined = lines(&view).join("\n");
-        assert!(joined.contains("eth message sign"), "{joined}");
+        assert!(joined.contains("ETH MESSAGE SIGN"), "{joined}");
         assert!(
-            joined.contains(&alloc::format!("message {} bytes", msg.len())),
+            joined.contains(&alloc::format!("MESSAGE {} BYTES", msg.len())),
             "{joined}"
         );
         assert!(
@@ -2969,7 +2985,7 @@ mod eth_personal_message_review_pins {
             "the message text must be on the screen: {joined}"
         );
         assert!(
-            !joined.contains("cannot display"),
+            !joined.contains("CANNOT DISPLAY"),
             "personal_sign is signed now; the screen must show what is signed: {joined}"
         );
     }
@@ -3005,10 +3021,10 @@ mod eth_personal_message_review_pins {
         let view = build_eth_ws(&personal_request(&msg)).expect("review");
         let joined = lines(&view).join("\n");
         assert!(
-            joined.contains(&alloc::format!("message {len} bytes")),
+            joined.contains(&alloc::format!("MESSAGE {len} BYTES")),
             "{joined}"
         );
-        assert!(joined.contains("..truncated"), "{joined}");
+        assert!(joined.contains("..TRUNCATED"), "{joined}");
         assert!(
             view.lines().len() <= REVIEW_LINES_MAX,
             "the view stays bounded"
@@ -3048,7 +3064,7 @@ mod eth_amount_rendering_pins {
             to: [0x11u8; 20],
             amount: word(1_000_000),
         });
-        assert!(text.contains("erc20 transfer"), "{text}");
+        assert!(text.contains("ERC20 TRANSFER"), "{text}");
         assert!(
             text.contains("\n1000000\n"),
             "amount must be decimal: {text}"
@@ -3056,7 +3072,7 @@ mod eth_amount_rendering_pins {
         assert!(!text.contains("0x0f4240"), "hex is unreadable here: {text}");
     }
 
-    /// Zero and the "unlimited" sentinel keep their dedicated renderings.
+    /// Zero and the "UNLIMITED" sentinel keep their dedicated renderings.
     #[test]
     fn erc20_amount_edge_values() {
         assert!(view_for(&DecodedCalldata::Transfer {
@@ -3068,7 +3084,7 @@ mod eth_amount_rendering_pins {
             spender: [0x22u8; 20],
             amount: [0xffu8; 32],
         })
-        .contains("unlimited"));
+        .contains("UNLIMITED"));
     }
 
     /// A u256 amount is at most 78 digits, which fits one semantic line, so the review prints
@@ -3080,7 +3096,7 @@ mod eth_amount_rendering_pins {
     fn erc20_amount_too_wide_is_refused() {
         let mut view = ReviewView::new();
         let mut big = [0xffu8; 32];
-        big[0] = 0x7f; // not the unlimited sentinel, but a 77-digit number
+        big[0] = 0x7f; // not the UNLIMITED sentinel, but a 77-digit number
         let result = push_decoded_calldata(
             &mut view,
             &DecodedCalldata::Transfer {
@@ -3110,7 +3126,7 @@ mod eth_amount_rendering_pins {
                 .map(|l| l.as_str())
                 .collect::<alloc::vec::Vec<_>>()
         );
-        assert!(!joined.contains("..truncated"), "{joined}");
+        assert!(!joined.contains("..TRUNCATED"), "{joined}");
     }
 
     /// The refusal branch still exists for any builder whose line is wider than one semantic
@@ -3138,7 +3154,7 @@ mod eth_amount_rendering_pins {
             0xe1, 0xce, 0x23, 0x36, 0x33, 0xc0,
         ]);
         data.extend_from_slice(&word(1_000_000));
-        assert_eq!(data.len(), 68, "a real erc20 transfer request is 68 bytes");
+        assert_eq!(data.len(), 68, "a real ERC20 TRANSFER request is 68 bytes");
         let decoded = crate::chain::eth::calldata::decode_calldata(&data).expect("decodes");
         match decoded {
             DecodedCalldata::Transfer { to, amount } => {
@@ -3150,7 +3166,7 @@ mod eth_amount_rendering_pins {
                     "the screen showed this casing"
                 );
             }
-            _ => panic!("must decode as erc20 transfer"),
+            _ => panic!("must decode as ERC20 TRANSFER"),
         }
     }
 }
@@ -3191,7 +3207,7 @@ mod eth_typed_data_review_pins {
     }
 
     /// A real ERC-2612 permit renders the values the operator has to check: the primary
-    /// type, the domain it is bound to (name, chain, verifying contract) and every
+    /// type, the domain it is bound to (name, chain, VERIFYING CONTRACT) and every
     /// top-level field.
     #[test]
     fn typed_data_review_renders_a_permit() {
@@ -3203,12 +3219,12 @@ mod eth_typed_data_review_pins {
             text.push('\n');
         }
         for needle in [
-            "eth typed data",
-            "sign Permit",
-            "domain",
+            "ETH TYPED DATA",
+            "SIGN Permit",
+            "DOMAIN",
             "name USD Coin",
-            "chain 1 ethereum mainnet",
-            "verifying contract",
+            "CHAIN 1 ethereum mainnet",
+            "VERIFYING CONTRACT",
             // the address is re-encoded as EIP-55, not echoed as the wire's lowercase form
             "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
             "owner",
@@ -3298,12 +3314,12 @@ mod eth_send_fee_review_pins {
     fn eth_send_review_shows_both_fees() {
         let view = build_eth_ws(&typed_request(&unsigned_1559(), 1)).expect("review");
         let text = joined(&view);
-        assert!(text.contains("max fee 2000000000 wei"), "{text}");
-        assert!(text.contains("priority fee 1000000000 wei"), "{text}");
-        // the fee lines sit next to the gas limit, not somewhere else on the page
-        let idx_gas = text.find("gas limit 21000").expect("gas line");
-        let idx_max = text.find("max fee").expect("max fee line");
-        assert!(idx_gas < idx_max, "fee lines follow the gas limit: {text}");
+        assert!(text.contains("MAX FEE 2000000000 WEI"), "{text}");
+        assert!(text.contains("PRIORITY FEE 1000000000 WEI"), "{text}");
+        // the fee lines sit next to the GAS LIMIT, not somewhere else on the page
+        let idx_gas = text.find("GAS LIMIT 21000").expect("gas line");
+        let idx_max = text.find("MAX FEE").expect("MAX FEE line");
+        assert!(idx_gas < idx_max, "fee lines follow the GAS LIMIT: {text}");
     }
 
     /// The signer refuses a request whose chain_id disagrees with its transaction, so the
@@ -3331,25 +3347,25 @@ mod eth_send_fee_review_pins {
         // 21_000 * 2_000_000_000 + 12_345
         let want = 21_000u128 * 2_000_000_000u128 + 12_345u128;
         assert!(
-            text.contains(&alloc::format!("max cost {} wei", want)),
+            text.contains(&alloc::format!("MAX COST {} WEI", want)),
             "worst-case cost missing: {text}"
         );
         assert!(
-            text.contains("value 12345 wei"),
+            text.contains("VALUE 12345 WEI"),
             "value needs its unit: {text}"
         );
         // every amount line states its unit
         for line in text.lines() {
             let has_number = line.chars().any(|c| c.is_ascii_digit());
             if has_number
-                && (line.starts_with("value")
-                    || line.starts_with("max fee")
-                    || line.starts_with("priority fee")
-                    || line.starts_with("max cost")
-                    || line.starts_with("gas limit"))
+                && (line.starts_with("VALUE")
+                    || line.starts_with("MAX FEE")
+                    || line.starts_with("PRIORITY FEE")
+                    || line.starts_with("MAX COST")
+                    || line.starts_with("GAS LIMIT"))
             {
                 assert!(
-                    line.ends_with(" wei") || line.starts_with("gas limit"),
+                    line.ends_with(" WEI") || line.starts_with("GAS LIMIT"),
                     "amount line without its unit: {line}"
                 );
             }
@@ -3361,6 +3377,216 @@ mod eth_send_fee_review_pins {
     #[test]
     fn eth_send_review_accepts_matching_chain_id() {
         let view = build_eth_ws(&typed_request(&unsigned_1559(), 1)).expect("review");
-        assert!(joined(&view).contains("chain 1"));
+        assert!(joined(&view).contains("CHAIN 1"));
+    }
+}
+
+#[cfg(test)]
+mod case_policy_pins {
+    use super::*;
+    use alloc::format;
+
+    fn joined(view: &ReviewView) -> alloc::string::String {
+        let mut text = alloc::string::String::new();
+        for line in view.lines() {
+            text.push_str(line.as_str());
+            text.push('\n');
+        }
+        text
+    }
+
+    #[test]
+    fn fixed_push_str_and_push_fmt_lines_are_uppercase() {
+        let mut view = ReviewView::new();
+        view.push_str("send").expect("fixed line");
+        view.push_fmt(format_args!("value {} wei", 42))
+            .expect("fixed line");
+        view.push_fmt(format_args!("GAS LIMIT {}", 21_000))
+            .expect("fixed line");
+        view.push_str("ERC20 TRANSFER").expect("fixed line");
+        assert_eq!(
+            joined(&view),
+            "SEND\nVALUE 42 WEI\nGAS LIMIT 21000\nERC20 TRANSFER\n"
+        );
+    }
+
+    #[test]
+    fn preserve_case_helpers_keep_mixed_case_bytes() {
+        let mut view = ReviewView::new();
+        view.push_str_preserve_case("MiXeD")
+            .expect("preserved string");
+        view.push_fmt_preserve_case(format_args!("MiXeD {}", "AbC"))
+            .expect("preserved formatted string");
+        assert_eq!(joined(&view), "MiXeD\nMiXeD AbC\n");
+    }
+
+    #[cfg(feature = "chain-eth")]
+    #[test]
+    fn selector_prefix_is_uppercase_but_hex_digits_stay_lowercase() {
+        use crate::chain::eth::calldata::DecodedCalldata as D;
+
+        let mut view = ReviewView::new();
+        push_decoded_calldata(
+            &mut view,
+            &D::KnownSelector {
+                name: "nFtTransfer",
+                selector: [0xde, 0xad, 0xbe, 0xef],
+            },
+        )
+        .expect("selector renders");
+        assert_eq!(
+            joined(&view),
+            "nFtTransfer\nARGS NOT DECODED\nSELECTOR 0Xdeadbeef\n"
+        );
+    }
+
+    #[test]
+    fn push_wrapped_preserves_mixed_case_short_and_long_values() {
+        let long = "MiXeD AbC ".repeat(20);
+        let values = [
+            "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+            "59XTb28LSyCW8V1vMQZcfLFNuVUTTm8rp23NRiULyUbdQ8eWa4kNygGdCMjuTF8yHW7kySrSq7qbQLfkaPAycvEBDdVAWtX",
+            "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+            "Example `personal_sign` message",
+            long.as_str(),
+        ];
+        for value in values {
+            let mut view = ReviewView::new();
+            view.push_wrapped(value).expect("mixed-case value");
+            let mut shown = alloc::string::String::new();
+            for line in view.lines() {
+                shown.push_str(line.as_str());
+            }
+            assert_eq!(shown, value, "wrapped value changed bytes");
+        }
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn btc_warning_rows_are_uppercase() {
+        let flags = flag::SIGHASH_UNSAFE
+            | flag::FEE_GT_AMOUNT
+            | flag::HIGH_FEE
+            | flag::UNKNOWN_CALLDATA
+            | flag::MANY_OUTPUTS;
+        let warnings = warn_lines(flags)
+            .into_iter()
+            .flatten()
+            .collect::<alloc::vec::Vec<_>>();
+        assert_eq!(warnings.len(), 5);
+        for warning in warnings {
+            assert!(
+                warning.bytes().all(|byte| !byte.is_ascii_lowercase()),
+                "{warning}"
+            );
+        }
+    }
+
+    #[cfg(feature = "chain-eth")]
+    #[test]
+    fn typed_data_dynamic_names_types_and_values_preserve_case() {
+        use crate::encoding::cbor;
+
+        let long_value = "MiXeD AbC ".repeat(20);
+        let json = format!(
+            r#"{{"types":{{"EIP712Domain":[{{"name":"name","type":"string"}},{{"name":"chainId","type":"uint256"}},{{"name":"verifyingContract","type":"address"}}],"MiXeDPrimary":[{{"name":"custodianName","type":"string"}},{{"name":"child","type":"MiXeDChild"}},{{"name":"longNote","type":"string"}}],"MiXeDChild":[{{"name":"tokenName","type":"string"}}]}},"primaryType":"MiXeDPrimary","domain":{{"name":"AcMe Domain","chainId":1,"verifyingContract":"0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"}},"message":{{"custodianName":"Alice Smith","child":{{"tokenName":"USDCoin"}},"longNote":"{long_value}"}}}}"#
+        );
+        let payload = cbor::encode_map(&[
+            (
+                cbor::encode_uint(1),
+                cbor::encode_tag(37, &cbor::encode_bytes(&[0x9bu8; 16])),
+            ),
+            (cbor::encode_uint(2), cbor::encode_bytes(json.as_bytes())),
+            (cbor::encode_uint(3), cbor::encode_uint(2)),
+        ]);
+        let view = build_eth_ws(&payload).expect("mixed-case typed data renders");
+        let lines = view
+            .lines()
+            .iter()
+            .map(|line| line.as_str())
+            .collect::<alloc::vec::Vec<_>>();
+        assert!(lines.contains(&"ETH TYPED DATA"), "{lines:?}");
+        assert!(lines.contains(&"SIGN MiXeDPrimary"), "{lines:?}");
+        assert!(lines.contains(&"name AcMe Domain"), "{lines:?}");
+        assert!(lines.contains(&"CHAIN 1 ethereum mainnet"), "{lines:?}");
+        assert!(
+            lines.contains(&"VERIFYING CONTRACT 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
+            "{lines:?}"
+        );
+        assert!(lines.contains(&"custodianName Alice Smith"), "{lines:?}");
+        assert!(lines.contains(&"child STRUCT MiXeDChild"), "{lines:?}");
+        assert!(lines.contains(&"child.tokenName USDCoin"), "{lines:?}");
+
+        let start = lines
+            .iter()
+            .position(|line| *line == "longNote")
+            .expect("long field label");
+        let shown = lines[start + 1..]
+            .iter()
+            .copied()
+            .collect::<alloc::string::String>();
+        assert_eq!(shown, long_value, "long typed-data value changed bytes");
+    }
+
+    #[cfg(feature = "chain-eth")]
+    #[test]
+    fn known_selector_and_shape_mismatch_preserve_function_names() {
+        use crate::chain::eth::calldata::DecodedCalldata as D;
+
+        let mut known = ReviewView::new();
+        push_decoded_calldata(
+            &mut known,
+            &D::KnownSelector {
+                name: "nFtTransfer",
+                selector: [0xde, 0xad, 0xbe, 0xef],
+            },
+        )
+        .expect("known selector renders");
+        let known = joined(&known);
+        assert!(known.starts_with("nFtTransfer\n"), "{known}");
+        assert!(known.contains("ARGS NOT DECODED"), "{known}");
+        assert!(known.contains("SELECTOR 0Xdeadbeef"), "{known}");
+
+        let mut mismatch = ReviewView::new();
+        push_decoded_calldata(
+            &mut mismatch,
+            &D::ShapeMismatch {
+                name: "transferFrom",
+                selector: [0x01, 0x02, 0x03, 0x04],
+            },
+        )
+        .expect("shape mismatch renders");
+        let mismatch = joined(&mismatch);
+        assert!(mismatch.starts_with("transferFrom\n"), "{mismatch}");
+        assert!(mismatch.contains("SHAPE DOES NOT MATCH"), "{mismatch}");
+    }
+
+    #[cfg(feature = "chain-xmr")]
+    #[test]
+    fn xmr_prefix_is_uppercase_but_the_address_is_byte_exact() {
+        const ADDRESS: &str = "59XTb28LSyCW8V1vMQZcfLFNuVUTTm8rp23NRiULyUbdQ8eWa4kNygGdCMjuTF8yHW7kySrSq7qbQLfkaPAycvEBDdVAWtX";
+        let facts = XmrReviewFacts {
+            tx_count: 1,
+            in_count: 1,
+            in_total: 1_000_000,
+            out_count: 1,
+            send_total: 1_000_000,
+            change: 0,
+            fee: Some(0),
+            unlock_time: 0,
+            dests: [crate::chain::xmr::review_facts::XmrDestFact {
+                amount: 1_000_000,
+                text_len: ADDRESS.len() as u16,
+                is_subaddress: false,
+            }; crate::chain::xmr::review_facts::XMR_REVIEW_DESTS_MAX],
+            dests_listed: 1,
+        };
+        let view = build_xmr(&facts, ADDRESS.as_bytes()).expect("XMR page renders");
+        let expected = format!("TO: {ADDRESS}");
+        assert!(
+            view.lines().iter().any(|line| line.as_str() == expected),
+            "{}",
+            joined(&view)
+        );
     }
 }

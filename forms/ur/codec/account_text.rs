@@ -221,11 +221,11 @@ impl ExportFormat {
     /// `...JsonUnlabelled`) precisely so no protocol code carries a brand.
     pub fn screen_label(self) -> &'static str {
         match self {
-            Self::UrCryptoAccount => "ur:crypto-account",
-            Self::BitcoinXpubUri => "bitcoin:?xpub=&label=",
-            Self::UrCryptoHdKey => "ur:crypto-hdkey",
-            Self::MoneroViewOnlyJsonUnlabelled => "json: monero (feather)",
-            Self::MoneroViewOnlyJsonLabelled => "json: monero (cake)",
+            Self::UrCryptoAccount => "UR:CRYPTO-ACCOUNT",
+            Self::BitcoinXpubUri => "BITCOIN:?XPUB=&LABEL=",
+            Self::UrCryptoHdKey => "UR:CRYPTO-HDKEY",
+            Self::MoneroViewOnlyJsonUnlabelled => "JSON: MONERO (FEATHER)",
+            Self::MoneroViewOnlyJsonLabelled => "JSON: MONERO (CAKE)",
         }
     }
 
@@ -237,11 +237,11 @@ impl ExportFormat {
     /// `screen_label` for every variant.
     pub fn screen_label_cstr(self) -> &'static core::ffi::CStr {
         match self {
-            Self::UrCryptoAccount => c"ur:crypto-account",
-            Self::BitcoinXpubUri => c"bitcoin:?xpub=&label=",
-            Self::UrCryptoHdKey => c"ur:crypto-hdkey",
-            Self::MoneroViewOnlyJsonUnlabelled => c"json: monero (feather)",
-            Self::MoneroViewOnlyJsonLabelled => c"json: monero (cake)",
+            Self::UrCryptoAccount => c"UR:CRYPTO-ACCOUNT",
+            Self::BitcoinXpubUri => c"BITCOIN:?XPUB=&LABEL=",
+            Self::UrCryptoHdKey => c"UR:CRYPTO-HDKEY",
+            Self::MoneroViewOnlyJsonUnlabelled => c"JSON: MONERO (FEATHER)",
+            Self::MoneroViewOnlyJsonLabelled => c"JSON: MONERO (CAKE)",
         }
     }
 }
@@ -298,12 +298,34 @@ mod tests {
         assert_eq!(ExportFormat::ALL.len(), 5);
         let labels: heapless::Vec<&str, 5> =
             ExportFormat::ALL.iter().map(|f| f.screen_label()).collect();
-        assert_eq!(labels[0], "ur:crypto-account");
-        assert_eq!(labels[1], "bitcoin:?xpub=&label=");
-        assert_eq!(labels[4], "json: monero (cake)");
+        assert_eq!(labels[0], "UR:CRYPTO-ACCOUNT");
+        assert_eq!(labels[1], "BITCOIN:?XPUB=&LABEL=");
+        assert_eq!(labels[4], "JSON: MONERO (CAKE)");
         for l in &labels {
-            assert!(!l.contains("multi-accounts"), "dropped shape still listed");
+            assert!(!l.contains("MULTI-ACCOUNTS"), "dropped shape still listed");
+            assert!(
+                l.bytes().all(|byte| !byte.is_ascii_lowercase()),
+                "screen label {l:?} is not uppercase"
+            );
         }
+    }
+
+    #[test]
+    fn uppercase_screen_labels_do_not_change_export_payload_bytes() {
+        let mut uri = [0u8; 512];
+        let n = btc_xpub_uri(&[0u8; 78], "MiXeD-Wallet", &mut uri).expect("URI export");
+        let uri = core::str::from_utf8(&uri[..n]).expect("URI is UTF-8");
+        assert!(uri.ends_with("&label=MiXeD-Wallet"), "{uri}");
+
+        let address = "4AdUndXHHZ6cfufTMvppY6JwXNouMBzSkbLYfpAV5Usx3skxNgYeYTRj5UzqtReoS44qo9mtmXCqY45DJ852K5Jv2684Rge";
+        let view_key = "aB".repeat(32);
+        let mut json = [0u8; 512];
+        let n = monero_viewkey_json_labelled("MiXeD-Wallet", address, &view_key, 123456, &mut json)
+            .expect("JSON export");
+        let json = core::str::from_utf8(&json[..n]).expect("JSON is UTF-8");
+        assert!(json.contains(r#""label":"MiXeD-Wallet""#), "{json}");
+        assert!(json.contains(address), "{json}");
+        assert!(json.contains(&view_key), "{json}");
     }
 
     #[test]

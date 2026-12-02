@@ -158,7 +158,7 @@ fn eth_review_names_the_chain() {
         .map(|l| l.as_str().to_string())
         .collect();
     assert!(
-        lines.iter().any(|s| s == "chain 1 ethereum mainnet"),
+        lines.iter().any(|s| s == "CHAIN 1 ethereum mainnet"),
         "review must name the chain: {lines:?}"
     );
 }

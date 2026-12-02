@@ -544,7 +544,7 @@ fn run_loop<C: Carrier>(
         //
         // The workspace covers exactly `SignWsLayout::compute().total`, so a failed carve
         // means the layout and the caller's span disagree — report it as the capacity failure
-        // forms' word table already has for "request too large" rather than panicking.
+        // forms' word table already has for "REQUEST TOO LARGE" rather than panicking.
         let Some(mut sign_ws) = carve_sign_ws(sign_ws) else {
             return Err(refuse(
                 carrier,
@@ -749,6 +749,8 @@ fn capacity_failure(required: usize) -> ShlosiloError {
     )
 }
 
+const SIGN_FAILURE_FALLBACK: &str = "SIGN FAILED";
+
 /// Show forms' fixed words for a refusal, then report it.
 ///
 /// This is the whole failure path on purpose: one class phrase from forms' table, never
@@ -761,7 +763,7 @@ fn refuse<C: Carrier>(carrier: &mut C, error: ShlosiloError) -> ShellError {
         .to_str()
         // A fixed CStr from forms is always UTF-8; the fallback keeps the fail-closed
         // property if that ever stops being true (never show raw bytes on a screen).
-        .unwrap_or("sign failed");
+        .unwrap_or(SIGN_FAILURE_FALLBACK);
     let mut rows: [&str; 3] = ["", "", ""];
     let used = text.lines().count().min(rows.len());
     for (slot, line) in rows.iter_mut().zip(text.lines()) {
@@ -779,6 +781,11 @@ fn refuse<C: Carrier>(carrier: &mut C, error: ShlosiloError) -> ShellError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_failure_fallback_is_exact_uppercase() {
+        assert_eq!(SIGN_FAILURE_FALLBACK, "SIGN FAILED");
+    }
 
     #[test]
     fn clearing_exchange_history_erases_every_digest_slot() {

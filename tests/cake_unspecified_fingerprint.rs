@@ -147,7 +147,7 @@ fn review_still_marks_change_when_the_fingerprint_is_unspecified() {
         .map(|l| l.as_str().to_string())
         .collect();
     assert!(
-        lines.iter().any(|l| l.contains("change")),
+        lines.iter().any(|l| l.contains("CHANGE")),
         "the fixture's change output must be labelled, got: {lines:?}"
     );
 }

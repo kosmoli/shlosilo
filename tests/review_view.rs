@@ -88,7 +88,7 @@ fn btc_psbt_review_summarizes_real_sparrow_fixture() {
     .expect("review builds for the Sparrow fixture");
 
     let l = lines(&view);
-    assert_eq!(l[0], "in 1 / out 2", "lines = {l:?}");
+    assert_eq!(l[0], "IN 1 / OUT 2", "lines = {l:?}");
     // Fixture oracle (comment in tests/p63_btc_psbt.rs): 1 input of 651157 sat,
     // outputs 1000 + 650087 sat -> fee 70 sat
     //
@@ -96,7 +96,7 @@ fn btc_psbt_review_summarizes_real_sparrow_fixture() {
     // which BIP-174 makes the coordinator's declaration - nothing binds it to the outpoint, so the
     // true input total can only be LARGER and the fee can only be higher. The line says so (`>=`)
     // and the risk bit records it, instead of printing an exact-looking number.
-    assert_eq!(l[1], "fee >= 70 sats", "lines = {l:?}");
+    assert_eq!(l[1], "FEE >= 70 SATS", "lines = {l:?}");
     assert_ne!(
         view.flags & review::flag::FEE_UNVERIFIED,
         0,
@@ -113,46 +113,46 @@ fn btc_psbt_review_summarizes_real_sparrow_fixture() {
     // `~` so it cannot be read as exact. 1 P2WPKH input + 2 P2WPKH outputs =
     // 44 + 272 + 124 + 124 = 564 WU = 141 vB; 70 sat over that is 0.5 sat/vB.
     assert!(
-        l.iter().any(|s| s == "fee rate ~0.50 sat/vB"),
+        l.iter().any(|s| s == "FEE RATE ~0.50 SAT/VB"),
         "estimated fee rate line missing: {l:?}"
     );
     assert!(
-        l.iter().any(|s| s == "replaceable yes"),
+        l.iter().any(|s| s == "REPLACEABLE YES"),
         "RBF state must be shown as-is (info line): {l:?}"
     );
     assert!(
-        !l.iter().any(|s| s.starts_with("warn: replaceable")),
+        !l.iter().any(|s| s.starts_with("WARN: REPLACEABLE")),
         "RBF must not be a warn (it dilutes real risk warnings): {l:?}"
     );
     assert!(
-        !l.iter().any(|s| s == "warn: high fee"),
+        !l.iter().any(|s| s == "WARN: HIGH FEE"),
         "a 70 sat fee must not be reported as high: {l:?}"
     );
     // When a value cannot be judged, show it as-is: locktime must appear as an info
     // line with its domain labelled, never swallowed.
     let lt = l
         .iter()
-        .find(|s| s.starts_with("locktime "))
+        .find(|s| s.starts_with("LOCKTIME "))
         .unwrap_or_else(|| panic!("locktime value must be shown (operator decides): {l:?}"));
     assert!(
-        lt.ends_with(" height") || lt.ends_with(" height ignored"),
+        lt.ends_with(" HEIGHT") || lt.ends_with(" HEIGHT IGNORED"),
         "fixture is a height-type locktime, domain label should be height: {lt}"
     );
     // Risk lines precede the body and must not be pushed below the fold.
-    let first_send = l.iter().position(|s| s.starts_with("send ")).unwrap();
-    if let Some(first_warn) = l.iter().position(|s| s.starts_with("warn:")) {
+    let first_send = l.iter().position(|s| s.starts_with("SEND ")).unwrap();
+    if let Some(first_warn) = l.iter().position(|s| s.starts_with("WARN:")) {
         assert!(
             first_warn < first_send,
             "risk lines must precede amount lines: {l:?}"
         );
     }
-    assert!(l.iter().any(|s| s == "send 1000 sats"), "lines = {l:?}");
+    assert!(l.iter().any(|s| s == "SEND 1000 SATS"), "lines = {l:?}");
     // Output addresses follow Bitcoin Core encoding rules (P2WPKH on tb1).
     // Shape: a `send <amount> sats` line followed by the address line (long addresses wrap).
     let send_rows: Vec<usize> = l
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.starts_with("send "))
+        .filter(|(_, s)| s.starts_with("SEND "))
         .map(|(i, _)| i)
         .collect();
     assert_eq!(
@@ -218,7 +218,7 @@ fn btc_unknown_output_script_degrades_to_fixed_words() {
 
     let l = lines(&view);
     assert!(
-        l.iter().any(|s| s == "address unknown"),
+        l.iter().any(|s| s == "ADDRESS UNKNOWN"),
         "OP_RETURN output should degrade to a fixed word: {l:?}"
     );
     assert!(
@@ -282,21 +282,21 @@ fn eth_transaction_review_renders_eip55_destination() {
     assert_eq!(
         l,
         vec![
-            "eth send request".to_string(),
-            "chain 1 ethereum mainnet".to_string(),
-            "to:".to_string(),
+            "ETH SEND REQUEST".to_string(),
+            "CHAIN 1 ethereum mainnet".to_string(),
+            "TO:".to_string(),
             "0x2222222222222222222222222222222222222222".to_string(),
             // Every amount line states its unit — a bare number next to a `wei` line
             // is the mixed-unit screen that gets misread.
-            "value 999 wei".to_string(),
-            "gas limit 21000".to_string(),
+            "VALUE 999 WEI".to_string(),
+            "GAS LIMIT 21000".to_string(),
             // EIP-1559 dual fee: the operator authorizes a maximum, so it is on the
             // screen (wei, unconverted).
-            "max fee 2000000000 wei".to_string(),
-            "priority fee 1000000000 wei".to_string(),
+            "MAX FEE 2000000000 WEI".to_string(),
+            "PRIORITY FEE 1000000000 WEI".to_string(),
             // …and the ceiling that follows from them: gas_limit × max_fee + value.
-            "max cost 42000000000999 wei".to_string(),
-            "data: none".to_string(),
+            "MAX COST 42000000000999 WEI".to_string(),
+            "DATA: NONE".to_string(),
         ],
         "rendered ETH review view changed: {l:?}"
     );
@@ -487,7 +487,7 @@ fn review_ffi_packs_lines_and_meta() {
         count as usize,
         "line count does not match the blob"
     );
-    assert_eq!(&parts[0], b"in 1 / out 2");
+    assert_eq!(&parts[0], b"IN 1 / OUT 2");
     assert_eq!(in_out >> 16, 1, "input count");
     assert_eq!(in_out & 0xffff, 2, "output count");
     assert!(flags & u32::from(flag::RBF) != 0, "flags should carry RBF");
@@ -621,11 +621,11 @@ fn change_output_is_labelled_when_our_fingerprint_is_known() {
     .expect("review builds");
     let l = lines(&view);
     assert!(
-        l.iter().any(|s| s.starts_with("change ")),
+        l.iter().any(|s| s.starts_with("CHANGE ")),
         "change must be labelled when our fingerprint is known: {l:?}"
     );
     assert!(
-        l.iter().any(|s| s.starts_with("send ")),
+        l.iter().any(|s| s.starts_with("SEND ")),
         "payment output should still be labelled send: {l:?}"
     );
 }
@@ -652,17 +652,17 @@ fn taproot_outputs_are_labelled_from_the_output_tap_derivation() {
 
     // m/86'/1'/0'/1/0 - chain index 1 = change
     assert!(
-        l.iter().any(|s| s == "change 398 sats"),
+        l.iter().any(|s| s == "CHANGE 398 SATS"),
         "taproot change must be labelled change: {l:?}"
     );
     // m/86'/1'/0'/0/3 - chain index 0, our own receive address: a self-payment,
     // which is neither a payment to a stranger nor change
     assert!(
-        l.iter().any(|s| s == "to you 500 sats"),
+        l.iter().any(|s| s == "TO YOU 500 SATS"),
         "our own receive output must read to you: {l:?}"
     );
     assert!(
-        !l.iter().any(|s| s.starts_with("send ")),
+        !l.iter().any(|s| s.starts_with("SEND ")),
         "nothing in this PSBT leaves the wallet: {l:?}"
     );
     // both outputs are P2TR, so both addresses are bech32m
@@ -693,7 +693,7 @@ fn taproot_default_sighash_is_not_a_warning() {
     .expect("review builds");
     let l = lines(&view);
     assert!(
-        !l.iter().any(|s| s.contains("sighash")),
+        !l.iter().any(|s| s.contains("SIGHASH")),
         "SIGHASH_DEFAULT must not be flagged: {l:?}"
     );
 
@@ -721,7 +721,7 @@ fn taproot_default_sighash_is_not_a_warning() {
     )
     .expect("review builds for the patched copy");
     assert!(
-        lines(&view2).iter().any(|s| s.contains("sighash")),
+        lines(&view2).iter().any(|s| s.contains("SIGHASH")),
         "SIGHASH_NONE must still be flagged: {:?}",
         lines(&view2)
     );
@@ -824,13 +824,13 @@ fn btc_legacy_p2pkh_review_shows_fee_and_rate() {
     .expect("review builds for a legacy P2PKH PSBT");
 
     let l = lines(&view);
-    assert_eq!(l[0], "in 1 / out 1", "lines = {l:?}");
+    assert_eq!(l[0], "IN 1 / OUT 1", "lines = {l:?}");
     // regtest fixture: 50,000,000 sat in, 49,990,000 sat out -> fee 10,000 sat
     //
     // Control for the line above: this input carries NON_WITNESS_UTXO, whose transaction is hashed
     // against the outpoint, so the amount is VERIFIED and the fee stays an exact figure with no
     // risk bit. Without this pair, "always print >=" would pass the test above unnoticed.
-    assert_eq!(l[1], "fee 10000 sats", "lines = {l:?}");
+    assert_eq!(l[1], "FEE 10000 SATS", "lines = {l:?}");
     assert_eq!(
         view.flags & review::flag::FEE_UNVERIFIED,
         0,
@@ -849,7 +849,7 @@ fn btc_legacy_p2pkh_review_shows_fee_and_rate() {
     // over a base of 40 WU (no witness section) = 768 WU; 400*10000/768 = 5208
     // hundredths. A marker/flag charge or a 588-WU input would move this line.
     assert!(
-        l.iter().any(|line| line == "fee rate ~52.08 sat/vB"),
+        l.iter().any(|line| line == "FEE RATE ~52.08 SAT/VB"),
         "legacy fee rate must price the legacy weights: {l:?}"
     );
 }

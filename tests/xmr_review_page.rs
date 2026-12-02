@@ -75,18 +75,18 @@ fn the_lab_fixture_page_carries_the_wallets_own_figures() {
     assert_eq!(
         summary,
         [
-            "xmr send",
-            "in 1 / out 1",
-            "send 0.001 xmr",
-            "change 0.09896958 xmr",
-            "fee 0.00003042 xmr",
+            "XMR SEND",
+            "IN 1 / OUT 1",
+            "SEND 0.001 XMR",
+            "CHANGE 0.09896958 XMR",
+            "FEE 0.00003042 XMR",
         ],
         "the summary rows must be the wallet's own figures (page was {shown:#?})"
     );
     assert_eq!(view.input_count, 1);
     assert_eq!(view.output_count, 1);
     // The amount row closes the destination block, glued to the address above it.
-    assert_eq!(shown.last().map(String::as_str), Some("amount 0.001 xmr"));
+    assert_eq!(shown.last().map(String::as_str), Some("AMOUNT 0.001 XMR"));
     // The address now fits one semantic line, so the destination block is two rows: the
     // `to: <address>` row and the amount row glued under it. Only the amount row is barred from
     // opening a page — the `to:` row is the block's first row and may start one.
@@ -113,11 +113,11 @@ fn the_destination_address_is_shown_whole() {
     let shown = lines(&view);
     let to_row = shown
         .iter()
-        .find(|line| line.starts_with("to: "))
+        .find(|line| line.starts_with("TO: "))
         .expect("a `to: ` row");
     assert_eq!(
         to_row,
-        &format!("to: {LAB_ADDRESS}"),
+        &format!("TO: {LAB_ADDRESS}"),
         "the row must carry the whole address, not a prefix"
     );
     assert!(
@@ -140,17 +140,17 @@ fn no_row_carries_payload_bytes_or_a_container_name() {
             line.is_ascii() && line.bytes().all(|b| (0x20..0x7f).contains(&b)),
             "row {line:?} is not printable ASCII"
         );
-        let fixed = line == "xmr send"
-            || line.starts_with("in ")
-            || line.starts_with("send ")
-            || line.starts_with("change ")
-            || line.starts_with("fee ")
-            || line.starts_with("unlock ")
-            || line.starts_with("amount ")
-            || line.starts_with("and ")
-            || line == "to: address unavailable";
+        let fixed = line == "XMR SEND"
+            || line.starts_with("IN ")
+            || line.starts_with("SEND ")
+            || line.starts_with("CHANGE ")
+            || line.starts_with("FEE ")
+            || line.starts_with("UNLOCK ")
+            || line.starts_with("AMOUNT ")
+            || line.starts_with("AND ")
+            || line == "TO: ADDRESS UNAVAILABLE";
         let address_piece = line
-            .strip_prefix("to: ")
+            .strip_prefix("TO: ")
             .map(|rest| LAB_ADDRESS.contains(rest))
             .unwrap_or(false)
             || (line.bytes().all(|b| LAB_ADDRESS.as_bytes().contains(&b)));
@@ -237,18 +237,18 @@ fn change_and_fee_rows_are_absent_when_they_cannot_be_shown() {
     };
     let no_change = lines(&review::build_xmr(&facts, &[]).expect("page"));
     assert!(
-        !no_change.iter().any(|line| line.starts_with("change ")),
+        !no_change.iter().any(|line| line.starts_with("CHANGE ")),
         "a zero change must not draw a change row ({no_change:#?})"
     );
     assert!(
-        no_change.iter().any(|line| line == "fee 0 xmr"),
+        no_change.iter().any(|line| line == "FEE 0 XMR"),
         "a fee that really is zero is a number, and is shown ({no_change:#?})"
     );
     // No address text: fixed words, never a payload byte and never a truncated stub.
     assert!(
         no_change
             .iter()
-            .any(|line| line == "to: address unavailable"),
+            .any(|line| line == "TO: ADDRESS UNAVAILABLE"),
         "a destination without displayable text says so ({no_change:#?})"
     );
 
@@ -260,11 +260,11 @@ fn change_and_fee_rows_are_absent_when_they_cannot_be_shown() {
     assert!(
         with_change
             .iter()
-            .any(|line| line == "change 0.0000005 xmr"),
+            .any(|line| line == "CHANGE 0.0000005 XMR"),
         "a non-zero change is drawn, exact and unit-bearing ({with_change:#?})"
     );
     assert!(
-        !with_change.iter().any(|line| line.starts_with("fee ")),
+        !with_change.iter().any(|line| line.starts_with("FEE ")),
         "an incomputable fee must not be guessed ({with_change:#?})"
     );
 }
@@ -294,13 +294,13 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
     let shown = lines(&review::build_xmr(&facts, &addr).expect("page"));
     assert!(shown
         .iter()
-        .any(|line| line == "amount 0.000000001 xmr sub"));
+        .any(|line| line == "AMOUNT 0.000000001 XMR SUB"));
     assert!(
-        shown.iter().any(|line| line == "and 2 more"),
+        shown.iter().any(|line| line == "AND 2 MORE"),
         "the two destinations the page does not itemize are counted ({shown:#?})"
     );
     assert_eq!(
-        shown.iter().filter(|line| line.starts_with("to: ")).count(),
+        shown.iter().filter(|line| line.starts_with("TO: ")).count(),
         review_facts::XMR_REVIEW_DESTS_MAX
     );
 }

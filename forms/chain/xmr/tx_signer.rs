@@ -569,7 +569,7 @@ fn source_count(tx_data: &TxConstructionData) -> usize {
 /// The signer's fixed tables: `PREFIX_INPUTS_MAX` inputs, `PREFIX_OUTPUTS_MAX`
 /// outputs. Exceeding either is a **recoverable capacity error** - the wallet can
 /// hand over a smaller spend - and must be reported as such (BufferTooSmall ->
-/// "request too large" on screen). It used to `assert!` inside the build loop,
+/// "REQUEST TOO LARGE" on screen). It used to `assert!` inside the build loop,
 /// which panicked the whole device on the 17th input (2026-11-15).
 /// Outputs the signer can actually answer: the BP+ commitment table holds
 /// `monero_bulletproofs::MAX_COMMITMENTS` (16) aggregated commitments, one per output.
@@ -639,7 +639,7 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     }
     // Capacity, not corruption (2026-11-15): a request with more sources/outputs
     // than the fixed tables hold is RECOVERABLE - the wallet can re-select fewer
-    // coins - so it must come back as BufferTooSmall ("request too large"), never
+    // coins - so it must come back as BufferTooSmall ("REQUEST TOO LARGE"), never
     // as a panic. `check_table_caps` is the pinned contract for both counts.
     check_table_caps(source_count(tx_data), tx_data.splitted_dsts.len())?;
     // A3a-02: the caller carves these tables, so their real lengths are part of the
@@ -2556,7 +2556,7 @@ mod capacity_pins {
         }
     }
 
-    /// ...and that error code is the one the screen words as "request too large".
+    /// ...and that error code is the one the screen words as "REQUEST TOO LARGE".
     #[test]
     fn the_refusal_uses_the_request_too_large_wording() {
         let code = crate::error::ShlosiloErrorCode::BufferTooSmall as i32;
@@ -2564,8 +2564,8 @@ mod capacity_pins {
             .to_str()
             .unwrap_or("");
         assert!(
-            text.contains("request too large"),
-            "BufferTooSmall must say 'request too large', got: {text}"
+            text.contains("REQUEST TOO LARGE"),
+            "BufferTooSmall must say 'REQUEST TOO LARGE', got: {text}"
         );
     }
 }

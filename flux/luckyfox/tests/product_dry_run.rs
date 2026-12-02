@@ -79,7 +79,7 @@ fn run_dry_run(script: &str) -> std::process::Output {
 fn scan_receipts(stdout: &str) -> Vec<&str> {
     stdout
         .split("PAGE ")
-        .filter(|block| block.contains("000|scan qr"))
+        .filter(|block| block.contains("000|SCAN QR"))
         .collect()
 }
 
@@ -123,7 +123,8 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
         "PAGE ",
         "FOOT|",
         "SHLOSILI",
-        "k1 export k2 camera",
+        "001|READY",
+        "K1 EXPORT K2 CAMERA",
         "ur:crypto-psbt",
         "ur:crypto-account",
         "frames:",
@@ -135,7 +136,7 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
     }
     let scan_blocks: Vec<&str> = stdout
         .split("PAGE ")
-        .filter(|block| block.contains("000|scan qr"))
+        .filter(|block| block.contains("000|SCAN QR"))
         .collect();
     assert_eq!(
         scan_blocks.len(),
@@ -150,14 +151,14 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
             );
         }
         assert!(
-            block.contains("FOOT|hold k1=home"),
+            block.contains("FOOT|HOLD K1=HOME"),
             "scan receipt lost its footer:\n{block}"
         );
     }
     for index in [0, 1, 3] {
         let block = scan_blocks[index];
         assert!(
-            block.contains("004|key session alive"),
+            block.contains("004|KEY SESSION ALIVE"),
             "accepted plate receipt must show actual-session liveness:\n{block}"
         );
     }
@@ -175,7 +176,7 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
     assert_eq!(
         scan_blocks
             .iter()
-            .filter(|block| block.contains("001|computing"))
+            .filter(|block| block.contains("001|COMPUTING"))
             .count(),
         1,
         "the completed request receipt shows computing"
@@ -229,15 +230,15 @@ fn product_dry_run_one_plate_request_reports_real_progress_and_keeps_the_session
     let receipts = scan_receipts(&stdout);
     assert_eq!(receipts.len(), 2, "one plate and one request are consumed");
     assert!(
-        receipts[0].contains("001|KEY LOADED") && receipts[0].contains("004|key session alive"),
+        receipts[0].contains("001|KEY LOADED") && receipts[0].contains("004|KEY SESSION ALIVE"),
         "the plate must establish the session before the request:\n{}",
         receipts[0]
     );
     for wanted in [
-        "001|computing",
-        "002|frames 2/2",
-        "003|decoded 2 dup 0",
-        "004|key session alive",
+        "001|COMPUTING",
+        "002|FRAMES 2/2",
+        "003|DECODED 2 DUP 0",
+        "004|KEY SESSION ALIVE",
     ] {
         assert!(
             receipts[1].contains(wanted),
@@ -282,13 +283,13 @@ fn product_dry_run_invalid_plate_is_consumed_and_the_request_keeps_the_session()
     );
     assert!(
         receipts[0].contains("001|KEY LOADED")
-            && receipts[1].contains("001|seed plate unreadable")
-            && receipts[1].contains("004|key session alive"),
+            && receipts[1].contains("001|SEED PLATE UNREADABLE")
+            && receipts[1].contains("004|KEY SESSION ALIVE"),
         "the valid plate must load, then the invalid plate must preserve the session and show its notice:\n{}",
         receipts[1]
     );
     assert!(
-        receipts[2].contains("001|computing") && receipts[2].contains("004|key session alive"),
+        receipts[2].contains("001|COMPUTING") && receipts[2].contains("004|KEY SESSION ALIVE"),
         "the request after the invalid plate must retain the session:\n{}",
         receipts[2]
     );
@@ -327,15 +328,15 @@ fn product_dry_run_request_without_session_is_consumed_before_the_next_plate() {
         "the sessionless request and the following plate must both be consumed:\n{stdout}"
     );
     assert!(
-        receipts[0].contains("001|wrong qr: seed plate")
+        receipts[0].contains("001|WRONG QR: SEED PLATE")
             && receipts[0].contains("004|")
-            && !receipts[0].contains("key session alive")
-            && !receipts[0].contains("computing"),
+            && !receipts[0].contains("KEY SESSION ALIVE")
+            && !receipts[0].contains("COMPUTING"),
         "the sessionless request must print the board's wrong-plate receipt:\n{}",
         receipts[0]
     );
     assert!(
-        receipts[1].contains("001|KEY LOADED") && receipts[1].contains("004|key session alive"),
+        receipts[1].contains("001|KEY LOADED") && receipts[1].contains("004|KEY SESSION ALIVE"),
         "the plate after the sessionless request must still import:\n{}",
         receipts[1]
     );
@@ -367,7 +368,7 @@ fn product_dry_run_repeated_plate_reports_loaded_without_replacing_session() {
     assert_eq!(receipts.len(), 2, "both plate captures must be consumed");
     for receipt in receipts {
         assert!(
-            receipt.contains("001|KEY LOADED") && receipt.contains("004|key session alive"),
+            receipt.contains("001|KEY LOADED") && receipt.contains("004|KEY SESSION ALIVE"),
             "the repeated plate must keep the loaded-session notice:\n{receipt}"
         );
     }
@@ -404,7 +405,7 @@ fn product_dry_run_rejected_request_clears_plate_notice_before_repeat() {
     );
     for (receipt, expected) in receipts
         .iter()
-        .zip(["KEY LOADED", "wrong qr", "KEY LOADED"])
+        .zip(["KEY LOADED", "WRONG QR", "KEY LOADED"])
     {
         assert!(
             receipt.contains(&format!("001|{expected}")),

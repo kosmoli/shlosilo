@@ -96,7 +96,7 @@ fn cake_legacy_psbt_is_refused_as_missing_input_data() {
             .unwrap();
         assert_eq!(
             text,
-            "sign failed\nrequest input data missing\nre-create the payment and retry"
+            "SIGN FAILED\nREQUEST INPUT DATA MISSING\nRE-CREATE THE PAYMENT AND RETRY"
         );
     }
 }

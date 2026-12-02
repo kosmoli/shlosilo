@@ -225,8 +225,8 @@ fn a_struct_array_over_three_is_refused_by_both_faces() {
     // Three is still signable and fully itemized: the bound is the fold, not struct arrays.
     let three = typed_data_request(&struct_array(3));
     let text = review_of(&three).expect("three struct elements render");
-    assert!(text.contains("items 3 items"), "{text}");
-    assert!(text.contains("items[2] struct Item"), "{text}");
+    assert!(text.contains("items 3 ITEMS"), "{text}");
+    assert!(text.contains("items[2] STRUCT Item"), "{text}");
     assert!(device_sign(&three).is_ok(), "three struct elements sign");
 }
 
@@ -236,11 +236,11 @@ fn an_atom_array_over_three_folds_and_stays_signable() {
     let payload = typed_data_request(&atom_array(8));
     let text = review_of(&payload).expect("atom arrays are foldable");
     assert!(
-        text.contains("ids 8 items"),
+        text.contains("ids 8 ITEMS"),
         "the length is always shown: {text}"
     );
     assert!(
-        text.contains("and 5 more (3 of 8)"),
+        text.contains("AND 5 MORE (3 OF 8)"),
         "the fold is counted: {text}"
     );
     assert!(text.contains("ids[0] 1"), "{text}");
@@ -272,7 +272,7 @@ fn the_verifying_contract_survives_every_fold() {
         let text = review_of(&typed_data_request(&json))
             .unwrap_or_else(|e| panic!("{name}: must render, got {:?}", e.kind));
         assert!(
-            text.contains("verifying contract"),
+            text.contains("VERIFYING CONTRACT"),
             "{name}: the domain block must name the contract: {text}"
         );
         assert!(
@@ -288,10 +288,10 @@ fn the_verifying_contract_survives_every_fold() {
 fn a_struct_past_the_expansion_depth_is_counted_not_refused() {
     let payload = typed_data_request(&deep_struct());
     let text = review_of(&payload).expect("depth truncation is not a refusal");
-    assert!(text.contains("inner struct Inner"), "{text}");
-    assert!(text.contains("inner.deep struct Deep"), "{text}");
+    assert!(text.contains("inner STRUCT Inner"), "{text}");
+    assert!(text.contains("inner.deep STRUCT Deep"), "{text}");
     assert!(
-        text.contains("inner.deep 1 fields not shown"),
+        text.contains("inner.deep 1 FIELDS NOT SHOWN"),
         "a truncated struct prints its size: {text}"
     );
     assert!(

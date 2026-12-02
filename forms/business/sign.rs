@@ -3048,7 +3048,7 @@ mod tests {
             text.push('\n');
         }
         assert!(
-            text.contains("unlimited"),
+            text.contains("UNLIMITED"),
             "the review must name an unlimited allowance: {text}"
         );
 

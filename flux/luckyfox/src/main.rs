@@ -28,7 +28,7 @@
 //! shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]
 //! ```
 //!
-//! * No arguments, or `--product`, runs the product loop. MAIN offers `k1 export k2 camera`;
+//! * No arguments, or `--product`, runs the product loop. MAIN offers `K1 EXPORT K2 CAMERA`;
 //!   K1 opens export (scanning a seed plate first only when no session is live) and K2 scans a
 //!   request for signing. `--seed-hex` and `--in` are rejected in this mode. Panel, keys, camera
 //!   and sensor open once; the workspace is allocated once and entropy is read once; exchange
@@ -1583,7 +1583,7 @@ impl ExportListPage {
             lines: &self.lines,
             page: self.index + 1,
             pages: export_format::format_count(),
-            status: Some("k1 prev k2 next"),
+            status: Some("K1 PREV K2 NEXT"),
         }
     }
 }
@@ -1592,10 +1592,10 @@ impl ExportListPage {
 fn export_list_page(index: usize) -> Option<ExportListPage> {
     Some(ExportListPage {
         lines: [
-            "export",
+            "EXPORT",
             export_format::format_label(index)?,
-            "both select",
-            "hold k1 home",
+            "BOTH SELECT",
+            "HOLD K1 HOME",
         ],
         index,
     })
@@ -1613,18 +1613,27 @@ fn move_export_selection(state: &mut ProductUiState, input: ProductInput) -> boo
     state.export_index != previous
 }
 
+/// The static text on the product pages, kept separate from drawing so the exact vocabulary
+/// can be pinned without opening the panel.
+fn product_page_text(page: ProductPage) -> Option<(&'static [&'static str], &'static str)> {
+    match page {
+        ProductPage::Main => Some((&["SHLOSILI", "READY"], "K1 EXPORT K2 CAMERA")),
+        ProductPage::Error => Some((&["ERROR", "ANY KEY HOME"], "ANY=HOME")),
+        ProductPage::ExportList => None,
+        _ => None,
+    }
+}
+
 /// Draw the static product pages; the shell and scanner own every other page.
 fn draw_product_page(carrier: &mut LuckyFoxCarrier, page: ProductPage, export_index: usize) {
-    let (lines, status): (&[&str], &str) = match page {
-        ProductPage::Main => (&["SHLOSILI", "ready"], "k1 export k2 camera"),
-        ProductPage::ExportList => {
-            if let Some(selection) = export_list_page(export_index) {
-                carrier.draw(&selection.page());
-            }
-            return;
+    if page == ProductPage::ExportList {
+        if let Some(selection) = export_list_page(export_index) {
+            carrier.draw(&selection.page());
         }
-        ProductPage::Error => (&["error", "any key home"], "any=home"),
-        _ => return,
+        return;
+    }
+    let Some((lines, status)) = product_page_text(page) else {
+        return;
     };
     carrier.draw(&Page {
         lines,
@@ -2853,6 +2862,20 @@ mod main {
         }
 
         #[test]
+        fn static_product_pages_use_exact_uppercase_labels() {
+            let (lines, status) =
+                product_page_text(ProductPage::Main).expect("the main page is static");
+            assert_eq!(lines, &["SHLOSILI", "READY"]);
+            assert_eq!(status, "K1 EXPORT K2 CAMERA");
+
+            let (lines, status) =
+                product_page_text(ProductPage::Error).expect("the error page is static");
+            assert_eq!(lines, &["ERROR", "ANY KEY HOME"]);
+            assert_eq!(status, "ANY=HOME");
+            assert!(product_page_text(ProductPage::ExportList).is_none());
+        }
+
+        #[test]
         fn export_list_page_uses_the_forms_label_count_and_hints() {
             let count = shlosilo::business::export_format::format_count();
             for index in 0..count {
@@ -2863,17 +2886,17 @@ mod main {
                 let page = selection.page();
                 assert_eq!(
                     page.lines,
-                    &["export", label, "both select", "hold k1 home"]
+                    &["EXPORT", label, "BOTH SELECT", "HOLD K1 HOME"]
                 );
                 assert_eq!(page.page, index + 1);
                 assert_eq!(page.pages, count);
-                assert_eq!(page.status, Some("k1 prev k2 next"));
+                assert_eq!(page.status, Some("K1 PREV K2 NEXT"));
 
                 let composed = layout::compose(&page);
                 let hints = composed
                     .rows
                     .iter()
-                    .position(|row| row.text == "both select")
+                    .position(|row| row.text == "BOTH SELECT")
                     .expect("the export hints are composed");
                 let rendered_label = composed.rows[1..hints]
                     .iter()
@@ -2881,7 +2904,7 @@ mod main {
                     .collect::<Vec<_>>()
                     .join(" ");
                 assert_eq!(rendered_label, label);
-                assert!(composed.footer.starts_with("k1 prev k2 next"));
+                assert!(composed.footer.starts_with("K1 PREV K2 NEXT"));
                 assert!(composed
                     .footer
                     .ends_with(&format!("{}/{}", index + 1, count)));

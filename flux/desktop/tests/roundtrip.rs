@@ -184,11 +184,11 @@ fn confirm_signs_and_the_artifact_decodes_back() {
         "a one-page review says so: {first:?}"
     );
     assert!(
-        first.contains("in 1 / out 1"),
+        first.contains("IN 1 / OUT 1"),
         "the review carries forms' in/out line: {first:?}"
     );
     assert!(
-        first.contains("fee"),
+        first.contains("FEE"),
         "the review carries forms' fee line: {first:?}"
     );
 
@@ -365,7 +365,7 @@ fn a_refusal_shows_only_forms_fixed_words() {
     println!("--- refusal page ---\n{page}");
     // The page is forms' fixed template for this class, byte for byte:
     assert_eq!(
-        page, "[page 1/1]\nsign failed\nrequest type not supported\nuse a single-key account\n",
+        page, "[page 1/1]\nSIGN FAILED\nREQUEST TYPE NOT SUPPORTED\nUSE A SINGLE-KEY ACCOUNT\n",
         "a refusal uses the fixed word table, nothing else"
     );
     assert!(
@@ -424,7 +424,7 @@ fn the_desktop_binary_round_trips_through_files_and_stdin() {
         output.status
     );
     assert!(
-        stdout.contains("[page 1/1]") && stdout.contains("in 1 / out 1"),
+        stdout.contains("[page 1/1]") && stdout.contains("IN 1 / OUT 1"),
         "the review page reached stdout: {stdout:?}"
     );
 

@@ -3,7 +3,7 @@
 //! Split-code red line (2026-10-12/13): every user-visible failure surface is a
 //! FIXED word-table entry — no rc codes, no QR-derived strings, no internal
 //! detail on screen. The KI-cap case (2026-10-29) showed a -20 failure
-//! wearing the -34 wording ("key images out of date"): the code→word
+//! wearing the -34 wording ("KEY IMAGES OUT OF DATE"): the code→word
 //! mapping had zero test face. These pins freeze the FULL mapping
 //! byte-exactly and chain it to the error kinds that reach it.
 //!
@@ -48,96 +48,100 @@ use rand_chacha::rand_core::SeedableRng as _;
 fn sign_failure_text_matches_fixed_vocabulary() {
     assert_eq!(
         sign_failure_text(-34).to_bytes(),
-        b"sign failed\nwallet key images out of date\nre-run the wallet key image sync, then retry"
+        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
     );
     assert_eq!(
         sign_failure_text(-35).to_bytes(),
-        b"sign failed\nwallet key images out of date\nre-run the wallet key image sync, then retry"
+        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
+    );
+    assert_eq!(
+        sign_failure_text(ShlosiloErrorCode::ReviewedPayloadMismatch as i32).to_bytes(),
+        b"SIGN FAILED\nREQUEST CHANGED AFTER REVIEW\nSCAN THE REQUEST AGAIN FROM YOUR WALLET"
     );
     assert_eq!(
         sign_failure_text(-20).to_bytes(),
-        b"sign failed\nrequest too large\npay with fewer inputs, or split the payment"
+        b"SIGN FAILED\nREQUEST TOO LARGE\nPAY WITH FEWER INPUTS, OR SPLIT THE PAYMENT"
     );
     assert_eq!(
         sign_failure_text(-21).to_bytes(),
-        b"sign failed\nrequest data not recognized\nre-create the payment and retry"
+        b"SIGN FAILED\nREQUEST DATA NOT RECOGNIZED\nRE-CREATE THE PAYMENT AND RETRY"
     );
     assert_eq!(
         sign_failure_text(-2).to_bytes(),
-        b"sign failed\nrequest not accepted\nre-create the payment and retry"
+        b"SIGN FAILED\nREQUEST NOT ACCEPTED\nRE-CREATE THE PAYMENT AND RETRY"
     );
     // The BTC/EVM sign path's own failure classes (2026-11-12): before this
-    // they all collapsed to "unknown code", so a real-device failure told us
+    // they all collapsed to "UNKNOWN CODE", so a real-device failure told us
     // nothing at all.
     assert_eq!(
         sign_failure_text(-30).to_bytes(),
-        b"sign failed\nrequest container damaged\nre-scan the request"
+        b"SIGN FAILED\nREQUEST CONTAINER DAMAGED\nRE-SCAN THE REQUEST"
     );
     assert_eq!(
         sign_failure_text(-32).to_bytes(),
-        b"sign failed\nrequest path not supported\nuse a standard account from this wallet"
+        b"SIGN FAILED\nREQUEST PATH NOT SUPPORTED\nUSE A STANDARD ACCOUNT FROM THIS WALLET"
     );
     assert_eq!(
         sign_failure_text(-12).to_bytes(),
-        b"sign failed\nnetwork not recognized\ncheck the wallet network setting"
+        b"SIGN FAILED\nNETWORK NOT RECOGNIZED\nCHECK THE WALLET NETWORK SETTING"
     );
     for code in [-10, -13, -14] {
         assert_eq!(
             sign_failure_text(code).to_bytes(),
-            b"sign failed\nrequest type not supported\nuse a single-key account",
+            b"SIGN FAILED\nREQUEST TYPE NOT SUPPORTED\nUSE A SINGLE-KEY ACCOUNT",
             "code {code} must carry the unsupported-shape class"
         );
     }
     assert_eq!(
         sign_failure_text(-40).to_bytes(),
-        b"sign failed\ndevice could not complete the signature\nretry once, then report the device"
+        b"SIGN FAILED\nDEVICE COULD NOT COMPLETE THE SIGNATURE\nRETRY ONCE, THEN REPORT THE DEVICE"
     );
     assert_eq!(
         sign_failure_text(-15).to_bytes(),
-        b"sign failed\nrequest not from this wallet\nuse the wallet this device was set up for"
+        b"SIGN FAILED\nREQUEST NOT FROM THIS WALLET\nUSE THE WALLET THIS DEVICE WAS SET UP FOR"
     );
     // -16: the request carried no prevout for an input (the wallet could not
     // fetch the previous transaction). Distinct from ownership: there we know the
     // keys are not ours, here we cannot know anything about the input.
     assert_eq!(
         sign_failure_text(-16).to_bytes(),
-        b"sign failed\nrequest input data missing\nre-create the payment and retry"
+        b"SIGN FAILED\nREQUEST INPUT DATA MISSING\nRE-CREATE THE PAYMENT AND RETRY"
     );
-    // unmapped codes collapse to the generic "unknown code" entry (class only)
+    // unmapped codes collapse to the generic "UNKNOWN CODE" entry (class only)
     assert_eq!(
         sign_failure_text(-1).to_bytes(),
-        b"sign failed\ninternal error (unknown code)\nreboot the device and retry"
+        b"SIGN FAILED\nINTERNAL ERROR (UNKNOWN CODE)\nREBOOT THE DEVICE AND RETRY"
     );
     assert_eq!(
         sign_failure_text(-99).to_bytes(),
-        b"sign failed\ninternal error (unknown code)\nreboot the device and retry"
+        b"SIGN FAILED\nINTERNAL ERROR (UNKNOWN CODE)\nREBOOT THE DEVICE AND RETRY"
     );
     assert_eq!(
         sign_failure_text(7).to_bytes(),
-        b"sign failed\ninternal error (unknown code)\nreboot the device and retry"
+        b"SIGN FAILED\nINTERNAL ERROR (UNKNOWN CODE)\nREBOOT THE DEVICE AND RETRY"
     );
 }
 
 #[test]
 fn seed_scan_words_match_fixed_vocabulary() {
-    assert_eq!(seed_scan_prompt().to_bytes(), b"scan qr");
-    assert_eq!(seed_scan_alive().to_bytes(), b"key session alive");
-    assert_eq!(seed_scan_computing().to_bytes(), b"computing");
-    assert_eq!(seed_scan_scanning().to_bytes(), b"scanning");
+    assert_eq!(seed_scan_prompt().to_bytes(), b"SCAN QR");
+    assert_eq!(seed_scan_alive().to_bytes(), b"KEY SESSION ALIVE");
+    assert_eq!(seed_scan_computing().to_bytes(), b"COMPUTING");
+    assert_eq!(seed_scan_scanning().to_bytes(), b"SCANNING");
     assert_eq!(seed_scan_key_loaded().to_bytes(), b"KEY LOADED");
     assert_eq!(seed_scan_key_replaced().to_bytes(), b"KEY REPLACED");
-    assert_eq!(seed_scan_point_to_qr().to_bytes(), b"point camera at QR");
-    assert_eq!(seed_scan_wrong_plate().to_bytes(), b"wrong qr: seed plate");
-    assert_eq!(seed_scan_wrong_qr().to_bytes(), b"wrong qr");
+    assert_eq!(seed_scan_point_to_qr().to_bytes(), b"POINT CAMERA AT QR");
+    assert_eq!(seed_scan_wrong_plate().to_bytes(), b"WRONG QR: SEED PLATE");
+    assert_eq!(seed_scan_wrong_qr().to_bytes(), b"WRONG QR");
     assert_eq!(
         seed_scan_wrong_unsigned().to_bytes(),
-        b"wrong qr: unsigned tx"
+        b"WRONG QR: UNSIGNED TX"
     );
-    assert_eq!(seed_scan_unreadable().to_bytes(), b"seed plate unreadable");
-    assert_eq!(seed_scan_rejected().to_bytes(), b"seed plate rejected");
+    assert_eq!(seed_scan_unreadable().to_bytes(), b"SEED PLATE UNREADABLE");
+    assert_eq!(seed_scan_rejected().to_bytes(), b"SEED PLATE REJECTED");
     assert_eq!(
         seed_scan_need_session().to_bytes(),
-        b"scan seed plate first"
+        b"SCAN SEED PLATE FIRST"
     );
 
     for words in [
@@ -164,43 +168,100 @@ fn pairing_failure_words_match_fixed_vocabulary() {
     // -20: wallet too large for pairing (the 2026-10-29 record-cap class)
     assert_eq!(
         pairing_failure_reason(-20).to_bytes(),
-        b"too many outputs for this device"
+        b"TOO MANY OUTPUTS FOR THIS DEVICE"
     );
     assert_eq!(
         pairing_failure_hint(-20).to_bytes(),
-        b"device limit reached"
+        b"DEVICE LIMIT REACHED"
     );
     // -21: container shape
     assert_eq!(
         pairing_failure_reason(-21).to_bytes(),
-        b"output format not recognized"
+        b"OUTPUT FORMAT NOT RECOGNIZED"
     );
     assert_eq!(
         pairing_failure_hint(-21).to_bytes(),
-        b"move camera away, retry"
+        b"MOVE CAMERA AWAY, RETRY"
     );
     // -40: envelope signature
     assert_eq!(
         pairing_failure_reason(-40).to_bytes(),
-        b"output signature check failed"
+        b"OUTPUT SIGNATURE CHECK FAILED"
     );
     // -15: pk1/pk2 ownership binding
     assert_eq!(
         pairing_failure_reason(-15).to_bytes(),
-        b"output not from this wallet"
+        b"OUTPUT NOT FROM THIS WALLET"
     );
     // -2: data error
-    assert_eq!(pairing_failure_reason(-2).to_bytes(), b"data error");
+    assert_eq!(pairing_failure_reason(-2).to_bytes(), b"DATA ERROR");
     // everything else: unrecognized output
     assert_eq!(
         pairing_failure_reason(-1).to_bytes(),
-        b"unrecognized output"
+        b"UNRECOGNIZED OUTPUT"
     );
-    assert_eq!(pairing_failure_reason(0).to_bytes(), b"unrecognized output");
+    assert_eq!(pairing_failure_reason(0).to_bytes(), b"UNRECOGNIZED OUTPUT");
     assert_eq!(
         pairing_failure_hint(-40).to_bytes(),
-        b"move camera away, retry"
+        b"MOVE CAMERA AWAY, RETRY"
     );
+}
+
+#[test]
+fn every_fixed_ui_entry_is_ascii_uppercase() {
+    fn assert_upper(text: &str) {
+        assert!(text.is_ascii(), "{text:?} is not ASCII");
+        assert!(
+            text.bytes().all(|byte| !byte.is_ascii_lowercase()),
+            "{text:?} contains lowercase UI text"
+        );
+        assert!(
+            text.bytes().any(|byte| byte.is_ascii_uppercase()),
+            "{text:?} has no uppercase letters"
+        );
+    }
+
+    for code in [
+        ShlosiloErrorCode::KeyImageRecordsMissing as i32,
+        ShlosiloErrorCode::KeyImageRecordsMismatch as i32,
+        ShlosiloErrorCode::ReviewedPayloadMismatch as i32,
+        ShlosiloErrorCode::BufferTooSmall as i32,
+        ShlosiloErrorCode::EncodingError as i32,
+        ShlosiloErrorCode::InvalidArgument as i32,
+        ShlosiloErrorCode::InvalidUrPayload as i32,
+        ShlosiloErrorCode::InvalidDerivationPath as i32,
+        ShlosiloErrorCode::UnsupportedNetwork as i32,
+        ShlosiloErrorCode::UnsupportedChainKind as i32,
+        ShlosiloErrorCode::MultisigNotSupported as i32,
+        ShlosiloErrorCode::FeatureNotImplemented as i32,
+        ShlosiloErrorCode::CryptoError as i32,
+        ShlosiloErrorCode::PsbtOwnershipRejected as i32,
+        ShlosiloErrorCode::PrevoutMissing as i32,
+        -12_345,
+    ] {
+        assert_upper(sign_failure_text(code).to_str().unwrap());
+    }
+    for code in [-20, -21, -40, -15, -2, -1, 0, 12_345] {
+        assert_upper(pairing_failure_reason(code).to_str().unwrap());
+        assert_upper(pairing_failure_hint(code).to_str().unwrap());
+    }
+    for words in [
+        seed_scan_prompt(),
+        seed_scan_alive(),
+        seed_scan_computing(),
+        seed_scan_scanning(),
+        seed_scan_key_loaded(),
+        seed_scan_key_replaced(),
+        seed_scan_point_to_qr(),
+        seed_scan_unreadable(),
+        seed_scan_rejected(),
+        seed_scan_need_session(),
+        seed_scan_wrong_qr(),
+        seed_scan_wrong_plate(),
+        seed_scan_wrong_unsigned(),
+    ] {
+        assert_upper(words.to_str().unwrap());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +278,7 @@ fn fp_mismatch_chain_reaches_visible_word() {
     assert_eq!(code, -34);
     assert_eq!(
         sign_failure_text(code).to_bytes(),
-        b"sign failed\nwallet key images out of date\nre-run the wallet key image sync, then retry"
+        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
     );
 
     let err = ShlosiloError::new(ShlosiloErrorKind::KeyImageRecordMismatch);
@@ -225,7 +286,7 @@ fn fp_mismatch_chain_reaches_visible_word() {
     assert_eq!(code, -35);
     assert_eq!(
         sign_failure_text(code).to_bytes(),
-        b"sign failed\nwallet key images out of date\nre-run the wallet key image sync, then retry"
+        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
     );
 }
 

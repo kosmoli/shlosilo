@@ -57,19 +57,19 @@
 //! rather than a layout:
 //!
 //! ```text
-//! scan request          the prompt row, always
-//! frames 3/23           accepted / declared total, once the first UR header arrives
-//! home: cancel          the one gesture this page has
+//! SCAN REQUEST          the prompt row, always
+//! FRAMES 3/23           accepted / declared total, once the first UR header arrives
+//! HOME: CANCEL          the one gesture this page has
 //! ```
 //!
-//! Before a usable header arrives the count is just `frames 3`; a single-frame message reports
-//! `frames 1/1`. Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte,
+//! Before a usable header arrives the count is just `FRAMES 3`; a single-frame message reports
+//! `FRAMES 1/1`. Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte,
 //! no error code — because a QR the camera happens to be pointed at carries whatever its author
 //! chose, and the glass is not a place to draw another party's characters (the same red line
 //! `forms::failure_text` draws).
 //!
 //! Product scanning keeps the same live view but uses the fixed six-row composer documented at
-//! [`product_scan_lines`]: prompt, context, frames, decoded/duplicates, actual-session liveness
+//! [`product_scan_lines`]: prompt, context, FRAMES, DECODED/DUP, actual-session liveness
 //! and footer. Its non-count words come only from forms' fixed vocabulary. A session that fails
 //! replaces the running block with those fixed words and keeps them: the words are the reason the
 //! operator is looking at a dead screen, so no later frame may paint a count over them
@@ -236,6 +236,13 @@ enum RenderError {
     Io(io::Error),
 }
 
+fn render_failure_screen(error: &RenderError) -> &'static str {
+    match error {
+        RenderError::Edge(_) => "PAGE TOO WIDE",
+        RenderError::Io(_) => "PANEL ERROR",
+    }
+}
+
 impl From<io::Error> for RenderError {
     fn from(error: io::Error) -> Self {
         RenderError::Io(error)
@@ -260,13 +267,13 @@ pub struct Emitted {
 // ---- the scan page -----------------------------------------------------------------
 
 /// The scan page's prompt row: what this screen is.
-const SCAN_PROMPT: &str = "scan request";
+const SCAN_PROMPT: &str = "SCAN REQUEST";
 /// The scan page's footer row: the one gesture this page has.
-const SCAN_FOOTER: &str = "home: cancel";
+const SCAN_FOOTER: &str = "HOME: CANCEL";
 /// Product scanning keeps the operator's home gesture available while a session is live.
-const SCAN_PRODUCT_FOOTER: &str = "hold k1=home";
+const SCAN_PRODUCT_FOOTER: &str = "HOLD K1=HOME";
 /// A failed scan has already ended the session normally, so either key returns home.
-const SCAN_PRODUCT_FAILURE_FOOTER: &str = "any key=home";
+const SCAN_PRODUCT_FAILURE_FOOTER: &str = "ANY KEY=HOME";
 /// Where the live view sits: the very top of the glass, so the rows it needs come off the top
 /// rather than out of the middle. `--preview` centres the same picture because its status line is
 /// one row; a scan has a prompt, a count and a footer underneath.
@@ -455,9 +462,9 @@ fn contextual_status(
 ) -> Option<&str> {
     if product_mode && status.is_none() && pages > 1 {
         Some(if page == pages {
-            "k1 back both sign"
+            "K1 BACK BOTH SIGN"
         } else {
-            "k1 back k2 next"
+            "K1 BACK K2 NEXT"
         })
     } else {
         status
@@ -469,10 +476,10 @@ fn contextual_status(
 ///
 /// The failure branch is **verbatim**: forms' words *are* the user-facing vocabulary for a
 /// failure class, so they are wrapped to the glass and never edited, abbreviated or joined with
-/// anything this carrier invented. The running branch keeps a sticky product notice above the
-/// counts. `frames <n>` is the *accepted* count, because that is the one that moves when the
+/// anything this carrier invented. The running branch keeps a transient product notice above the
+/// counts. `FRAMES <n>` is the *accepted* count, because that is the one that moves when the
 /// operator is aiming well (a `seen` count ticks on every capture, including the ones that held
-/// nothing). Product mode adds `decoded <accepted + duplicates> dup <duplicates>`: the same
+/// nothing). Product mode adds `DECODED <accepted + duplicates> DUP <duplicates>`: the same
 /// valid-UR-frame and repeat counts that forgebox labels `fr` and `dup`.
 ///
 /// Nothing decoded can reach this function: it takes counts and forms' `&'static str`, so the
@@ -511,13 +518,13 @@ fn scan_status_lines_with_total(
             }
             if notice.is_none() || duplicates.is_some() {
                 rows.push(match total {
-                    Some(total) => format!("frames {accepted}/{total}"),
-                    None => format!("frames {accepted}"),
+                    Some(total) => format!("FRAMES {accepted}/{total}"),
+                    None => format!("FRAMES {accepted}"),
                 });
             }
             if let Some(duplicates) = duplicates {
                 rows.push(format!(
-                    "decoded {} dup {duplicates}",
+                    "DECODED {} DUP {duplicates}",
                     accepted + duplicates
                 ));
             }
@@ -534,7 +541,7 @@ fn scan_status_lines_with_total(
 /// row six: prompt, context, frames, decoded and actual-session liveness.
 ///
 /// The context row is the transient notice when one exists; otherwise a live session shows
-/// `point camera at QR` while idle and `scanning` after a decode, or the need-session hint.
+/// `POINT CAMERA AT QR` while idle and `SCANNING` after a decode, or the need-session hint.
 /// Counts and liveness never move when that notice changes.
 fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
     let need_session = shlosilo::failure_text::seed_scan_need_session()
@@ -559,15 +566,15 @@ fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
         need_session
     });
     let frames = match page.total {
-        Some(total) => format!("frames {accepted}/{total}"),
-        None => format!("frames {accepted}"),
+        Some(total) => format!("FRAMES {accepted}/{total}"),
+        None => format!("FRAMES {accepted}"),
     };
     let mut lines = std::array::from_fn(|_| String::new());
     lines[0] = scan_prompt(page).to_owned();
     lines[1] = context.to_owned();
     lines[2] = frames;
     lines[3] = format!(
-        "decoded {} dup {}",
+        "DECODED {} DUP {}",
         accepted + page.duplicates,
         page.duplicates
     );
@@ -674,7 +681,7 @@ fn scan_prompt(page: &ScanPage) -> &'static str {
     if page.product {
         shlosilo::failure_text::seed_scan_prompt()
             .to_str()
-            .unwrap_or("scan qr")
+            .unwrap_or("SCAN QR")
     } else {
         SCAN_PROMPT
     }
@@ -1041,7 +1048,7 @@ impl Frames for BoardScan<'_> {
     /// Read the keys once and answer whether the operator asked to stop.
     ///
     /// The diagnostic scanner keeps its historical any-K1-press cancel. Product scanning
-    /// advertises `hold k1=home`, so there a tap is only a tap: cancellation requires
+    /// advertises `HOLD K1=HOME`, so there a tap is only a tap: cancellation requires
     /// [`Input::K1Hold`] (or a dead key device). Queued gestures are always drained so a tap or
     /// chord spent on the scan page cannot leak into the review page and become `Prev` or
     /// `Confirm`.
@@ -1226,14 +1233,14 @@ impl LuckyFoxCarrier {
     /// Opening at construction is the whole point of this constructor: a board whose
     /// `/dev/video11` is not up, whose sub-device has no `analogue_gain`, or whose sensor cannot
     /// be read is a start-up failure with one ASCII line, not a scan page that sits at
-    /// `frames 0` for ever. The capture geometry is the caller's (`--width`/`--height`, default
+    /// `FRAMES 0` for ever. The capture geometry is the caller's (`--width`/`--height`, default
     /// [`crate::camera::DEFAULT_WIDTH`] x [`crate::camera::DEFAULT_HEIGHT`]) for the reason `preview` gives:
     /// asking the ISP for a ratio it does not have *stretches* the picture, and a stretched
     /// symbol is a symbol that will not decode. It is a parameter rather than a constant because
     /// pixels per module decide whether a symbol is readable at all, and the sensor's full
     /// 2304x1296 is worth measuring against 1920x1080 on the glass-side of a scan. The scan page
     /// goes on the glass before the first capture, so the operator is looking at
-    /// `scan request / frames 0 / home: cancel` while the first frame is being decoded rather
+    /// `SCAN REQUEST / FRAMES 0 / HOME: CANCEL` while the first frame is being decoded rather
     /// than at a dark screen that looks like a crash.
     pub fn scanning(
         panel: Panel,
@@ -1756,7 +1763,7 @@ impl LuckyFoxCarrier {
                     }
                     ScriptedScan::Cancel => {
                         let page = ScanPage {
-                            notice: Some("cancelled"),
+                            notice: Some("CANCELLED"),
                             session_live: session.is_some(),
                             ..ScanPage::product()
                         };
@@ -2327,15 +2334,13 @@ impl Carrier for LuckyFoxCarrier {
                     // which edge proved it. The screen is then given a plain failure line — a
                     // page that overflowed the glass or a bus that refused the frame is not
                     // something the operator may mistake for a review.
-                    let (report, screen) = match &error {
-                        RenderError::Edge(edge) => (
-                            format!(
-                                "panel: text page lit the panel's {edge} (outer ring must stay dark)"
-                            ),
-                            "page too wide",
+                    let report = match &error {
+                        RenderError::Edge(edge) => format!(
+                            "panel: text page lit the panel's {edge} (outer ring must stay dark)"
                         ),
-                        RenderError::Io(error) => (format!("panel: {error}"), "panel error"),
+                        RenderError::Io(error) => format!("panel: {error}"),
                     };
+                    let screen = render_failure_screen(&error);
                     eprintln!("{report}");
                     panel.clear();
                     panel.draw_block_centred(&[screen], BODY_SCALE);
@@ -2446,6 +2451,22 @@ mod tests {
     use shlosilo::types::key_session::KeySession;
 
     #[test]
+    fn render_failure_screen_is_uppercase_for_an_edge_overflow() {
+        assert_eq!(
+            render_failure_screen(&RenderError::Edge("top")),
+            "PAGE TOO WIDE"
+        );
+    }
+
+    #[test]
+    fn render_failure_screen_is_uppercase_for_an_io_failure() {
+        assert_eq!(
+            render_failure_screen(&RenderError::Io(std::io::Error::other("bus"))),
+            "PANEL ERROR"
+        );
+    }
+
+    #[test]
     fn decode_idle_requires_two_consecutive_no_symbol_decodes() {
         assert_eq!(decode_idle(0, false, Qr::None), (1, false));
         assert_eq!(decode_idle(1, false, Qr::None), (2, true));
@@ -2486,8 +2507,8 @@ mod tests {
             advance_decode_idle(&mut page, Some(&mut product), 0, Qr::None),
             (1, false)
         );
-        assert_eq!(page.notice, Some("wrong qr: unsigned tx"));
-        assert_eq!(product.state.notice, Some("wrong qr: unsigned tx"));
+        assert_eq!(page.notice, Some("WRONG QR: UNSIGNED TX"));
+        assert_eq!(product.state.notice, Some("WRONG QR: UNSIGNED TX"));
 
         assert_eq!(
             advance_decode_idle(&mut page, Some(&mut product), 1, Qr::None),
@@ -2496,7 +2517,7 @@ mod tests {
         assert_eq!(page.notice, None);
         assert_eq!(product.state.notice, None);
         assert!(!product.state.plate_latched);
-        assert_eq!(product_scan_lines(&page, 0)[1], "point camera at QR");
+        assert_eq!(product_scan_lines(&page, 0)[1], "POINT CAMERA AT QR");
     }
 
     #[test]
@@ -2532,7 +2553,7 @@ mod tests {
         assert_eq!(page.notice, None);
         assert_eq!(product.state.notice, None);
         assert!(!product.state.plate_latched);
-        assert_eq!(product_scan_lines(&page, 0)[1], "point camera at QR");
+        assert_eq!(product_scan_lines(&page, 0)[1], "POINT CAMERA AT QR");
     }
 
     #[test]
@@ -3192,7 +3213,7 @@ mod tests {
             expected.as_slice(),
             "an invalid plate keeps the old session"
         );
-        assert_eq!(state.notice, Some("seed plate unreadable"));
+        assert_eq!(state.notice, Some("SEED PLATE UNREADABLE"));
         assert!(!carrier.scan_stopped());
         assert!(!carrier.scan_failed());
     }
@@ -3244,7 +3265,7 @@ mod tests {
 
         assert!(!carrier.scan_product(&mut session, &mut state));
         assert!(session.is_none());
-        assert_eq!(state.notice, Some("wrong qr: seed plate"));
+        assert_eq!(state.notice, Some("WRONG QR: SEED PLATE"));
         assert_eq!(carrier.staged, None);
         assert!(!carrier.staged_ready);
         assert!(!carrier.scan_failed());
@@ -3272,7 +3293,7 @@ mod tests {
             expected.as_slice(),
             "a wrong-stage request keeps the session alive"
         );
-        assert_eq!(state.notice, Some("wrong qr: unsigned tx"));
+        assert_eq!(state.notice, Some("WRONG QR: UNSIGNED TX"));
         assert_eq!(carrier.staged, None);
         assert!(!carrier.staged_ready);
         assert!(!carrier.scan_failed());
@@ -3328,8 +3349,8 @@ mod tests {
 
     #[test]
     fn the_product_scan_footer_changes_after_failure() {
-        assert_eq!(scan_product_footer(false), "hold k1=home");
-        assert_eq!(scan_product_footer(true), "any key=home");
+        assert_eq!(scan_product_footer(false), "HOLD K1=HOME");
+        assert_eq!(scan_product_footer(true), "ANY KEY=HOME");
     }
 
     #[test]
@@ -3346,23 +3367,23 @@ mod tests {
         assert_eq!(
             scan_status_lines_for_page(&page, 99),
             vec![
-                String::from("scan seed plate first"),
-                String::from("frames 99"),
-                String::from("decoded 99 dup 0"),
+                String::from("SCAN SEED PLATE FIRST"),
+                String::from("FRAMES 99"),
+                String::from("DECODED 99 DUP 0"),
                 String::new(),
             ]
         );
-        assert_eq!(scan_prompt(&page), "scan qr");
-        assert_eq!(scan_footer(&page), "hold k1=home");
+        assert_eq!(scan_prompt(&page), "SCAN QR");
+        assert_eq!(scan_footer(&page), "HOLD K1=HOME");
         page.notice = None;
         page.session_live = true;
         assert_eq!(
             scan_status_lines_for_page(&page, 99),
             vec![
-                String::from("point camera at QR"),
-                String::from("frames 99"),
-                String::from("decoded 99 dup 0"),
-                String::from("key session alive"),
+                String::from("POINT CAMERA AT QR"),
+                String::from("FRAMES 99"),
+                String::from("DECODED 99 DUP 0"),
+                String::from("KEY SESSION ALIVE"),
             ]
         );
         page.idle = false;
@@ -3370,10 +3391,10 @@ mod tests {
         assert_eq!(
             scan_status_lines_for_page(&page, 99),
             vec![
-                String::from("scanning"),
-                String::from("frames 99"),
-                String::from("decoded 99 dup 0"),
-                String::from("key session alive"),
+                String::from("SCANNING"),
+                String::from("FRAMES 99"),
+                String::from("DECODED 99 DUP 0"),
+                String::from("KEY SESSION ALIVE"),
             ]
         );
         page.notice = Some(
@@ -3384,10 +3405,10 @@ mod tests {
         assert_eq!(
             scan_status_lines_for_page(&page, 99),
             vec![
-                String::from("computing"),
-                String::from("frames 99"),
-                String::from("decoded 99 dup 0"),
-                String::from("key session alive"),
+                String::from("COMPUTING"),
+                String::from("FRAMES 99"),
+                String::from("DECODED 99 DUP 0"),
+                String::from("KEY SESSION ALIVE"),
             ]
         );
         page.notice = None;
@@ -3401,9 +3422,9 @@ mod tests {
         assert_eq!(
             scan_status_lines_for_page(&page, 0),
             vec![
-                String::from("scan seed plate first"),
-                String::from("frames 0"),
-                String::from("decoded 0 dup 0"),
+                String::from("SCAN SEED PLATE FIRST"),
+                String::from("FRAMES 0"),
+                String::from("DECODED 0 DUP 0"),
                 String::new(),
             ]
         );
@@ -3447,9 +3468,9 @@ mod tests {
                 &mut state,
                 &mut page
             ),
-            TextAction::ConsumedWith("wrong qr")
+            TextAction::ConsumedWith("WRONG QR")
         );
-        assert_eq!(scan_status_lines_for_page(&page, 0)[0], "wrong qr");
+        assert_eq!(scan_status_lines_for_page(&page, 0)[0], "WRONG QR");
 
         let fixture = fixture_text("../../tests/fixtures/sparrow_frames.txt");
         let frame = fixture.lines().next().unwrap();
@@ -3458,7 +3479,7 @@ mod tests {
             TextAction::Pass
         );
         assert_eq!(page.notice, None);
-        assert_eq!(scan_status_lines_for_page(&page, 0)[0], "scanning");
+        assert_eq!(scan_status_lines_for_page(&page, 0)[0], "SCANNING");
     }
 
     #[test]
@@ -3491,9 +3512,9 @@ mod tests {
                 &mut state,
                 &mut page
             ),
-            TextAction::ConsumedWith("wrong qr")
+            TextAction::ConsumedWith("WRONG QR")
         );
-        assert_eq!(page.notice, Some("wrong qr"));
+        assert_eq!(page.notice, Some("WRONG QR"));
         assert!(page.session_live);
         assert!(state.type_matches_active("crypto-psbt"));
         assert!(!state.type_matches_active("xmr-output"));
@@ -3507,15 +3528,15 @@ mod tests {
     #[test]
     fn product_scan_notice_overrides_the_default_hint_without_a_session() {
         let page = ScanPage {
-            notice: Some("seed plate unreadable"),
+            notice: Some("SEED PLATE UNREADABLE"),
             ..ScanPage::product()
         };
         assert_eq!(
             scan_status_lines_for_page(&page, 0),
             vec![
-                String::from("seed plate unreadable"),
-                String::from("frames 0"),
-                String::from("decoded 0 dup 0"),
+                String::from("SEED PLATE UNREADABLE"),
+                String::from("FRAMES 0"),
+                String::from("DECODED 0 DUP 0"),
                 String::new(),
             ]
         );
@@ -3535,11 +3556,11 @@ mod tests {
         let mut plain = Panel::detached();
         draw_scan_product(&mut plain, None, &page, 11);
 
-        page.notice = Some("seed plate unreadable");
+        page.notice = Some("SEED PLATE UNREADABLE");
         let mut noticed = Panel::detached();
         draw_scan_product(&mut noticed, None, &page, 11);
 
-        page.notice = Some("computing");
+        page.notice = Some("COMPUTING");
         let mut computing = Panel::detached();
         draw_scan_product(&mut computing, None, &page, 11);
 
@@ -3613,14 +3634,14 @@ mod tests {
                 &mut state,
                 &mut page
             ),
-            TextAction::ConsumedWith("seed plate unreadable")
+            TextAction::ConsumedWith("SEED PLATE UNREADABLE")
         );
         assert_eq!(
             session.as_ref().unwrap().seed().expose(),
             expected.as_slice()
         );
         assert_eq!(page.notice, state.notice);
-        assert_eq!(page.notice, Some("seed plate unreadable"));
+        assert_eq!(page.notice, Some("SEED PLATE UNREADABLE"));
         assert!(page.session_live);
     }
 
@@ -3638,12 +3659,12 @@ mod tests {
                 &mut state,
                 &mut page
             ),
-            TextAction::ConsumedWith("wrong qr: seed plate")
+            TextAction::ConsumedWith("WRONG QR: SEED PLATE")
         );
         assert!(session.is_none());
         assert!(!page.session_live);
         assert_eq!(page.notice, state.notice);
-        assert_eq!(page.notice, Some("wrong qr: seed plate"));
+        assert_eq!(page.notice, Some("WRONG QR: SEED PLATE"));
     }
 
     #[test]
@@ -3682,8 +3703,8 @@ mod tests {
             contextual_status(true, 1, 1, Some("shell status")),
             Some("shell status")
         );
-        assert_eq!(contextual_status(true, 1, 3, None), Some("k1 back k2 next"));
-        for status in ["shell status", "k1 prev k2 next", "export status"] {
+        assert_eq!(contextual_status(true, 1, 3, None), Some("K1 BACK K2 NEXT"));
+        for status in ["shell status", "K1 PREV K2 NEXT", "export status"] {
             assert_eq!(
                 contextual_status(true, 2, 3, Some(status)),
                 Some(status),
@@ -3692,9 +3713,9 @@ mod tests {
         }
         assert_eq!(
             contextual_status(true, 3, 3, None),
-            Some("k1 back both sign")
+            Some("K1 BACK BOTH SIGN")
         );
-        for status in ["shell status", "k1 back both sign", "export status"] {
+        for status in ["shell status", "K1 BACK BOTH SIGN", "export status"] {
             assert_eq!(contextual_status(true, 3, 3, Some(status)), Some(status));
         }
     }
@@ -3702,8 +3723,8 @@ mod tests {
     #[test]
     fn product_export_footer_survives_the_multi_page_review_context() {
         assert_eq!(
-            contextual_status(true, 1, 5, Some("k1 prev k2 next")),
-            Some("k1 prev k2 next"),
+            contextual_status(true, 1, 5, Some("K1 PREV K2 NEXT")),
+            Some("K1 PREV K2 NEXT"),
             "the export footer must not become the review footer"
         );
         assert_eq!(
@@ -3785,15 +3806,15 @@ mod tests {
         // working when it was not.
         assert_eq!(
             scan_status_lines(None, 0, SCAN_STATUS_ROWS),
-            vec![String::from("frames 0")]
+            vec![String::from("FRAMES 0")]
         );
         assert_eq!(
             scan_status_lines(None, 3, SCAN_STATUS_ROWS),
-            vec![String::from("frames 3")]
+            vec![String::from("FRAMES 3")]
         );
         assert_eq!(
             scan_status_lines(None, 1234, SCAN_STATUS_ROWS),
-            vec![String::from("frames 1234")]
+            vec![String::from("FRAMES 1234")]
         );
         for accepted in [0usize, 7, 999] {
             let lines = scan_status_lines(None, accepted, SCAN_STATUS_ROWS);
@@ -3845,10 +3866,10 @@ mod tests {
                 "{shown:?}"
             );
             // A failure page carries **no** count: the words are the whole status block.
-            assert!(!shown.join(" ").contains("frames"), "{shown:?}");
+            assert!(!shown.join(" ").contains("FRAMES"), "{shown:?}");
         }
 
-        // The first line of a failure is the class ("sign failed"), so the operator reads what
+        // The first line of a failure is the class ("SIGN FAILED"), so the operator reads what
         // happened before how to fix it — forms' own order, not one this carrier sorted.
         assert_eq!(
             scan_status_lines(
@@ -3858,7 +3879,7 @@ mod tests {
                 0,
                 SCAN_WORDS_ROWS
             )[0],
-            String::from("sign failed")
+            String::from("SIGN FAILED")
         );
         // The two layouts, and the row budget each one gets: with the picture up the count gets
         // whatever is left under it (the prompt row and the count row must both fit), without it
@@ -3900,7 +3921,7 @@ mod tests {
         // get the body and never a count.
         let words = scan::words(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);
         let rows = scan_status_lines(Some(words), 0, SCAN_WORDS_ROWS);
-        assert!(!rows.iter().any(|row| row.contains("frames")));
+        assert!(!rows.iter().any(|row| row.contains("FRAMES")));
         assert!(layout::BODY_TOP + rows.len() as i32 * CELL_H <= layout::FOOTER_TOP);
     }
 
@@ -4096,27 +4117,27 @@ mod tests {
         assert_eq!(
             scan_status_lines_with_total(None, None, 11, Some(23), Some(4), SCAN_STATUS_ROWS),
             vec![
-                String::from("frames 11/23"),
-                String::from("decoded 15 dup 4")
+                String::from("FRAMES 11/23"),
+                String::from("DECODED 15 DUP 4")
             ]
         );
         assert_eq!(
             scan_status_lines_with_total(None, None, 0, None, Some(0), SCAN_STATUS_ROWS),
-            vec![String::from("frames 0"), String::from("decoded 0 dup 0")]
+            vec![String::from("FRAMES 0"), String::from("DECODED 0 DUP 0")]
         );
         assert_eq!(
             scan_status_lines_with_total(
                 None,
-                Some("computing"),
+                Some("COMPUTING"),
                 3,
                 Some(23),
                 Some(2),
                 SCAN_STATUS_ROWS,
             ),
             vec![
-                String::from("computing"),
-                String::from("frames 3/23"),
-                String::from("decoded 5 dup 2"),
+                String::from("COMPUTING"),
+                String::from("FRAMES 3/23"),
+                String::from("DECODED 5 DUP 2"),
             ]
         );
     }
@@ -4197,8 +4218,8 @@ mod tests {
         assert_eq!(page.failure, Some(words));
         // What the page shows afterwards is still the failure, whatever count arrives next.
         let after = scan_status_lines(page.failure, 9, SCAN_WORDS_ROWS);
-        assert!(!after.join(" ").contains("frames 9"), "{after:?}");
-        assert_eq!(after[0], String::from("sign failed"));
+        assert!(!after.join(" ").contains("FRAMES 9"), "{after:?}");
+        assert_eq!(after[0], String::from("SIGN FAILED"));
     }
 
     /// The inbound decoder, on a symbol whose text is known: this is the one host test that
@@ -4506,7 +4527,7 @@ mod tests {
     ///
     /// Before this refactor the second request never happened — `run_once` handled one request
     /// per run, so the pairing reply was the run's whole story and the next message was a
-    /// "request type not supported" refusal. Here the exchange leg emits `xmr-keyimage` and the
+    /// "REQUEST TYPE NOT SUPPORTED" refusal. Here the exchange leg emits `xmr-keyimage` and the
     /// session **continues** into a real signature.
     ///
     /// The signing leg is the recorded ETH request rather than an XMR one: XMR signing needs a
@@ -4658,5 +4679,49 @@ mod tests {
         assert_eq!(emitted.len(), 2);
         assert_eq!(emitted[0].type_name, "xmr-keyimage");
         assert_eq!(emitted[1].type_name, "xmr-txsigned");
+    }
+
+    #[test]
+    fn fixed_scan_and_review_vocabulary_is_exact_uppercase() {
+        assert_eq!(SCAN_PROMPT, "SCAN REQUEST");
+        assert_eq!(SCAN_FOOTER, "HOME: CANCEL");
+        assert_eq!(SCAN_PRODUCT_FOOTER, "HOLD K1=HOME");
+        assert_eq!(SCAN_PRODUCT_FAILURE_FOOTER, "ANY KEY=HOME");
+        assert_eq!(contextual_status(true, 1, 3, None), Some("K1 BACK K2 NEXT"));
+        assert_eq!(
+            contextual_status(true, 3, 3, None),
+            Some("K1 BACK BOTH SIGN")
+        );
+
+        let page = ScanPage {
+            session_live: true,
+            total: Some(23),
+            duplicates: 4,
+            ..ScanPage::product()
+        };
+        assert_eq!(
+            product_scan_lines(&page, 11),
+            [
+                "SCAN QR",
+                "POINT CAMERA AT QR",
+                "FRAMES 11/23",
+                "DECODED 15 DUP 4",
+                "KEY SESSION ALIVE",
+            ]
+            .map(String::from)
+        );
+    }
+
+    #[test]
+    fn scan_diagnostic_content_is_not_uppercased() {
+        let words = "MiXeD Diagnostic";
+        assert_eq!(
+            scan_status_lines_with_total(Some(words), None, 0, None, None, 8),
+            vec![String::from(words)]
+        );
+        assert_eq!(
+            contextual_status(true, 1, 3, Some("MiXeD Status")),
+            Some("MiXeD Status")
+        );
     }
 }
