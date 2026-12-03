@@ -1,6 +1,6 @@
 # Scan Input Stage Gating Design
 
-**Status:** Implemented (2026-12-03); host verification passed, device acceptance pending
+**Status:** Implemented and device-verified (2026-12-03)
 
 **Scope:** LuckyFox product scan input classification; shared product dry-run behavior
 
@@ -10,9 +10,9 @@
 
 - Task 1: `2895cbe` adds the top-of-`handle_text` paired-stage gate and unit coverage.
 - Task 2: `784d4e6` adds the real owner-plate dry-run regression for plate → pairing → plate → pairing.
-- Host verification: full LuckyFox suite passed (283 unit + 7 dry-run + 2 review-page tests; 1 ignored), clippy `--all-targets -D warnings` passed, fmt and diff checks passed.
+- Host verification: full LuckyFox suite passed (283 unit + 7 dry-run + 2 review-page tests; 1 ignored), clippy `--all-targets -D warnings` passed, fmt and diff checks passed, and the full 46-step gate batch passed on clean HEAD `88db1c1`.
 - Regression potency: disabling only the paired-stage guard made the dry-run test fail on the second plate and reproduce `SIGN FAILED`; restoring the guard returned the test to green.
-- Device acceptance: pending the four-step on-device sequence in the implementation plan.
+- Device verification: firmware `v0.5.0-poc4+88db1c1` (SHA-256 `3cc7ff020d4b477d124949ad310dd20d22789b479f462bb35ddb689515b6831c`) completed the four-step sequence. The final real transaction run emitted one 8996 B `xmr-keyimage` (SHA-256 prefix `13705356bbbcbf95`) and one 6967 B `xmr-txsigned` (prefix `1c3621bd528c6fab`). No new OOM occurred after tmpfs test artifacts were removed.
 
 ## Problem Evidence
 
