@@ -20,7 +20,7 @@ The exact cryptographic refusal is not logged, but the state transition that per
 
 ## Decision D5 — Gate scan inputs by product stage
 
-Stage validation runs before plate decoding and before any session or UI-state mutation.
+Stage validation runs before plate decoding and before any session, active-type, staged-request, or retention mutation. The normal input-start notice reset still applies.
 
 | Product stage | Accepted inputs | Rejected input notice |
 |---|---|---|

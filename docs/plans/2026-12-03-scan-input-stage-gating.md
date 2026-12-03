@@ -42,10 +42,11 @@ Expected: the new paired-stage tests fail because the current code accepts the p
 
 **Step 3: Add the minimal stage gate**
 
-In `ProductUiState::handle_text`, immediately after the existing `state.clear_notice()` and before `decode_plate(bytes)`:
+In `ProductUiState::handle_text`, add the stage gate at the very top, before `decode_bip39_plate` and before any branch-specific notice reset:
 
 ```rust
 if state.xmr_paired && !bytes_has_ur_type(bytes, "xmr-txunsigned") {
+    state.clear_notice();
     return TextAction::ConsumedWith(state.wrong_unsigned());
 }
 ```
