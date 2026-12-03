@@ -1,10 +1,18 @@
 # Scan Input Stage Gating Design
 
-**Status:** Proposed for implementation (2026-12-03)
+**Status:** Implemented (2026-12-03); host verification passed, device acceptance pending
 
 **Scope:** LuckyFox product scan input classification; shared product dry-run behavior
 
 **Supersedes:** The “any scan state accepts a plate” rule in `2026-12-03-scan-session-feedback-design.md` D1/D2/D3 and its state-table rows for plate import after XMR pairing
+
+## Implementation Evidence
+
+- Task 1: `2895cbe` adds the top-of-`handle_text` paired-stage gate and unit coverage.
+- Task 2: `784d4e6` adds the real owner-plate dry-run regression for plate → pairing → plate → pairing.
+- Host verification: full LuckyFox suite passed (283 unit + 7 dry-run + 2 review-page tests; 1 ignored), clippy `--all-targets -D warnings` passed, fmt and diff checks passed.
+- Regression potency: disabling only the paired-stage guard made the dry-run test fail on the second plate and reproduce `SIGN FAILED`; restoring the guard returned the test to green.
+- Device acceptance: pending the four-step on-device sequence in the implementation plan.
 
 ## Problem Evidence
 
