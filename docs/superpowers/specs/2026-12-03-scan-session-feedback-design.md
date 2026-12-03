@@ -3,7 +3,10 @@
 **Status:** Approved for implementation (2026-12-03)
 
 **Scope:** LuckyFox product carrier + shared forms review/failure/export vocabulary
+
 **Supersedes:** The sticky-notice rule in `2026-12-02-scan-input-state-machine-design.md` and the lowercase UI examples in `2026-12-02-scan-status-feedback-design.md`
+
+**Partially superseded by:** `2026-12-03-scan-input-stage-gating-design.md` D5. Plate import is no longer accepted after XMR pairing; the “Any scan state” plate rows below are historical for that stage.
 
 ## Problem Evidence
 
