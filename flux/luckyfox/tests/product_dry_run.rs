@@ -34,6 +34,24 @@ fn request_path() -> std::path::PathBuf {
         .expect("the Sparrow fixture exists")
 }
 
+fn pairing_request_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/ki1020_req_frames.txt")
+        .canonicalize()
+        .expect("the KI pairing fixture exists")
+}
+
+/// Public owner entropy for the real KI-pairing capture in golden_ki_pairing_1020.rs.
+fn ki_fixture_plate() -> String {
+    Mnemonic::from_entropy(&[0x22u8; 32])
+        .expect("KI fixture entropy")
+        .indices()
+        .iter()
+        .map(|&index| get_word_by_index(index).expect("BIP-39 word"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn rejected_request_path() -> std::path::PathBuf {
     let fixture = fs::read_to_string(request_path()).expect("read the Sparrow fixture");
     let rejected = fixture
@@ -56,6 +74,14 @@ fn rejected_request_path() -> std::path::PathBuf {
 }
 
 fn run_dry_run(script: &str) -> std::process::Output {
+    run_dry_run_with_options(script, None, "testnet")
+}
+
+fn run_dry_run_with_options(
+    script: &str,
+    rows: Option<&str>,
+    network: &str,
+) -> std::process::Output {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time")
@@ -65,11 +91,14 @@ fn run_dry_run(script: &str) -> std::process::Output {
         std::process::id()
     ));
     fs::write(&script_path, script).expect("write the dry-run script");
-    let output = Command::new(env!("CARGO_BIN_EXE_shlosilo-flux-luckyfox"))
-        .arg("--product-dry-run")
-        .arg(&script_path)
+    let mut command = Command::new(env!("CARGO_BIN_EXE_shlosilo-flux-luckyfox"));
+    command.arg("--product-dry-run").arg(&script_path);
+    if let Some(rows) = rows {
+        command.arg("--rows").arg(rows);
+    }
+    let output = command
         .arg("--network")
-        .arg("testnet")
+        .arg(network)
         .output()
         .expect("run the product dry-run");
     fs::remove_file(&script_path).expect("remove the temporary script");
@@ -417,5 +446,84 @@ fn product_dry_run_rejected_request_clears_plate_notice_before_repeat() {
         !stdout.to_ascii_lowercase().contains("cancelled")
             && !stderr.to_ascii_lowercase().contains("cancel"),
         "the rejected request must not tear down the product loop"
+    );
+}
+
+#[test]
+fn product_dry_run_paired_stage_rejects_plate_and_repeated_pairing() {
+    let plate = ki_fixture_plate();
+    let request = pairing_request_path();
+    let script = format!(
+        "input camera\nscan plate {plate}\nscan request {}\nscan plate {ABANDON_PLATE}\nscan request {}\n",
+        request.display(),
+        request.display()
+    );
+    let output = run_dry_run_with_options(&script, Some("6"), "mainnet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+
+    let receipts = scan_receipts(&stdout);
+    assert_eq!(
+        receipts.len(),
+        4,
+        "plate, pairing request, rejected plate and repeated pairing request must print four scan receipts\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        receipts[0].contains("001|KEY LOADED") && receipts[0].contains("004|KEY SESSION ALIVE"),
+        "the KI owner plate must establish the live session before pairing:\n{}\nstderr:\n{stderr}",
+        receipts[0]
+    );
+    assert!(
+        receipts[1].contains("001|COMPUTING") && receipts[1].contains("004|KEY SESSION ALIVE"),
+        "the real KI request must reach pairing with the owner session alive:\n{}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        receipts[1]
+    );
+    for (index, receipt) in receipts.iter().enumerate().skip(2) {
+        assert!(
+            receipt.contains("001|WRONG QR: UNSIGNED TX")
+                && receipt.contains("004|KEY SESSION ALIVE"),
+            "paired-stage rejection {index} must preserve the live session:\n{receipt}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+    assert_eq!(
+        stdout.matches("DRY-SCAN plate").count(),
+        2,
+        "both scripted plates must be consumed exactly once\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("emit: xmr-keyimage "))
+            .count(),
+        1,
+        "the positive pairing leg must emit exactly one xmr-keyimage line\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("KEY REPLACED") && !stderr.contains("KEY REPLACED"),
+        "paired-stage plate rejection must not replace the owner session\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains(&plate)
+            && !stderr.contains(&plate)
+            && !stdout.contains(ABANDON_PLATE)
+            && !stderr.contains(ABANDON_PLATE),
+        "the dry-run leaked plate text"
+    );
+    assert!(
+        !stdout.to_ascii_lowercase().contains("cancel")
+            && !stderr.to_ascii_lowercase().contains("cancel"),
+        "the paired-stage regression must not reach a cancellation path\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("/dev/hwrng"),
+        "dry-run must not probe the TRNG\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("/dev/urandom"),
+        "dry-run must name its host entropy source\nstderr:\n{stderr}"
     );
 }
