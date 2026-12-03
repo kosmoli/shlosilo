@@ -49,26 +49,30 @@ The product scan page keeps the live camera view and uses six fixed rows: `SCAN 
 status, `FRAMES`, `DECODED`/`DUP`, actual-session liveness, and the footer. The context row shows a
 transient fixed notice when present, otherwise `SCAN SEED PLATE FIRST` while no session exists,
 otherwise `POINT CAMERA AT QR` while the live session is idle, and `SCANNING` once a symbol has
-been decoded. A plate that creates a session shows `KEY LOADED`; a different plate that replaces
-a live session shows `KEY REPLACED`. Re-scanning the same seed keeps the session and its latched
-plate notice without restarting the scan, while a different seed still replaces immediately.
-The plate notice survives the required stop/restart boundary. Any decoded non-plate clears that
-latch before stage validation, and two consecutive decoded captures with no symbol clear a
-transient notice and return an active page to `POINT CAMERA AT QR`; captures skipped by the view
-cadence do not count. After the request set completes it shows `COMPUTING` while review is
-prepared. A request or unrelated QR before a seed plate shows `WRONG QR: SEED PLATE`; an
-unrelated or unknown QR with a live session shows `WRONG QR`. The `FRAMES` line has no denominator
-until the first usable UR header arrives (`FRAMES 3/23`), and a single-frame message shows
-`FRAMES 1/1`. `DECODED <accepted + duplicates> DUP <duplicates>` (`DECODED 7 DUP 2`) counts valid UR
-frames fed to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics.
+been decoded. Before XMR pairing, a plate that creates a session shows `KEY LOADED`; a different
+plate that replaces a live session shows `KEY REPLACED`. Re-scanning the same seed keeps the
+session and its latched plate notice without restarting the scan, while a different seed still
+replaces immediately. After XMR pairing, plate input is not classified at all: it is rejected as
+`WRONG QR: UNSIGNED TX` before plate decoding, so it cannot replace the session or reset the
+paired stage. The plate notice survives the required stop/restart boundary. Any decoded non-plate
+clears that latch before stage validation; paired-stage plate rejection also clears it through the
+early guard. Two consecutive decoded captures with no symbol clear a transient notice and return
+an active page to `POINT CAMERA AT QR`; captures skipped by the view cadence do not count. After
+the request set completes it shows `COMPUTING` while review is prepared. A request or unrelated QR
+before a seed plate shows `WRONG QR: SEED PLATE`; an unrelated or unknown QR with a live
+pre-pairing session shows `WRONG QR`. The `FRAMES` line has no denominator until the first usable
+UR header arrives (`FRAMES 3/23`), and a single-frame message shows `FRAMES 1/1`.
+`DECODED <accepted + duplicates> DUP <duplicates>` (`DECODED 7 DUP 2`) counts valid UR frames fed
+to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics.
 
 The first assembler-accepted frame latches its exact UR type for the active set. A later frame
 with a different known type is consumed as `WRONG QR` before assembly, preserving both the set
 and the key session; matching types pass case-insensitively. After the XMR output -> key-image
-exchange, only `xmr-txunsigned` frames enter the assembler: a stale output or key-image carousel
-is consumed with the fixed `WRONG QR: UNSIGNED TX` notice and cannot latch the next request's
-type or total. A valid complete single-frame request supersedes an incomplete multipart set
-instead of failing the scan as a mixed-shape session.
+exchange, only `xmr-txunsigned` is accepted at the top of `handle_text`: plates, stale output or
+key-image requests, unknown text, and malformed input are all consumed with the fixed
+`WRONG QR: UNSIGNED TX` notice before plate decoding or assembly. The live session, paired stage,
+and retained key images remain unchanged. A valid complete single-frame request supersedes an
+incomplete multipart set instead of failing the scan as a mixed-shape session.
 `KEY SESSION ALIVE` remains visible for as long as the caller's actual `Option<KeySession>` is
 populated. While scanning, the footer is `HOLD K1=HOME`. If the scan fails, the fixed failure
 words replace the running block and the footer becomes `ANY KEY=HOME`; either key returns to

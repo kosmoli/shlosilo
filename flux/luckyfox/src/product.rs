@@ -59,8 +59,8 @@ pub struct ProductUiState {
     pub export_index: usize,
     pub notice: Option<&'static str>,
     /// Preserve a successful plate notice across the stop/restart scan boundary.
-    /// This is not an identity lock: a different decoded plate still replaces the
-    /// session immediately.
+    /// This is not an identity lock: before XMR pairing, a different decoded plate
+    /// still replaces the session immediately; after pairing, plate input is rejected.
     pub plate_latched: bool,
     /// The XMR output -> key-image exchange completed; only an unsigned transaction may follow.
     pub xmr_paired: bool,
@@ -372,6 +372,11 @@ fn ur_type_name(bytes: &[u8]) -> Option<&str> {
     core::str::from_utf8(&rest[..end]).ok()
 }
 
+/// Whether bytes carry the requested UR type, compared ASCII case-insensitively.
+fn bytes_has_ur_type(bytes: &[u8], expected: &str) -> bool {
+    ur_type_name(bytes).is_some_and(|type_name| type_name.eq_ignore_ascii_case(expected))
+}
+
 /// Whether a UR type may enter assembly at the current product stage.
 pub(crate) fn request_type_allowed(type_name: &str, xmr_paired: bool) -> bool {
     if type_name.is_empty() || type_name.len() > 64 {
@@ -438,6 +443,10 @@ pub fn handle_text(
     session: &mut Option<KeySession>,
     state: &mut ProductUiState,
 ) -> TextAction {
+    if state.xmr_paired && !bytes_has_ur_type(bytes, "xmr-txunsigned") {
+        state.clear_notice();
+        return TextAction::ConsumedWith(state.wrong_unsigned());
+    }
     if let Some((entropy, entropy_len)) = decode_bip39_plate(bytes) {
         let action = import_plate(&entropy[..entropy_len], session, state);
         drop(entropy);
@@ -1325,25 +1334,118 @@ mod tests {
     }
 
     #[test]
-    fn replacing_the_plate_resets_the_post_pairing_filter() {
+    fn paired_stage_rejects_same_plate_without_changing_session() {
         let mut state = ProductUiState::new();
         state.camera();
         state.pairing_finished();
+        state.accept_type("xmr-output");
+        state.latch_plate("KEY LOADED");
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(PLATE_A, &mut session, &mut state),
+            TextAction::ConsumedWith("WRONG QR: UNSIGNED TX")
+        );
+        assert_session(&session, PLATE_A);
+        assert!(state.xmr_paired);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some("WRONG QR: UNSIGNED TX"));
+        assert!(!state.plate_latched);
+        assert!(state.type_matches_active("xmr-output"));
+        assert!(!state.type_matches_active("xmr-txunsigned"));
+    }
+
+    #[test]
+    fn paired_stage_rejects_different_plate_without_replacing_session() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        state.accept_type("xmr-output");
+        state.wrong_qr();
         let mut session = Some(expected_session(PLATE_A));
 
         assert_eq!(
             handle_text(PLATE_B, &mut session, &mut state),
-            TextAction::Stop
+            TextAction::ConsumedWith("WRONG QR: UNSIGNED TX")
         );
-        assert_session(&session, PLATE_B);
+        assert_session(&session, PLATE_A);
+        assert!(state.xmr_paired);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some("WRONG QR: UNSIGNED TX"));
+        assert!(!state.plate_latched);
+        assert!(state.type_matches_active("xmr-output"));
+        assert!(!state.type_matches_active("xmr-txunsigned"));
+    }
+
+    #[test]
+    fn paired_stage_rejects_malformed_plate_without_changing_stage() {
+        let malformed = "9999".repeat(12);
         assert_eq!(
-            handle_text(
-                "ur:xmr-output/1-22/new-session-output",
-                &mut session,
-                &mut state
-            ),
+            seed_qr::classify(malformed.as_bytes()),
+            SeedQrClass::Standard
+        );
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        state.accept_type("xmr-output");
+        state.wrong_qr();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(&malformed, &mut session, &mut state),
+            TextAction::ConsumedWith("WRONG QR: UNSIGNED TX")
+        );
+        assert_session(&session, PLATE_A);
+        assert!(state.xmr_paired);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some("WRONG QR: UNSIGNED TX"));
+        assert!(!state.plate_latched);
+        assert!(state.type_matches_active("xmr-output"));
+        assert!(!state.type_matches_active("xmr-txunsigned"));
+    }
+
+    #[test]
+    fn paired_stage_rejects_pairing_ur_without_staging() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        state.latch_plate("KEY LOADED");
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text("ur:xmr-output/1-1/bad", &mut session, &mut state),
+            TextAction::ConsumedWith("WRONG QR: UNSIGNED TX")
+        );
+        assert_session(&session, PLATE_A);
+        assert!(state.xmr_paired);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, Some("WRONG QR: UNSIGNED TX"));
+        assert!(!state.plate_latched);
+        assert_eq!(state.active_type_len, 0);
+    }
+
+    #[test]
+    fn paired_stage_accepts_unsigned_after_rejected_plate() {
+        let mut state = ProductUiState::new();
+        state.camera();
+        state.pairing_finished();
+        state.wrong_qr();
+        let mut session = Some(expected_session(PLATE_A));
+
+        assert_eq!(
+            handle_text(PLATE_B, &mut session, &mut state),
+            TextAction::ConsumedWith("WRONG QR: UNSIGNED TX")
+        );
+        assert_eq!(
+            handle_text("UR:XMR-TXUNSIGNED/1-1/bad", &mut session, &mut state),
             TextAction::Pass
         );
+        assert_session(&session, PLATE_A);
+        assert!(state.xmr_paired);
+        assert_eq!(state.page, ProductPage::Scan);
+        assert_eq!(state.notice, None);
+        assert!(!state.plate_latched);
+        assert_eq!(state.active_type_len, 0);
     }
 
     #[test]

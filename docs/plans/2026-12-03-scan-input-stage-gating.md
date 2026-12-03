@@ -30,7 +30,7 @@ Replace `replacing_the_plate_resets_the_post_pairing_filter` with tests that:
 4. Pair the state, scan `ur:xmr-output/1-1/bad`, assert the same rejection and no staged request.
 5. After a rejected plate, scan `ur:xmr-txunsigned/1-1/bad` and assert `TextAction::Pass`.
 
-Use the existing `standard_plate`, `other_standard_plate`, and `test_session` helpers. Keep the pre-pairing same/different plate tests unchanged.
+Use the existing `PLATE_A`, `PLATE_B`, and `expected_session` test helpers. Keep the pre-pairing same/different plate tests unchanged.
 
 **Step 2: Run the targeted tests and verify red**
 
@@ -81,38 +81,41 @@ Expected: all commands exit 0.
 **Files:**
 - Modify: `flux/luckyfox/tests/product_dry_run.rs`
 
-**Step 1: Add a failing integration test**
+**Step 1: Add the integration regression**
 
 Add a test that runs the real LuckyFox binary in `--product-dry-run --rows 6` mode with this script shape:
 
 ```text
-camera
-scan plate <first valid standard plate>
+input camera
+scan plate <24-word plate derived from public fixture entropy [0x22; 32]>
 scan request tests/fixtures/ki1020_req_frames.txt
 scan plate <different valid standard plate>
 scan request tests/fixtures/ki1020_req_frames.txt
-scan cancel
 ```
+
+The first plate must be the owner of `ki1020_req_frames.txt` (the same public `[0x22; 32]` entropy used by `tests/golden_ki_pairing_1020.rs`), otherwise the first pairing leg is not a valid positive control. Use `ABANDON_PLATE` or the existing Sparrow fixture plate as the different second plate. Let the script queue exhaust; do not add `scan cancel`.
 
 Assert:
 
+- exactly four scan receipts, in order: `KEY LOADED`, `COMPUTING`, `WRONG QR: UNSIGNED TX`, `WRONG QR: UNSIGNED TX`;
+- every receipt keeps `KEY SESSION ALIVE`;
+- exactly two `DRY-SCAN plate` events were consumed;
 - exactly one `emit: xmr-keyimage`;
 - no `KEY REPLACED`;
-- `WRONG QR: UNSIGNED TX` is present;
-- `key session alive` remains present after the rejected inputs;
-- no plate text appears in stdout or stderr.
+- no plate text appears in stdout or stderr;
+- the script is exhausted without `scan cancel`.
 
-**Step 2: Run the integration test and verify red**
+**Step 2: Run the integration test and verify green**
 
 ```bash
 SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --test product_dry_run paired_stage_rejects_plate_and_repeated_pairing -- --test-threads=1
 ```
 
-Expected: the test fails on the current code because the second plate resets `xmr_paired` and the second pairing emits another `xmr-keyimage`.
+Expected after Task 1: one key-image emission, fixed unsigned-stage rejection, live session retained.
 
-**Step 3: Run the integration test after Task 1 and verify green**
+**Step 3: Prove the regression test can fail**
 
-Expected: one key-image emission, fixed unsigned-stage rejection, live session retained.
+After Task 1 is committed, back up `flux/luckyfox/src/product.rs`, temporarily disable only the early paired-stage guard, and rerun the integration test. The test must fail at runtime on the second plate/pairing assertions (not at compile time). Restore the backup and rerun to green. Do not keep the mutation or any backup file in the working tree.
 
 **Step 4: Run the full LuckyFox suite**
 

@@ -77,7 +77,7 @@ No new page, row, timer, persistent state, or UI vocabulary is introduced.
 5. Paired stage + `xmr-txunsigned`: passes, including uppercase UR type.
 6. Paired stage + rejected input + valid unsigned: the valid request still passes and clears the notice.
 7. Pre-pairing same/different plate tests retain their current `KEY LOADED` / `KEY REPLACED` behavior.
-8. Product dry-run covers plate → pairing → plate → pairing and proves the second pairing is rejected without a second `xmr-keyimage` emission.
+8. Product dry-run covers plate → pairing → plate → pairing using the pairing fixture's real owner plate (`[0x22; 32]` entropy) and proves the second pairing is rejected without a second `xmr-keyimage` emission.
 9. Full forms + LuckyFox tests, clippy, fmt, and the repository gate suite pass.
 
 ## Non-Goals
