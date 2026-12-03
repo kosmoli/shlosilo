@@ -279,6 +279,8 @@ pub struct Keys {
     k2: SysfsGpio,
     state: KeyState,
     gestures: Gestures,
+    #[cfg(test)]
+    scripted_samples: Option<VecDeque<KeyState>>,
 }
 
 impl Keys {
@@ -295,6 +297,8 @@ impl Keys {
             k2,
             state: KeyState::default(),
             gestures: Gestures::default(),
+            #[cfg(test)]
+            scripted_samples: None,
         })
     }
 
@@ -307,12 +311,27 @@ impl Keys {
             k2: SysfsGpio::detached(K2_PIN),
             state: KeyState::default(),
             gestures: Gestures::default(),
+            scripted_samples: None,
         }
+    }
+
+    /// A detached key reader that replays samples through the real gesture state machine.
+    #[cfg(test)]
+    pub fn detached_scripted(samples: Vec<KeyState>) -> Keys {
+        let mut keys = Keys::detached();
+        keys.scripted_samples = Some(samples.into());
+        keys
     }
 
     /// The levels from the most recent sample — no I/O, never blocks.
     pub fn state(&self) -> KeyState {
         self.state
+    }
+
+    /// Samples still queued in a scripted reader. Test builds only.
+    #[cfg(test)]
+    pub fn scripted_remaining(&self) -> usize {
+        self.scripted_samples.as_ref().map_or(0, VecDeque::len)
     }
 
     /// Read both pins once (no sleep) and fold the sample into the gesture rules.
@@ -322,6 +341,19 @@ impl Keys {
     /// — the timing rules are timestamp-based, so a coarse loop still produces correct
     /// gestures as long as it samples well inside the chord window.
     pub fn sample(&mut self) -> io::Result<KeyState> {
+        #[cfg(test)]
+        if let Some(samples) = self.scripted_samples.as_mut() {
+            let state = samples.pop_front().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "scripted key samples exhausted",
+                )
+            })?;
+            self.state = state;
+            self.gestures.update(state, Instant::now());
+            return Ok(state);
+        }
+
         // Active low: a pressed key pulls the pin to 0.
         let state = KeyState {
             k1_down: !self.k1.level()?,
@@ -486,6 +518,20 @@ mod tests {
             edges(&driver.sample(2100, false, false)),
             vec![(KeyId::K1, KeyEdge::Released, Some(100))]
         );
+    }
+
+    #[test]
+    fn scripted_key_reader_fails_closed_when_samples_run_out() {
+        let mut keys = Keys::detached_scripted(vec![KeyState::default()]);
+        assert_eq!(keys.scripted_remaining(), 1);
+        assert!(keys.sample().is_ok());
+        assert_eq!(keys.scripted_remaining(), 0);
+
+        let error = keys
+            .sample()
+            .expect_err("an exhausted script must not fall back to GPIO");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(error.to_string().contains("scripted"), "{error}");
     }
 
     #[test]

@@ -230,6 +230,8 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
     let (ws, scratch) = pools.ws();
     let mut decoder = UrMultipartDecoder::with_ws(ws);
     let mut progress = Progress::default();
+    // Recoverable ignored-UR diagnostics are session-local: the first and every 64th only.
+    let mut ignored_ur_count = 0usize;
 
     loop {
         if frames.cancelled() {
@@ -297,6 +299,9 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
                             | ShlosiloErrorKind::UrPayloadInvalidCbor
                     ) =>
                 {
+                    if ignored_ur_trace_due(&mut ignored_ur_count) {
+                        eprintln!("scan: ignored ur {}", ur_ignore_trace(text));
+                    }
                     Step::Ignored
                 }
                 // Everything else is the session itself going away (retained-byte budget) or a
@@ -329,7 +334,12 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
                         from_multipart: false,
                     };
                 }
-                Ok(None) => Step::Ignored,
+                Ok(None) => {
+                    if ignored_ur_trace_due(&mut ignored_ur_count) {
+                        eprintln!("scan: ignored ur {}", ur_ignore_trace(text));
+                    }
+                    Step::Ignored
+                }
                 Err(kind) => {
                     frames.progress(&progress, Some(Step::Rejected));
                     return Outcome::Failed { words: words(kind) };
@@ -400,6 +410,67 @@ pub fn set_header(uri: &str) -> Option<(&str, &str, &str)> {
         return None;
     }
     Some((type_name, seq, total))
+}
+
+/// Maximum attacker-controlled type characters copied into one diagnostic line.
+const UR_TRACE_TYPE_MAX_CHARS: usize = 64;
+/// Enough for any 64-bit unsigned decimal, short enough to bound a diagnostic field.
+const UR_TRACE_DECIMAL_MAX_CHARS: usize = 20;
+
+/// Describe an ignored UR without copying its body into diagnostics.
+fn ur_ignore_trace(uri: &str) -> String {
+    let header = set_header(uri);
+    let type_name = header
+        .map(|(type_name, _, _)| type_name)
+        .or_else(|| type_name_of(uri))
+        .unwrap_or("-");
+    let type_name = sanitize_trace_type(type_name);
+    let seq = header.map_or("-", |(_, seq, _)| sanitize_trace_decimal(seq));
+    let total = header.map_or(
+        if is_multipart(uri) { "-" } else { "1" },
+        |(_, _, total)| sanitize_trace_decimal(total),
+    );
+    let body = uri.split_once('/').map_or("", |(_, body)| body);
+    let body_len = body
+        .split_once('/')
+        .map_or(body.len(), |(_, payload)| payload.len());
+    format!("type={type_name} seq={seq} total={total} body={body_len}")
+}
+
+/// Keep a type name to one bounded line of ASCII whitelist characters.
+fn sanitize_trace_type(type_name: &str) -> String {
+    type_name
+        .chars()
+        .take(UR_TRACE_TYPE_MAX_CHARS)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// Log a sequence or total only when it is a bounded ASCII decimal.
+fn sanitize_trace_decimal(value: &str) -> &str {
+    if !value.is_empty()
+        && value.len() <= UR_TRACE_DECIMAL_MAX_CHARS
+        && value.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        value
+    } else {
+        "-"
+    }
+}
+
+/// How often a recoverable ignored UR is traced after the first one.
+const UR_IGNORE_TRACE_EVERY: usize = 64;
+
+/// Whether this recoverable ignored UR should emit a diagnostic.
+fn ignored_ur_trace_due(count: &mut usize) -> bool {
+    *count = count.saturating_add(1);
+    *count == 1 || (*count).is_multiple_of(UR_IGNORE_TRACE_EVERY)
 }
 
 /// The type name of a `ur:<type>/…` string, exactly as it arrived.
@@ -651,6 +722,56 @@ mod tests {
         let (progress, _) = source.last_progress().unwrap();
         assert_eq!(progress.seen, 2);
         assert_eq!(progress.ignored, 2);
+    }
+
+    #[test]
+    fn ur_ignore_trace_reports_header_without_payload() {
+        let trace = ur_ignore_trace("ur:xmr-output/12-59/PAYLOAD_SENTINEL");
+        assert!(trace.contains("type=xmr-output"));
+        assert!(trace.contains("seq=12"));
+        assert!(trace.contains("total=59"));
+        assert!(trace.contains("body=16"));
+        assert!(!trace.contains("PAYLOAD_SENTINEL"));
+    }
+
+    #[test]
+    fn ur_ignore_trace_redacts_non_decimal_header_fields() {
+        let trace = ur_ignore_trace("ur:bytes/SECRET-42/x");
+        assert!(!trace.contains("SECRET"), "{trace}");
+        assert!(trace.contains("seq=- total=42 body=1"), "{trace}");
+
+        let trace = ur_ignore_trace("ur:bytes/1\n2-3\t4/x");
+        assert!(!trace.contains('\n'), "{trace:?}");
+        assert!(!trace.contains('\t'), "{trace:?}");
+        assert!(trace.contains("seq=- total=- body=1"), "{trace}");
+    }
+
+    #[test]
+    fn ur_ignore_trace_sanitizes_control_characters_in_type() {
+        let trace = ur_ignore_trace("ur:xmr\noutput/1-2/body");
+        assert!(!trace.contains('\n'), "{trace:?}");
+        assert!(trace.contains("type=xmr?output"), "{trace}");
+    }
+
+    #[test]
+    fn ur_ignore_trace_bounds_type_and_decimal_fields() {
+        let type_name = "a".repeat(65);
+        let seq = "1".repeat(21);
+        let total = "2".repeat(21);
+        let trace = ur_ignore_trace(&format!("ur:{type_name}/{seq}-{total}/x"));
+        let type_field = trace.split_whitespace().next().unwrap();
+        assert_eq!(type_field, format!("type={}", "a".repeat(64)));
+        assert!(trace.contains("seq=- total=- body=1"), "{trace}");
+    }
+
+    #[test]
+    fn ignored_ur_diagnostics_trace_first_and_every_64th() {
+        let mut count = 0;
+        let traced = (1..=192)
+            .filter(|_| ignored_ur_trace_due(&mut count))
+            .collect::<Vec<_>>();
+        assert_eq!(traced, [1, 64, 128, 192]);
+        assert_eq!(count, 192);
     }
 
     #[test]

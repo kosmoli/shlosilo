@@ -181,6 +181,8 @@ pub struct Panel {
     rst: SysfsGpio,
     /// 128 rows x 64 B. Nibble order per [`Panel::set_pixel`].
     fb: [u8; FRAME_BYTES],
+    #[cfg(test)]
+    show_ok: bool,
 }
 
 impl Panel {
@@ -208,6 +210,8 @@ impl Panel {
             dc,
             rst,
             fb: [0u8; FRAME_BYTES],
+            #[cfg(test)]
+            show_ok: false,
         };
         panel.reset()?;
         for command in INIT_SEQUENCE {
@@ -232,7 +236,16 @@ impl Panel {
             dc: SysfsGpio::detached(DC_PIN),
             rst: SysfsGpio::detached(RST_PIN),
             fb: [0u8; FRAME_BYTES],
+            show_ok: false,
         }
+    }
+
+    /// A detached panel whose `show` succeeds without touching hardware.
+    #[cfg(test)]
+    pub fn detached_ok() -> Panel {
+        let mut panel = Panel::detached();
+        panel.show_ok = true;
+        panel
     }
 
     /// RST low for [`RESET_PULSE`], then high for the same, then a moment for the
@@ -319,6 +332,10 @@ impl Panel {
     /// `&self` on purpose — the frame buffer is read, not changed, and the only mutable
     /// thing involved is the local transfer struct.
     pub fn show(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if self.show_ok {
+            return Ok(());
+        }
         // Column address in byte units, row address in rows: start at (0,0), end at
         // (0x7F, 0x7F). The controller wraps within the window, which is why the full
         // 0..=0x7F range is sent even though the panel is 64 byte-columns wide — the
@@ -587,6 +604,7 @@ mod tests {
             dc: SysfsGpio::detached(DC_PIN),
             rst: SysfsGpio::detached(RST_PIN),
             fb: [0u8; FRAME_BYTES],
+            show_ok: false,
         }
     }
 

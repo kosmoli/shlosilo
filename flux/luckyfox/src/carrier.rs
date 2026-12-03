@@ -98,7 +98,7 @@ use zeroize::Zeroizing;
 use crate::camera::{Camera, SensorControls};
 use crate::carousel::Carousel;
 use crate::dry_run::ScriptedScan;
-use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys};
+use crate::keys::{Input, KeyEdge, KeyId, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
 use crate::panel::{Panel, CELL_H, TEXT_MARGIN};
 use crate::preview::{self, Preview};
@@ -174,9 +174,13 @@ fn carousel_policy(type_name: &str) -> CarouselPolicy {
 }
 
 /// Pure carousel exit rule shared by every watched dwell.
+///
+/// Only fresh input events observed by the current dwell count. A key held from an earlier page
+/// is deliberately not an exit: the pre-settle drain owns that stale gesture.
 fn carousel_exit(
     policy: CarouselPolicy,
-    state: KeyState,
+    k1_pressed: bool,
+    k2_pressed: bool,
     chord: bool,
     hold: bool,
 ) -> Option<CarouselExit> {
@@ -187,8 +191,8 @@ fn carousel_exit(
         return Some(CarouselExit::Chord);
     }
     match policy {
-        CarouselPolicy::AnyKey if state.k1_down || state.k2_down => Some(CarouselExit::AnyKey),
-        CarouselPolicy::Pairing if state.k2_down => Some(CarouselExit::Next),
+        CarouselPolicy::AnyKey if k1_pressed || k2_pressed => Some(CarouselExit::AnyKey),
+        CarouselPolicy::Pairing if k2_pressed => Some(CarouselExit::Next),
         CarouselPolicy::AnyKey | CarouselPolicy::Pairing | CarouselPolicy::Chord => None,
     }
 }
@@ -541,8 +545,9 @@ fn scan_status_lines_with_total(
 /// row six: prompt, context, frames, decoded and actual-session liveness.
 ///
 /// The context row is the transient notice when one exists; otherwise a live session shows
-/// `POINT CAMERA AT QR` while idle and `SCANNING` after a decode, or the need-session hint.
-/// Counts and liveness never move when that notice changes.
+/// `POINT CAMERA AT QR` while idle before a multipart set is active and `SCANNING` after a
+/// decode or while collecting an active set, or the need-session hint. Counts and liveness
+/// never move when that notice changes.
 fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
     let need_session = shlosilo::failure_text::seed_scan_need_session()
         .to_str()
@@ -557,7 +562,7 @@ fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
         .to_str()
         .expect("forms scan notice is UTF-8");
     let context = page.notice.unwrap_or(if page.session_live {
-        if page.idle {
+        if page.idle && page.total.is_none() {
             point_to_qr
         } else {
             scanning
@@ -1607,7 +1612,6 @@ impl LuckyFoxCarrier {
                     return false;
                 }
                 let exit = Self::wait_for_key(keys, playback.dwell_ms, EXPORT_CAROUSEL_POLICY);
-                Self::settle_keys(keys);
                 (Some(1), Some(exit))
             }
         };
@@ -2065,6 +2069,7 @@ impl LuckyFoxCarrier {
         playback: Playback,
         policy: CarouselPolicy,
     ) -> Option<(usize, CarouselExit)> {
+        let started = Instant::now();
         let mut carousel = match Carousel::new(out.type_name, out.bytes) {
             Ok(carousel) => carousel,
             Err(error) => {
@@ -2085,6 +2090,9 @@ impl LuckyFoxCarrier {
             }
         );
 
+        if playback.cycles == 0 {
+            Self::settle_keys(keys);
+        }
         let mut passes = 0usize;
         loop {
             let first_pass = passes == 0;
@@ -2130,11 +2138,19 @@ impl LuckyFoxCarrier {
                     // page` right after the carousel, then a fresh session with nothing
                     // retained).
                     Self::settle_keys(keys);
+                    eprintln!(
+                        "carousel: exit={exit:?} elapsed_ms={}",
+                        started.elapsed().as_millis()
+                    );
                     return Some((frames, exit));
                 }
             }
             passes += 1;
             if playback.cycles != 0 && passes >= playback.cycles {
+                eprintln!(
+                    "carousel: exit=Completed elapsed_ms={}",
+                    started.elapsed().as_millis()
+                );
                 return Some((frames, CarouselExit::Completed));
             }
         }
@@ -2144,9 +2160,9 @@ impl LuckyFoxCarrier {
     ///
     /// With `watch` the wait is sampled every 10 ms. Pending gesture events are drained on
     /// every sample so a chord is still recognized when both keys have already been released;
-    /// a pressed edge also preserves an any-key tap that falls between two samples. A key
-    /// device that fails returns [`CarouselExit::Cancel`], because a carousel nobody can stop
-    /// is worse than a carousel that stopped early.
+    /// only press edges observed during this dwell dismiss the page, never levels held from
+    /// before it. A key device that fails returns [`CarouselExit::Cancel`], because a carousel
+    /// nobody can stop is worse than a carousel that stopped early.
     fn dwell(
         dwell_ms: u64,
         watch: Option<&mut Keys>,
@@ -2158,13 +2174,15 @@ impl LuckyFoxCarrier {
         };
         let deadline = Instant::now() + Duration::from_millis(dwell_ms);
         while Instant::now() < deadline {
-            let mut state = match keys.sample() {
-                Ok(state) => state,
+            match keys.sample() {
+                Ok(_) => {}
                 Err(error) => {
                     eprintln!("keys: {error}");
                     return Some(CarouselExit::Cancel);
                 }
-            };
+            }
+            let mut k1_pressed = false;
+            let mut k2_pressed = false;
             let mut chord = false;
             let mut hold = false;
             while let Some(input) = keys.pending() {
@@ -2172,13 +2190,13 @@ impl LuckyFoxCarrier {
                     Input::Chord { .. } => chord = true,
                     Input::K1Hold { .. } => hold = true,
                     Input::Edge(event) if event.edge == KeyEdge::Pressed => match event.key {
-                        KeyId::K1 => state.k1_down = true,
-                        KeyId::K2 => state.k2_down = true,
+                        KeyId::K1 => k1_pressed = true,
+                        KeyId::K2 => k2_pressed = true,
                     },
                     Input::Edge(_) => {}
                 }
             }
-            if let Some(exit) = carousel_exit(policy, state, chord, hold) {
+            if let Some(exit) = carousel_exit(policy, k1_pressed, k2_pressed, chord, hold) {
                 return Some(exit);
             }
             thread::sleep(Duration::from_millis(10));
@@ -2188,8 +2206,10 @@ impl LuckyFoxCarrier {
 
     /// Hold one static symbol until the selected key policy dismisses it.
     fn wait_for_key(keys: &mut Keys, dwell_ms: u64, policy: CarouselPolicy) -> CarouselExit {
+        Self::settle_keys(keys);
         loop {
             if let Some(exit) = Self::dwell(dwell_ms.max(1), Some(keys), policy) {
+                Self::settle_keys(keys);
                 return exit;
             }
         }
@@ -2445,7 +2465,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::keys::Keys;
+    use crate::keys::{KeyState, Keys};
     use crate::product::ProductUiState;
     use crate::scan::TextAction;
     use shlosilo::types::key_session::KeySession;
@@ -2603,6 +2623,158 @@ mod tests {
             dwell_ms: 0,
             cycles: 1,
         })
+    }
+
+    fn previous_confirm_then_k2() -> Vec<KeyState> {
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+        let idle = KeyState::default();
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        vec![both, idle, idle, k2, idle]
+    }
+
+    /// A stale confirm chord, two idle samples to reset gesture ownership, then a fresh chord.
+    fn fresh_chord_after_stale_chord(stale_chord_samples: usize) -> Vec<KeyState> {
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+        let idle = KeyState::default();
+        let mut samples = vec![both; stale_chord_samples];
+        samples.extend([idle, idle, both, idle]);
+        samples
+    }
+
+    /// Hold the old confirm chord beyond the real settle window, then release it twice and
+    /// press K2. More than one settle window's worth of samples keeps an early exit observable
+    /// even after the carousel's post-exit settle has drained its own share.
+    fn held_confirm_then_k2() -> Vec<KeyState> {
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+        let idle = KeyState::default();
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let mut samples = vec![both; 160];
+        samples.extend([idle, idle, k2, idle]);
+        samples
+    }
+
+    #[test]
+    fn interactive_carousel_ignores_previous_page_confirm_chord() {
+        let mut panel = Panel::detached_ok();
+        let mut keys = Keys::detached_scripted(previous_confirm_then_k2());
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: b"signed artifact",
+        };
+
+        let (frames, exit) = LuckyFoxCarrier::run_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 1,
+                cycles: 0,
+            },
+            CarouselPolicy::AnyKey,
+        )
+        .expect("the carousel renders");
+
+        assert_eq!(frames, 1);
+        assert_eq!(exit, CarouselExit::AnyKey);
+    }
+
+    #[test]
+    fn static_qr_wait_ignores_previous_page_confirm_chord() {
+        let mut keys = Keys::detached_scripted(fresh_chord_after_stale_chord(1));
+        let exit = LuckyFoxCarrier::wait_for_key(&mut keys, 1, EXPORT_CAROUSEL_POLICY);
+        assert_eq!(exit, CarouselExit::Chord);
+    }
+
+    #[test]
+    fn interactive_carousel_ignores_confirm_chord_held_past_settle() {
+        let mut panel = Panel::detached_ok();
+        let mut keys = Keys::detached_scripted(held_confirm_then_k2());
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: b"signed artifact",
+        };
+        let started = Instant::now();
+
+        let (frames, exit) = LuckyFoxCarrier::run_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 1,
+                cycles: 0,
+            },
+            CarouselPolicy::AnyKey,
+        )
+        .expect("the carousel renders");
+
+        assert_eq!(frames, 1);
+        assert_eq!(exit, CarouselExit::AnyKey);
+        assert!(started.elapsed() >= Duration::from_millis(SETTLE_KEYS_MS));
+        assert!(
+            keys.scripted_remaining() <= 1,
+            "stale held levels dismissed the carousel with {} scripted samples left",
+            keys.scripted_remaining()
+        );
+    }
+
+    #[test]
+    fn static_qr_wait_ignores_confirm_chord_held_past_settle() {
+        let mut keys = Keys::detached_scripted(fresh_chord_after_stale_chord(160));
+        let started = Instant::now();
+        let exit = LuckyFoxCarrier::wait_for_key(&mut keys, 1, EXPORT_CAROUSEL_POLICY);
+
+        assert_eq!(exit, CarouselExit::Chord);
+        assert!(started.elapsed() >= Duration::from_millis(SETTLE_KEYS_MS));
+        assert!(
+            keys.scripted_remaining() <= 1,
+            "stale held levels dismissed the static QR with {} scripted samples left",
+            keys.scripted_remaining()
+        );
+    }
+
+    #[test]
+    fn interactive_carousel_pairing_ignores_confirm_chord_held_past_settle() {
+        let mut panel = Panel::detached_ok();
+        let mut keys = Keys::detached_scripted(held_confirm_then_k2());
+        let out = OutPiece {
+            type_name: "xmr-keyimage",
+            bytes: b"pairing reply",
+        };
+
+        let (frames, exit) = LuckyFoxCarrier::run_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 1,
+                cycles: 0,
+            },
+            CarouselPolicy::Pairing,
+        )
+        .expect("the carousel renders");
+
+        assert_eq!(frames, 1);
+        assert_eq!(exit, CarouselExit::Next);
+        assert!(
+            keys.scripted_remaining() <= 1,
+            "stale held levels dismissed the pairing carousel with {} scripted samples left",
+            keys.scripted_remaining()
+        );
     }
 
     /// Render a binary QR payload into a grayscale camera-like Y plane.
@@ -2878,36 +3050,19 @@ mod tests {
     #[test]
     fn account_exports_use_the_deliberate_chord_policy() {
         assert_eq!(EXPORT_CAROUSEL_POLICY, CarouselPolicy::Chord);
-        for state in [
-            KeyState {
-                k1_down: true,
-                ..KeyState::default()
-            },
-            KeyState {
-                k2_down: true,
-                ..KeyState::default()
-            },
-        ] {
+        for (k1_pressed, k2_pressed) in [(true, false), (false, true)] {
             assert_eq!(
-                carousel_exit(EXPORT_CAROUSEL_POLICY, state, false, false),
+                carousel_exit(EXPORT_CAROUSEL_POLICY, k1_pressed, k2_pressed, false, false,),
                 None,
                 "a single key cannot dismiss an account export"
             );
         }
         assert_eq!(
-            carousel_exit(EXPORT_CAROUSEL_POLICY, KeyState::default(), true, false),
+            carousel_exit(EXPORT_CAROUSEL_POLICY, false, false, true, false),
             Some(CarouselExit::Chord)
         );
         assert_eq!(
-            carousel_exit(
-                EXPORT_CAROUSEL_POLICY,
-                KeyState {
-                    k1_down: true,
-                    ..KeyState::default()
-                },
-                false,
-                true,
-            ),
+            carousel_exit(EXPORT_CAROUSEL_POLICY, true, false, false, true),
             Some(CarouselExit::Cancel),
             "long K1 remains Cancel"
         );
@@ -2915,70 +3070,69 @@ mod tests {
 
     #[test]
     fn carousel_exit_pins_single_key_behavior_for_each_policy() {
-        let idle = KeyState::default();
-        let k1 = KeyState {
-            k1_down: true,
-            ..KeyState::default()
-        };
-        let k2 = KeyState {
-            k2_down: true,
-            ..KeyState::default()
-        };
-        let both = KeyState {
-            k1_down: true,
-            k2_down: true,
-        };
-
-        assert_eq!(
-            carousel_exit(CarouselPolicy::AnyKey, idle, false, false),
-            None
-        );
-        for state in [k1, k2, both] {
-            assert_eq!(
-                carousel_exit(CarouselPolicy::AnyKey, state, false, false),
-                Some(CarouselExit::AnyKey)
-            );
-            assert_eq!(
-                carousel_exit(CarouselPolicy::Chord, state, false, false),
-                None
-            );
-        }
-        assert_eq!(
-            carousel_exit(CarouselPolicy::Pairing, idle, false, false),
-            None
-        );
-        assert_eq!(
-            carousel_exit(CarouselPolicy::Pairing, k1, false, false),
-            None
-        );
-        assert_eq!(
-            carousel_exit(CarouselPolicy::Pairing, k2, false, false),
-            Some(CarouselExit::Next)
-        );
-    }
-
-    #[test]
-    fn carousel_exit_pins_chord_and_cancel_for_each_policy() {
-        let idle = KeyState::default();
-        let held = KeyState {
-            k1_down: true,
-            ..KeyState::default()
-        };
         for policy in [
             CarouselPolicy::AnyKey,
             CarouselPolicy::Chord,
             CarouselPolicy::Pairing,
         ] {
+            assert_eq!(carousel_exit(policy, false, false, false, false), None);
+        }
+        for (k1_pressed, k2_pressed) in [(true, false), (false, true), (true, true)] {
             assert_eq!(
-                carousel_exit(policy, idle, true, false),
+                carousel_exit(CarouselPolicy::AnyKey, k1_pressed, k2_pressed, false, false,),
+                Some(CarouselExit::AnyKey)
+            );
+            assert_eq!(
+                carousel_exit(CarouselPolicy::Chord, k1_pressed, k2_pressed, false, false,),
+                None
+            );
+        }
+        assert_eq!(
+            carousel_exit(CarouselPolicy::Pairing, false, false, false, false),
+            None
+        );
+        assert_eq!(
+            carousel_exit(CarouselPolicy::Pairing, true, false, false, false),
+            None
+        );
+        for (k1_pressed, k2_pressed) in [(false, true), (true, true)] {
+            assert_eq!(
+                carousel_exit(
+                    CarouselPolicy::Pairing,
+                    k1_pressed,
+                    k2_pressed,
+                    false,
+                    false,
+                ),
+                Some(CarouselExit::Next)
+            );
+        }
+    }
+
+    #[test]
+    fn carousel_exit_pins_chord_and_cancel_for_each_policy() {
+        for policy in [
+            CarouselPolicy::AnyKey,
+            CarouselPolicy::Chord,
+            CarouselPolicy::Pairing,
+        ] {
+            for (k1_pressed, k2_pressed) in [(false, true), (true, true)] {
+                assert_eq!(
+                    carousel_exit(policy, k1_pressed, k2_pressed, true, false),
+                    Some(CarouselExit::Chord),
+                    "a reachable chord wins over {policy:?}'s single-key result"
+                );
+            }
+            assert_eq!(
+                carousel_exit(policy, false, false, true, false),
                 Some(CarouselExit::Chord)
             );
             assert_eq!(
-                carousel_exit(policy, held, false, true),
+                carousel_exit(policy, true, false, false, true),
                 Some(CarouselExit::Cancel)
             );
             assert_eq!(
-                carousel_exit(policy, idle, true, true),
+                carousel_exit(policy, false, false, true, true),
                 Some(CarouselExit::Cancel),
                 "a cancel hold wins over every other observation"
             );
@@ -4682,6 +4836,26 @@ mod tests {
     }
 
     #[test]
+    fn product_scan_active_collection_keeps_scanning_through_idle_gap() {
+        let page = ScanPage {
+            session_live: true,
+            idle: true,
+            total: Some(59),
+            duplicates: 82,
+            ..ScanPage::product()
+        };
+        let lines = product_scan_lines(&page, 48);
+        assert_eq!(
+            lines[1],
+            shlosilo::failure_text::seed_scan_scanning()
+                .to_str()
+                .expect("forms scan notice is UTF-8")
+        );
+        assert_eq!(lines[2], "FRAMES 48/59");
+        assert_eq!(lines[3], "DECODED 130 DUP 82");
+    }
+
+    #[test]
     fn fixed_scan_and_review_vocabulary_is_exact_uppercase() {
         assert_eq!(SCAN_PROMPT, "SCAN REQUEST");
         assert_eq!(SCAN_FOOTER, "HOME: CANCEL");
@@ -4695,7 +4869,7 @@ mod tests {
 
         let page = ScanPage {
             session_live: true,
-            total: Some(23),
+            total: None,
             duplicates: 4,
             ..ScanPage::product()
         };
@@ -4704,7 +4878,7 @@ mod tests {
             [
                 "SCAN QR",
                 "POINT CAMERA AT QR",
-                "FRAMES 11/23",
+                "FRAMES 11",
                 "DECODED 15 DUP 4",
                 "KEY SESSION ALIVE",
             ]
