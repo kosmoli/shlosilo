@@ -188,6 +188,7 @@ If zero matches and tests pass, mark complete with no code commit. If matches ex
 - Modify: `flux/luckyfox/src/preview.rs`
 - Modify: `flux/luckyfox/Cargo.toml`
 - Modify: `Cargo.lock`
+- Modify: `flux/luckyfox/README.md`
 - Add: `flux/luckyfox/tests/fixtures/qr-phone-gain174-1920x1080.raw`
 
 **Step 1: Port decode changes**
@@ -202,6 +203,15 @@ From the source worktree diff, port only:
 - The two decode tests and the real phone fixture.
 
 Do **not** port the `TEMP-DIAG` block, `scan ae:` line, `/root/scan-dump.raw` write, or `scan dump:` logs.
+
+**Step 1b: Harden the ported decode path**
+
+Review hardening, without changing the measured even-sized camera path:
+
+- Validate `width * height` with `checked_mul` and reject any plane-length mismatch before indexing or mutating scratch.
+- Only downsample when both dimensions are even; odd dimensions use full-resolution decode.
+- Add direct known-answer scratch reuse coverage, bottom-right binary FOV coverage through the production downsample path, single-axis odd-dimension cases, and a truncated-plane no-panic/no-scratch-mutation test.
+- Update `flux/luckyfox/README.md` and the adjacent carrier test documentation from Otsu to Hybrid + full-field 2x downsample; replace the stale log example with the current `t=`/`src=` field schema.
 
 **Step 2: Port AE changes**
 
@@ -227,12 +237,12 @@ cargo fmt --all -- --check
 git diff --check
 ```
 
-Expected: 298 unit tests passed, 1 ignored; 7 product dry-run tests passed.
+Expected: 302 unit tests passed, 1 ignored; 7 product dry-run tests passed.
 
 **Step 5: Parent review and commit**
 
 ```bash
-git add Cargo.lock flux/luckyfox/Cargo.toml flux/luckyfox/src/carrier.rs flux/luckyfox/src/preview.rs flux/luckyfox/tests/fixtures/qr-phone-gain174-1920x1080.raw
+git add Cargo.lock flux/luckyfox/Cargo.toml flux/luckyfox/README.md flux/luckyfox/src/carrier.rs flux/luckyfox/src/preview.rs flux/luckyfox/tests/fixtures/qr-phone-gain174-1920x1080.raw
 git commit -m "perf(luckyfox): restore measured QR decode and AE baseline"
 ```
 
@@ -309,7 +319,11 @@ Move from `carrier.rs` to `decode_worker.rs`:
 - `binary_qr_y_plane`
 - `decode_symbol_round_trips_binary_compact_seed_qr_bytes`
 - `decode_symbol_reads_a_real_phone_frame_with_local_thresholding`
+- `downsample2_average_matches_known_answers_and_reuses_scratch`
 - `decode_symbol_keeps_the_full_camera_field_of_view`
+- `decode_symbol_keeps_the_bottom_right_camera_field_of_view`
+- `decode_symbol_skips_downsample_for_odd_frame_dimensions`
+- `decode_symbol_rejects_truncated_large_plane_without_touching_scratch`
 - `a_symbol_in_a_frame_decodes_back_to_its_text`
 
 Add the rxing imports and `Zeroizing` import in the new module. Remove rxing imports from `carrier.rs`.
