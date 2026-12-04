@@ -79,11 +79,13 @@
 //! cannot say why a scan is not finishing:
 //!
 //! ```text
-//! scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4 total=23
+//! scan 12: t=345 7 ms qr=none src=12 accepted=3 duplicate=1 ignored=0 seen=4 total=23
 //! ```
 //!
-//! That is the ordinal, how many milliseconds this frame's rxing decode took, whether it read a
-//! symbol, and where the session stands. It is the only place those numbers survive the run.
+//! That is the session's elapsed time in milliseconds, the ordinal, how many milliseconds this
+//! frame's rxing decode took, which capture supplied the decoded frame (or `-` when this capture
+//! was not decoded), whether it read a symbol, and where the session stands. It is the only place
+//! those numbers survive the run.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -883,6 +885,10 @@ struct BoardScan<'a> {
     /// Captures taken this session — the log line's ordinal, not the page's count (that one is
     /// the assembler's `accepted`, and the two numbers differ on purpose).
     captures: usize,
+    /// When this scan session started, for the log line's elapsed timestamp.
+    started: Instant,
+    /// Capture that supplied the last decode; `None` when the last capture was not decoded.
+    decoded_frame: Option<usize>,
     /// How often this session decodes (see [`DEFAULT_DECODE_EVERY`]).
     decode_every: usize,
     /// Milliseconds the last decode took; `None` on a capture that was not decoded.
@@ -923,6 +929,8 @@ impl<'a> BoardScan<'a> {
             page,
             product,
             captures: 0,
+            started: Instant::now(),
+            decoded_frame: None,
             decode_every: decode_every.max(1),
             decode_ms: None,
             idle_misses: 0,
@@ -1029,6 +1037,7 @@ impl Frames for BoardScan<'_> {
         // counter is read before it advances, so capture 0 decodes and the first picture the
         // operator gets is already looked at.
         let decode_now = self.captures.is_multiple_of(self.decode_every);
+        self.decoded_frame = decode_now.then_some(self.captures + 1);
         self.captures += 1;
         if !decode_now {
             self.qr = Qr::Skip;
@@ -1081,7 +1090,14 @@ impl Frames for BoardScan<'_> {
     fn progress(&mut self, progress: &Progress, step: Option<Step>) {
         eprintln!(
             "{}",
-            scan_log_line(self.captures, self.decode_ms, self.qr, progress)
+            scan_log_line(
+                self.captures,
+                self.started.elapsed().as_millis(),
+                self.decode_ms,
+                self.qr,
+                self.decoded_frame,
+                progress,
+            )
         );
         self.page.total = progress.total;
         self.page.duplicates = progress.duplicates;
@@ -1117,8 +1133,8 @@ fn scan_cancel(product: bool, k1_down: bool, pending: impl IntoIterator<Item = I
     cancelled
 }
 
-/// One capture, as the log records it: the ordinal, the time the decode took, whether rxing read
-/// symbol, and the session's counts.
+/// One capture, as the log records it: the ordinal, session timestamp, time the decode took,
+/// source capture, whether rxing read a symbol, and the session's counts.
 ///
 /// Pure on purpose, the way `layout::overflow_message` is: the operator reads this line off a
 /// file under `/root` after the run, so its fields are what the run can be judged by — a missing
@@ -1126,8 +1142,16 @@ fn scan_cancel(product: bool, k1_down: bool, pending: impl IntoIterator<Item = I
 /// `accepted`/`duplicate`/`ignored` are the assembler's counts ([`Progress`]) and `captures` is
 /// this carrier's own (a capture that held nothing still advances it, which is exactly what makes
 /// "the camera is delivering, the decoder is not seeing" distinguishable from "the camera
-/// stopped").
-fn scan_log_line(captures: usize, decode_ms: Option<u128>, qr: Qr, progress: &Progress) -> String {
+/// stopped"). `src_frame` identifies the capture that supplied the decode, so a slow capture
+/// cannot be mistaken for the frame that held the symbol.
+fn scan_log_line(
+    captures: usize,
+    t_ms: u128,
+    decode_ms: Option<u128>,
+    qr: Qr,
+    src_frame: Option<usize>,
+    progress: &Progress,
+) -> String {
     let ms = match decode_ms {
         Some(ms) => ms.to_string(),
         // A skipped capture has no decode time: printing the previous one would report a
@@ -1135,13 +1159,14 @@ fn scan_log_line(captures: usize, decode_ms: Option<u128>, qr: Qr, progress: &Pr
         None => String::from("-"),
     };
     format!(
-        "scan {captures}: {ms} ms qr={qr} accepted={accepted} duplicate={duplicate} \
-         ignored={ignored} seen={seen} total={total}",
+        "scan {captures}: t={t_ms} {ms} ms qr={qr} src={src_frame} accepted={accepted} \
+         duplicate={duplicate} ignored={ignored} seen={seen} total={total}",
         qr = match qr {
             Qr::Ok => "ok",
             Qr::None => "none",
             Qr::Skip => "skip",
         },
+        src_frame = src_frame.map_or_else(|| String::from("-"), |frame| frame.to_string()),
         accepted = progress.accepted,
         duplicate = progress.duplicates,
         ignored = progress.ignored,
@@ -4308,15 +4333,17 @@ mod tests {
             total: Some(23),
         };
         assert_eq!(
-            scan_log_line(12, Some(7), Qr::None, &progress),
-            "scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4 total=23"
+            scan_log_line(12, 345, Some(7), Qr::None, Some(12), &progress),
+            "scan 12: t=345 7 ms qr=none src=12 accepted=3 duplicate=1 ignored=0 seen=4 total=23"
         );
         // A frame that decoded: `qr=ok`, and the counts are the assembler's, not this carrier's.
         assert_eq!(
             scan_log_line(
                 1,
+                5,
                 Some(0),
                 Qr::Ok,
+                Some(1),
                 &Progress {
                     seen: 1,
                     accepted: 1,
@@ -4325,21 +4352,21 @@ mod tests {
                     total: None,
                 }
             ),
-            "scan 1: 0 ms qr=ok accepted=1 duplicate=0 ignored=0 seen=1 total=-"
+            "scan 1: t=5 0 ms qr=ok src=1 accepted=1 duplicate=0 ignored=0 seen=1 total=-"
         );
         // A capture that held nothing still has a line: that is what tells "the camera is
         // delivering and the decoder is not seeing" from "the camera stopped".
         assert_eq!(
-            scan_log_line(5, Some(132), Qr::None, &Progress::default()),
-            "scan 5: 132 ms qr=none accepted=0 duplicate=0 ignored=0 seen=0 total=-"
+            scan_log_line(5, 150, Some(132), Qr::None, Some(5), &Progress::default()),
+            "scan 5: t=150 132 ms qr=none src=5 accepted=0 duplicate=0 ignored=0 seen=0 total=-"
         );
-        // A capture the view cadence asked for a picture from, without a decode: the ms field is
-        // `-`, never the previous capture's number (that would report a measurement this frame
-        // did not make), and the state is its own word so a log reader can tell "nothing there"
-        // from "not looked at".
+        // A capture the view cadence asked for a picture from, without a decode: the ms and src
+        // fields are `-`, never the previous capture's values (that would report a measurement
+        // and source this frame did not use), and the state is its own word so a log reader can
+        // tell "nothing there" from "not looked at".
         assert_eq!(
-            scan_log_line(6, None, Qr::Skip, &Progress::default()),
-            "scan 6: - ms qr=skip accepted=0 duplicate=0 ignored=0 seen=0 total=-"
+            scan_log_line(6, 180, None, Qr::Skip, None, &Progress::default()),
+            "scan 6: t=180 - ms qr=skip src=- accepted=0 duplicate=0 ignored=0 seen=0 total=-"
         );
     }
 
