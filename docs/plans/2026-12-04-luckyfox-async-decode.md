@@ -444,6 +444,7 @@ git commit -m "feat(luckyfox): add single-buffer async decode worker"
 
 **Files:**
 - Modify: `flux/luckyfox/src/carrier.rs`
+- Modify: `flux/luckyfox/src/decode_worker.rs` (remove staged `cfg_attr(not(test), allow(dead_code))` attributes after integration)
 - Test: `flux/luckyfox/src/carrier.rs::tests`
 
 **Step 1: Add failing cadence/log tests**
@@ -485,7 +486,7 @@ git diff --check
 **Step 5: Parent review and commit**
 
 ```bash
-git add flux/luckyfox/src/carrier.rs
+git add flux/luckyfox/src/carrier.rs flux/luckyfox/src/decode_worker.rs
 git commit -m "feat(luckyfox): decode QR frames off the render thread"
 ```
 
