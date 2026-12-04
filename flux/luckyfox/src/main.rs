@@ -148,6 +148,7 @@
 mod camera;
 mod carousel;
 mod carrier;
+mod decode_worker;
 mod dry_run;
 mod entropy;
 mod export;
