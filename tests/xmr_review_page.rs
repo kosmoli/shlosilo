@@ -13,7 +13,8 @@
 //! address the operator must verify. No payload byte, no container type name, no internal code.
 
 // The page is the XMR chain's; without that switch neither the parser nor the renderer exists.
-#![cfg(feature = "chain-xmr")]
+// The fixture helpers allocate, so the no-default-features test face must not compile this file.
+#![cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
 
 use shlosilo::address::xmr::XmrAddressKind;
 use shlosilo::business::review;

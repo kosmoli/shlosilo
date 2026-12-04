@@ -288,8 +288,8 @@ pub fn decode_checked(encoded: &[u8]) -> Result<DecodedXmrAddress> {
         return Err(invalid_address());
     }
 
-    let spend_public_key = decoded[1..33].try_into().unwrap();
-    let view_public_key = decoded[33..65].try_into().unwrap();
+    let spend_public_key = decoded[1..33].try_into().map_err(|_| invalid_address())?;
+    let view_public_key = decoded[33..65].try_into().map_err(|_| invalid_address())?;
     if crate::monero_ed25519::CompressedPoint::from(spend_public_key)
         .decompress()
         .is_none()
@@ -300,7 +300,9 @@ pub fn decode_checked(encoded: &[u8]) -> Result<DecodedXmrAddress> {
         return Err(invalid_address());
     }
     let payment_id = match kind {
-        XmrAddressKind::Integrated => Some(decoded[65..73].try_into().unwrap()),
+        XmrAddressKind::Integrated => {
+            Some(decoded[65..73].try_into().map_err(|_| invalid_address())?)
+        }
         XmrAddressKind::Standard | XmrAddressKind::Subaddress => None,
     };
     Ok(DecodedXmrAddress {

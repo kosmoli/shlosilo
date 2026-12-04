@@ -398,6 +398,8 @@
 #define TX_WIRE_SLOT_MAX (16 * 1024)
 #endif
 
+
+
 /**
  * RSA-4096 maximum signature length (512 bytes for a 4096-bit key + PSS overhead)
  */

@@ -61,6 +61,8 @@ fn dump_pages(frames: &Path, seed_hex: &str) -> (bool, String, String) {
         .arg(ROWS.to_string())
         .arg("--seed-hex")
         .arg(seed_hex)
+        .arg("--network")
+        .arg("monero-stagenet")
         .output()
         .expect("run the carrier");
     (

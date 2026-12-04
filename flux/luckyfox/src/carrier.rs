@@ -4478,15 +4478,32 @@ mod tests {
         crate::memory::ShellMemory,
         LuckyFoxCarrier,
     ) {
+        run_session_with_network(
+            file,
+            seed,
+            entropy,
+            shlosilo::network::Network::BitcoinTestnet,
+        )
+    }
+
+    /// The same session with an explicitly selected wallet network.
+    fn run_session_with_network(
+        file: &std::path::Path,
+        seed: &[u8; 64],
+        entropy: &[u8],
+        network: shlosilo::network::Network,
+    ) -> (
+        Result<(), shlosilo_flux_shell::ShellError>,
+        crate::memory::ShellMemory,
+        LuckyFoxCarrier,
+    ) {
         let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(file));
         let mut memory = crate::memory::ShellMemory::new();
         let result = {
             let mut workspaces = memory.borrow();
-            shlosilo_flux_shell::run_once(
-                &mut carrier,
-                &session_config(seed, entropy),
-                &mut workspaces,
-            )
+            let mut config = session_config(seed, entropy);
+            config.network = network;
+            shlosilo_flux_shell::run_once(&mut carrier, &config, &mut workspaces)
         };
         (result, memory, carrier)
     }
@@ -4749,7 +4766,12 @@ mod tests {
 
         let seed = cake_lab_seed();
         let entropy = [0x55u8; 32];
-        let (result, _, carrier) = run_session(&session, &seed, &entropy);
+        let (result, _, carrier) = run_session_with_network(
+            &session,
+            &seed,
+            &entropy,
+            shlosilo::network::Network::MoneroStagenet,
+        );
         result.expect("the lab container reviews and signs");
         let reviewed = carrier.emitted().expect("a signed artifact").clone();
         assert_eq!(reviewed.type_name, "xmr-txsigned");

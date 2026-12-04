@@ -208,6 +208,8 @@ const USAGE: &str =
        shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
        shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]
 
+networks: mainnet|testnet|regtest|monero-mainnet|monero-stagenet|monero-testnet
+
 product-dry-run SCRIPT grammar (blank lines and lines whose first non-space char is # are ignored):
   input camera|export|prev|next|select|home
   scan plate TEXT
@@ -600,9 +602,12 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
                     "mainnet" => Network::BitcoinMainnet,
                     "testnet" => Network::BitcoinTestnet,
                     "regtest" => Network::BitcoinRegtest,
+                    "monero-mainnet" => Network::MoneroMainnet,
+                    "monero-stagenet" => Network::MoneroStagenet,
+                    "monero-testnet" => Network::MoneroTestnet,
                     other => {
                         return Err(ParseError::Message(format!(
-                            "--network: {other:?} (testnet|mainnet|regtest)"
+                            "--network: {other:?} (testnet|mainnet|regtest|monero-mainnet|monero-stagenet|monero-testnet)"
                         )))
                     }
                 };
