@@ -471,9 +471,6 @@ pub fn validate_and_sum_tx(tx: &TxConstructionData<'_>) -> Result<TxAmounts> {
     if walk.change_remaining != 0 {
         return Err(err());
     }
-    if send_total.checked_add(tx.change_dts.amount) != Some(output_total) {
-        return Err(err());
-    }
 
     let fee = input_total.checked_sub(output_total).ok_or_else(err)?;
     Ok(TxAmounts {
@@ -1589,6 +1586,20 @@ mod tests {
         wrong_text.original = standard_dest(0, 9, 9).original;
         let tx = storage.tx(Some(source(100)), &[wrong_text, change.clone()], change);
         assert!(validate_tx_semantics(&tx).is_err());
+    }
+
+    #[test]
+    fn validate_unsigned_txset_requires_recipient_text() {
+        let mut recipient = standard_dest(60, 1, 2);
+        recipient.original.clear();
+        let change = standard_dest(40, 3, 4);
+        let mut storage = TestStorage::new();
+        let tx = storage.tx(Some(source(100)), &[recipient, change.clone()], change);
+        let mut txes = [None];
+        let mut tx_vec = crate::types::SliceVec::new(&mut txes);
+        tx_vec.push(Some(tx)).unwrap();
+        let set = UnsignedTx { txes: tx_vec };
+        assert!(validate_unsigned_txset(&set, Network::MoneroMainnet).is_err());
     }
 
     #[test]
