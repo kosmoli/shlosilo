@@ -524,7 +524,7 @@ fn review_uses_the_outputs_the_signer_will_sign() {
 /// the signer would either produce a different fee or fail after confirmation.
 #[test]
 fn review_refuses_change_that_is_not_paid_by_the_outputs() {
-    let mutated = encrypted_lab_with(|tx| tx.change_dts.amount = 1_000_000_001);
+    let mutated = encrypted_lab_with(|tx| tx.change_dts.amount = 99_969_580_001);
     let mut ws = review_span();
     assert!(
         review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
