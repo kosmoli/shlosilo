@@ -146,32 +146,23 @@ git add flux/luckyfox/src/carrier.rs
 git commit -m "test(luckyfox): timestamp scan captures and decode sources"
 ```
 
-## Task 2: Remove product-path TEMP-DIAG I/O
+## Task 2: Verify product-path TEMP-DIAG I/O is absent
 
-**Objective:** Remove the unconditional raw dump and full-plane focus scan from the default product path.
+**Objective:** Confirm the clean base and implementation branch contain no unconditional raw dump or full-plane focus scan.
 
-**Files:**
-- Modify: `flux/luckyfox/src/carrier.rs:1087-1103` (base line numbers)
+**Discovery:** The analyzed log came from an uncommitted worktree whose diff added `TEMP-DIAG`. Clean base `a805de7` does not contain that block, so this task is verification-only unless the implementation branch reintroduces it.
 
-**Step 1: Delete the entire TEMP-DIAG block**
+**Files:** none expected; modify `flux/luckyfox/src/carrier.rs` only if the zero-hit check fails.
 
-Remove:
-
-- `focus_score(...)` from the `scan ae` line.
-- `/root/scan-dump.raw` write.
-- `scan dump:` log lines.
-
-Keep normal camera/sensor/decode error logging and the per-capture `scan ...` line.
-
-**Step 2: Verify no product references remain**
+**Step 1: Verify zero matches**
 
 ```bash
 rg -n "TEMP-DIAG|scan-dump|scan dump|focus_score" flux/luckyfox/src/carrier.rs
 ```
 
-Expected: no matches in `carrier.rs`.
+Expected: no matches, exit 1.
 
-**Step 3: Run tests**
+**Step 2: Run tests**
 
 ```bash
 SHLOSILO_LIMITS=luckyfox cargo test --offline --locked -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox -- --test-threads=1
@@ -180,12 +171,9 @@ cargo fmt --all -- --check
 git diff --check
 ```
 
-**Step 4: Parent review and commit**
+**Step 3: Parent review**
 
-```bash
-git add flux/luckyfox/src/carrier.rs
-git commit -m "perf(luckyfox): remove scan dump diagnostics from product path"
-```
+If zero matches and tests pass, mark complete with no code commit. If matches exist, delete only the diagnostic block, rerun checks, and commit separately.
 
 ## Task 3: Build and capture the synchronous A/B baseline
 
