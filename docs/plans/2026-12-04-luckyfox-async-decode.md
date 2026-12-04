@@ -555,6 +555,8 @@ git commit -m "docs(luckyfox): describe asynchronous scan decode semantics"
 
 The analyzer lives outside the repo; archive its updated copy and a `MANIFEST.sha256` in the evidence directory.
 
+**Completed:** `fd3e57e` (`docs(luckyfox): describe asynchronous scan decode semantics`). Final parent verification: 7 analyzer tests passed; real old log parsed without `capture_gap_ms`; 309 LuckyFox tests passed/1 ignored; fmt and diff checks exit 0. Spec review PASS; quality review APPROVED. Analyzer archive: `evidence/task7-analyzer/` (`analyze_scan_session.py` sha256 `c340013af17e314b2eea3a5a3ed6d8c267eca837d646f6137a7b781e7214402f`; `test_analyze_scan_session.py` sha256 `21d4b23c4701f506ac99639bc4df94fc4b6338382cbf2bd652ae71d9f10a4656`).
+
 ## Task 8: Full host gates and musl cross-build
 
 **Objective:** Prove the complete repository and LuckyFox target still build.
