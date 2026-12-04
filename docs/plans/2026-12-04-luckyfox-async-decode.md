@@ -253,9 +253,9 @@ Move from `carrier.rs` to `decode_worker.rs`:
 
 Add the rxing imports and `Zeroizing` import in the new module. Remove rxing imports from `carrier.rs`.
 
-**Step 3: Re-export nothing; keep decode private**
+**Step 3: Keep the synchronous call working through a temporary import**
 
-`carrier.rs` does not call decode in this task. The moved tests must still compile and pass unchanged.
+Make `decode_symbol_with_scratch` `pub(super)` and add `use crate::decode_worker::decode_symbol_with_scratch;` to `carrier.rs`. The existing synchronous `next_bytes` call and `decode_scratch` stay unchanged in this task. Task 6 removes this temporary import and call when the worker is wired in. The moved tests must still compile and pass unchanged.
 
 **Step 4: Run green**
 
