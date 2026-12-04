@@ -175,9 +175,70 @@ git diff --check
 
 If zero matches and tests pass, mark complete with no code commit. If matches exist, delete only the diagnostic block, rerun checks, and commit separately.
 
+## Task 3A: Port the measured decode/AE baseline into the branch
+
+**Objective:** Restore the exact decode and AE changes used by the analyzed 68/68 log, without the TEMP-DIAG instrumentation.
+
+**Discovery:** Clean base `a805de7` predates the measured worktree changes. The analyzed log came from `a805de7` plus uncommitted HybridBinarizer + 2x full-field downsample + scratch buffer + AE `CLIP_TARGET_FALLOFF=16` changes. Task 4 cannot be performed verbatim until these are present.
+
+**Source worktree (read-only):** `/home/komo/works/shlosilo-acceptance/xmr-review-semantic-gate/worktree-a805de7`
+
+**Allowed target files:**
+- Modify: `flux/luckyfox/src/carrier.rs`
+- Modify: `flux/luckyfox/src/preview.rs`
+- Modify: `flux/luckyfox/Cargo.toml`
+- Modify: `Cargo.lock`
+- Add: `flux/luckyfox/tests/fixtures/qr-phone-gain174-1920x1080.raw`
+
+**Step 1: Port decode changes**
+
+From the source worktree diff, port only:
+
+- `OtsuLevelBinarizer` -> `HybridBinarizer`.
+- `DECODE_DOWNSAMPLE_MIN_WIDTH` / `DECODE_DOWNSAMPLE_MIN_HEIGHT`.
+- `downsample2_average`.
+- `decode_symbol_with_scratch` and test-only `decode_symbol`.
+- `BoardScan.decode_scratch` field, initialization, and synchronous call.
+- The two decode tests and the real phone fixture.
+
+Do **not** port the `TEMP-DIAG` block, `scan ae:` line, `/root/scan-dump.raw` write, or `scan dump:` logs.
+
+**Step 2: Port AE changes**
+
+Port the source `preview.rs` diff: `CLIP_TARGET_FALLOFF` 4 -> 16, its documentation, and the updated/new AE tests. Do not change any other AE logic.
+
+**Step 3: Port dependency changes**
+
+Remove the `otsu_level` feature from `flux/luckyfox/Cargo.toml`. Regenerate `Cargo.lock` offline; the expected lock diff removes rxing's image/imageproc-only dependency closure. Do not hand-edit the lockfile.
+
+**Step 4: Verify exact scope**
+
+```bash
+rg -n "TEMP-DIAG|scan-dump|scan dump|focus_score" flux/luckyfox/src/carrier.rs
+```
+
+Expected: no matches, exit 1.
+
+```bash
+SHLOSILO_LIMITS=luckyfox cargo test --offline --locked -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox -- --test-threads=1
+SHLOSILO_LIMITS=luckyfox cargo test --offline --locked -p shlosilo-flux-luckyfox --test product_dry_run
+SHLOSILO_LIMITS=luckyfox cargo clippy --offline --locked -p shlosilo-flux-luckyfox --all-targets -- -D warnings
+cargo fmt --all -- --check
+git diff --check
+```
+
+Expected: 298 unit tests passed, 1 ignored; 7 product dry-run tests passed.
+
+**Step 5: Parent review and commit**
+
+```bash
+git add Cargo.lock flux/luckyfox/Cargo.toml flux/luckyfox/src/carrier.rs flux/luckyfox/src/preview.rs flux/luckyfox/tests/fixtures/qr-phone-gain174-1920x1080.raw
+git commit -m "perf(luckyfox): restore measured QR decode and AE baseline"
+```
+
 ## Task 3: Build and capture the synchronous A/B baseline
 
-**Objective:** Produce the baseline binary and log with diagnostics off and timestamp instrumentation on.
+**Objective:** Produce the baseline binary and log from the ported measured decode/AE state, with diagnostics off and timestamp instrumentation on.
 
 **Files:**
 - Create: `/home/komo/works/shlosilo-acceptance/luckyfox-qr-decode-architecture/baseline/`
