@@ -185,6 +185,7 @@ If zero matches and tests pass, mark complete with no code commit. If matches ex
 
 **Allowed target files:**
 - Modify: `flux/luckyfox/src/carrier.rs`
+- Modify: `flux/luckyfox/src/main.rs`
 - Modify: `flux/luckyfox/src/preview.rs`
 - Modify: `flux/luckyfox/Cargo.toml`
 - Modify: `Cargo.lock`
@@ -242,7 +243,7 @@ Expected: 302 unit tests passed, 1 ignored; 7 product dry-run tests passed.
 **Step 5: Parent review and commit**
 
 ```bash
-git add Cargo.lock flux/luckyfox/Cargo.toml flux/luckyfox/README.md flux/luckyfox/src/carrier.rs flux/luckyfox/src/preview.rs flux/luckyfox/tests/fixtures/qr-phone-gain174-1920x1080.raw
+git add Cargo.lock flux/luckyfox/Cargo.toml flux/luckyfox/README.md flux/luckyfox/src/carrier.rs flux/luckyfox/src/main.rs flux/luckyfox/src/preview.rs flux/luckyfox/tests/fixtures/qr-phone-gain174-1920x1080.raw
 git commit -m "perf(luckyfox): restore measured QR decode and AE baseline"
 ```
 
