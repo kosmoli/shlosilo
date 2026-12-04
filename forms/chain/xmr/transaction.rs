@@ -471,13 +471,18 @@ impl TxExtra {
                 0x02 if len == 8 => {
                     let mut pid = [0u8; 8];
                     pid.copy_from_slice(&bytes[*pos..*pos + 8]);
-                    extra.payment_id = Some(pid);
+                    // Monero's find_tx_extra_field_by_type selects the first
+                    // matching field; duplicate payment-id tags must not make
+                    // the last one win here.
+                    if extra.payment_id.is_none() {
+                        extra.payment_id = Some(pid);
+                    }
                     *pos += 8;
                 }
                 0x02 if len == 9 => {
                     let data = &bytes[*pos..*pos + 9];
                     *pos += 9;
-                    if data[0] == 0x01 {
+                    if data[0] == 0x01 && extra.encrypted_payment_id.is_none() {
                         let mut enc = [0u8; 8];
                         enc.copy_from_slice(&data[1..]);
                         extra.encrypted_payment_id = Some(enc);
@@ -1290,6 +1295,24 @@ mod tests {
         let parsed = TxExtra::deserialize(&bytes, &mut pos).unwrap();
         assert_eq!(parsed.encrypted_payment_id, Some([0x42; 8]));
         assert!(parsed.payment_id.is_none());
+    }
+
+    #[test]
+    fn tx_extra_duplicate_payment_ids_keep_the_first_field() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0x02, 0x09, 0x01]);
+        bytes.extend_from_slice(&[0x11; 8]);
+        bytes.extend_from_slice(&[0x02, 0x09, 0x01]);
+        bytes.extend_from_slice(&[0x22; 8]);
+        bytes.extend_from_slice(&[0x02, 0x08]);
+        bytes.extend_from_slice(&[0x33; 8]);
+        bytes.extend_from_slice(&[0x02, 0x08]);
+        bytes.extend_from_slice(&[0x44; 8]);
+        let mut pos = 0;
+        let parsed = TxExtra::deserialize(&bytes, &mut pos).unwrap();
+        assert_eq!(parsed.encrypted_payment_id, Some([0x11; 8]));
+        assert_eq!(parsed.payment_id, Some([0x33; 8]));
+        assert_eq!(pos, bytes.len());
     }
 
     /// TransactionPrefix round-trip

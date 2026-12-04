@@ -2059,7 +2059,12 @@ pub fn needs_view_key(type_tag: UrTypeTag) -> bool {
 /// `chain::xmr::review_facts` (`pools_bytes()` alone is 100,864 B against a 77,824 B arena,
 /// before the 2 MiB CN scratchpad).
 #[cfg(feature = "chain-xmr")]
-pub fn build_xmr_request(view_sk: &[u8; 32], payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
+pub fn build_xmr_request(
+    view_sk: &[u8; 32],
+    payload: &[u8],
+    network: Network,
+    ws: &mut [u8],
+) -> Result<ReviewView> {
     let workspace = crate::chain::xmr::review_facts::carve(ws, payload.len()).ok_or_else(|| {
         ShlosiloError::with_context(
             ShlosiloErrorKind::BufferTooSmall,
@@ -2071,6 +2076,7 @@ pub fn build_xmr_request(view_sk: &[u8; 32], payload: &[u8], ws: &mut [u8]) -> R
     let (facts, addr_used) = crate::chain::xmr::review_facts::facts_from_unsigned(
         view_sk,
         payload,
+        network,
         workspace.scratch,
         workspace.pools,
         &mut workspace.addr[..],

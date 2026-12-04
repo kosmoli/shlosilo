@@ -195,7 +195,9 @@ use crate::chain::xmr::subaddress::hash_to_scalar;
 use crate::chain::xmr::transaction::{
     bytes_to_monerod_scalar, monerod_scalar_to_bytes, TransactionPrefix, TxExtra, TxInput, TxOutput,
 };
-use crate::chain::xmr::unsigned_txset::{TxConstructionData, TxDestinationEntry};
+use crate::chain::xmr::unsigned_txset::{
+    same_address, validate_tx_semantics, TxConstructionData, TxDestinationEntry, XMR_OUTPUTS_MAX,
+};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 #[cfg(feature = "tx-phase-timing-ffi")]
 use crate::tx_phase_hook::PhaseProbe;
@@ -579,7 +581,7 @@ fn source_count(tx_data: &TxConstructionData) -> usize {
 /// `commitments[..outs_len]` — before the back end ever got the chance to refuse. The
 /// wire format can carry more outputs, but this implementation proves one BP+ batch, so
 /// the honest answer is a recoverable capacity error.
-pub(crate) const XMR_SIGN_OUTPUTS_MAX: usize = monero_bulletproofs::MAX_COMMITMENTS;
+pub(crate) const XMR_SIGN_OUTPUTS_MAX: usize = XMR_OUTPUTS_MAX;
 
 pub(crate) fn check_table_caps(inputs: usize, outputs: usize) -> Result<()> {
     use crate::chain::xmr::transaction::PREFIX_INPUTS_MAX;
@@ -650,6 +652,10 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
         tables.rings.len(),
         tables.ring_lens.len(),
     )?;
+    // Review and signing must agree on the complete semantic transaction
+    // before any key material is used: economics, output ceiling, curve
+    // points, address text/type binding, payment ids and change identity.
+    validate_tx_semantics(tx_data)?;
     let rct_type = resolve_rct_type(tx_data.rct_config.bp_version)?;
 
     // r is injected by the caller (§B.5: TxKey purpose subdomain derivation)
@@ -664,34 +670,29 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     // per-subaddress-dest — both broke the stock receiver lookup
     // (is_out_to_acc_precomp indexes additional[output_index] and requires
     // table length == vout count).
-    let is_change_dest = |d: &TxDestinationEntry| {
-        d.amount == tx_data.change_dts.amount
-            && d.spend_public_key == tx_data.change_dts.spend_public_key
-    };
+    let is_change_dest = |d: &TxDestinationEntry| same_address(d, &tx_data.change_dts);
     let mut num_std = 0usize;
     let mut num_sub = 0usize;
     let mut single_dest_sub: Option<[u8; 32]> = None;
-    {
-        const SEEN_MAX: usize = crate::chain::xmr::transaction::PREFIX_OUTPUTS_MAX;
-        let mut seen_addr = [[0u8; 32]; SEEN_MAX];
-        let mut seen_len = 0usize;
-        for d in tx_data.splitted_dsts.iter() {
-            if is_change_dest(d) {
-                continue;
-            }
-            if seen_addr[..seen_len].contains(&d.spend_public_key) {
-                continue;
-            }
-            if seen_len < SEEN_MAX {
-                seen_addr[seen_len] = d.spend_public_key;
-                seen_len += 1;
-            }
-            if d.is_subaddress {
-                num_sub += 1;
-                single_dest_sub = Some(d.spend_public_key);
-            } else {
-                num_std += 1;
-            }
+    for (index, d) in tx_data.splitted_dsts.iter().enumerate() {
+        if is_change_dest(d) {
+            continue;
+        }
+        // wallet2 classifies and deduplicates by the full address. The output
+        // ceiling is 16, so a linear scan avoids another fixed stack table.
+        if tx_data
+            .splitted_dsts
+            .iter()
+            .take(index)
+            .any(|previous| same_address(previous, d))
+        {
+            continue;
+        }
+        if d.is_subaddress {
+            num_sub += 1;
+            single_dest_sub = Some(d.spend_public_key);
+        } else {
+            num_std += 1;
         }
     }
     let need_additional_txkeys = num_sub > 0 && (num_std > 0 || num_sub > 1);
@@ -1731,6 +1732,70 @@ fn multi_input_signer_succeeds_and_balances() {
     assert_rct_simple_balance(&wire, 100);
 }
 
+/// The public signer must run the same semantic gate as review before it uses
+/// any key material. Invalid recipient text is enough to refuse the request;
+/// without the gate the otherwise valid transaction below would sign.
+#[test]
+fn signer_rejects_invalid_recipient_text_before_signing() {
+    let (spend_sec, view_sec) = test_wallet_keys();
+    let mut dest = test_dest(900, point_of(1), false);
+    dest.original
+        .extend_from_slice(b"not-an-address")
+        .expect("fixed-cap address text");
+    let change = test_dest(0, point_of(2), false);
+
+    let mut t_src = [None];
+    let mut sources = crate::types::SliceVec::new(&mut t_src);
+    sources
+        .push(Some(owned_source(
+            &spend_sec,
+            &view_sec,
+            1000,
+            mask_of(0x66),
+            point_of(5),
+            2,
+        )))
+        .unwrap();
+    let mut t_sd = [TxDestinationEntry::default()];
+    let mut outputs = crate::types::SliceVec::new(&mut t_sd);
+    outputs.push(dest).unwrap();
+    let mut t_sel = [0usize];
+    let mut selected = crate::types::SliceVec::new(&mut t_sel);
+    selected.push(0).unwrap();
+    let mut t_extra: [u8; 0] = [];
+    let mut t_dests: [TxDestinationEntry; 0] = [];
+    let mut t_sub: [u32; 0] = [];
+    let tx_data = crate::chain::xmr::unsigned_txset::TxConstructionData {
+        sources,
+        change_dts: change,
+        splitted_dsts: outputs,
+        selected_transfers: selected,
+        extra: crate::types::SliceVec::new(&mut t_extra),
+        unlock_time: 0,
+        use_rct: 1,
+        rct_config: crate::chain::xmr::unsigned_txset::RctConfig::default(),
+        dests: crate::types::SliceVec::new(&mut t_dests),
+        subaddr_account: 0,
+        subaddr_indices: crate::types::SliceVec::new(&mut t_sub),
+    };
+
+    use rand_chacha::rand_core::SeedableRng;
+    let rng = rand_chacha::ChaCha20Rng::from_seed([0x77u8; 32]);
+    let mut bp_rng = rng.clone();
+    let mut clsag_rng = rng.clone();
+    let r_bytes = zeroize::Zeroizing::new([0x77u8; 32]);
+    let error = sign_tx_from_construction_with_rngs(
+        &tx_data,
+        &spend_sec,
+        &view_sec,
+        &r_bytes,
+        &mut bp_rng,
+        &mut clsag_rng,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+}
+
 /// Audit #8 Gate0 #2: output derivation KAT — byte-exact formula lock-in without external keys,
 /// as a normal test (previously XMR output correctness had no ordinary gate, so the P0-01 regression
 /// went unnoticed). Vectors = snapshots of the implementation's protocol-formula derivation; real oracle
@@ -1866,11 +1931,11 @@ fn signer_clsag_failure_populates_then_drops_owner() {
         is_subaddress: false,
         is_integrated: false,
     };
-    // change uses different amount/keys — the is_change check won't misfire, outputs take the non-change
-    // branch (on the same correct path before CLSAG as inputs/guard)
+    // Zero change keeps the economics valid (1000 in, 900 out, 100 fee) so the
+    // injected decoy failure below is reached after the shared validation.
     let change_dest = TxDestinationEntry {
         original: heapless::Vec::new(),
-        amount: 1,
+        amount: 0,
         spend_public_key: [0x77u8; 32],
         view_public_key: [0x77u8; 32],
         is_subaddress: false,

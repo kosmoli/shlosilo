@@ -481,7 +481,12 @@ fn run_loop<C: Carrier>(
                 // leg (same caps, same parser), it is free until step 4, and `carve_sign_ws`
                 // zeroes it before the signature. The PSBT review arena is too small for them
                 // (measured: `chain::xmr::review_facts::pools_bytes()`).
-                match review::build_xmr_request(keys.view.expose(), payload, sign_ws) {
+                match review::build_xmr_request(
+                    keys.view.expose(),
+                    payload,
+                    config.network,
+                    sign_ws,
+                ) {
                     Ok(view) => view,
                     Err(e) => return Err(refuse(carrier, e)),
                 }

@@ -318,7 +318,7 @@ fn sign_three_outputs_bp_scratch_in_bounds() {
         source: TxSourceEntry,
         n: usize,
     ) -> Result<Vec<u8>, shlosilo::error::ShlosiloError> {
-        let dests: Vec<TxDestinationEntry> = (0..n).map(|i| dest(300, i as u8)).collect();
+        let dests: Vec<TxDestinationEntry> = (0..n).map(|i| dest(200, i as u8)).collect();
         let mut t_src = [None; 1];
         let mut t_src_f = SliceVec::new(&mut t_src);
         t_src_f.push(Some(source)).unwrap();

@@ -15,11 +15,20 @@
 // The page is the XMR chain's; without that switch neither the parser nor the renderer exists.
 #![cfg(feature = "chain-xmr")]
 
+use shlosilo::address::xmr::XmrAddressKind;
 use shlosilo::business::review;
 use shlosilo::business::sign::SignWsLayout;
 use shlosilo::chain::xmr::review_facts::{self, XmrDestFact, XmrReviewFacts};
+use shlosilo::chain::xmr::signed_txset::encrypt_unsigned_txset;
+use shlosilo::chain::xmr::transaction::TxExtra;
+use shlosilo::chain::xmr::unsigned_txset::{
+    decrypt_unsigned_txset, deserialize_unsigned_tx, serialize_unsigned_tx, TxConstructionData,
+    TxDestinationEntry,
+};
+use shlosilo::curve_primitive::ed25519::{base_mul, point_to_compressed, scalar_from_bytes};
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::error::ShlosiloErrorKind;
+use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
 /// The stagenet lab wallet's BIP-39 seed (public test material: the fixture is encrypted under
@@ -53,7 +62,8 @@ fn review_span() -> Vec<u8> {
 fn lab_page() -> review::ReviewView {
     let view_sk = lab_view_sk();
     let mut ws = review_span();
-    review::build_xmr_request(&view_sk, LAB_UNSIGNED, &mut ws).expect("the lab container reviews")
+    review::build_xmr_request(&view_sk, LAB_UNSIGNED, Network::MoneroStagenet, &mut ws)
+        .expect("the lab container reviews")
 }
 
 fn lines(view: &review::ReviewView) -> Vec<String> {
@@ -183,7 +193,7 @@ fn no_row_carries_payload_bytes_or_a_container_name() {
 fn a_wrong_view_key_refuses_and_draws_no_page() {
     let wrong = [0x11u8; 32];
     let mut ws = review_span();
-    let refused = review::build_xmr_request(&wrong, LAB_UNSIGNED, &mut ws);
+    let refused = review::build_xmr_request(&wrong, LAB_UNSIGNED, Network::MoneroStagenet, &mut ws);
     match refused {
         Err(error) => assert_eq!(
             error.kind,
@@ -198,7 +208,13 @@ fn a_wrong_view_key_refuses_and_draws_no_page() {
     }
     // The control: the right key still builds a page in a span of the same size.
     let mut ws = review_span();
-    review::build_xmr_request(&lab_view_sk(), LAB_UNSIGNED, &mut ws).expect("control page");
+    review::build_xmr_request(
+        &lab_view_sk(),
+        LAB_UNSIGNED,
+        Network::MoneroStagenet,
+        &mut ws,
+    )
+    .expect("control page");
 }
 
 /// §9 pin 4b — a single flipped ciphertext byte is refused by the same parser the signer uses.
@@ -209,7 +225,8 @@ fn a_tampered_container_is_refused() {
     tampered[last] ^= 0x01;
     let mut ws = review_span();
     assert!(
-        review::build_xmr_request(&lab_view_sk(), &tampered, &mut ws).is_err(),
+        review::build_xmr_request(&lab_view_sk(), &tampered, Network::MoneroStagenet, &mut ws)
+            .is_err(),
         "the Schnorr check the signing path runs must also gate the page"
     );
 }
@@ -381,5 +398,326 @@ fn the_keyless_build_entry_still_refuses_xmr() {
             !review::needs_view_key(tag),
             "{tag:?} must not need a view key"
         );
+    }
+}
+
+/// Re-encrypt the real lab fixture after one structural mutation. The container
+/// stays signature-valid for the same wallet, so the review parser — not the
+/// envelope check — is what the assertions below exercise.
+fn encrypted_lab_with(
+    mutate: impl FnOnce(&mut TxConstructionData<'_>),
+) -> zeroize::Zeroizing<Vec<u8>> {
+    let view_sk = lab_view_sk();
+    let plain = decrypt_unsigned_txset(LAB_UNSIGNED, &view_sk).expect("decrypt the lab fixture");
+    let mut ws = vec![0u8; review_facts::ws_bytes(plain.len())];
+    let review_facts::XmrReviewWs { pools, .. } =
+        review_facts::carve(&mut ws, plain.len()).expect("carve review pools");
+    // The parser gives each list only its decoded length as backing capacity.
+    // Tests that exercise the output ceiling need room to build a larger model;
+    // keep that expansion outside the borrowed workspace so it outlives serialization.
+    let mut expanded_splits = vec![TxDestinationEntry::default(); 64];
+    let mut unsigned = deserialize_unsigned_tx(&plain, pools).expect("parse the lab fixture");
+    {
+        let tx = unsigned.txes[0].as_mut().expect("one lab transaction");
+        let old_entries: Vec<_> = tx.splitted_dsts.iter().cloned().collect();
+        let _old_splits = core::mem::replace(
+            &mut tx.splitted_dsts,
+            shlosilo::types::SliceVec::new(&mut []),
+        );
+        tx.splitted_dsts = shlosilo::types::SliceVec::new(&mut expanded_splits);
+        for entry in old_entries {
+            tx.splitted_dsts
+                .push(entry)
+                .expect("expanded split capacity");
+        }
+        mutate(tx);
+    }
+    let mutated_plain = serialize_unsigned_tx(&unsigned);
+    drop(ws);
+    encrypt_unsigned_txset(mutated_plain, &view_sk, &mut rand_core::OsRng)
+        .expect("re-encrypt the mutated fixture")
+}
+
+fn point(seed: u8) -> [u8; 32] {
+    point_to_compressed(&base_mul(
+        &scalar_from_bytes(&[seed; 32]).expect("valid scalar"),
+    ))
+}
+
+fn raw_address(
+    prefix: u8,
+    spend: [u8; 32],
+    view: [u8; 32],
+    payment_id: Option<[u8; 8]>,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.push(prefix);
+    payload.extend_from_slice(&spend);
+    payload.extend_from_slice(&view);
+    if let Some(payment_id) = payment_id {
+        payload.extend_from_slice(&payment_id);
+    }
+    let checksum = shlosilo::encoding::keccak256::hash(&payload).expect("keccak");
+    payload.extend_from_slice(&checksum[..4]);
+    base58_monero::base58::encode(&payload)
+        .expect("base58")
+        .into_bytes()
+}
+
+fn addressed_dest(
+    amount: u64,
+    spend_seed: u8,
+    view_seed: u8,
+    kind: XmrAddressKind,
+    payment_id: Option<[u8; 8]>,
+) -> TxDestinationEntry {
+    let spend = point(spend_seed);
+    let view = point(view_seed);
+    let (prefix, is_subaddress, is_integrated) = match kind {
+        XmrAddressKind::Standard => (0x18, false, false),
+        XmrAddressKind::Integrated => (0x19, false, true),
+        XmrAddressKind::Subaddress => (0x24, true, false),
+    };
+    TxDestinationEntry {
+        original: heapless::Vec::from_slice(&raw_address(prefix, spend, view, payment_id))
+            .expect("fixed-cap address text"),
+        amount,
+        spend_public_key: spend,
+        view_public_key: view,
+        is_subaddress,
+        is_integrated,
+    }
+}
+
+fn recipient_mut<'a, 'b>(tx: &'a mut TxConstructionData<'b>) -> &'a mut TxDestinationEntry
+where
+    'b: 'a,
+{
+    tx.splitted_dsts
+        .iter_mut()
+        .find(|dest| !dest.original.is_empty())
+        .expect("the lab fixture has one addressed recipient")
+}
+
+/// The page must describe `splitted_dsts`, the list the signer turns into
+/// outputs. `dests` is wallet-side construction metadata and may disagree.
+#[test]
+fn review_uses_the_outputs_the_signer_will_sign() {
+    let expected = lines(&lab_page());
+    let mutated = encrypted_lab_with(|tx| {
+        for dest in tx.dests.iter_mut() {
+            dest.amount = 1;
+        }
+    });
+    let mut ws = review_span();
+    let view =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .expect("a valid output list must still review");
+    assert_eq!(
+        lines(&view),
+        expected,
+        "mutating the unused dests list changed the reviewed transaction"
+    );
+}
+
+/// A claimed change amount that no output pays is not a reviewable transaction:
+/// the signer would either produce a different fee or fail after confirmation.
+#[test]
+fn review_refuses_change_that_is_not_paid_by_the_outputs() {
+    let mutated = encrypted_lab_with(|tx| tx.change_dts.amount = u64::MAX);
+    let mut ws = review_span();
+    assert!(
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .is_err(),
+        "a change claim larger than every output must not reach confirmation"
+    );
+}
+
+/// `original` is display text controlled by the wallet. It must not be allowed
+/// to name an address different from the keys the signer will use. The replacement
+/// is a checksum-valid stagenet address with valid curve points, so the test reaches
+/// the key comparison rather than stopping at the decoder.
+#[test]
+fn review_refuses_an_address_string_that_does_not_match_the_output_keys() {
+    let wrong = addressed_dest(0, 0x31, 0x32, XmrAddressKind::Standard, None);
+    let mutated = encrypted_lab_with(|tx| {
+        let dest = recipient_mut(tx);
+        dest.original.clear();
+        dest.original
+            .extend_from_slice(&wrong.original)
+            .expect("fixed-cap address text");
+    });
+    let mut ws = review_span();
+    assert!(
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .is_err(),
+        "a printable but false address must not be shown as the signed destination"
+    );
+}
+
+#[test]
+fn review_refuses_a_different_selected_network() {
+    let mut ws = review_span();
+    let error = review::build_xmr_request(
+        &lab_view_sk(),
+        LAB_UNSIGNED,
+        Network::MoneroMainnet,
+        &mut ws,
+    )
+    .err()
+    .expect("the stagenet fixture must not review as mainnet");
+    assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+}
+
+#[test]
+fn review_accepts_a_valid_subaddress_destination() {
+    let mut expected = Vec::new();
+    let mutated = encrypted_lab_with(|tx| {
+        let dest = recipient_mut(tx);
+        expected = raw_address(0x24, dest.spend_public_key, dest.view_public_key, None);
+        dest.original.clear();
+        dest.original
+            .extend_from_slice(&expected)
+            .expect("fixed-cap address text");
+        dest.is_subaddress = true;
+        dest.is_integrated = false;
+    });
+    let mut ws = review_span();
+    let view =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .expect("a valid subaddress must review");
+    let shown = lines(&view);
+    let expected_text = String::from_utf8(expected).unwrap();
+    assert!(shown.join("").contains(&format!("TO: {expected_text}")));
+    assert!(shown.iter().any(|line| line.ends_with(" SUB")));
+}
+
+#[test]
+fn review_accepts_a_valid_integrated_destination_with_matching_pid() {
+    let payment_id = [0xa5u8; 8];
+    let mut expected = Vec::new();
+    let mutated = encrypted_lab_with(|tx| {
+        let dest = recipient_mut(tx);
+        expected = raw_address(
+            0x19,
+            dest.spend_public_key,
+            dest.view_public_key,
+            Some(payment_id),
+        );
+        dest.original.clear();
+        dest.original
+            .extend_from_slice(&expected)
+            .expect("fixed-cap address text");
+        dest.is_subaddress = false;
+        dest.is_integrated = true;
+        let extra = TxExtra::new()
+            .with_encrypted_payment_id(payment_id)
+            .serialize();
+        tx.extra.clear();
+        for &byte in &extra {
+            tx.extra.push(byte).expect("fixed-cap extra");
+        }
+    });
+    let mut ws = review_span();
+    let view =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .expect("a valid integrated address with its payment id must review");
+    let shown = lines(&view);
+    let expected_text = String::from_utf8(expected).unwrap();
+    assert!(shown.join("").contains(&format!("TO: {expected_text}")));
+    assert!(!shown.iter().any(|line| line.ends_with(" SUB")));
+}
+
+#[test]
+fn review_aggregates_split_outputs_to_the_same_recipient() {
+    let mutated = encrypted_lab_with(|tx| {
+        let recipient = recipient_mut(tx).clone();
+        tx.splitted_dsts.clear();
+        let mut first = recipient.clone();
+        first.amount = 400;
+        tx.splitted_dsts.push(first).unwrap();
+        let mut second = recipient;
+        second.amount = 600;
+        tx.splitted_dsts.push(second).unwrap();
+        tx.change_dts.amount = 0;
+        tx.change_dts.original.clear();
+        tx.sources[0].as_mut().unwrap().amount = 1000;
+        tx.extra.clear();
+    });
+    let mut ws = review_span();
+    let view =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .expect("split outputs to one recipient must review");
+    assert_eq!(view.output_count, 1);
+    let shown = lines(&view);
+    assert_eq!(
+        shown.iter().filter(|line| line.starts_with("TO: ")).count(),
+        1
+    );
+    assert!(shown.iter().any(|line| line == "AMOUNT 0.000000001 XMR"));
+}
+
+#[test]
+fn review_validates_recipients_beyond_the_display_prefix() {
+    let mutated = encrypted_lab_with(|tx| {
+        tx.splitted_dsts.clear();
+        for index in 0..9u8 {
+            let mut dest =
+                addressed_dest(1, 10 + index, 30 + index, XmrAddressKind::Standard, None);
+            if index == 8 {
+                dest.original =
+                    addressed_dest(0, 100, 200, XmrAddressKind::Standard, None).original;
+            }
+            tx.splitted_dsts.push(dest).unwrap();
+        }
+        tx.change_dts.amount = 0;
+        tx.change_dts.original.clear();
+        tx.sources[0].as_mut().unwrap().amount = 9;
+        tx.extra.clear();
+    });
+    let mut ws = review_span();
+    assert!(
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .is_err(),
+        "the ninth recipient is folded out of the page but must still be validated"
+    );
+}
+
+#[test]
+fn review_enforces_the_signer_output_ceiling() {
+    for count in [16usize, 17usize] {
+        let mutated = encrypted_lab_with(|tx| {
+            tx.splitted_dsts.clear();
+            for index in 0..count {
+                let dest = addressed_dest(
+                    1,
+                    (10 + index) as u8,
+                    (40 + index) as u8,
+                    XmrAddressKind::Standard,
+                    None,
+                );
+                tx.splitted_dsts.push(dest).unwrap();
+            }
+            tx.change_dts.amount = 0;
+            tx.change_dts.original.clear();
+            tx.sources[0].as_mut().unwrap().amount = count as u64;
+            tx.extra.clear();
+        });
+        let mut ws = review_span();
+        let result =
+            review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws);
+        if count == 16 {
+            let view = result.expect("sixteen outputs are the signer's legal ceiling");
+            assert_eq!(view.output_count, 16);
+        } else {
+            assert_eq!(
+                result
+                    .err()
+                    .expect("seventeen outputs must be refused")
+                    .kind,
+                ShlosiloErrorKind::BufferTooSmall,
+                "seventeen outputs must fail before a page can be confirmed"
+            );
+        }
     }
 }

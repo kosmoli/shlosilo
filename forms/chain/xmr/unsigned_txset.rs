@@ -53,7 +53,10 @@ use chacha20::cipher::{KeyIvInit, StreamCipher};
 #[allow(unused_imports)]
 use chacha20::ChaCha20Legacy;
 
+use crate::address::xmr::{decode_checked, DecodedXmrAddress, XmrAddressKind};
+use crate::chain::xmr::transaction::TxExtra;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
+use crate::network::Network;
 use crate::types::caps::DEST_ORIGINAL_MAX;
 
 fn err() -> ShlosiloError {
@@ -65,6 +68,11 @@ pub const UNSIGNED_TX_PREFIX: &[u8] = b"Monero unsigned tx set\x05";
 const MAGIC_LEN: usize = 23;
 const SIG_LEN: usize = 64;
 const NONCE_LEN: usize = 8;
+
+/// Maximum outputs the signer can prove in one BP+ batch. Review uses the
+/// same ceiling so a request cannot be displayed and approved only to be
+/// refused by the signing backend.
+pub const XMR_OUTPUTS_MAX: usize = monero_bulletproofs::MAX_COMMITMENTS;
 
 // ============ Readers (epee binary_archive helpers) ============
 
@@ -307,11 +315,347 @@ pub struct TxConstructionData<'a> {
     pub subaddr_indices: crate::types::SliceVec<'a, u32>,
 }
 
+/// Monero address equality is the pair of public keys. The amount and the
+/// wallet-supplied address text are not identity: two outputs may pay the same
+/// address, and a self-payment may share the change address while carrying a
+/// different amount.
+#[inline]
+pub fn same_address(a: &TxDestinationEntry, b: &TxDestinationEntry) -> bool {
+    a.spend_public_key == b.spend_public_key && a.view_public_key == b.view_public_key
+}
+
+/// The authoritative outputs are `splitted_dsts`: those are the entries the
+/// signer turns into transaction outputs. `dests` is pre-splitting wallet
+/// metadata and is deliberately not consulted here.
+pub struct Recipients<'a> {
+    dests: core::slice::Iter<'a, TxDestinationEntry>,
+    change: &'a TxDestinationEntry,
+    change_remaining: u64,
+}
+
+impl<'a> Iterator for Recipients<'a> {
+    type Item = (&'a TxDestinationEntry, u64);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let dest = self.dests.next()?;
+            let mut recipient_amount = dest.amount;
+            if self.change_remaining > 0 && same_address(dest, self.change) {
+                let taken = recipient_amount.min(self.change_remaining);
+                recipient_amount -= taken;
+                self.change_remaining -= taken;
+            }
+            if recipient_amount > 0 {
+                return Some((dest, recipient_amount));
+            }
+        }
+    }
+}
+
+/// Walk actual outputs after removing the claimed change. A residual paid to
+/// the change address remains a recipient (a self-payment), matching wallet2's
+/// `describe_transfer` accounting.
+pub fn recipients<'a>(tx: &'a TxConstructionData<'_>) -> Recipients<'a> {
+    Recipients {
+        dests: tx.splitted_dsts.iter(),
+        change: &tx.change_dts,
+        change_remaining: tx.change_dts.amount,
+    }
+}
+
+/// Recipient outputs grouped by full address, in first-output order, matching
+/// wallet2's per-transaction `classify_addresses`/`describe_transfer` view.
+/// The fixed capacity is the signer's output ceiling; no allocation is used.
+pub fn recipient_groups<'a>(
+    tx: &'a TxConstructionData<'_>,
+) -> Result<heapless::Vec<(&'a TxDestinationEntry, u64), XMR_OUTPUTS_MAX>> {
+    let mut groups: heapless::Vec<(&'a TxDestinationEntry, u64), XMR_OUTPUTS_MAX> =
+        heapless::Vec::new();
+    for (dest, amount) in recipients(tx) {
+        let mut found = false;
+        for group in groups.iter_mut() {
+            if same_address(group.0, dest) {
+                group.1 = group.1.checked_add(amount).ok_or_else(err)?;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            groups
+                .push((dest, amount))
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
+        }
+    }
+    Ok(groups)
+}
+
+/// How the unsigned container carries a payment id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PaymentIdEncoding {
+    /// Obsolete plaintext `tx_extra_nonce` payment id (tag 0x02, length 8).
+    Plain,
+    /// Payment id carried in the encrypted-pid slot (tag 0x02, length 9,
+    /// leading 0x01); the signer encrypts it with the recipient view key.
+    Encrypted,
+}
+
+/// Payment id parsed from an unsigned transaction's `extra`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TxPaymentId {
+    /// The payment id bytes before any signing-time encryption.
+    pub bytes: [u8; 8],
+    /// Whether the signer must encrypt the id or preserve it as plaintext.
+    pub encoding: PaymentIdEncoding,
+}
+
+/// Parse the payment id from an unsigned transaction's extra field. Monero
+/// checks the encrypted-id slot first and `TxExtra::deserialize` keeps the
+/// first field of each kind, matching `find_tx_extra_field_by_type`.
+pub fn payment_id_from_extra(extra: &[u8]) -> Result<Option<TxPaymentId>> {
+    let mut pos = 0usize;
+    let parsed = TxExtra::deserialize(extra, &mut pos)?;
+    if pos != extra.len() {
+        return Err(err());
+    }
+    Ok(if let Some(bytes) = parsed.encrypted_payment_id {
+        Some(TxPaymentId {
+            bytes,
+            encoding: PaymentIdEncoding::Encrypted,
+        })
+    } else {
+        parsed.payment_id.map(|bytes| TxPaymentId {
+            bytes,
+            encoding: PaymentIdEncoding::Plain,
+        })
+    })
+}
+
+/// Checked economic totals for one construction-data transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TxAmounts {
+    /// Sum of all source amounts.
+    pub input_total: u64,
+    /// Sum of every actual output in `splitted_dsts`.
+    pub output_total: u64,
+    /// Claimed change amount.
+    pub change: u64,
+    /// Output total after subtracting change.
+    pub send_total: u64,
+    /// Input total minus output total.
+    pub fee: u64,
+}
+
+/// Validate the economic facts shared by review and signing. Every sum is
+/// checked; change must be paid by outputs to the same full address; and the
+/// resulting fee must be non-negative. A failure means the container cannot be
+/// both reviewed and signed as the same transaction.
+pub fn validate_and_sum_tx(tx: &TxConstructionData<'_>) -> Result<TxAmounts> {
+    if tx.splitted_dsts.len() > XMR_OUTPUTS_MAX {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
+    }
+    let mut input_total = 0u64;
+    for source in tx.sources.iter().flatten() {
+        input_total = input_total.checked_add(source.amount).ok_or_else(err)?;
+    }
+
+    let mut output_total = 0u64;
+    for dest in tx.splitted_dsts.iter() {
+        output_total = output_total.checked_add(dest.amount).ok_or_else(err)?;
+    }
+
+    let mut walk = recipients(tx);
+    let mut send_total = 0u64;
+    for (_, amount) in walk.by_ref() {
+        send_total = send_total.checked_add(amount).ok_or_else(err)?;
+    }
+    if walk.change_remaining != 0 {
+        return Err(err());
+    }
+    if send_total.checked_add(tx.change_dts.amount) != Some(output_total) {
+        return Err(err());
+    }
+
+    let fee = input_total.checked_sub(output_total).ok_or_else(err)?;
+    Ok(TxAmounts {
+        input_total,
+        output_total,
+        change: tx.change_dts.amount,
+        send_total,
+        fee,
+    })
+}
+
+fn validate_curve_point(bytes: [u8; 32]) -> Result<()> {
+    if crate::monero_ed25519::CompressedPoint::from(bytes)
+        .decompress()
+        .is_none()
+    {
+        return Err(err());
+    }
+    Ok(())
+}
+
+/// Validate wallet-controlled address text against the output the signer will
+/// create. `network` is optional for the low-level signer, which does not know
+/// the selected network; the review face always supplies it.
+fn validate_destination_text(
+    dest: &TxDestinationEntry,
+    network: Option<Network>,
+) -> Result<DecodedXmrAddress> {
+    if dest.original.is_empty() {
+        return Err(err());
+    }
+    let decoded = decode_checked(&dest.original).map_err(|_| err())?;
+    if network.is_some_and(|network| decoded.network != network) {
+        return Err(err());
+    }
+    if decoded.spend_public_key != dest.spend_public_key
+        || decoded.view_public_key != dest.view_public_key
+    {
+        return Err(err());
+    }
+    let expected_kind = match (dest.is_subaddress, dest.is_integrated) {
+        (false, false) => XmrAddressKind::Standard,
+        (false, true) => XmrAddressKind::Integrated,
+        (true, false) => XmrAddressKind::Subaddress,
+        (true, true) => return Err(err()),
+    };
+    if decoded.kind != expected_kind {
+        return Err(err());
+    }
+    match decoded.kind {
+        XmrAddressKind::Integrated if decoded.payment_id.is_none() => return Err(err()),
+        XmrAddressKind::Standard | XmrAddressKind::Subaddress if decoded.payment_id.is_some() => {
+            return Err(err());
+        }
+        _ => {}
+    }
+    Ok(decoded)
+}
+
+fn validate_tx_semantics_inner(
+    tx: &TxConstructionData<'_>,
+    network: Option<Network>,
+    require_address_text: bool,
+) -> Result<()> {
+    validate_and_sum_tx(tx)?;
+    if tx.change_dts.is_integrated {
+        return Err(err());
+    }
+    validate_curve_point(tx.change_dts.spend_public_key)?;
+    validate_curve_point(tx.change_dts.view_public_key)?;
+    if !tx.change_dts.original.is_empty() {
+        validate_destination_text(&tx.change_dts, network)?;
+    }
+
+    let payment_id = payment_id_from_extra(&tx.extra)?;
+    let mut integrated: Option<(&TxDestinationEntry, [u8; 8])> = None;
+    for (dest, residual) in recipients(tx) {
+        if residual == 0 {
+            continue;
+        }
+        if dest.original.is_empty() {
+            // The low-level signer also serves programmatic callers that do not
+            // carry display text. Empty text makes no address claim; the keys
+            // still have to be valid curve points. The review face requires
+            // text for every recipient because it must show the destination.
+            validate_curve_point(dest.spend_public_key)?;
+            validate_curve_point(dest.view_public_key)?;
+            if require_address_text {
+                return Err(err());
+            }
+            continue;
+        }
+        let decoded = validate_destination_text(dest, network)?;
+        if dest.is_integrated {
+            let pid = decoded.payment_id.ok_or_else(err)?;
+            if let Some((previous, previous_pid)) = integrated {
+                if !same_address(previous, dest) || previous_pid != pid {
+                    return Err(err());
+                }
+            } else {
+                integrated = Some((dest, pid));
+            }
+        }
+    }
+
+    if let Some((_, integrated_pid)) = integrated {
+        let payment_id = payment_id.ok_or_else(err)?;
+        if payment_id.bytes != integrated_pid {
+            return Err(err());
+        }
+    }
+    if let Some(payment_id) = payment_id {
+        if payment_id.encoding == PaymentIdEncoding::Encrypted {
+            let recipient_count = recipient_groups(tx)?.len();
+            if recipient_count > 1 {
+                return Err(err());
+            }
+            if recipient_count == 0 && tx.change_dts.amount == 0 {
+                return Err(err());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate every semantic fact the signer relies on, without a network
+/// selector: economics, output ceiling, curve points, address text/type
+/// binding when text is present, integrated-address payment-id binding, and
+/// wallet2's single-recipient rule for encrypted payment ids. Programmatic
+/// callers may omit recipient display text; the review face may not.
+pub fn validate_tx_semantics(tx: &TxConstructionData<'_>) -> Result<()> {
+    validate_tx_semantics_inner(tx, None, false)
+}
+
+/// [`validate_tx_semantics`] plus the review face's selected-network and
+/// complete-recipient-text requirements.
+pub fn validate_unsigned_tx(tx: &TxConstructionData<'_>, network: Network) -> Result<()> {
+    validate_tx_semantics_inner(tx, Some(network), true)
+}
+
 /// P1-03: contains TxConstructionData (not Clone) → this struct no longer derives Clone
 /// Z2.3 C3c: `txes` slots are `Option` (TxConstructionData holds SliceVecs, no Default).
 #[derive(Debug)]
 pub struct UnsignedTx<'a> {
     pub txes: crate::types::SliceVec<'a, Option<TxConstructionData<'a>>>,
+}
+
+fn validate_txset_inner(
+    unsigned: &UnsignedTx<'_>,
+    network: Option<Network>,
+    require_address_text: bool,
+) -> Result<()> {
+    if unsigned.txes.is_empty() {
+        return Err(err());
+    }
+    let mut change: Option<&TxDestinationEntry> = None;
+    for tx in unsigned.txes.iter().flatten() {
+        validate_tx_semantics_inner(tx, network, require_address_text)?;
+        if let Some(previous) = change {
+            if !same_address(previous, &tx.change_dts)
+                || previous.is_subaddress != tx.change_dts.is_subaddress
+                || previous.is_integrated != tx.change_dts.is_integrated
+            {
+                return Err(err());
+            }
+        } else {
+            change = Some(&tx.change_dts);
+        }
+    }
+    Ok(())
+}
+
+/// Validate all transactions and wallet2's invariant that one unsigned set
+/// uses the same change address for every transaction.
+pub fn validate_txset_semantics(unsigned: &UnsignedTx<'_>) -> Result<()> {
+    validate_txset_inner(unsigned, None, false)
+}
+
+/// [`validate_txset_semantics`] plus the review face's selected-network and
+/// complete-recipient-text requirements.
+pub fn validate_unsigned_txset(unsigned: &UnsignedTx<'_>, network: Network) -> Result<()> {
+    validate_txset_inner(unsigned, Some(network), true)
 }
 
 /// Z2.3 C3c: caller storage bundle for the unsigned-txset model (consumed by value).
@@ -958,6 +1302,416 @@ pub fn deserialize_unsigned_tx<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address::xmr::XmrAddressKind;
+    use crate::chain::xmr::transaction::TxExtra;
+    use crate::curve_primitive::ed25519::{base_mul, point_to_compressed, scalar_from_bytes};
+    use crate::network::Network;
+
+    fn point(seed: u8) -> [u8; 32] {
+        point_to_compressed(&base_mul(&scalar_from_bytes(&[seed; 32]).unwrap()))
+    }
+
+    fn raw_address(
+        prefix: u8,
+        spend: [u8; 32],
+        view: [u8; 32],
+        payment_id: Option<[u8; 8]>,
+    ) -> heapless::Vec<u8, DEST_ORIGINAL_MAX> {
+        let mut payload = heapless::Vec::<u8, 77>::new();
+        payload.push(prefix).unwrap();
+        payload.extend_from_slice(&spend).unwrap();
+        payload.extend_from_slice(&view).unwrap();
+        if let Some(payment_id) = payment_id {
+            payload.extend_from_slice(&payment_id).unwrap();
+        }
+        let checksum = crate::encoding::keccak256::hash(&payload).unwrap();
+        payload.extend_from_slice(&checksum[..4]).unwrap();
+        let encoded = base58_monero::base58::encode(&payload).unwrap();
+        heapless::Vec::from_slice(encoded.as_bytes()).unwrap()
+    }
+
+    fn addressed_dest(
+        amount: u64,
+        spend_seed: u8,
+        view_seed: u8,
+        network: Network,
+        kind: XmrAddressKind,
+        payment_id: Option<[u8; 8]>,
+    ) -> TxDestinationEntry {
+        let spend = point(spend_seed);
+        let view = point(view_seed);
+        let (prefix, is_subaddress, is_integrated) = match (network, kind) {
+            (Network::MoneroMainnet, XmrAddressKind::Standard) => (0x12, false, false),
+            (Network::MoneroStagenet, XmrAddressKind::Standard) => (0x18, false, false),
+            (Network::MoneroTestnet, XmrAddressKind::Standard) => (0x35, false, false),
+            (Network::MoneroMainnet, XmrAddressKind::Integrated) => (0x13, false, true),
+            (Network::MoneroStagenet, XmrAddressKind::Integrated) => (0x19, false, true),
+            (Network::MoneroTestnet, XmrAddressKind::Integrated) => (0x36, false, true),
+            (Network::MoneroMainnet, XmrAddressKind::Subaddress) => (0x2a, true, false),
+            (Network::MoneroStagenet, XmrAddressKind::Subaddress) => (0x24, true, false),
+            (Network::MoneroTestnet, XmrAddressKind::Subaddress) => (0x3f, true, false),
+            _ => panic!("test requested a non-XMR network"),
+        };
+        TxDestinationEntry {
+            original: raw_address(prefix, spend, view, payment_id),
+            amount,
+            spend_public_key: spend,
+            view_public_key: view,
+            is_subaddress,
+            is_integrated,
+        }
+    }
+
+    fn standard_dest(amount: u64, spend_seed: u8, view_seed: u8) -> TxDestinationEntry {
+        addressed_dest(
+            amount,
+            spend_seed,
+            view_seed,
+            Network::MoneroMainnet,
+            XmrAddressKind::Standard,
+            None,
+        )
+    }
+
+    fn source(amount: u64) -> TxSourceEntry {
+        TxSourceEntry {
+            outputs: heapless::Vec::from_slice(&[OutputEntry {
+                index: 0,
+                dest: [0x11u8; 32],
+                mask: [0x22u8; 32],
+            }])
+            .unwrap(),
+            real_output: 0,
+            real_out_tx_key: zeroize::Zeroizing::new([0x33u8; 32]),
+            real_out_additional_tx_keys: heapless::Vec::new(),
+            real_output_in_tx_index: 0,
+            amount,
+            rct: true,
+            mask: crate::types::SecretBytes::new([0x66u8; 32]),
+            multisig_kLRki: MultisigKLRki::new([0; 32], [0; 32], [0; 32], [0; 32]),
+        }
+    }
+
+    fn dest(amount: u64, spend: u8, view: u8) -> TxDestinationEntry {
+        TxDestinationEntry {
+            original: heapless::Vec::new(),
+            amount,
+            spend_public_key: [spend; 32],
+            view_public_key: [view; 32],
+            is_subaddress: false,
+            is_integrated: false,
+        }
+    }
+
+    struct TestStorage {
+        sources: [Option<TxSourceEntry>; 1],
+        outputs: [TxDestinationEntry; 17],
+        selected: [usize; 17],
+        extra: [u8; 64],
+        extra_len: usize,
+        dests: [TxDestinationEntry; 0],
+        sub: [u32; 0],
+    }
+
+    impl TestStorage {
+        fn new() -> Self {
+            Self {
+                sources: [None; 1],
+                outputs: core::array::from_fn(|_| TxDestinationEntry::default()),
+                selected: [0; 17],
+                extra: [0; 64],
+                extra_len: 0,
+                dests: [],
+                sub: [],
+            }
+        }
+
+        fn set_extra(&mut self, extra: &[u8]) {
+            self.extra_len = extra.len();
+            self.extra[..extra.len()].copy_from_slice(extra);
+        }
+
+        fn tx(
+            &mut self,
+            source: Option<TxSourceEntry>,
+            outputs: &[TxDestinationEntry],
+            change: TxDestinationEntry,
+        ) -> TxConstructionData<'_> {
+            let mut sources = crate::types::SliceVec::new(&mut self.sources);
+            if let Some(source) = source {
+                sources.push(Some(source)).unwrap();
+            }
+            let mut outputs_vec = crate::types::SliceVec::new(&mut self.outputs);
+            for dest in outputs {
+                outputs_vec.push(dest.clone()).unwrap();
+            }
+            let extra_bytes = self.extra;
+            let extra_len = self.extra_len;
+            let mut extra = crate::types::SliceVec::new(&mut self.extra);
+            for &byte in &extra_bytes[..extra_len] {
+                extra.push(byte).unwrap();
+            }
+            TxConstructionData {
+                sources,
+                change_dts: change,
+                splitted_dsts: outputs_vec,
+                selected_transfers: crate::types::SliceVec::new(&mut self.selected),
+                extra,
+                unlock_time: 0,
+                use_rct: 1,
+                rct_config: RctConfig::default(),
+                dests: crate::types::SliceVec::new(&mut self.dests),
+                subaddr_account: 0,
+                subaddr_indices: crate::types::SliceVec::new(&mut self.sub),
+            }
+        }
+    }
+
+    #[test]
+    fn same_address_uses_both_public_keys() {
+        let a = dest(10, 1, 2);
+        let different_view = dest(99, 1, 3);
+        let different_amount = dest(0, 1, 2);
+        assert!(!same_address(&a, &different_view));
+        assert!(same_address(&a, &different_amount));
+    }
+
+    #[test]
+    fn recipients_subtract_change_and_keep_self_payment_residual() {
+        let mut storage = TestStorage::new();
+        let tx = storage.tx(
+            None,
+            &[dest(40, 1, 2), dest(60, 3, 4), dest(25, 1, 2)],
+            dest(50, 1, 2),
+        );
+        let got: Vec<(&TxDestinationEntry, u64)> = recipients(&tx).collect();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].1, 60);
+        assert_eq!(got[1].1, 15);
+    }
+
+    #[test]
+    fn validate_and_sum_tx_checks_change_and_fee() {
+        let mut storage = TestStorage::new();
+        let valid = storage.tx(
+            Some(source(100)),
+            &[dest(40, 1, 2), dest(50, 3, 4)],
+            dest(40, 1, 2),
+        );
+        assert_eq!(
+            validate_and_sum_tx(&valid).unwrap(),
+            TxAmounts {
+                input_total: 100,
+                output_total: 90,
+                change: 40,
+                send_total: 50,
+                fee: 10,
+            }
+        );
+        drop(valid);
+
+        let unpaid_change = storage.tx(
+            Some(source(100)),
+            &[dest(40, 1, 2), dest(50, 3, 4)],
+            dest(50, 1, 2),
+        );
+        assert!(validate_and_sum_tx(&unpaid_change).is_err());
+        drop(unpaid_change);
+
+        let negative_fee = storage.tx(
+            Some(source(80)),
+            &[dest(40, 1, 2), dest(50, 3, 4)],
+            dest(40, 1, 2),
+        );
+        assert!(validate_and_sum_tx(&negative_fee).is_err());
+    }
+
+    #[test]
+    fn recipient_groups_aggregate_repeated_addresses_per_transaction() {
+        let mut storage = TestStorage::new();
+        let tx = storage.tx(
+            None,
+            &[dest(40, 1, 2), dest(60, 3, 4), dest(25, 1, 2)],
+            dest(50, 1, 2),
+        );
+        let groups = recipient_groups(&tx).unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0.spend_public_key, [3u8; 32]);
+        assert_eq!(groups[0].1, 60);
+        assert_eq!(groups[1].0.spend_public_key, [1u8; 32]);
+        assert_eq!(groups[1].1, 15);
+    }
+
+    #[test]
+    fn payment_id_from_extra_distinguishes_plain_and_encrypted() {
+        let payment_id = [0xa5u8; 8];
+        let encrypted = TxExtra::new()
+            .with_encrypted_payment_id(payment_id)
+            .serialize();
+        let parsed = payment_id_from_extra(&encrypted).unwrap().unwrap();
+        assert_eq!(parsed.bytes, payment_id);
+        assert_eq!(parsed.encoding, PaymentIdEncoding::Encrypted);
+
+        let mut plain = TxExtra::new();
+        plain.payment_id = Some(payment_id);
+        let parsed = payment_id_from_extra(&plain.serialize()).unwrap().unwrap();
+        assert_eq!(parsed.bytes, payment_id);
+        assert_eq!(parsed.encoding, PaymentIdEncoding::Plain);
+        assert!(payment_id_from_extra(&[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn validate_tx_semantics_accepts_standard_and_subaddresses() {
+        for kind in [XmrAddressKind::Standard, XmrAddressKind::Subaddress] {
+            let mut storage = TestStorage::new();
+            let recipient = addressed_dest(60, 1, 2, Network::MoneroMainnet, kind, None);
+            let change = standard_dest(40, 3, 4);
+            let tx = storage.tx(Some(source(100)), &[recipient, change.clone()], change);
+            assert!(validate_tx_semantics(&tx).is_ok());
+            assert!(validate_unsigned_tx(&tx, Network::MoneroMainnet).is_ok());
+        }
+    }
+
+    #[test]
+    fn validate_unsigned_tx_rejects_wrong_network_and_text_key_mismatch() {
+        let recipient = standard_dest(60, 1, 2);
+        let change = standard_dest(40, 3, 4);
+        let mut storage = TestStorage::new();
+        let tx = storage.tx(
+            Some(source(100)),
+            &[recipient.clone(), change.clone()],
+            change.clone(),
+        );
+        assert!(validate_unsigned_tx(&tx, Network::MoneroStagenet).is_err());
+        drop(tx);
+
+        let mut wrong_text = recipient;
+        wrong_text.original = standard_dest(0, 9, 9).original;
+        let tx = storage.tx(Some(source(100)), &[wrong_text, change.clone()], change);
+        assert!(validate_tx_semantics(&tx).is_err());
+    }
+
+    #[test]
+    fn validate_tx_semantics_rejects_flag_and_change_point_mismatches() {
+        let recipient = standard_dest(60, 1, 2);
+        let change = standard_dest(40, 3, 4);
+        let mut storage = TestStorage::new();
+        let mut wrong_flags = recipient.clone();
+        wrong_flags.is_integrated = true;
+        let tx = storage.tx(
+            Some(source(100)),
+            &[wrong_flags, change.clone()],
+            change.clone(),
+        );
+        assert!(validate_tx_semantics(&tx).is_err());
+        drop(tx);
+
+        let mut bad_change = change.clone();
+        bad_change.original.clear();
+        bad_change.spend_public_key = [0xffu8; 32];
+        let tx = storage.tx(
+            Some(source(100)),
+            &[recipient, bad_change.clone()],
+            bad_change,
+        );
+        assert!(validate_tx_semantics(&tx).is_err());
+    }
+
+    #[test]
+    fn validate_tx_semantics_binds_integrated_payment_id() {
+        let payment_id = [0xa5u8; 8];
+        let recipient = addressed_dest(
+            60,
+            1,
+            2,
+            Network::MoneroMainnet,
+            XmrAddressKind::Integrated,
+            Some(payment_id),
+        );
+        let change = standard_dest(40, 3, 4);
+        let mut storage = TestStorage::new();
+        storage.set_extra(
+            &TxExtra::new()
+                .with_encrypted_payment_id(payment_id)
+                .serialize(),
+        );
+        let tx = storage.tx(
+            Some(source(100)),
+            &[recipient.clone(), change.clone()],
+            change.clone(),
+        );
+        assert!(validate_tx_semantics(&tx).is_ok());
+        drop(tx);
+
+        storage.set_extra(
+            &TxExtra::new()
+                .with_encrypted_payment_id([0xb6u8; 8])
+                .serialize(),
+        );
+        let tx = storage.tx(
+            Some(source(100)),
+            &[recipient.clone(), change.clone()],
+            change.clone(),
+        );
+        assert!(validate_tx_semantics(&tx).is_err());
+        drop(tx);
+
+        storage.set_extra(&[]);
+        let tx = storage.tx(Some(source(100)), &[recipient, change.clone()], change);
+        assert!(validate_tx_semantics(&tx).is_err());
+    }
+
+    #[test]
+    fn validate_tx_semantics_rejects_encrypted_pid_with_multiple_recipients() {
+        let payment_id = [0xa5u8; 8];
+        let mut storage = TestStorage::new();
+        storage.set_extra(
+            &TxExtra::new()
+                .with_encrypted_payment_id(payment_id)
+                .serialize(),
+        );
+        let tx = storage.tx(
+            Some(source(100)),
+            &[
+                standard_dest(30, 1, 2),
+                standard_dest(30, 3, 4),
+                standard_dest(40, 5, 6),
+            ],
+            standard_dest(40, 5, 6),
+        );
+        assert!(validate_tx_semantics(&tx).is_err());
+    }
+
+    #[test]
+    fn validate_and_sum_tx_rejects_more_outputs_than_the_signer() {
+        let mut storage = TestStorage::new();
+        let outputs: Vec<TxDestinationEntry> = (0..17).map(|_| dest(1, 1, 2)).collect();
+        let tx = storage.tx(Some(source(17)), &outputs, dest(0, 1, 2));
+        assert!(validate_and_sum_tx(&tx).is_err());
+    }
+
+    #[test]
+    fn validate_txset_semantics_rejects_cross_transaction_change_mismatch() {
+        let mut first = TestStorage::new();
+        let first_change = standard_dest(40, 3, 4);
+        let first_tx = first.tx(
+            Some(source(100)),
+            &[standard_dest(60, 1, 2), first_change.clone()],
+            first_change,
+        );
+        let mut second = TestStorage::new();
+        let second_change = standard_dest(40, 5, 6);
+        let second_tx = second.tx(
+            Some(source(100)),
+            &[standard_dest(60, 1, 2), second_change.clone()],
+            second_change,
+        );
+        let mut txes = [Some(first_tx), Some(second_tx)];
+        let set = UnsignedTx {
+            txes: crate::types::SliceVec::new(&mut txes),
+        };
+        assert!(validate_txset_semantics(&set).is_err());
+    }
 
     /// P6.3 real fixture plaintext (/tmp/txset_plain.bin, 1952B) — included from file
     /// Verify deserialize matches the python parsing (1 input ring16, change+dest, fee)

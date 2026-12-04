@@ -38,10 +38,12 @@
 //! Nothing key-shaped is a field of [`XmrReviewFacts`].
 
 use crate::chain::xmr::unsigned_txset::{
-    chacha_key_from_view_sk, decrypt_and_parse_unsigned_tx, TxConstructionData, TxDestinationEntry,
-    TxSourceEntry, UnsignedTxPools,
+    chacha_key_from_view_sk, decrypt_and_parse_unsigned_tx, recipient_groups, validate_and_sum_tx,
+    validate_unsigned_txset, TxConstructionData, TxDestinationEntry, TxSourceEntry,
+    UnsignedTxPools,
 };
 use crate::error::{ErrorContext, Result, ShlosiloError, ShlosiloErrorKind};
+use crate::network::Network;
 use crate::types::caps;
 
 /// Destinations the page itemizes. Beyond this it prints `and N more` — a fold, not a
@@ -56,12 +58,11 @@ pub const XMR_REVIEW_ADDR_BYTES: usize = caps::DEST_ORIGINAL_MAX;
 ///
 /// `text_len` is how many bytes of the caller's address buffer belong to this
 /// destination; the texts are laid out back to back in destination order, so the renderer
-/// walks them with no offsets of its own. `text_len == 0` means **no displayable text**:
-/// the wallet sent an empty or non-printable `original` string, and the page must say that
-/// instead of drawing payload bytes (see [`XMR_REVIEW_ADDR_BYTES`]).
+/// walks them with no offsets of its own. A populated fact always has verified address
+/// text; zero is reserved for an unpopulated/default fact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct XmrDestFact {
-    /// Piconero, exactly as the wire carried it.
+    /// Piconero paid to this recipient after the claimed change is removed.
     pub amount: u64,
     /// Bytes this destination's address text occupies in the caller's address buffer.
     pub text_len: u16,
@@ -72,9 +73,8 @@ pub struct XmrDestFact {
 /// Everything the XMR page may show, derived from the parsed unsigned-txset model.
 ///
 /// Amounts are **piconero** (the wire unit) — the renderer converts once, so no rounding
-/// happens anywhere in the derivation. `fee` is `None` when it cannot be computed
-/// (`Σ in < Σ out + change`, or a total that would overflow), and the page then omits the
-/// line rather than printing a guess.
+/// happens anywhere in the derivation. Validated facts always carry `Some(fee)`;
+/// `None` is reserved for an unpopulated/default value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct XmrReviewFacts {
     /// Transactions in the container (summed: a txset may carry more than one).
@@ -83,9 +83,9 @@ pub struct XmrReviewFacts {
     pub in_count: u16,
     /// `Σ sources[i].amount`.
     pub in_total: u64,
-    /// Destinations (payments) across every transaction — including ones the page folds.
+    /// Recipient outputs across every transaction, after removing change.
     pub out_count: u16,
-    /// `Σ dests[].amount` — the money leaving, change excluded.
+    /// Money paid to recipients, with change excluded.
     pub send_total: u64,
     /// `Σ change_dts.amount` — money coming back to this wallet.
     pub change: u64,
@@ -361,6 +361,7 @@ pub fn carve(buf: &mut [u8], payload_len: usize) -> Option<XmrReviewWs<'_>> {
 pub fn facts_from_unsigned(
     view_sk: &[u8; 32],
     payload: &[u8],
+    network: Network,
     scratch: &mut [u8],
     pools: UnsignedTxPools<'_>,
     addr_buf: &mut [u8],
@@ -380,41 +381,50 @@ pub fn facts_from_unsigned(
     // The signing path's parser, unmodified — the page is a projection of its model.
     let unsigned = decrypt_and_parse_unsigned_tx(payload, view_sk, &chacha_key, plain, pools)?;
     drop(chacha_key);
+    // The review face runs the same semantic gate as signing, plus the
+    // selected-network check, before any fact is copied to the screen.
+    validate_unsigned_txset(&unsigned, network)?;
 
     let mut facts = XmrReviewFacts::default();
     let mut addr_used = 0usize;
     for tx in unsigned.txes.iter().flatten() {
-        facts.tx_count += 1;
-        for source in tx.sources.iter().flatten() {
-            facts.in_count += 1;
-            // A sum above u64 cannot be a Monero transaction (the entire money supply,
-            // 18.4M XMR, fits in u64 piconero with almost no headroom), so an overflow is
-            // a malformed request: fail closed instead of drawing a wrapped total.
-            facts.in_total = facts
-                .in_total
-                .checked_add(source.amount)
-                .ok_or_else(invalid)?;
-        }
-        for dest in tx.dests.iter() {
-            facts.out_count += 1;
-            facts.send_total = facts
-                .send_total
-                .checked_add(dest.amount)
-                .ok_or_else(invalid)?;
+        let amounts = validate_and_sum_tx(tx)?;
+        facts.tx_count = facts.tx_count.checked_add(1).ok_or_else(invalid)?;
+        let source_count =
+            u16::try_from(tx.sources.iter().flatten().count()).map_err(|_| invalid())?;
+        facts.in_count = facts
+            .in_count
+            .checked_add(source_count)
+            .ok_or_else(invalid)?;
+        facts.in_total = facts
+            .in_total
+            .checked_add(amounts.input_total)
+            .ok_or_else(invalid)?;
+        let groups = recipient_groups(tx)?;
+        let group_count = u16::try_from(groups.len()).map_err(|_| invalid())?;
+        facts.out_count = facts
+            .out_count
+            .checked_add(group_count)
+            .ok_or_else(invalid)?;
+        for (dest, amount) in groups {
             if usize::from(facts.dests_listed) < XMR_REVIEW_DESTS_MAX {
                 let text_len = copy_address_text(dest, addr_buf, addr_used)?;
                 addr_used += usize::from(text_len);
                 facts.dests[usize::from(facts.dests_listed)] = XmrDestFact {
-                    amount: dest.amount,
+                    amount,
                     text_len,
                     is_subaddress: dest.is_subaddress,
                 };
                 facts.dests_listed += 1;
             }
         }
+        facts.send_total = facts
+            .send_total
+            .checked_add(amounts.send_total)
+            .ok_or_else(invalid)?;
         facts.change = facts
             .change
-            .checked_add(tx.change_dts.amount)
+            .checked_add(amounts.change)
             .ok_or_else(invalid)?;
         if tx.unlock_time > facts.unlock_time {
             facts.unlock_time = tx.unlock_time;
@@ -433,22 +443,19 @@ fn invalid() -> ShlosiloError {
     ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)
 }
 
-/// Copy one destination's address text into `addr` at `used`, returning its length.
-///
-/// The text is the wallet's own `original` string, shown in full (never abbreviated): the
-/// operator's job is to compare the whole address against the one their wallet displayed.
-/// Only printable ASCII is copied — a Monero address is base58, so anything else is not an
-/// address and must not reach a screen; such a destination answers `text_len = 0` and the
-/// page says `address unavailable` instead of drawing payload bytes.
+/// Copy one already-validated destination's address text into `addr` at
+/// `used`, returning its length. Validation (checksum, network, keys, address
+/// kind and payment-id binding) happened in `validate_unsigned_txset` before
+/// this function is called; nothing is abbreviated and no payload bytes reach
+/// the screen.
 fn copy_address_text(dest: &TxDestinationEntry, addr: &mut [u8], used: usize) -> Result<u16> {
     let original = &dest.original[..];
     if original.is_empty() || original.len() > XMR_REVIEW_ADDR_BYTES {
-        return Ok(0);
+        return Err(invalid());
     }
-    if !original.iter().all(|b| (0x21..=0x7e).contains(b)) {
-        return Ok(0);
-    }
-    let end = used + original.len();
+    let end = used
+        .checked_add(original.len())
+        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
     let slot = addr.get_mut(used..end).ok_or_else(|| {
         ShlosiloError::with_context(
             ShlosiloErrorKind::BufferTooSmall,
@@ -456,5 +463,5 @@ fn copy_address_text(dest: &TxDestinationEntry, addr: &mut [u8], used: usize) ->
         )
     })?;
     slot.copy_from_slice(original);
-    Ok(original.len() as u16)
+    u16::try_from(original.len()).map_err(|_| invalid())
 }
