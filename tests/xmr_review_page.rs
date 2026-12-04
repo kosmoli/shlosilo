@@ -556,6 +556,17 @@ fn review_refuses_an_address_string_that_does_not_match_the_output_keys() {
 }
 
 #[test]
+fn review_refuses_missing_recipient_text() {
+    let mutated = encrypted_lab_with(|tx| recipient_mut(tx).original.clear());
+    let mut ws = review_span();
+    assert!(
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .is_err(),
+        "the review face must not invent a destination for empty recipient text"
+    );
+}
+
+#[test]
 fn review_refuses_a_different_selected_network() {
     let mut ws = review_span();
     let error = review::build_xmr_request(

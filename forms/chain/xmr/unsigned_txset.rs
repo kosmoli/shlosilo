@@ -1618,6 +1618,25 @@ mod tests {
     }
 
     #[test]
+    fn validate_tx_semantics_rejects_integrated_text_marked_standard() {
+        let payment_id = [0xa5u8; 8];
+        let recipient = addressed_dest(
+            60,
+            1,
+            2,
+            Network::MoneroMainnet,
+            XmrAddressKind::Integrated,
+            Some(payment_id),
+        );
+        let change = standard_dest(40, 3, 4);
+        let mut storage = TestStorage::new();
+        let mut wrong_flags = recipient;
+        wrong_flags.is_integrated = false;
+        let tx = storage.tx(Some(source(100)), &[wrong_flags, change.clone()], change);
+        assert!(validate_tx_semantics(&tx).is_err());
+    }
+
+    #[test]
     fn validate_tx_semantics_binds_integrated_payment_id() {
         let payment_id = [0xa5u8; 8];
         let recipient = addressed_dest(
@@ -1706,10 +1725,11 @@ mod tests {
             &[standard_dest(60, 1, 2), second_change.clone()],
             second_change,
         );
-        let mut txes = [Some(first_tx), Some(second_tx)];
-        let set = UnsignedTx {
-            txes: crate::types::SliceVec::new(&mut txes),
-        };
+        let mut txes = [None, None];
+        let mut tx_vec = crate::types::SliceVec::new(&mut txes);
+        tx_vec.push(Some(first_tx)).unwrap();
+        tx_vec.push(Some(second_tx)).unwrap();
+        let set = UnsignedTx { txes: tx_vec };
         assert!(validate_txset_semantics(&set).is_err());
     }
 
