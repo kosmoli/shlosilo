@@ -452,7 +452,12 @@ git commit -m "feat(luckyfox): add single-buffer async decode worker"
 - Keep `the_view_cadence_decodes_one_capture_in_n`.
 - Add a pure helper or test-only assertion for the 1-based submission rule:
   `(frame_no - 1).is_multiple_of(decode_every)`, first frame submits.
-- Update log tests if Task 1 did not already finalize `src` behavior.
+- Production must call the helper with `payload.is_some()` directly; do not duplicate the
+  payload-suppression condition outside the helper.
+- Extend the cadence test with a deterministic mixed completion/submission sequence where a due
+  frame already carrying a payload is not resubmitted.
+- Update log tests if Task 1 did not already finalize `src` behavior, including a case where the
+  current capture ordinal differs from the completing source frame.
 
 **Step 2: Run red**
 
@@ -470,7 +475,7 @@ Follow interface decision note §5 exactly:
 - Replace `decode_scratch` with `decode: DecodeWorker`.
 - Keep `started` and `decoded_frame` from Task 1.
 - `next_bytes` polls the worker, updates `decode_ms/qr/decoded_frame`, advances idle debounce, and submits only when no payload and the 1-based cadence matches.
-- `WorkerStopped` marks `dead` and logs `scan: decoder worker stopped`.
+- `WorkerStopped` resets `decode_ms`, `qr`, and `decoded_frame`, marks `dead`, logs `scan: decoder worker stopped`, and returns without emitting stale decode state.
 - `stage_scan_with_product` handles constructor `Err` with `scan: decoder worker: {error}` and returns without staging.
 
 **Step 4: Run green**
