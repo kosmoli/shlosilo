@@ -97,7 +97,7 @@ use zeroize::Zeroizing;
 
 use crate::camera::{Camera, SensorControls};
 use crate::carousel::Carousel;
-use crate::decode_worker::decode_symbol_with_scratch;
+use crate::decode_worker::{DecodeWorker, WorkerStopped};
 use crate::dry_run::ScriptedScan;
 use crate::keys::{Input, KeyEdge, KeyId, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
@@ -383,6 +383,14 @@ fn advance_decode_idle(
         }
     }
     next
+}
+
+/// Whether a 1-based capture should be submitted to the decoder.
+fn decode_submission_due(frame_no: usize, decode_every: usize, payload_ready: bool) -> bool {
+    frame_no != 0
+        && decode_every != 0
+        && !payload_ready
+        && (frame_no - 1).is_multiple_of(decode_every)
 }
 
 /// The scan page's state that has to outlive one capture: failure, notices and actual-session
@@ -782,8 +790,8 @@ enum Transport {
         pools: Pools,
         /// The scan page's state, which outlives a session.
         page: ScanPage,
-        /// How often a capture is decoded (`--decode-every`) — the knob that trades view
-        /// smoothness against decode rate, see [`DEFAULT_DECODE_EVERY`].
+        /// How often a capture is submitted for decoding (`--decode-every`) — a submission
+        /// throttle, not a completion throttle; see [`DEFAULT_DECODE_EVERY`].
         decode_every: usize,
     },
 }
@@ -806,12 +814,13 @@ struct BoardScanArgs<'a> {
     decode_every: usize,
 }
 
-/// The board behind [`scan::Frames`]: one capture, one decode, one page per turn of the loop.
+/// The board behind [`scan::Frames`]: one capture per turn, at most one decode in flight, one
+/// page per turn of the loop.
 ///
 /// It holds the four hardware handles it needs mutably for the length of a session — camera,
-/// sensor, glass, keys — plus the Y-plane buffer (`camera.y_bytes()`, allocated once) and the
-/// numbers the log line needs. The loop, the fountain decoder and the pools are
-/// [`crate::scan`]'s; this type is the pixels and the buttons.
+/// sensor, glass, keys — plus the Y-plane buffer (`camera.y_bytes()`, allocated once), the
+/// decoder worker, and the numbers the log line needs. The loop, the fountain decoder and the
+/// pools are [`crate::scan`]'s; this type is the pixels and the buttons.
 struct BoardScan<'a> {
     camera: &'a mut Camera,
     sensor: &'a mut SensorControls,
@@ -829,17 +838,18 @@ struct BoardScan<'a> {
     captures: usize,
     /// When this scan session started, for the log line's elapsed timestamp.
     started: Instant,
-    /// Capture that supplied the last decode; `None` when the last capture was not decoded.
+    /// Capture that supplied the last completed decode; `None` when no decode completed this turn.
     decoded_frame: Option<usize>,
-    /// How often this session decodes (see [`DEFAULT_DECODE_EVERY`]).
+    /// How often this session submits captures for decoding (see [`DEFAULT_DECODE_EVERY`]).
+    /// This throttles submissions, not completions.
     decode_every: usize,
-    /// Milliseconds the last decode took; `None` on a capture that was not decoded.
+    /// Milliseconds the last completed decode took; `None` when no decode completed this turn.
     decode_ms: Option<u128>,
-    /// Reusable full-field downsample buffer for the QR decoder (960x540 on the product camera).
-    decode_scratch: Vec<u8>,
-    /// Consecutive decoded captures with no symbol; skipped cadence turns do not count.
+    /// The worker-owned QR decoder and its single in-flight snapshot.
+    decode: DecodeWorker,
+    /// Consecutive completed decodes with no symbol; captures without a completion do not count.
     idle_misses: usize,
-    /// What the last capture's decode answered.
+    /// What the last completed decode answered.
     qr: Qr,
     /// Set when a device failed. The loop's next [`Frames::cancelled`] poll answers `true`, so
     /// a dead camera or a refused sensor control ends the scan instead of leaving the operator
@@ -853,7 +863,7 @@ struct BoardScan<'a> {
 impl<'a> BoardScan<'a> {
     /// Wrap the board's handles. The capture buffer belongs to [`Preview`], which is also what
     /// turns it into the picture on the glass, so there is no second allocation here.
-    fn new(args: BoardScanArgs<'a>) -> BoardScan<'a> {
+    fn new(args: BoardScanArgs<'a>) -> io::Result<BoardScan<'a>> {
         let BoardScanArgs {
             camera,
             sensor,
@@ -864,7 +874,8 @@ impl<'a> BoardScan<'a> {
             product,
             decode_every,
         } = args;
-        BoardScan {
+        let decode = DecodeWorker::new(camera.width(), camera.height())?;
+        Ok(BoardScan {
             camera,
             sensor,
             panel,
@@ -877,12 +888,12 @@ impl<'a> BoardScan<'a> {
             decoded_frame: None,
             decode_every: decode_every.max(1),
             decode_ms: None,
-            decode_scratch: Vec::new(),
+            decode,
             idle_misses: 0,
             qr: Qr::Skip,
             dead: false,
             panel_ok: true,
-        }
+        })
     }
 
     /// Repaint the scan page, unless the glass has already refused a frame.
@@ -937,15 +948,13 @@ impl Frames for BoardScan<'_> {
         product.state.accept_type(type_name);
     }
 
-    /// Capture one frame, keep the sensor in range, and read a symbol out of it.
+    /// Capture one frame, poll a completed decode, and submit the current frame when due.
     ///
     /// The capture is the only place this path touches hardware, and every failure in it is
     /// reported once on stderr and then ends the scan: a camera that stopped delivering, or a
     /// sensor that refuses a control, is not "this frame held no symbol", and answering `None`
     /// as if it were would leave the operator aiming at a picture that is not coming.
     fn next_bytes(&mut self) -> Option<Zeroizing<Vec<u8>>> {
-        let width = self.camera.width();
-        let height = self.camera.height();
         if let Err(error) = self.camera.capture_y(self.preview.frame_mut()) {
             eprintln!("scan: camera: {error}");
             self.dead = true;
@@ -978,35 +987,46 @@ impl Frames for BoardScan<'_> {
             }
         }
 
-        // The view cadence: every capture repaints, one in `decode_every` also decodes. The
-        // counter is read before it advances, so capture 0 decodes and the first picture the
-        // operator gets is already looked at.
-        let decode_now = self.captures.is_multiple_of(self.decode_every);
-        self.decoded_frame = decode_now.then_some(self.captures + 1);
-        self.captures += 1;
-        if !decode_now {
-            self.qr = Qr::Skip;
-            self.decode_ms = None;
-            let (misses, idle) =
-                advance_decode_idle(self.page, self.product.as_mut(), self.idle_misses, self.qr);
-            (self.idle_misses, self.page.idle) = (misses, idle);
-            // No symbol read this turn, but not a failure either: the assembler keeps scanning.
-            return None;
+        let frame_no = self.captures + 1;
+        self.captures = frame_no;
+        let mut payload = None;
+        match self.decode.poll() {
+            Ok(Some(outcome)) => {
+                self.decode_ms = Some(outcome.decode_ms);
+                self.qr = if outcome.payload.is_some() {
+                    Qr::Ok
+                } else {
+                    Qr::None
+                };
+                self.decoded_frame = Some(outcome.frame_no);
+                let (misses, idle) = advance_decode_idle(
+                    self.page,
+                    self.product.as_mut(),
+                    self.idle_misses,
+                    self.qr,
+                );
+                (self.idle_misses, self.page.idle) = (misses, idle);
+                payload = outcome.payload;
+            }
+            Ok(None) => {
+                self.decode_ms = None;
+                self.qr = Qr::Skip;
+                self.decoded_frame = None;
+            }
+            Err(WorkerStopped) => {
+                self.decode_ms = None;
+                self.qr = Qr::Skip;
+                self.decoded_frame = None;
+                eprintln!("scan: decoder worker stopped");
+                self.dead = true;
+                return None;
+            }
         }
-
-        let started = Instant::now();
-        let bytes = decode_symbol_with_scratch(
-            self.preview.frame(),
-            width,
-            height,
-            &mut self.decode_scratch,
-        );
-        self.decode_ms = Some(started.elapsed().as_millis());
-        self.qr = if bytes.is_some() { Qr::Ok } else { Qr::None };
-        let (misses, idle) =
-            advance_decode_idle(self.page, self.product.as_mut(), self.idle_misses, self.qr);
-        (self.idle_misses, self.page.idle) = (misses, idle);
-        bytes
+        if decode_submission_due(frame_no, self.decode_every, payload.is_some()) {
+            let plane = self.preview.frame();
+            let _ = self.decode.submit_latest(frame_no, plane);
+        }
+        payload
     }
 
     /// Read the keys once and answer whether the operator asked to stop.
@@ -1804,7 +1824,7 @@ impl LuckyFoxCarrier {
         };
 
         let outcome = {
-            let mut frames = BoardScan::new(BoardScanArgs {
+            let mut frames = match BoardScan::new(BoardScanArgs {
                 camera,
                 sensor,
                 panel,
@@ -1813,7 +1833,13 @@ impl LuckyFoxCarrier {
                 page,
                 product,
                 decode_every: *decode_every,
-            });
+            }) {
+                Ok(frames) => frames,
+                Err(error) => {
+                    eprintln!("scan: decoder worker: {error}");
+                    return;
+                }
+            };
             let outcome = scan::assemble(pools, &mut frames);
             // The session's last act, while it still holds the glass: a failure stays on the
             // page, with its reason, after the loop that produced it is gone.
@@ -4266,17 +4292,42 @@ mod tests {
             scan_log_line(6, 180, None, Qr::Skip, None, &Progress::default()),
             "scan 6: t=180 - ms qr=skip src=- accepted=0 duplicate=0 ignored=0 seen=0 total=-"
         );
+        // An async decode can complete on a later capture than the one that produced it.
+        assert_eq!(
+            scan_log_line(9, 300, Some(112), Qr::Ok, Some(7), &Progress::default()),
+            "scan 9: t=300 112 ms qr=ok src=7 accepted=0 duplicate=0 ignored=0 seen=0 total=-"
+        );
     }
 
-    /// The cadence itself: capture 0 is decoded, and one capture in `decode_every` after that.
+    /// The cadence itself: frame 1 is submitted, and one frame in `decode_every` after that.
     /// Pinned as arithmetic rather than by driving a camera — the rule is what the log and the
     /// picture smoothness both depend on.
     #[test]
     fn the_view_cadence_decodes_one_capture_in_n() {
+        // Poll-then-submit ordering: a payload-ready completion suppresses that due frame's
+        // submission, then the next due frame is eligible again.
+        let mut payload_ready = false;
+        let mut submitted = Vec::new();
+        for frame_no in 1..=12usize {
+            if frame_no == 3 || frame_no == 7 {
+                payload_ready = true;
+            }
+            if decode_submission_due(frame_no, 2, payload_ready) {
+                submitted.push(frame_no);
+            }
+            payload_ready = false;
+        }
+        assert_eq!(submitted, vec![1, 5, 9, 11]);
+        assert!(decode_submission_due(1, 4, false));
+        assert!(!decode_submission_due(1, 4, true));
+        assert!(!decode_submission_due(0, 4, false));
+        assert!(!decode_submission_due(1, 0, false));
         for every in 1..=8usize {
-            let decoded: Vec<usize> = (0..24usize).filter(|n| n.is_multiple_of(every)).collect();
+            let decoded: Vec<usize> = (1..=24usize)
+                .filter(|&frame_no| decode_submission_due(frame_no, every, false))
+                .collect();
             assert_eq!(decoded.len(), 24usize.div_ceil(every), "every={every}");
-            assert_eq!(decoded[0], 0, "the first capture is always decoded");
+            assert_eq!(decoded[0], 1, "the first frame is always submitted");
             for pair in decoded.windows(2) {
                 assert_eq!(pair[1] - pair[0], every, "the gap is exactly `every`");
             }

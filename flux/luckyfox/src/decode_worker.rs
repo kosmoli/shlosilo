@@ -118,13 +118,11 @@ fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<Zeroizing<Vec<
     decode_symbol_with_scratch(plane, width, height, &mut Vec::new())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct DecodeJob {
     frame_no: usize,
     plane: Zeroizing<Vec<u8>>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct DecodeOutcome {
     pub(super) frame_no: usize,
     pub(super) payload: Option<Zeroizing<Vec<u8>>>,
@@ -132,16 +130,13 @@ pub(super) struct DecodeOutcome {
 }
 
 #[derive(Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct WorkerStopped;
 
-#[cfg_attr(not(test), allow(dead_code))]
 struct WorkerAnswer {
     plane: Zeroizing<Vec<u8>>,
     outcome: DecodeOutcome,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct DecodeWorker {
     jobs: Option<SyncSender<DecodeJob>>,
     answers: Receiver<WorkerAnswer>,
@@ -149,10 +144,8 @@ pub(super) struct DecodeWorker {
     join: Option<JoinHandle<()>>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 const DECODE_STACK_BYTES: usize = 512 * 1024;
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl DecodeWorker {
     pub(super) fn new(width: u32, height: u32) -> io::Result<Self> {
         Self::with_decoder(width, height, |plane, width, height, scratch| {
