@@ -65,9 +65,10 @@
 //!   error code): a QR carries whatever its author chose, and the screen is not a place to draw
 //!   another party's characters. A session that fails replaces the count row with forms' fixed
 //!   failure words and keeps them there. Every capture leaves one line on stderr — the ordinal,
-//!   this frame's rxing decode time in milliseconds, whether it read a symbol, and the session's
-//!   counts (`scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4`) — because the board
-//!   has no console: redirect it to a file under `/root` and the run is readable afterwards.
+//!   session time, full decode-path time (downsample when used plus rxing), QR state, source
+//!   capture, and the session's counts (`scan <n>: t=<ms> <decode_ms|-> ms qr=<state>
+//!   src=<frame|-> accepted=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->`) — because the
+//!   board has no console: redirect it to a file under `/root` and the run is readable afterwards.
 //!   Captures are at `--width`/`--height` (default the sensor's native
 //!   [`camera::DEFAULT_WIDTH`]x[`camera::DEFAULT_HEIGHT`]) — pixels per module decide whether a
 //!   symbol reads at all, so the geometry stays a flag here exactly as it is for `--preview`.

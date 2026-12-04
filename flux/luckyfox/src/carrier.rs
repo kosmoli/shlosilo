@@ -92,7 +92,7 @@ use std::io::{self, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rxing::common::OtsuLevelBinarizer;
+use rxing::common::HybridBinarizer;
 use rxing::{BinaryBitmap, Luma8Source, RXingResultMetadataType, RXingResultMetadataValue, Reader};
 use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
 use zeroize::Zeroizing;
@@ -775,19 +775,65 @@ fn decoded_payload(result: &rxing::RXingResult) -> Zeroizing<Vec<u8>> {
     }
 }
 
+/// Full-frame 2x2 box downsample before local thresholding. The camera's 1920x1080 plane
+/// becomes 960x540 without cropping any of the operator's field of view; on ARMv7 the real
+/// phone fixture decodes in about 112 ms this way versus about 296 ms at full resolution.
+const DECODE_DOWNSAMPLE_MIN_WIDTH: u32 = 1280;
+const DECODE_DOWNSAMPLE_MIN_HEIGHT: u32 = 720;
+
+fn downsample2_average(plane: &[u8], width: u32, height: u32, scratch: &mut Vec<u8>) {
+    let out_width = width / 2;
+    let out_height = height / 2;
+    let needed = (out_width * out_height) as usize;
+    scratch.clear();
+    scratch.reserve(needed);
+    for y in 0..out_height {
+        let upper = (y * 2 * width) as usize;
+        let lower = upper + width as usize;
+        for x in 0..out_width {
+            let column = x as usize * 2;
+            let sum = plane[upper + column] as u16
+                + plane[upper + column + 1] as u16
+                + plane[lower + column] as u16
+                + plane[lower + column + 1] as u16;
+            scratch.push((sum / 4) as u8);
+        }
+    }
+}
+
 /// Read a QR symbol out of one Y plane, or `None` when this frame holds no symbol.
 ///
-/// The three choices are the ones `~/works/rxing-probe` measured against this camera's own
-/// frames (it reads a real 2304x1296 Cake `xmr-output` capture that rqrr, quircs and two of
-/// our own binarizers all fail on): Otsu's level binarizer rather than the hybrid one,
-/// `TryHarder`, and QR only — a signer that spent its frame budget decoding EAN-13 for nobody
-/// would read fewer symbols than it has time for.
+/// The local Hybrid threshold, `TryHarder`, and QR-only hints are the choices measured against
+/// this camera's own frames. Otsu read one high-dynamic-range Cake capture but found no grid in a
+/// real 1920x1080 phone-screen frame that ZXing-C++ and Hybrid both read; the captured frame is
+/// pinned by `decode_symbol_reads_a_real_phone_frame_with_local_thresholding`.
 ///
-/// The source **borrows** the capture buffer: a 1920x1080 plane is 2073600 B and this runs once
-/// per frame, so a copy here would be 2 MB of the capture path's budget spent on nothing.
-fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<Zeroizing<Vec<u8>>> {
-    let source = Luma8Source::new_with_slice(plane, width, height).ok()?;
-    let mut bitmap = BinaryBitmap::new(OtsuLevelBinarizer::new(source));
+/// Large even-sized frames are box-downsampled over their **entire** area. Cropping to the
+/// centre would be faster still, but it silently removes targets the operator can see in the
+/// viewfinder. Odd dimensions fall back to full-resolution decode rather than dropping the last
+/// row or column. The scratch buffer belongs to the scan session, so the hot path allocates once,
+/// not per capture.
+fn decode_symbol_with_scratch(
+    plane: &[u8],
+    width: u32,
+    height: u32,
+    scratch: &mut Vec<u8>,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let expected_len = usize::try_from(width.checked_mul(height)?).ok()?;
+    if plane.len() != expected_len {
+        return None;
+    }
+    let source = if width >= DECODE_DOWNSAMPLE_MIN_WIDTH
+        && height >= DECODE_DOWNSAMPLE_MIN_HEIGHT
+        && width.is_multiple_of(2)
+        && height.is_multiple_of(2)
+    {
+        downsample2_average(plane, width, height, scratch);
+        Luma8Source::new_with_slice(scratch, width / 2, height / 2).ok()?
+    } else {
+        Luma8Source::new_with_slice(plane, width, height).ok()?
+    };
+    let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(source));
     // The crate's own defaults plus the two hints, in one initializer: a reassignment after
     // `default()` would be the same value with one more way to go wrong.
     let hints = rxing::DecodeHints {
@@ -809,6 +855,11 @@ fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<Zeroizing<Vec<
         .decode_with_hints(&mut bitmap, &hints)
         .ok()
         .map(|result| decoded_payload(&result))
+}
+
+#[cfg(test)]
+fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<Zeroizing<Vec<u8>>> {
+    decode_symbol_with_scratch(plane, width, height, &mut Vec::new())
 }
 
 /// Where a request comes from: the recorded set, or the camera.
@@ -893,6 +944,8 @@ struct BoardScan<'a> {
     decode_every: usize,
     /// Milliseconds the last decode took; `None` on a capture that was not decoded.
     decode_ms: Option<u128>,
+    /// Reusable full-field downsample buffer for the QR decoder (960x540 on the product camera).
+    decode_scratch: Vec<u8>,
     /// Consecutive decoded captures with no symbol; skipped cadence turns do not count.
     idle_misses: usize,
     /// What the last capture's decode answered.
@@ -933,6 +986,7 @@ impl<'a> BoardScan<'a> {
             decoded_frame: None,
             decode_every: decode_every.max(1),
             decode_ms: None,
+            decode_scratch: Vec::new(),
             idle_misses: 0,
             qr: Qr::Skip,
             dead: false,
@@ -1050,7 +1104,12 @@ impl Frames for BoardScan<'_> {
         }
 
         let started = Instant::now();
-        let bytes = decode_symbol(self.preview.frame(), width, height);
+        let bytes = decode_symbol_with_scratch(
+            self.preview.frame(),
+            width,
+            height,
+            &mut self.decode_scratch,
+        );
         self.decode_ms = Some(started.elapsed().as_millis());
         self.qr = if bytes.is_some() { Qr::Ok } else { Qr::None };
         let (misses, idle) =
@@ -2855,6 +2914,128 @@ mod tests {
     }
 
     #[test]
+    fn downsample2_average_matches_known_answers_and_reuses_scratch() {
+        let first = [
+            0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150,
+        ];
+        let second = [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64];
+        let mut scratch = vec![0xa5; 7];
+
+        downsample2_average(&first, 4, 4, &mut scratch);
+        assert_eq!(scratch.as_slice(), &[25, 45, 105, 125]);
+        assert_eq!(scratch.len(), 4);
+        let capacity = scratch.capacity();
+
+        downsample2_average(&second, 4, 4, &mut scratch);
+        assert_eq!(scratch.as_slice(), &[14, 22, 46, 54]);
+        assert_eq!(scratch.len(), 4);
+        assert_eq!(scratch.capacity(), capacity);
+    }
+
+    /// A real phone-screen frame from the LuckyFox camera. The global Otsu threshold loses this
+    /// symbol even though ZXing-C++ and rxing's local Hybrid threshold both read it; the product
+    /// decoder must therefore keep the local threshold and its full-field downsample rather than
+    /// regress to a global one.
+    #[test]
+    fn decode_symbol_reads_a_real_phone_frame_with_local_thresholding() {
+        let frame = include_bytes!("../tests/fixtures/qr-phone-gain174-1920x1080.raw");
+        let decoded = decode_symbol(frame, 1920, 1080).expect("real phone QR decodes");
+        assert_eq!(decoded.len(), 316, "the captured xmr-output frame length");
+        assert!(
+            decoded.starts_with(b"ur:xmr-output/"),
+            "the captured frame is the pairing output leg"
+        );
+    }
+
+    #[test]
+    fn decode_symbol_keeps_the_full_camera_field_of_view() {
+        let payload = b"ur:xmr-output/1-128/"
+            .iter()
+            .copied()
+            .chain([b'A'; 280])
+            .collect::<Vec<_>>();
+        let (symbol, symbol_width, symbol_height) = binary_qr_y_plane(&payload);
+        let width = 1920u32;
+        let height = 1080u32;
+        let mut frame = vec![255u8; (width * height) as usize];
+        for y in 0..symbol_height {
+            let source = (y * symbol_width) as usize;
+            let target = (y * width) as usize;
+            frame[target..target + symbol_width as usize]
+                .copy_from_slice(&symbol[source..source + symbol_width as usize]);
+        }
+        let mut scratch = Vec::new();
+        let decoded = decode_symbol_with_scratch(&frame, width, height, &mut scratch)
+            .expect("top-left QR decodes");
+        assert_eq!(decoded.as_slice(), payload.as_slice());
+        assert_eq!(scratch.len(), 960 * 540, "the full field is downsampled 2x");
+    }
+
+    #[test]
+    fn decode_symbol_keeps_the_bottom_right_camera_field_of_view() {
+        let payload = [
+            0x00, 0xff, 0x80, 0xc3, 0x28, 0x7f, 0x13, 0xaa, 0x55, 0xee, 0x01, 0xfe,
+        ];
+        let (symbol, symbol_width, symbol_height) = binary_qr_y_plane(&payload);
+        let width = 1920u32;
+        let height = 1080u32;
+        let x_offset = width - symbol_width;
+        let y_offset = height - symbol_height;
+        let mut frame = vec![255u8; (width * height) as usize];
+        for y in 0..symbol_height {
+            let source = (y * symbol_width) as usize;
+            let target = ((y_offset + y) * width + x_offset) as usize;
+            frame[target..target + symbol_width as usize]
+                .copy_from_slice(&symbol[source..source + symbol_width as usize]);
+        }
+        let mut scratch = Vec::new();
+        let decoded = decode_symbol_with_scratch(&frame, width, height, &mut scratch)
+            .expect("bottom-right QR decodes");
+        assert_eq!(decoded.as_slice(), payload.as_slice());
+        assert_eq!(scratch.len(), 960 * 540, "the full field is downsampled 2x");
+    }
+
+    #[test]
+    fn decode_symbol_skips_downsample_for_odd_frame_dimensions() {
+        let payload = [
+            0x00, 0xff, 0x80, 0xc3, 0x28, 0x7f, 0x13, 0xaa, 0x55, 0xee, 0x01, 0xfe,
+        ];
+        let (symbol, symbol_width, symbol_height) = binary_qr_y_plane(&payload);
+        for (width, height) in [(1281u32, 721u32), (1281u32, 720u32), (1280u32, 721u32)] {
+            let mut frame = vec![255u8; (width * height) as usize];
+            for y in 0..symbol_height {
+                let source = (y * symbol_width) as usize;
+                let target = (y * width) as usize;
+                frame[target..target + symbol_width as usize]
+                    .copy_from_slice(&symbol[source..source + symbol_width as usize]);
+            }
+            let mut scratch = Vec::new();
+            let decoded = decode_symbol_with_scratch(&frame, width, height, &mut scratch)
+                .unwrap_or_else(|| panic!("{width}x{height} full-resolution QR decodes"));
+            assert_eq!(decoded.as_slice(), payload.as_slice(), "{width}x{height}");
+            assert!(
+                scratch.is_empty(),
+                "{width}x{height} must use full-resolution decode"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_symbol_rejects_truncated_large_plane_without_touching_scratch() {
+        let width = 1280u32;
+        let height = 720u32;
+        let plane = vec![255u8; (width * height) as usize - 1];
+        let sentinel = [0xa5; 7];
+        let mut scratch = sentinel.to_vec();
+
+        assert_eq!(
+            decode_symbol_with_scratch(&plane, width, height, &mut scratch),
+            None
+        );
+        assert_eq!(scratch, sentinel);
+    }
+
+    #[test]
     fn detached_static_text_draw_returns_qr_geometry_and_fills_the_frame() {
         let text = "bitcoin:?xpub=test&label=shlosilo";
         let frame = crate::qr::QrFrame::encode(text).expect("the static export fits the glass");
@@ -4403,15 +4584,15 @@ mod tests {
         assert_eq!(after[0], String::from("SIGN FAILED"));
     }
 
-    /// The inbound decoder, on a symbol whose text is known: this is the one host test that
-    /// proves the rxing wiring (`Luma8Source` over a borrowed plane, Otsu, `TryHarder`, QR only)
-    /// actually reads a symbol back.
+    /// The inbound decoder, on a symbol whose text is known: this host test proves the rxing wiring
+    /// (`Luma8Source` over a borrowed plane, Hybrid, `TryHarder`, QR only) actually reads a symbol
+    /// back. Large even-sized frames first take a full-field 2x downsample, pinned by the FOV tests.
     ///
     /// The symbol comes from the same encoder the outbound carousel draws with, painted onto a
     /// detached panel and then sampled into a luma plane with a bright background and dark
     /// modules — i.e. what the camera sees when the board is pointed at another phone's screen.
-    /// A plane whose dimensions do not match the buffer is `None`, not a panic: rxing's source
-    /// checks the length.
+    /// A plane whose dimensions do not match the buffer is `None`, not a panic: the decoder checks
+    /// the length before constructing rxing's source.
     #[test]
     fn a_symbol_in_a_frame_decodes_back_to_its_text() {
         let text = "ur:crypto-psbt/1-2/lpadaocsoncydktam";
@@ -4441,7 +4622,7 @@ mod tests {
         // A frame with no symbol in it is `None`, never text: the flat plane is a lens cap.
         let flat = vec![128u8; w * h];
         assert_eq!(decode_symbol(&flat, w as u32, h as u32), None);
-        // A buffer that is not the geometry it claims is refused by the source, not read.
+        // A buffer that is not the geometry it claims is rejected before source construction.
         assert_eq!(decode_symbol(&plane[..w], w as u32, h as u32), None);
     }
 

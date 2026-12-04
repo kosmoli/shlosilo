@@ -198,15 +198,24 @@ Every capture leaves one line on stderr; the board has no console, so redirect i
 `/root` and the run is readable afterwards:
 
 ```text
-scan 12: 7 ms qr=none accepted=3 duplicate=1 ignored=0 seen=4 total=23
+scan <captures>: t=<t_ms> <decode_ms|-> ms qr=<ok|none|skip> src=<frame|-> accepted=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->
 ```
 
-`captures` counts this carrier's frames, `accepted` counts the ones that entered the message (the
-two differ on purpose: a capture that held nothing still advances the first). `total` is the set
-size declared by the first usable UR header, `-` before that header is available, and `1` for a
-single-frame message. `ms` is rxing's decode time for that frame, which is the number that decides
-whether a scan feels instant or sluggish on this SoC. Decoding uses Otsu's level binarizer with
-`TryHarder`, QR only — measured against this camera's own frames in the M3b receipt.
+`captures` counts every carrier frame, including captures with no symbol and captures skipped by
+the view cadence. `t` is session time in milliseconds. The bare number before `ms` is the full
+decode-path time for that frame (downsample when used plus rxing), or `-` when no decode ran. `qr`
+is `ok`, `none`, or `skip`; `src` is the source capture ordinal that supplied the decode, or `-`
+when skipped.
+
+`accepted` counts distinct frames that entered the message, `duplicate` counts frames the set
+already held, `ignored` counts payloads that were not usable text or could not be used by the
+session, and `seen` counts every decoded QR payload handed to the assembler, including non-UR
+payloads. `total` is the size declared by the first usable UR header, `-` before that header is
+available, and `1` for a single-frame message.
+
+Decoding uses Hybrid's local threshold binarizer with `TryHarder`, QR only. Large even-sized
+frames are box-downsampled 2x over the full field before thresholding; odd dimensions stay at
+full resolution. These choices were measured against this camera's own frames in the M3b receipt.
 
 `--dump-pages` needs no `/dev/spidev0.0`, opens no key device, pages through every page and
 stops before signing — so it takes no seed (a zero seed is lent to the shell because

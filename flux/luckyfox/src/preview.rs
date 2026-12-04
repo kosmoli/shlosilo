@@ -69,7 +69,9 @@
 //! * **`clip` alone cannot drive the exposure.** The same run had `mean < 95` (brighten) and
 //!   `clip > 8 %` (cut exposure) true on the same frame, i.e. two triggers fighting over one
 //!   knob, with the exposure ending up bouncing between 1 and 6. Clipping now moves the *aim*
-//!   ([`effective_target`]) instead of issuing its own command: one error, one direction.
+//!   ([`effective_target`]) instead of issuing its own command: one error, one direction. The
+//!   aim slope also clears the deadband — the measured `mean=92`, `clip=13%` and `mean=93`,
+//!   `clip=10%` frames aim at 70 and 78, not the old false-converged 90 and 94.
 //! * **Gain must be able to come down.** Nothing in the old rule set ever lowered it, so it
 //!   climbed to 99614 (778x) and stayed there while the exposure sank to 4 — the noisiest
 //!   possible way to show a dark picture. Darkening now spends the gain first, so the loop
@@ -404,7 +406,14 @@ pub const CLIP_LIMIT_PCT: u32 = 8;
 /// exposure budget pushing in opposite directions — the recorded trace has the exposure
 /// bouncing between 1 and 6 while the mean sawtoothed between 46 and 68. Aiming lower folds
 /// both readings into one error: there is one target, and therefore one direction to move.
-const CLIP_TARGET_FALLOFF: u32 = 4;
+///
+/// The slope also has to clear the deadband. With the old value of 4, a measured `mean=92`,
+/// `clip=13%` frame produced `aim=90`; `92` was inside `90 +- DEADBAND`, so the loop called
+/// that frame settled while its highlights were still clipped. The product path later settled
+/// at `mean=93`, `clip=10%`, which the intermediate value of 8 also accepted (`aim=94`). At 16
+/// those two frames aim at [`TARGET_FLOOR`] (70) and 78 respectively, outside their false
+/// converged bands, and the controller darkens into the range the real phone QR decodes in.
+const CLIP_TARGET_FALLOFF: u32 = 16;
 
 /// Floor of the dimmed aim.
 ///
@@ -3349,11 +3358,12 @@ mod tests {
     /// own. Same mean, more clipping → a darker aim, and no command that opposes the mean error.
     #[test]
     fn the_clip_limit_lowers_the_aim_instead_of_cutting_the_exposure() {
-        // The aim curve: 110 up to the limit, then 4 down per point of clipping, floored at 70.
+        // The aim curve: 110 up to the limit, then 16 down per point of clipping, floored at 70.
         assert_eq!(effective_target(0), TARGET_MEAN);
         assert_eq!(effective_target(CLIP_LIMIT_PCT as u8), TARGET_MEAN);
-        assert_eq!(effective_target(9), 106);
-        assert_eq!(effective_target(13), 90);
+        assert_eq!(effective_target(9), 94);
+        assert_eq!(effective_target(10), 78);
+        assert_eq!(effective_target(13), TARGET_FLOOR);
         assert_eq!(effective_target(18), TARGET_FLOOR);
         assert_eq!(effective_target(100), TARGET_FLOOR);
 
@@ -3378,12 +3388,43 @@ mod tests {
         let change = blown.update(100, 20).expect("aim 70, mean 100: darker");
         assert!(change.exposure < 800, "{change:?}");
 
-        // And a *dark* frame: 90 is 20 below the clean aim, so it brightens; with 13 % clipping
-        // the aim has come down to 90 and the loop holds still instead.
+        // And a *dark* frame: 90 is 20 below the clean aim, so it brightens; with 9 % clipping
+        // the aim has come down to 94 and the loop holds still instead.
         let mut clean = AutoExposure::new(800, 128);
         assert!(clean.update(90, 0).is_some(), "90 is 20 below the 110 aim");
         let mut blown = AutoExposure::new(800, 128);
-        assert_eq!(blown.update(90, 13), None, "aim is 90 and the mean is 90");
+        assert_eq!(blown.update(90, 9), None, "aim is 94 and 90 is inside +-12");
+    }
+
+    /// The highlight soft constraint must not create a false converged point. A frame can sit
+    /// inside the deadband around the lowered aim while its bright modules are still clipped;
+    /// that is mechanical convergence, not a usable exposure. Two measured product frames are
+    /// the regression: `mean=92`, `clip=13%` (old aim 90) and `mean=93`, `clip=10%` (the
+    /// intermediate aim 94). Both were accepted while the phone QR still failed to decode.
+    #[test]
+    fn high_clipping_does_not_settle_inside_the_lowered_deadband() {
+        let mut ae = AutoExposure::new(EXPOSURE_MAX, 266);
+        let change = ae
+            .update(92, 13)
+            .expect("13% clipping must move the aim outside the false converged band");
+        assert_eq!(
+            change.exposure, EXPOSURE_MAX,
+            "darkening spends the gain before the exposure"
+        );
+        assert!(
+            change.gain < 266,
+            "the highlighted frame must get darker: {change:?}"
+        );
+
+        let mut ae = AutoExposure::new(EXPOSURE_MAX, 182);
+        let change = ae
+            .update(93, 10)
+            .expect("the product path's 10% clipping frame must also darken");
+        assert_eq!(change.exposure, EXPOSURE_MAX, "{change:?}");
+        assert!(
+            change.gain < 182,
+            "the product frame must get darker: {change:?}"
+        );
     }
 
     /// The deadband is what makes a settled frame silent, and it follows the aim rather than the
@@ -3398,21 +3439,25 @@ mod tests {
         let mut ae = AutoExposure::new(800, 128);
         assert!(ae.update((TARGET_MEAN + DEADBAND + 1) as u8, 0).is_some());
 
-        // At 13 % clipping the aim is 90, so the band is 78..=102 — 103 and 77 are outside it
-        // although 103 would be *inside* the band around 110.
-        assert_eq!(effective_target(13), 90);
-        for inside in [90 - DEADBAND, 90, 90 + DEADBAND] {
+        // At 13 % clipping the aim is at the 70 floor, so the band is 58..=82 — 83 and 57 are
+        // outside it although 103 would be *inside* the band around 110.
+        assert_eq!(effective_target(13), TARGET_FLOOR);
+        for inside in [
+            TARGET_FLOOR - DEADBAND,
+            TARGET_FLOOR,
+            TARGET_FLOOR + DEADBAND,
+        ] {
             let mut ae = AutoExposure::new(800, 128);
             assert_eq!(
                 ae.update(inside as u8, 13),
                 None,
-                "mean {inside} is in the 90 band"
+                "mean {inside} is in the 70 band"
             );
         }
         let mut ae = AutoExposure::new(800, 128);
-        assert!(ae.update(103, 13).is_some());
+        assert!(ae.update((TARGET_FLOOR + DEADBAND + 1) as u8, 13).is_some());
         let mut ae = AutoExposure::new(800, 128);
-        assert!(ae.update(77, 13).is_some());
+        assert!(ae.update((TARGET_FLOOR - DEADBAND - 1) as u8, 13).is_some());
         let mut ae = AutoExposure::new(800, 128);
         assert_eq!(
             ae.update(103, 0),
