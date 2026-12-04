@@ -359,12 +359,14 @@ git commit -m "refactor(luckyfox): isolate QR decode implementation"
 
 **Step 1: Add failing tests**
 
-Implement the four approved tests:
+Implement the six approved tests:
 
-1. `worker_decodes_and_recycles_snapshot`
-2. `one_in_flight_and_latest_frame`
-3. `poll_does_not_wait_for_worker`
-4. `worker_disconnect_is_reported`
+1. `drop_disconnects_and_joins_after_inflight_decode_finishes`
+2. `submit_latest_reuses_returned_plane_without_allocating_in_capture_path`
+3. `submit_latest_returns_false_while_busy_and_preserves_the_only_buffer`
+4. `submit_latest_rejects_wrong_plane_length_without_consuming_buffer` (also pin zero/overflow geometry rejection from `new`)
+5. `poll_returns_none_while_busy_then_the_outcome_with_frame_timing_and_payload`
+6. `worker_panic_is_observed_as_worker_stopped`
 
 Use `DecodeWorker::with_decoder` and channel gates. Example gate shape:
 
@@ -425,6 +427,8 @@ SHLOSILO_LIMITS=luckyfox cargo clippy --offline --locked -p shlosilo-flux-luckyf
 cargo fmt --all -- --check
 git diff --check
 ```
+
+Expected: 308 unit tests passed, 1 ignored.
 
 **Step 5: Parent review and commit**
 
