@@ -64,12 +64,19 @@
 //!   Nothing decoded ever reaches the glass (no QR text, no UR type name, no payload byte, no
 //!   error code): a QR carries whatever its author chose, and the screen is not a place to draw
 //!   another party's characters. A session that fails replaces the count row with forms' fixed
-//!   failure words and keeps them there. Every capture leaves one line on stderr — the ordinal,
-//!   session time, full decode-path time (downsample when used plus rxing), QR state, source
-//!   capture, and the session's counts (`scan <n>: t=<ms> <decode_ms|-> ms qr=<state>
-//!   src=<frame|-> accepted=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->`) — because the
-//!   board has no console: redirect it to a file under `/root` and the run is readable afterwards.
-//!   Captures are at `--width`/`--height` (default the sensor's native
+//!   failure words and keeps them there. Decode runs on an asynchronous worker and never blocks
+//!   painting or key polling. Every capture leaves one line on stderr; this placeholder schema
+//!   is not device output:
+//!
+//!   ```text
+//!   scan <n>: t=<t_ms> <decode_ms|-> ms qr=<ok|none|skip> src=<frame|-> accepted=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->
+//!   ```
+//!
+//!   `decode_ms` is the last completed full decode-path time (downsample when used plus rxing)
+//!   observed by this turn, and `src` is the source capture ordinal for that completion. Both are
+//!   `-` when no decode completed this turn; an asynchronous completion may belong to an earlier
+//!   capture. The board has no console, so redirect the log to a file under `/root` to read the
+//!   run afterwards. Captures are at `--width`/`--height` (default the sensor's native
 //!   [`camera::DEFAULT_WIDTH`]x[`camera::DEFAULT_HEIGHT`]) — pixels per module decide whether a
 //!   symbol reads at all, so the geometry stays a flag here exactly as it is for `--preview`.
 //! * `--dump-pages` builds *the same pages* and prints them instead of drawing them, with no
@@ -316,11 +323,13 @@ struct Options {
     /// A transport and not a mode: `--review` is the only mode with two of them, and the parser
     /// is what keeps it to exactly one ([`parse`]).
     scan: bool,
-    /// `--decode-every`: captures per decode on the scan page (1 = decode every capture).
+    /// `--decode-every`: captures per decoder submission on the scan page.
     ///
-    /// The viewfinder repaints on every capture and the decoder is the expensive half
-    /// (150-220 ms against ~16 ms for the picture), so this is the knob that decides whether a
-    /// scan feels smooth or stutters. See `carrier::DEFAULT_DECODE_EVERY`.
+    /// This is a submission throttle, not a completion throttle: cadence 1 makes every capture
+    /// due, but a turn that polls a payload-ready completion or finds the worker busy submits
+    /// nothing. A no-symbol completion leaves the payload empty and does not suppress a due
+    /// submission. The asynchronous worker permits at most one in-flight decode, and actual decode
+    /// rate is worker-limited. See `carrier::DEFAULT_DECODE_EVERY`.
     decode_every: usize,
     /// `--seed-hex`: the BIP-39 seed to sign with, 64 bytes as hex.
     seed: Option<[u8; 64]>,

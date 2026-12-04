@@ -50,8 +50,10 @@
 //!
 //! `--review --scan` turns the board into a scanner. [`BoardScan`] is the hardware half of
 //! [`crate::scan::Frames`]: one capture ([`Camera::capture_y`]), one auto-exposure decision (the
-//! same controller `--preview` runs, over the same sensor controls), one rxing decode of the
-//! frame's Y plane, one page on the glass.
+//! same controller `--preview` runs, over the same sensor controls), a nonblocking poll/submit of
+//! the asynchronous decode worker, and one page on the glass per turn. The worker owns rxing and
+//! permits at most one decode in flight; the carrier never waits for a decode, so decoding never
+//! blocks painting or key polling.
 //!
 //! The diagnostic scan page is fixed text and the assembler's frame count, and that is a rule
 //! rather than a layout:
@@ -76,16 +78,18 @@
 //! ([`ScanPage::failure`] is sticky for exactly that reason).
 //!
 //! Every capture leaves one line on stderr, because the board has no console and the glass
-//! cannot say why a scan is not finishing:
+//! cannot say why a scan is not finishing. This is a placeholder schema, not device output:
 //!
 //! ```text
-//! scan 12: t=345 7 ms qr=none src=12 accepted=3 duplicate=1 ignored=0 seen=4 total=23
+//! scan <n>: t=<t_ms> <decode_ms|-> ms qr=<ok|none|skip> src=<frame|-> accepted=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->
 //! ```
 //!
-//! That is the session's elapsed time in milliseconds, the ordinal, how many milliseconds this
-//! frame's rxing decode took, which capture supplied the decoded frame (or `-` when this capture
-//! was not decoded), whether it read a symbol, and where the session stands. It is the only place
-//! those numbers survive the run.
+//! `t` is the session's elapsed time in milliseconds and `n` is the capture ordinal. `decode_ms`
+//! is the last completed full decode-path time (downsample when used plus rxing) observed by this
+//! turn, and `src` is the source capture ordinal for that completion. Both are `-` when no decode
+//! completed this turn; because the worker is asynchronous, a completion may belong to an earlier
+//! capture. `qr` says whether that completion read a symbol, and the remaining fields say where
+//! the session stands. It is the only place those numbers survive the run.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -296,34 +300,44 @@ const SCAN_STATUS_ROWS: usize = ((layout::FOOTER_TOP - SCAN_STATUS_TOP) / CELL_H
 /// the five-row entries in half, so the picture goes and the words get the page.
 const SCAN_WORDS_ROWS: usize = layout::ROWS_MAX;
 
-/// How often a capture is decoded, in captures (`--decode-every`).
+/// How often a capture is submitted to the asynchronous decoder (`--decode-every`).
 ///
 /// The two jobs on this page have very different costs: keeping the viewfinder moving is one
 /// downsample, one binarize and one 8 KiB panel write (~16 ms measured), while reading a symbol
-/// out of a 2304x1296 plane is 150-220 ms of rxing. Decoding every capture therefore pins the
-/// whole loop to the decoder's rate (~6 fps) and the picture — the thing the operator is aiming
-/// with — stutters, which is backwards: the view has to be smooth, and a symbol that is held
-/// still for a third of a second is read just as well by four decodes a second as by six.
+/// out of a 2304x1296 plane is 150-220 ms of rxing.
 ///
-/// Measured on the board (RV1103), 12 s per cell, `fps` counted from the capture lines:
+/// ## Synchronous pre-async baseline
+///
+/// Before decode moved to a worker, decoding inline pinned the whole loop to the decoder's rate
+/// (~6 fps) and the picture — the thing the operator is aiming with — stuttered. The following
+/// table is that synchronous baseline, not a measurement of the current asynchronous runtime.
+/// Measured on the board (RV1103), 12 s per cell, `fps` counted from the capture lines; the
+/// columns are `--decode-every` values:
 ///
 /// | geometry | none | 1 | 2 | 4 | 6 | 8 |
 /// |---|---|---|---|---|---|---|
 /// | 1920x1080 | 24 fps | — | — | **16 fps / ~4 decodes per s** | 18 | 19 |
 /// | 2304x1296 | 24 fps | 4 fps | 9 | 13 | 15 | 17 |
 ///
-/// Two facts out of that table decide the defaults. The picture's own floor is 24 fps at either
-/// geometry (the cost is the 8 KiB panel write and the per-pixel plot, not the capture), and one
-/// decode costs ~115 ms at 1080p / ~170 ms at 1296p — twenty times a frame of picture. So decode
-/// rate and picture rate are the same budget spent two ways, and the question is only where to
-/// spend it.
+/// Two facts out of that baseline explain the default's origin. The picture's own floor is 24 fps
+/// at either geometry (the cost is the 8 KiB panel write and the per-pixel plot, not the capture),
+/// and one decode costs ~115 ms at 1080p / ~170 ms at 1296p — twenty times a frame of picture.
+/// In that synchronous loop, decode rate and picture rate were the same budget spent two ways.
 ///
-/// 4 is the default because the sensor's own 1920x1080 default geometry then gives ~16 fps of
-/// picture (2.7x the decode-bound 6 fps it had before) while still decoding four times a second.
-/// Four a second is not the constraint in practice: the recorded acceptance run needed 260
-/// captures — 42 s of aiming — to collect a two-frame message and read a symbol only 7 times, so
-/// the operator's hand, not the decoder, sets the pace. `--decode-every 1` restores
-/// decode-per-capture for a measurement.
+/// In that baseline, 4 was the default because the sensor's own 1920x1080 default geometry gave
+/// ~16 fps of picture (2.7x the decode-bound 6 fps it had before) while still decoding four times
+/// a second. Four a second was not the constraint in practice: the recorded acceptance run needed
+/// 260 captures — 42 s of aiming — to collect a two-frame message and read a symbol only 7 times,
+/// so the operator's hand, not the decoder, set the pace.
+///
+/// ## Asynchronous submission throttle
+///
+/// `--decode-every` is now a submission throttle, not a completion throttle. The carrier polls the
+/// worker without waiting and submits a capture when due; actual decode rate is worker-limited,
+/// while capture, painting and key polling continue at the picture's rate. Cadence 1 makes every
+/// capture due, but a turn that polls a payload-ready completion or finds the worker busy still
+/// submits nothing. A no-symbol completion leaves the payload empty and does not suppress a due
+/// submission; at most one decode remains in flight.
 pub const DEFAULT_DECODE_EVERY: usize = 4;
 
 // Compile-time receipts for the page above: the fixed product status has four rows under its
@@ -336,16 +350,16 @@ const _: () = assert!(SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT <= SCAN_STATUS_TOP as usi
 const _: () = assert!(SCAN_STATUS_TOP + 2 * CELL_H <= layout::FOOTER_TOP);
 const _: () = assert!(SCAN_WORDS_ROWS > SCAN_STATUS_ROWS);
 
-/// What one capture's decode answered — three states, because the log has to tell a capture that
-/// held no symbol from a capture the loop did not decode at all.
+/// What one capture turn's worker poll answered — three states, because the log distinguishes a
+/// completed decode that held no symbol from a turn with no completed decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Qr {
     /// Decoded, and a symbol was read.
     Ok,
-    /// Decoded, and this frame held no symbol.
+    /// Decoded, and the source frame held no symbol.
     None,
-    /// Not decoded: the view cadence asked for a picture this turn (see
-    /// [`DEFAULT_DECODE_EVERY`]).
+    /// No decode completed this turn because none was due, the worker was still running, or the
+    /// worker stopped.
     Skip,
 }
 
@@ -353,8 +367,8 @@ enum Qr {
 ///
 /// Returns the next consecutive no-symbol count and whether the page should say it is idle.
 /// A symbol clears both. An already-idle page stays idle on the first no-symbol decode; an
-/// active page enters idle on the second consecutive no-symbol decode. A skipped cadence turn
-/// returns the incoming state unchanged.
+/// active page enters idle on the second consecutive no-symbol decode. A turn with no completed
+/// decode returns the incoming state unchanged.
 fn decode_idle(misses: usize, idle: bool, qr: Qr) -> (usize, bool) {
     match qr {
         Qr::Skip => (misses, idle),
@@ -1103,8 +1117,9 @@ fn scan_cancel(product: bool, k1_down: bool, pending: impl IntoIterator<Item = I
     cancelled
 }
 
-/// One capture, as the log records it: the ordinal, session timestamp, time the decode took,
-/// source capture, whether rxing read a symbol, and the session's counts.
+/// One capture turn, as the log records it: the ordinal, session timestamp, the last completed
+/// decode-path time and source capture (when a completion was polled this turn), whether rxing
+/// read a symbol, and the session's counts.
 ///
 /// Pure on purpose, the way `layout::overflow_message` is: the operator reads this line off a
 /// file under `/root` after the run, so its fields are what the run can be judged by — a missing
@@ -1112,8 +1127,8 @@ fn scan_cancel(product: bool, k1_down: bool, pending: impl IntoIterator<Item = I
 /// `accepted`/`duplicate`/`ignored` are the assembler's counts ([`Progress`]) and `captures` is
 /// this carrier's own (a capture that held nothing still advances it, which is exactly what makes
 /// "the camera is delivering, the decoder is not seeing" distinguishable from "the camera
-/// stopped"). `src_frame` identifies the capture that supplied the decode, so a slow capture
-/// cannot be mistaken for the frame that held the symbol.
+/// stopped"). `src_frame` identifies the capture that supplied the completion polled this turn,
+/// so an asynchronous result cannot be mistaken for a decode of the current capture.
 fn scan_log_line(
     captures: usize,
     t_ms: u128,
@@ -1124,8 +1139,8 @@ fn scan_log_line(
 ) -> String {
     let ms = match decode_ms {
         Some(ms) => ms.to_string(),
-        // A skipped capture has no decode time: printing the previous one would report a
-        // measurement this frame did not make.
+        // A turn with no completed decode has no decode time: printing the previous one would
+        // report a measurement this turn did not observe.
         None => String::from("-"),
     };
     format!(
@@ -4284,10 +4299,10 @@ mod tests {
             scan_log_line(5, 150, Some(132), Qr::None, Some(5), &Progress::default()),
             "scan 5: t=150 132 ms qr=none src=5 accepted=0 duplicate=0 ignored=0 seen=0 total=-"
         );
-        // A capture the view cadence asked for a picture from, without a decode: the ms and src
-        // fields are `-`, never the previous capture's values (that would report a measurement
-        // and source this frame did not use), and the state is its own word so a log reader can
-        // tell "nothing there" from "not looked at".
+        // A turn with no completed decode: the ms and src fields are `-`, never the previous
+        // turn's values (that would report a measurement and source this turn did not observe),
+        // and the state has its own word so a log reader can distinguish "nothing there" from
+        // "no completion this turn".
         assert_eq!(
             scan_log_line(6, 180, None, Qr::Skip, None, &Progress::default()),
             "scan 6: t=180 - ms qr=skip src=- accepted=0 duplicate=0 ignored=0 seen=0 total=-"

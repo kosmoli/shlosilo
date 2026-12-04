@@ -57,7 +57,7 @@ replaces immediately. After XMR pairing, plate input is not classified at all: i
 paired stage. The plate notice survives the required stop/restart boundary. Any decoded non-plate
 clears that latch before stage validation; paired-stage plate rejection also clears it through the
 early guard. Two consecutive decoded captures with no symbol clear a transient notice and return
-an active page to `POINT CAMERA AT QR`; captures skipped by the view cadence do not count. After
+an active page to `POINT CAMERA AT QR`; captures with no completed decode do not count. After
 the request set completes it shows `COMPUTING` while review is prepared. A request or unrelated QR
 before a seed plate shows `WRONG QR: SEED PLATE`; an unrelated or unknown QR with a live
 pre-pairing session shows `WRONG QR`. The `FRAMES` line has no denominator until the first usable
@@ -195,17 +195,21 @@ because a QR the camera is pointed at carries whatever its author chose. A sessi
 replaces the count row with forms' fixed failure words and keeps them there.
 
 Every capture leaves one line on stderr; the board has no console, so redirect it to a file under
-`/root` and the run is readable afterwards:
+`/root` and the run is readable afterwards. Decode runs on an asynchronous worker with at most one
+in-flight decode; the carrier never waits for a decode, so decoding never blocks painting or key
+polling. The line schema below is a placeholder, not device output:
 
 ```text
 scan <captures>: t=<t_ms> <decode_ms|-> ms qr=<ok|none|skip> src=<frame|-> accepted=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->
 ```
 
-`captures` counts every carrier frame, including captures with no symbol and captures skipped by
-the view cadence. `t` is session time in milliseconds. The bare number before `ms` is the full
-decode-path time for that frame (downsample when used plus rxing), or `-` when no decode ran. `qr`
-is `ok`, `none`, or `skip`; `src` is the source capture ordinal that supplied the decode, or `-`
-when skipped.
+`captures` counts every carrier frame, including captures with no symbol and captures with no
+completed decode. `t` is session time in milliseconds. The bare number before `ms` is the last
+completed full decode-path time observed by this turn (downsample when used plus rxing), or `-`
+when no decode completed this turn. `qr` is `ok`, `none`, or `skip`; `qr=skip` means no decode
+completed this turn, not merely that the submission cadence skipped the capture. `src` identifies
+the source capture ordinal of the completing frame, or `-` when no decode completed this turn; an
+asynchronous completion may come from an earlier capture.
 
 `accepted` counts distinct frames that entered the message, `duplicate` counts frames the set
 already held, `ignored` counts payloads that were not usable text or could not be used by the
