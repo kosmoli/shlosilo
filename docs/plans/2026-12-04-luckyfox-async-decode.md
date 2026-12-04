@@ -502,7 +502,9 @@ git commit -m "feat(luckyfox): decode QR frames off the render thread"
 **Files:**
 - Modify: `flux/luckyfox/src/carrier.rs` module docs and `DEFAULT_DECODE_EVERY` docs
 - Modify: `flux/luckyfox/src/main.rs` scan log example
+- Modify: `flux/luckyfox/README.md` scan timing/source semantics
 - Modify: `/home/komo/works/shlosilo-acceptance/xmr-review-semantic-gate/analyze_scan_session.py`
+- Add: `/home/komo/works/shlosilo-acceptance/xmr-review-semantic-gate/test_analyze_scan_session.py`
 
 **Step 1: Update Rust docs**
 
@@ -510,6 +512,7 @@ git commit -m "feat(luckyfox): decode QR frames off the render thread"
 - `decode_every` is a submission throttle; actual rate is worker-limited.
 - The scan log example includes `t=` and `src=`.
 - State that worker decode never blocks paint/key polling.
+- Treat the old fps table as a synchronous pre-async baseline, not the current runtime claim.
 
 **Step 2: Update analyzer regex**
 
@@ -532,11 +535,12 @@ Add `t: int | None` and `src: int | None` to `Row`. When `t` exists, print captu
 python3 /home/komo/works/shlosilo-acceptance/xmr-review-semantic-gate/analyze_scan_session.py \
   /home/komo/works/shlosilo-acceptance/luckyfox-qr-decode-architecture/product-hybrid-down2-ae16.log
 
-python3 /home/komo/works/shlosilo-acceptance/xmr-review-semantic-gate/analyze_scan_session.py \
-  /home/komo/works/shlosilo-acceptance/luckyfox-qr-decode-architecture/baseline/product-sync.log
+python3 /home/komo/works/shlosilo-acceptance/xmr-review-semantic-gate/test_analyze_scan_session.py -v
 ```
 
-Expected: both parse; old log has no timing table, new log does.
+Expected: the real old log parses with no timing table; unit fixtures cover both old and new line
+formats, including `t`/`src` parsing and capture-gap statistics. The real synchronous baseline log
+is parsed in Task 9 after the operator supplies the 68-frame run; do not synthesize a device log.
 
 **Step 4: Run checks and commit**
 
@@ -544,7 +548,8 @@ Expected: both parse; old log has no timing table, new log does.
 SHLOSILO_LIMITS=luckyfox cargo test --offline --locked -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox -- --test-threads=1
 cargo fmt --all -- --check
 git diff --check
-git add flux/luckyfox/src/carrier.rs flux/luckyfox/src/main.rs
+python3 /home/komo/works/shlosilo-acceptance/xmr-review-semantic-gate/test_analyze_scan_session.py -v
+git add flux/luckyfox/src/carrier.rs flux/luckyfox/src/main.rs flux/luckyfox/README.md
 git commit -m "docs(luckyfox): describe asynchronous scan decode semantics"
 ```
 
