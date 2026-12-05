@@ -32,6 +32,9 @@ publish = false
 name = "shlosilo-flux-luckyfox"
 path = "src/main.rs"
 
+[features]
+render-bench = []
+
 [dependencies]
 shlosilo = { path = "../.." }
 shlosilo-flux-shell = { path = "../shell" }

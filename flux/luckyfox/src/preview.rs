@@ -479,7 +479,63 @@ pub struct FrameStats {
 /// An empty slice answers zeros rather than dividing by zero: this is a pure function on
 /// caller-supplied data, and a zero-length frame has nothing to say about exposure.
 pub fn frame_stats(plane: &[u8]) -> FrameStats {
-    frame_stats_sampled(plane, 1)
+    if plane.is_empty() {
+        return FrameStats::default();
+    }
+    // The full-plane meter is the hot path. Accumulate each 16-byte block in narrow locals,
+    // then fold those locals into the wide totals; no block can overflow a u32.
+    let mut sum = 0u64;
+    let mut clipped = 0u64;
+    let (chunks, remainder) = plane.as_chunks::<16>();
+    for chunk in chunks {
+        let mut block_sum = 0u32;
+        let mut block_clipped = 0u32;
+        block_sum += chunk[0] as u32;
+        block_sum += chunk[1] as u32;
+        block_sum += chunk[2] as u32;
+        block_sum += chunk[3] as u32;
+        block_sum += chunk[4] as u32;
+        block_sum += chunk[5] as u32;
+        block_sum += chunk[6] as u32;
+        block_sum += chunk[7] as u32;
+        block_sum += chunk[8] as u32;
+        block_sum += chunk[9] as u32;
+        block_sum += chunk[10] as u32;
+        block_sum += chunk[11] as u32;
+        block_sum += chunk[12] as u32;
+        block_sum += chunk[13] as u32;
+        block_sum += chunk[14] as u32;
+        block_sum += chunk[15] as u32;
+        block_clipped += (chunk[0] == u8::MAX) as u32;
+        block_clipped += (chunk[1] == u8::MAX) as u32;
+        block_clipped += (chunk[2] == u8::MAX) as u32;
+        block_clipped += (chunk[3] == u8::MAX) as u32;
+        block_clipped += (chunk[4] == u8::MAX) as u32;
+        block_clipped += (chunk[5] == u8::MAX) as u32;
+        block_clipped += (chunk[6] == u8::MAX) as u32;
+        block_clipped += (chunk[7] == u8::MAX) as u32;
+        block_clipped += (chunk[8] == u8::MAX) as u32;
+        block_clipped += (chunk[9] == u8::MAX) as u32;
+        block_clipped += (chunk[10] == u8::MAX) as u32;
+        block_clipped += (chunk[11] == u8::MAX) as u32;
+        block_clipped += (chunk[12] == u8::MAX) as u32;
+        block_clipped += (chunk[13] == u8::MAX) as u32;
+        block_clipped += (chunk[14] == u8::MAX) as u32;
+        block_clipped += (chunk[15] == u8::MAX) as u32;
+        sum += block_sum as u64;
+        clipped += block_clipped as u64;
+    }
+    for &pixel in remainder {
+        sum += u64::from(pixel);
+        clipped += (pixel == u8::MAX) as u64;
+    }
+    let count = plane.len() as u64;
+    FrameStats {
+        // Rounded, not truncated: the target is a range, and a mean that is biased low by up
+        // to one count sits right where the deadband edge is.
+        mean: ((sum + count / 2) / count).min(u64::from(u8::MAX)) as u8,
+        clip_pct: (clipped * 100 / count).min(100) as u8,
+    }
 }
 
 /// [`frame_stats`] over every `stride`-th pixel.
@@ -829,6 +885,33 @@ pub fn downsample_field(
     out_h: usize,
 ) -> io::Result<()> {
     check_downsample(y, src_w, src_h, out, out_w, out_h)?;
+
+    // Integer ratios tile the plane into identical boxes, so the proportional boundary table
+    // below is unnecessary. Every source pixel is still read once and the rounding is unchanged.
+    if src_w.is_multiple_of(out_w) && src_h.is_multiple_of(out_h) {
+        let box_w = src_w / out_w;
+        let box_h = src_h / out_h;
+        let inv = recip((box_w * box_h) as u32);
+        let mut col_acc = [0u32; MAX_OUT_WIDTH];
+        for oy in 0..out_h {
+            col_acc[..out_w].fill(0);
+            for sy in oy * box_h..(oy + 1) * box_h {
+                let row = &y[sy * src_w..][..src_w];
+                for (acc, chunk) in col_acc[..out_w].iter_mut().zip(row.chunks_exact(box_w)) {
+                    let mut sum = 0u32;
+                    for &pixel in chunk {
+                        sum += u32::from(pixel);
+                    }
+                    *acc += sum;
+                }
+            }
+            let out_row = &mut out[oy * out_w..][..out_w];
+            for (slot, &sum) in out_row.iter_mut().zip(&col_acc[..out_w]) {
+                *slot = div_round(sum, inv) as u8;
+            }
+        }
+        return Ok(());
+    }
 
     // Source column range of every output column, computed once: two divisions per column, i.e.
     // 256 for the default 128-column view, and none inside the pixel loops below.
@@ -1847,19 +1930,33 @@ impl Preview {
     /// Order matters and is the loop's: statistics first (they are what the controller needs),
     /// then the decision, then the pixels the operator sees.
     pub fn analyze(&mut self, sampling: Sampling) -> io::Result<FrameReport> {
+        #[cfg(feature = "render-bench")]
+        let analyze_started = Instant::now();
         let stats = match sampling {
             Sampling::Full => frame_stats(&self.frame),
             Sampling::Strided => frame_stats_sampled(&self.frame, SAMPLE_STRIDE),
         };
+        #[cfg(feature = "render-bench")]
+        let stats_us = analyze_started.elapsed().as_micros();
         // Measured on the raw plane, before anything is shrunk: the focus score is a high
         // frequency measurement and the view's box average would remove exactly what it measures.
         // The aiming path does not measure it at all — it has no status line to print it on, and
         // scanning the centre window is real time that the picture wants (see [`Sampling`]).
+        #[cfg(feature = "render-bench")]
+        let focus_started = Instant::now();
         let focus = match sampling {
             Sampling::Full => focus_score(&self.frame, self.src_w, self.src_h),
             Sampling::Strided => 0,
         };
+        #[cfg(feature = "render-bench")]
+        let focus_us = focus_started.elapsed().as_micros();
+        #[cfg(feature = "render-bench")]
+        let ae_started = Instant::now();
         let change = self.ae.update(stats.mean, stats.clip_pct);
+        #[cfg(feature = "render-bench")]
+        let ae_us = ae_started.elapsed().as_micros();
+        #[cfg(feature = "render-bench")]
+        let downsample_started = Instant::now();
         match sampling {
             Sampling::Full => downsample_field(
                 &self.frame,
@@ -1878,6 +1975,10 @@ impl Preview {
                 VIEW_HEIGHT,
             )?,
         };
+        #[cfg(feature = "render-bench")]
+        let downsample_us = downsample_started.elapsed().as_micros();
+        #[cfg(feature = "render-bench")]
+        let binarize_started = Instant::now();
         binarize_adaptive(
             &self.gray,
             VIEW_WIDTH,
@@ -1885,6 +1986,14 @@ impl Preview {
             &mut self.bits,
             &mut self.blocks,
         )?;
+        #[cfg(feature = "render-bench")]
+        let binarize_us = binarize_started.elapsed().as_micros();
+        #[cfg(feature = "render-bench")]
+        println!(
+            "bench analyze stats_us={stats_us} focus_us={focus_us} ae_us={ae_us} \
+             downsample_us={downsample_us} binarize_us={binarize_us} total_us={}",
+            analyze_started.elapsed().as_micros()
+        );
         Ok(FrameReport {
             stats,
             focus,
@@ -2131,6 +2240,30 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn frame_stats_matches_stride_one_for_every_short_length() {
+        for len in 0..=65 {
+            let plane = noise(len, 0x5eed);
+            assert_eq!(
+                frame_stats(&plane),
+                frame_stats_sampled(&plane, 1),
+                "length {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn frame_stats_matches_stride_one_for_an_all_clipped_plane() {
+        let plane = vec![u8::MAX; 4099];
+        assert_eq!(frame_stats(&plane), frame_stats_sampled(&plane, 1));
+    }
+
+    #[test]
+    fn frame_stats_matches_stride_one_for_a_large_noise_plane() {
+        let plane = noise(1920 * 1080, 0xc0ffee);
+        assert_eq!(frame_stats(&plane), frame_stats_sampled(&plane, 1));
+    }
+
     /// The definition of the output pixel, written the slow obvious way: the rounded mean of
     /// every source pixel of its box, where the box is the proportional slice of that axis. The
     /// fast path is compared against this.
@@ -2199,6 +2332,46 @@ mod tests {
             )
         );
         assert_eq!(VIEW_PIXELS, 9216, "the view is 128 x 72");
+    }
+
+    #[test]
+    fn uniform_box_downsample_matches_reference_for_integer_ratios() {
+        let cases = [
+            (1, 1, 1, 1),
+            (15, 15, 1, 1),
+            (1920, 1080, 128, 72),
+            (64, 48, 8, 6),
+            (63, 42, 7, 6),
+            (32, 18, 4, 3),
+            (16, 16, 4, 4),
+        ];
+        for (src_w, src_h, out_w, out_h) in cases {
+            let plane = noise(src_w * src_h, 0x5eed);
+            let mut out = vec![0u8; out_w * out_h];
+            downsample_field(&plane, src_w, src_h, &mut out, out_w, out_h)
+                .expect("an integer-ratio downsample");
+            assert_eq!(
+                out,
+                reference_downsample(&plane, src_w, src_h, out_w, out_h),
+                "{src_w}x{src_h} into {out_w}x{out_h}"
+            );
+        }
+    }
+
+    #[test]
+    fn proportional_downsample_matches_reference_for_non_integer_ratios() {
+        let cases = [(1296, 729, 128, 72), (1920, 1080, 7, 3), (100, 100, 6, 4)];
+        for (src_w, src_h, out_w, out_h) in cases {
+            let plane = noise(src_w * src_h, 0xc0ffee);
+            let mut out = vec![0u8; out_w * out_h];
+            downsample_field(&plane, src_w, src_h, &mut out, out_w, out_h)
+                .expect("a proportional downsample");
+            assert_eq!(
+                out,
+                reference_downsample(&plane, src_w, src_h, out_w, out_h),
+                "{src_w}x{src_h} into {out_w}x{out_h}"
+            );
+        }
     }
 
     /// **The guardrail: the view is the whole field, at the frame's own aspect ratio.**

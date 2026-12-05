@@ -198,6 +198,13 @@ use crate::preview::{Preview, Sampling, Shutter};
 use crate::product::{ProductInput, ProductPage, ProductUiState};
 use crate::request::RequestSource;
 
+// The benchmark build times `draw` and `show` separately, so `paint` has no caller there.
+// Keep the default path's entry point referenced without changing `preview.rs` or adding a
+// runtime call to the measured loop.
+#[cfg(feature = "render-bench")]
+const _: fn(&mut Preview, &mut Panel, &preview::FrameReport) -> std::io::Result<()> =
+    Preview::paint;
+
 /// One line, printed for `--help` and for anything unrecognised.
 const USAGE: &str =
     "usage: shlosilo-flux-luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2]
@@ -1983,6 +1990,10 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
     let mut shutter =
         Shutter::new(options.shots.clone(), camera.y_bytes()).map_err(|e| format!("shots: {e}"))?;
     let mut panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
+    #[cfg(feature = "render-bench")]
+    panel
+        .bench_show_chunks(&[1024, 2048, 4096, 8192], 30)
+        .map_err(|e| format!("panel: {e}"))?;
     let mut keys = match Keys::open() {
         Ok(keys) => Some(keys),
         Err(error) => {
@@ -2012,14 +2023,45 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
     let mut taken = 0usize;
     // Labelled so a gesture can end the run from inside the drain of the keys' queue.
     let stop = 'frames: loop {
+        #[cfg(feature = "render-bench")]
+        let frame_started = Instant::now();
         camera
             .capture_y(preview.frame_mut())
             .map_err(|e| format!("camera: {e}"))?;
+        #[cfg(feature = "render-bench")]
+        let cap_us = frame_started.elapsed().as_micros();
+        #[cfg(feature = "render-bench")]
+        let analyze_started = Instant::now();
         let report = preview
             .analyze(Sampling::Full)
             .map_err(|e| format!("preview: {e}"))?;
+        #[cfg(feature = "render-bench")]
+        let analyze_us = analyze_started.elapsed().as_micros();
+        #[cfg(feature = "render-bench")]
+        if index == 0 {
+            const REPETITIONS: usize = 200;
+            let mut total = Duration::ZERO;
+            let mut min = Duration::MAX;
+            let mut max = Duration::ZERO;
+            for _ in 0..REPETITIONS {
+                let started = Instant::now();
+                preview.draw_view_at(&mut panel, preview::VIEW_TOP);
+                let elapsed = started.elapsed();
+                total += elapsed;
+                min = min.min(elapsed);
+                max = max.max(elapsed);
+            }
+            println!(
+                "bench blit_current avg_us={} min_us={} max_us={}",
+                total.as_micros() / REPETITIONS as u128,
+                min.as_micros(),
+                max.as_micros()
+            );
+        }
         // Apply before the next capture: the sensor must be settled when the frame that judges
         // it arrives, otherwise every frame is measured against the previous setting.
+        #[cfg(feature = "render-bench")]
+        let sensor_started = Instant::now();
         if let Some(change) = report.change {
             sensor
                 .set_exposure(change.exposure)
@@ -2028,6 +2070,23 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
                 .set_gain(change.gain)
                 .map_err(|e| format!("sensor: {e}"))?;
         }
+        #[cfg(feature = "render-bench")]
+        let sensor_us = sensor_started.elapsed().as_micros();
+        #[cfg(feature = "render-bench")]
+        {
+            let draw_started = Instant::now();
+            preview.draw(&mut panel, &report);
+            let draw_us = draw_started.elapsed().as_micros();
+            let show_started = Instant::now();
+            panel.show().map_err(|e| format!("panel: {e}"))?;
+            let show_us = show_started.elapsed().as_micros();
+            println!(
+                "bench frame={index} cap_us={cap_us} analyze_us={analyze_us} sensor_us={sensor_us} \
+                 draw_us={draw_us} show_us={show_us} elapsed_us={}",
+                frame_started.elapsed().as_micros()
+            );
+        }
+        #[cfg(not(feature = "render-bench"))]
         preview
             .paint(&mut panel, &report)
             .map_err(|e| format!("panel: {e}"))?;

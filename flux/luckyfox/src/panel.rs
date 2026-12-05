@@ -39,6 +39,8 @@ use std::os::raw::{c_int, c_ulong, c_void};
 use std::os::unix::io::AsRawFd;
 use std::thread;
 use std::time::Duration;
+#[cfg(feature = "render-bench")]
+use std::time::Instant;
 
 use crate::font::FONT_6X8;
 use crate::gpio::{Direction, SysfsGpio};
@@ -332,6 +334,20 @@ impl Panel {
     /// `&self` on purpose — the frame buffer is read, not changed, and the only mutable
     /// thing involved is the local transfer struct.
     pub fn show(&self) -> io::Result<()> {
+        self.show_chunks(TRANSFER_MAX)
+    }
+
+    /// Send the whole frame buffer with a caller-selected SPI chunk size.
+    ///
+    /// The command bytes, DC transitions and frame bytes are identical to [`Panel::show`];
+    /// only the boundaries between `SPI_IOC_MESSAGE(1)` calls change.
+    fn show_chunks(&self, chunk_size: usize) -> io::Result<()> {
+        if chunk_size == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "panel: SPI chunk size must be greater than zero",
+            ));
+        }
         #[cfg(test)]
         if self.show_ok {
             return Ok(());
@@ -343,10 +359,69 @@ impl Panel {
         self.command(&[0x15, 0x00, 0x7F])?;
         self.command(&[0x75, 0x00, 0x7F])?;
         self.dc.drive(true)?;
-        for chunk in self.fb.chunks(TRANSFER_MAX) {
+        for chunk in self.fb.chunks(chunk_size) {
             self.transfer(chunk)?;
         }
         Ok(())
+    }
+
+    /// Run the benchmark loop against an injected writer. Zero iterations performs warm-ups
+    /// only; the public panel entry point rejects zero before calling here.
+    #[cfg(feature = "render-bench")]
+    fn bench_show_chunks_with<F>(sizes: &[usize], iterations: usize, mut write: F) -> io::Result<()>
+    where
+        F: FnMut(usize) -> io::Result<()>,
+    {
+        for &size in sizes {
+            if let Err(error) = write(size) {
+                println!("bench spi chunk={size} error=\"{error}\"");
+                continue;
+            }
+            if iterations == 0 {
+                continue;
+            }
+            let mut total = Duration::ZERO;
+            let mut min = Duration::MAX;
+            let mut max = Duration::ZERO;
+            let mut failed = false;
+            for _ in 0..iterations {
+                let started = Instant::now();
+                if let Err(error) = write(size) {
+                    println!("bench spi chunk={size} error=\"{error}\"");
+                    failed = true;
+                    break;
+                }
+                let elapsed = started.elapsed();
+                total += elapsed;
+                min = min.min(elapsed);
+                max = max.max(elapsed);
+            }
+            if failed {
+                continue;
+            }
+            println!(
+                "bench spi chunk={size} avg_us={} min_us={} max_us={}",
+                total.as_micros() / iterations as u128,
+                min.as_micros(),
+                max.as_micros()
+            );
+        }
+        Ok(())
+    }
+
+    /// Warm up and time full-frame writes at each SPI chunk size.
+    ///
+    /// Each size gets one unmeasured warm-up followed by `iterations` individually timed
+    /// writes. The machine-parsable result reports integer microseconds per complete frame.
+    #[cfg(feature = "render-bench")]
+    pub fn bench_show_chunks(&self, sizes: &[usize], iterations: usize) -> io::Result<()> {
+        if iterations == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "panel: benchmark iterations must be greater than zero",
+            ));
+        }
+        Self::bench_show_chunks_with(sizes, iterations, |size| self.show_chunks(size))
     }
 
     /// Fill the whole frame buffer: `on` = every pixel lit (white), else all dark.
@@ -606,6 +681,33 @@ mod tests {
             fb: [0u8; FRAME_BYTES],
             show_ok: false,
         }
+    }
+
+    #[test]
+    fn show_chunks_rejects_zero_before_touching_hardware() {
+        let error = dark()
+            .show_chunks(0)
+            .expect_err("zero-sized chunks must be refused");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(feature = "render-bench")]
+    #[test]
+    fn bench_show_chunks_continues_after_a_size_error() {
+        let mut calls = Vec::new();
+        let result = Panel::bench_show_chunks_with(&[0, 1024], 0, |size| {
+            calls.push(size);
+            if size == 0 {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "synthetic zero-size failure",
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_ok());
+        assert_eq!(calls, [0, 1024]);
     }
 
     #[test]
