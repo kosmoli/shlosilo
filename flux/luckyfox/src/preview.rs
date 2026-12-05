@@ -2041,7 +2041,7 @@ impl Preview {
     /// `SPI_IOC_MESSAGE` behind it: the transfer is the only part that needs the bus.
     pub fn draw(&mut self, panel: &mut Panel, report: &FrameReport) {
         panel.clear();
-        self.draw_view_with_aim_frame(panel, VIEW_TOP);
+        self.draw_view_at_with_aim_frame(panel, VIEW_TOP);
         // The line's own rows. Black first, then white text into them: white text needs something
         // dark under it to be readable at arm's length, and these rows hold no picture to lose.
         for y in STATUS_TOP..STATUS_TOP + STATUS_HEIGHT {
@@ -2074,15 +2074,17 @@ impl Preview {
         self.blit_view(panel, top, &self.bits);
     }
 
-    /// The same picture with `--preview`'s aim frame drawn on it: the outline of the middle
-    /// `TARGET_PCT` rectangle, its pixels flipped in polarity, so an operator can see the box they
-    /// are being told to fill even over a lit phone screen.
+    /// Paint the live view with the shared preview/scan aim frame into rows
+    /// `top..top + VIEW_HEIGHT`, and nothing else.
     ///
-    /// It is an overlay, and it is preview-only on purpose. The scan page shows the picture as the
-    /// sensor gives it — no inverted patch, no frame, nothing added — because there the operator is
-    /// judging where the camera points, and a region that changes polarity is one more thing to
-    /// interpret on a screen they read at arm's length while aiming.
-    fn draw_view_with_aim_frame(&self, panel: &mut Panel, top: usize) {
+    /// The overlay is the middle [`TARGET_PCT`] square's four corner marks, their pixels flipped
+    /// in polarity so they remain visible over both a lit phone screen and the symbol's dark
+    /// modules. Both `--preview` and `--scan` use this renderer; a caller that needs the unmarked
+    /// picture uses [`Preview::draw_view_at`].
+    ///
+    /// The frame is flipped into a copy of the binarized view, so [`Preview::bits`] stays the
+    /// binarizer's output for decoding and plain-view rendering.
+    pub fn draw_view_at_with_aim_frame(&self, panel: &mut Panel, top: usize) {
         let mut view = self.bits;
         invert_target_frame(&mut view, VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT);
         self.blit_view(panel, top, &view);
@@ -3678,6 +3680,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The shared preview/scan overlay is a blit-time copy: drawing the aim frame changes the
+    /// panel, never the binarized view the next frame and any plain-view caller work from.
+    #[test]
+    fn draw_view_at_with_aim_frame_preserves_the_binarized_view() {
+        let mut preview = Preview::new(VIEW_WIDTH, VIEW_HEIGHT, 800, 128).expect("a preview");
+        preview.frame_mut().fill(255);
+        preview.analyze(Sampling::Full).expect("a processed frame");
+        let before = *preview.bits();
+
+        let mut panel = Panel::detached();
+        preview.draw_view_at_with_aim_frame(&mut panel, 0);
+        assert_eq!(preview.bits(), &before);
+
+        let (x0, y0, _, _) = target_corners(VIEW_WIDTH, VIEW_HEIGHT, TARGET_PCT)[0];
+        let column = x0 + 8;
+        assert_ne!(
+            panel.pixel(column as i32, y0 as i32),
+            panel.pixel(column as i32, (y0 + 5) as i32),
+            "the aim frame must differ from the picture below it"
+        );
     }
 
     /// The whole per-frame pipeline on a synthetic scene, drawn on a panel with no SPI bus
