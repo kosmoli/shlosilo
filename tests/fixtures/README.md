@@ -135,6 +135,19 @@
   clean-checkout CI 39365890921 编译挂）——新增 fixture 后必须 `git add -f` 并
   `git ls-files` 核实真在索引里。
 
+## xmr_cake_mainnet_empty_original.bin
+
+- **来源**: 2026-12-05 真实 Cake Wallet 主网 TEST2 扫码录像 `IMG_0295.MP4` 重组出的
+  `ur:xmr-txunsigned` 容器；原件与取证脚本在
+  `~/works/shlosilo-acceptance/xmr-review-semantic-gate/unsigned-phone-img0295/`
+- **网络**: Monero mainnet（1 输入 / 1 收款输出；收款方为 TEST2 主网子地址）
+- **大小**: 1,772 bytes
+- **SHA-256**: `5b35bf6aa6dae4510df69b772dd61e5df26a505617e4ebe2bb4eeb8a69ef4eba`
+- **用途**: `tests/xmr_review_real_cake.rs` —— 真实钱包输入的回归钉子。Cake 的
+  `tx_destination_entry.original` 为空，wallet2 按输出公钥 + 主网子地址前缀 `0x2a`
+  派生规范地址；审阅门必须复现同一语义，不得拒签或显示 `ADDRESS UNAVAILABLE`。
+- **隐私**: 加密于公开测试钱包 TEST2 的 view key；seed 已内嵌测试文件，无真实资金。
+
 ## test0830_outputs_all.bin / test0830_cli_ki_all.bin
 
 - **来源**: monero-wallet-cli（test0830 主网测试钱包，曾收 0.001 XMR 实验金）：

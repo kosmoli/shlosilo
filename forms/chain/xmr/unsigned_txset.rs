@@ -492,6 +492,15 @@ fn validate_curve_point(bytes: [u8; 32]) -> Result<()> {
     Ok(())
 }
 
+fn destination_kind(dest: &TxDestinationEntry) -> Result<XmrAddressKind> {
+    match (dest.is_subaddress, dest.is_integrated) {
+        (false, false) => Ok(XmrAddressKind::Standard),
+        (false, true) => Ok(XmrAddressKind::Integrated),
+        (true, false) => Ok(XmrAddressKind::Subaddress),
+        (true, true) => Err(err()),
+    }
+}
+
 /// Validate wallet-controlled address text against the output the signer will
 /// create. `network` is optional for the low-level signer, which does not know
 /// the selected network; the review face always supplies it.
@@ -511,12 +520,7 @@ fn validate_destination_text(
     {
         return Err(err());
     }
-    let expected_kind = match (dest.is_subaddress, dest.is_integrated) {
-        (false, false) => XmrAddressKind::Standard,
-        (false, true) => XmrAddressKind::Integrated,
-        (true, false) => XmrAddressKind::Subaddress,
-        (true, true) => return Err(err()),
-    };
+    let expected_kind = destination_kind(dest)?;
     if decoded.kind != expected_kind {
         return Err(err());
     }
@@ -533,7 +537,6 @@ fn validate_destination_text(
 fn validate_tx_semantics_inner(
     tx: &TxConstructionData<'_>,
     network: Option<Network>,
-    require_address_text: bool,
 ) -> Result<()> {
     validate_and_sum_tx(tx)?;
     if tx.change_dts.is_integrated {
@@ -551,21 +554,25 @@ fn validate_tx_semantics_inner(
         if residual == 0 {
             continue;
         }
-        if dest.original.is_empty() {
-            // The low-level signer also serves programmatic callers that do not
-            // carry display text. Empty text makes no address claim; the keys
-            // still have to be valid curve points. The review face requires
-            // text for every recipient because it must show the destination.
+        let kind = destination_kind(dest)?;
+        let decoded = if dest.original.is_empty() {
+            // wallet2's `tx_destination_entry::address` derives the canonical
+            // address from the output keys when `original` is empty. The signer
+            // has always accepted that shape; the review face derives the same
+            // text instead of rejecting a real wallet request.
             validate_curve_point(dest.spend_public_key)?;
             validate_curve_point(dest.view_public_key)?;
-            if require_address_text {
-                return Err(err());
-            }
-            continue;
-        }
-        let decoded = validate_destination_text(dest, network)?;
-        if dest.is_integrated {
-            let pid = decoded.payment_id.ok_or_else(err)?;
+            None
+        } else {
+            Some(validate_destination_text(dest, network)?)
+        };
+        if kind == XmrAddressKind::Integrated {
+            let pid = match decoded {
+                Some(decoded) => decoded.payment_id.ok_or_else(err)?,
+                None => payment_id
+                    .map(|payment_id| payment_id.bytes)
+                    .ok_or_else(err)?,
+            };
             if let Some((previous, previous_pid)) = integrated {
                 if !same_address(previous, dest) || previous_pid != pid {
                     return Err(err());
@@ -600,15 +607,15 @@ fn validate_tx_semantics_inner(
 /// selector: economics, output ceiling, curve points, address text/type
 /// binding when text is present, integrated-address payment-id binding, and
 /// wallet2's single-recipient rule for encrypted payment ids. Programmatic
-/// callers may omit recipient display text; the review face may not.
+/// callers may omit recipient display text; the review face derives it from
+/// the output keys.
 pub fn validate_tx_semantics(tx: &TxConstructionData<'_>) -> Result<()> {
-    validate_tx_semantics_inner(tx, None, false)
+    validate_tx_semantics_inner(tx, None)
 }
 
-/// [`validate_tx_semantics`] plus the review face's selected-network and
-/// complete-recipient-text requirements.
+/// [`validate_tx_semantics`] plus the review face's selected-network check.
 pub fn validate_unsigned_tx(tx: &TxConstructionData<'_>, network: Network) -> Result<()> {
-    validate_tx_semantics_inner(tx, Some(network), true)
+    validate_tx_semantics_inner(tx, Some(network))
 }
 
 /// P1-03: contains TxConstructionData (not Clone) → this struct no longer derives Clone
@@ -618,17 +625,13 @@ pub struct UnsignedTx<'a> {
     pub txes: crate::types::SliceVec<'a, Option<TxConstructionData<'a>>>,
 }
 
-fn validate_txset_inner(
-    unsigned: &UnsignedTx<'_>,
-    network: Option<Network>,
-    require_address_text: bool,
-) -> Result<()> {
+fn validate_txset_inner(unsigned: &UnsignedTx<'_>, network: Option<Network>) -> Result<()> {
     if unsigned.txes.is_empty() {
         return Err(err());
     }
     let mut change: Option<&TxDestinationEntry> = None;
     for tx in unsigned.txes.iter().flatten() {
-        validate_tx_semantics_inner(tx, network, require_address_text)?;
+        validate_tx_semantics_inner(tx, network)?;
         if let Some(previous) = change {
             if !same_address(previous, &tx.change_dts)
                 || previous.is_subaddress != tx.change_dts.is_subaddress
@@ -646,13 +649,12 @@ fn validate_txset_inner(
 /// Validate all transactions and wallet2's invariant that one unsigned set
 /// uses the same change address for every transaction.
 pub fn validate_txset_semantics(unsigned: &UnsignedTx<'_>) -> Result<()> {
-    validate_txset_inner(unsigned, None, false)
+    validate_txset_inner(unsigned, None)
 }
 
-/// [`validate_txset_semantics`] plus the review face's selected-network and
-/// complete-recipient-text requirements.
+/// [`validate_txset_semantics`] plus the review face's selected-network check.
 pub fn validate_unsigned_txset(unsigned: &UnsignedTx<'_>, network: Network) -> Result<()> {
-    validate_txset_inner(unsigned, Some(network), true)
+    validate_txset_inner(unsigned, Some(network))
 }
 
 /// Z2.3 C3c: caller storage bundle for the unsigned-txset model (consumed by value).
@@ -1589,17 +1591,22 @@ mod tests {
     }
 
     #[test]
-    fn validate_unsigned_txset_requires_recipient_text() {
+    fn validate_unsigned_txset_accepts_empty_recipient_text_and_derives_from_keys() {
         let mut recipient = standard_dest(60, 1, 2);
         recipient.original.clear();
+        // The text-only decoder still rejects an absent address string.
+        assert!(validate_destination_text(&recipient, Some(Network::MoneroMainnet)).is_err());
         let change = standard_dest(40, 3, 4);
         let mut storage = TestStorage::new();
         let tx = storage.tx(Some(source(100)), &[recipient, change.clone()], change);
+        // wallet2's semantic gate has no text requirement: output keys and
+        // address-family flags are authoritative, with or without a network.
+        assert!(validate_unsigned_tx(&tx, Network::MoneroMainnet).is_ok());
         let mut txes = [None];
         let mut tx_vec = crate::types::SliceVec::new(&mut txes);
         tx_vec.push(Some(tx)).unwrap();
         let set = UnsignedTx { txes: tx_vec };
-        assert!(validate_unsigned_txset(&set, Network::MoneroMainnet).is_err());
+        assert!(validate_unsigned_txset(&set, Network::MoneroMainnet).is_ok());
     }
 
     #[test]

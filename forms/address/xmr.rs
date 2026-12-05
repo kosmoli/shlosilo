@@ -40,17 +40,28 @@ use core::fmt;
 /// Maximum XMR address length (base58-encoding 69 bytes = 8-byte × 8 + 5-byte tail → 11×8 + 7 = 95 chars, safe margin below 128)
 pub const XMR_ADDRESS_MAX_LEN: usize = 128;
 
-/// XMR address payload length
-const XMR_PAYLOAD_LEN: usize = 65; // 1 byte network + 32 spend_pub + 32 view_pub
-/// XMR Keccak-256 checksum length
+/// XMR standard/subaddress payload length.
+const XMR_PAYLOAD_LEN: usize = 65; // 1 byte prefix + 32 spend_pub + 32 view_pub
+/// XMR integrated-address payload length.
+const XMR_INTEGRATED_PAYLOAD_LEN: usize = 73; // standard payload + 8-byte payment id
+/// Largest payload any XMR address kind carries.
+const XMR_MAX_PAYLOAD_LEN: usize = XMR_INTEGRATED_PAYLOAD_LEN;
+/// XMR Keccak-256 checksum length.
 const XMR_CHECKSUM_LEN: usize = 4;
 
-/// XMR network byte
-fn xmr_network_byte(network: Network) -> Result<u8> {
-    match network {
-        Network::MoneroMainnet => Ok(0x12),
-        Network::MoneroStagenet => Ok(0x18),
-        Network::MoneroTestnet => Ok(0x35),
+/// wallet2's `cryptonote_config.h` prefix table, selected by network and address family.
+fn xmr_address_prefix(network: Network, kind: XmrAddressKind) -> Result<u8> {
+    use XmrAddressKind::{Integrated, Standard, Subaddress};
+    match (network, kind) {
+        (Network::MoneroMainnet, Standard) => Ok(0x12),
+        (Network::MoneroMainnet, Integrated) => Ok(0x13),
+        (Network::MoneroMainnet, Subaddress) => Ok(0x2a),
+        (Network::MoneroStagenet, Standard) => Ok(0x18),
+        (Network::MoneroStagenet, Integrated) => Ok(0x19),
+        (Network::MoneroStagenet, Subaddress) => Ok(0x24),
+        (Network::MoneroTestnet, Standard) => Ok(0x35),
+        (Network::MoneroTestnet, Integrated) => Ok(0x36),
+        (Network::MoneroTestnet, Subaddress) => Ok(0x3f),
         _ => Err(ShlosiloError::new(ShlosiloErrorKind::NetworkUnrecognized)),
     }
 }
@@ -83,92 +94,6 @@ impl fmt::Debug for XmrAddress {
     }
 }
 
-/// Encode an XMR address
-///
-/// # Algorithm
-///
-/// 1. payload = network_byte || spend_pub || view_pub (65 bytes)
-/// 2. checksum = Keccak256(payload)[:4]
-/// 3. bytes = payload || checksum (69 bytes)
-/// 4. address = base58_monero_encode(bytes) → 95 chars
-///
-/// # v2.4 security
-///
-/// Both `&Ed25519Point` are borrows, **no clone** — avoiding leaking spend_pk copies tied to the private key on the hot path.
-///
-/// # base58-monero encode_check known bug
-///
-/// `base58_monero::encode_check` simply appends the checksum to the payload and calls `encode`, which makes a Monero address
-/// actually encode to 101 chars (not the canonical 95 chars). We use `encode` + hand-written checksum concatenation:
-///
-/// - 65 bytes payload → 8 full blocks (64 bytes) + 1 byte tail
-/// - 1 byte tail + 4 checksum = 5 bytes ≤ 8 → 5-byte final block → 7 chars
-/// - Total: 8 × 11 + 7 = **95 chars** ✓ (the official Monero length)
-pub fn encode(
-    spend_pub: &Ed25519Point,
-    view_pub: &Ed25519Point,
-    network: Network,
-) -> Result<XmrAddress> {
-    // 1. network byte
-    let net_byte = xmr_network_byte(network)?;
-
-    // 2. spend_pub + view_pub → 32 bytes each (compressed)
-    let spend_bytes = point_to_compressed(spend_pub);
-    let view_bytes = point_to_compressed(view_pub);
-
-    // 3. payload = [net_byte, spend_bytes, view_bytes] (65 bytes)
-    let mut payload: heapless::Vec<u8, XMR_PAYLOAD_LEN> = heapless::Vec::new();
-    payload
-        .push(net_byte)
-        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-    payload
-        .extend_from_slice(&spend_bytes)
-        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-    payload
-        .extend_from_slice(&view_bytes)
-        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-
-    // 4. checksum = Keccak256(payload)[:4]
-    let checksum_full = keccak256::hash(&payload)?;
-    let checksum = &checksum_full[..XMR_CHECKSUM_LEN];
-
-    // 5-7. Correct encoding: 8 full blocks + 1 byte tail; last 1 payload byte
-    // + 4 checksum bytes = 5 bytes → 7 chars. Z6 zero-heap: block-wise base58
-    // via the vendored audited `encode_block` — byte-identical to
-    // `base58_monero::encode`, without the intermediate String.
-    fn encode_blocks_into(
-        dst: &mut heapless::String<XMR_ADDRESS_MAX_LEN>,
-        mut data: &[u8],
-    ) -> Result<()> {
-        while !data.is_empty() {
-            let n = core::cmp::min(data.len(), FULL_BLOCK_SIZE);
-            let block = encode_block(&data[..n])
-                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-            for c in block[..ENCODED_BLOCK_SIZES[n]].iter() {
-                dst.push(*c)
-                    .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-            }
-            data = &data[n..];
-        }
-        Ok(())
-    }
-
-    let mut address: heapless::String<XMR_ADDRESS_MAX_LEN> = heapless::String::new();
-    encode_blocks_into(&mut address, &payload[..XMR_PAYLOAD_LEN - 1])?; // 64 bytes → 88 chars
-
-    // last 1 byte of payload + 4 checksum bytes = 5 bytes → 7 chars
-    let mut tail_block: heapless::Vec<u8, 8> = heapless::Vec::new();
-    tail_block
-        .extend_from_slice(&payload[XMR_PAYLOAD_LEN - 1..])
-        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-    tail_block
-        .extend_from_slice(checksum)
-        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-    encode_blocks_into(&mut address, &tail_block)?;
-
-    Ok(XmrAddress { bytes: address })
-}
-
 /// The address family encoded by a Monero address prefix.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum XmrAddressKind {
@@ -178,6 +103,114 @@ pub enum XmrAddressKind {
     Integrated,
     /// A subaddress (one-time receive address).
     Subaddress,
+}
+
+/// Encode a standard XMR address from borrowed curve points.
+///
+/// The output is the canonical 95-character base58 form. Both points are borrowed;
+/// no private-key material is copied into an owned intermediate.
+pub fn encode(
+    spend_pub: &Ed25519Point,
+    view_pub: &Ed25519Point,
+    network: Network,
+) -> Result<XmrAddress> {
+    encode_compressed(
+        &point_to_compressed(spend_pub),
+        &point_to_compressed(view_pub),
+        network,
+        XmrAddressKind::Standard,
+        None,
+    )
+}
+
+/// Encode any XMR address family from the compressed public keys carried by an
+/// unsigned transaction destination.
+///
+/// This is the fixed-capacity counterpart of wallet2's
+/// `tx_destination_entry::address(nettype, payment_id)`: when `original` is empty,
+/// wallet2 derives the displayed address from exactly these keys, the network and
+/// the address-family flags. The caller must validate the curve points and the
+/// flag combination before relying on the result; this function only enforces the
+/// payment-id shape and performs the canonical encoding.
+pub fn encode_compressed(
+    spend_pub: &[u8; 32],
+    view_pub: &[u8; 32],
+    network: Network,
+    kind: XmrAddressKind,
+    payment_id: Option<[u8; 8]>,
+) -> Result<XmrAddress> {
+    let prefix = xmr_address_prefix(network, kind)?;
+    let mut payload = heapless::Vec::<u8, XMR_MAX_PAYLOAD_LEN>::new();
+    payload
+        .push(prefix)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    payload
+        .extend_from_slice(spend_pub)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    payload
+        .extend_from_slice(view_pub)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    match kind {
+        XmrAddressKind::Integrated => {
+            let payment_id = payment_id.ok_or_else(invalid_address)?;
+            payload
+                .extend_from_slice(&payment_id)
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        }
+        XmrAddressKind::Standard | XmrAddressKind::Subaddress => {
+            if payment_id.is_some() {
+                return Err(invalid_address());
+            }
+        }
+    }
+    debug_assert_eq!(
+        payload.len(),
+        match kind {
+            XmrAddressKind::Integrated => XMR_INTEGRATED_PAYLOAD_LEN,
+            XmrAddressKind::Standard | XmrAddressKind::Subaddress => XMR_PAYLOAD_LEN,
+        }
+    );
+    encode_payload(&payload)
+}
+
+/// Append the Monero checksum and base58-encode complete 8-byte blocks plus the
+/// final short block. This is byte-identical to `base58_monero::encode` without
+/// its intermediate `String`, and works for both 69-byte and 77-byte addresses.
+fn encode_payload(payload: &[u8]) -> Result<XmrAddress> {
+    let checksum_full = keccak256::hash(payload)?;
+    let checksum = &checksum_full[..XMR_CHECKSUM_LEN];
+    let full_len = payload.len() / FULL_BLOCK_SIZE * FULL_BLOCK_SIZE;
+
+    let mut address = heapless::String::<XMR_ADDRESS_MAX_LEN>::new();
+    encode_blocks_into(&mut address, &payload[..full_len])?;
+
+    let mut tail_block = heapless::Vec::<u8, FULL_BLOCK_SIZE>::new();
+    tail_block
+        .extend_from_slice(&payload[full_len..])
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    tail_block
+        .extend_from_slice(checksum)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    encode_blocks_into(&mut address, &tail_block)?;
+
+    Ok(XmrAddress { bytes: address })
+}
+
+fn encode_blocks_into(
+    dst: &mut heapless::String<XMR_ADDRESS_MAX_LEN>,
+    mut data: &[u8],
+) -> Result<()> {
+    while !data.is_empty() {
+        let n = core::cmp::min(data.len(), FULL_BLOCK_SIZE);
+        let block = encode_block(&data[..n])
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        for c in block[..ENCODED_BLOCK_SIZES[n]].iter() {
+            dst.push(*c)
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        }
+        data = &data[n..];
+    }
+    Ok(())
 }
 
 /// A checksummed Monero address decoded without heap allocation. Standard
@@ -472,6 +505,56 @@ mod tests {
             assert_eq!(decoded.view_public_key, point_to_compressed(&pk2));
             assert_eq!(decoded.payment_id, None);
         }
+    }
+
+    #[test]
+    fn encode_compressed_matches_wallet2_prefixes_for_every_kind() {
+        let spend = point_to_compressed(&base_mul(&scalar_from_bytes(&[31u8; 32]).unwrap()));
+        let view = point_to_compressed(&base_mul(&scalar_from_bytes(&[32u8; 32]).unwrap()));
+        let payment_id = [0xa5u8; 8];
+
+        for (network, standard_prefix, integrated_prefix, subaddress_prefix) in [
+            (Network::MoneroMainnet, 0x12, 0x13, 0x2a),
+            (Network::MoneroStagenet, 0x18, 0x19, 0x24),
+            (Network::MoneroTestnet, 0x35, 0x36, 0x3f),
+        ] {
+            for (kind, prefix, pid) in [
+                (XmrAddressKind::Standard, standard_prefix, None),
+                (
+                    XmrAddressKind::Integrated,
+                    integrated_prefix,
+                    Some(payment_id),
+                ),
+                (XmrAddressKind::Subaddress, subaddress_prefix, None),
+            ] {
+                let address = encode_compressed(&spend, &view, network, kind, pid).unwrap();
+                let expected = encode_raw_address(prefix, spend, view, pid);
+                assert_eq!(address.as_ref(), expected, "{network:?} {kind:?}");
+                let decoded = decode_checked(address.as_ref().as_bytes()).unwrap();
+                assert_eq!(decoded.network, network);
+                assert_eq!(decoded.kind, kind);
+                assert_eq!(decoded.spend_public_key, spend);
+                assert_eq!(decoded.view_public_key, view);
+                assert_eq!(decoded.payment_id, pid);
+            }
+        }
+
+        assert!(encode_compressed(
+            &spend,
+            &view,
+            Network::MoneroMainnet,
+            XmrAddressKind::Standard,
+            Some(payment_id),
+        )
+        .is_err());
+        assert!(encode_compressed(
+            &spend,
+            &view,
+            Network::MoneroMainnet,
+            XmrAddressKind::Integrated,
+            None,
+        )
+        .is_err());
     }
 
     #[test]

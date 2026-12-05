@@ -37,10 +37,11 @@
 //! the parser itself on every return path; the CN scratchpad is wiped by the CN core.
 //! Nothing key-shaped is a field of [`XmrReviewFacts`].
 
+use crate::address::xmr::{encode_compressed, XmrAddressKind};
 use crate::chain::xmr::unsigned_txset::{
-    chacha_key_from_view_sk, decrypt_and_parse_unsigned_tx, recipient_groups, validate_and_sum_tx,
-    validate_unsigned_txset, TxConstructionData, TxDestinationEntry, TxSourceEntry,
-    UnsignedTxPools,
+    chacha_key_from_view_sk, decrypt_and_parse_unsigned_tx, payment_id_from_extra,
+    recipient_groups, validate_and_sum_tx, validate_unsigned_txset, TxConstructionData,
+    TxDestinationEntry, TxPaymentId, TxSourceEntry, UnsignedTxPools,
 };
 use crate::error::{ErrorContext, Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
@@ -401,6 +402,7 @@ pub fn facts_from_unsigned(
             .checked_add(amounts.input_total)
             .ok_or_else(invalid)?;
         let groups = recipient_groups(tx)?;
+        let payment_id = payment_id_from_extra(&tx.extra)?;
         let group_count = u16::try_from(groups.len()).map_err(|_| invalid())?;
         facts.out_count = facts
             .out_count
@@ -408,7 +410,8 @@ pub fn facts_from_unsigned(
             .ok_or_else(invalid)?;
         for (dest, amount) in groups {
             if usize::from(facts.dests_listed) < XMR_REVIEW_DESTS_MAX {
-                let text_len = copy_address_text(dest, addr_buf, addr_used)?;
+                let text_len =
+                    copy_address_text(dest, network, payment_id.as_ref(), addr_buf, addr_used)?;
                 addr_used += usize::from(text_len);
                 facts.dests[usize::from(facts.dests_listed)] = XmrDestFact {
                     amount,
@@ -444,17 +447,46 @@ fn invalid() -> ShlosiloError {
 }
 
 /// Copy one already-validated destination's address text into `addr` at
-/// `used`, returning its length. Validation (checksum, network, keys, address
-/// kind and payment-id binding) happened in `validate_unsigned_txset` before
-/// this function is called; nothing is abbreviated and no payload bytes reach
-/// the screen.
-fn copy_address_text(dest: &TxDestinationEntry, addr: &mut [u8], used: usize) -> Result<u16> {
-    let original = &dest.original[..];
-    if original.is_empty() || original.len() > XMR_REVIEW_ADDR_BYTES {
+/// `used`, returning its length. Non-empty wallet text was checked by
+/// `validate_unsigned_txset`; empty text is derived from the signed output keys,
+/// network and address-family flags exactly as wallet2's
+/// `tx_destination_entry::address` does. Nothing is abbreviated.
+fn copy_address_text(
+    dest: &TxDestinationEntry,
+    network: Network,
+    payment_id: Option<&TxPaymentId>,
+    addr: &mut [u8],
+    used: usize,
+) -> Result<u16> {
+    if dest.original.is_empty() {
+        let kind = match (dest.is_subaddress, dest.is_integrated) {
+            (false, false) => XmrAddressKind::Standard,
+            (false, true) => XmrAddressKind::Integrated,
+            (true, false) => XmrAddressKind::Subaddress,
+            (true, true) => return Err(invalid()),
+        };
+        let payment_id = match kind {
+            XmrAddressKind::Integrated => Some(payment_id.ok_or_else(invalid)?.bytes),
+            XmrAddressKind::Standard | XmrAddressKind::Subaddress => None,
+        };
+        let address = encode_compressed(
+            &dest.spend_public_key,
+            &dest.view_public_key,
+            network,
+            kind,
+            payment_id,
+        )?;
+        return copy_address_bytes(address.as_ref().as_bytes(), addr, used);
+    }
+    copy_address_bytes(&dest.original, addr, used)
+}
+
+fn copy_address_bytes(text: &[u8], addr: &mut [u8], used: usize) -> Result<u16> {
+    if text.is_empty() || text.len() > XMR_REVIEW_ADDR_BYTES {
         return Err(invalid());
     }
     let end = used
-        .checked_add(original.len())
+        .checked_add(text.len())
         .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
     let slot = addr.get_mut(used..end).ok_or_else(|| {
         ShlosiloError::with_context(
@@ -462,6 +494,6 @@ fn copy_address_text(dest: &TxDestinationEntry, addr: &mut [u8], used: usize) ->
             ErrorContext::RequiredLength(end),
         )
     })?;
-    slot.copy_from_slice(original);
-    u16::try_from(original.len()).map_err(|_| invalid())
+    slot.copy_from_slice(text);
+    u16::try_from(text.len()).map_err(|_| invalid())
 }

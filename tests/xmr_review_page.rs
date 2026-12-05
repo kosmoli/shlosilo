@@ -557,13 +557,84 @@ fn review_refuses_an_address_string_that_does_not_match_the_output_keys() {
 }
 
 #[test]
-fn review_refuses_missing_recipient_text() {
+fn review_derives_missing_recipient_text_from_output_keys() {
     let mutated = encrypted_lab_with(|tx| recipient_mut(tx).original.clear());
+    let mut ws = review_span();
+    let view =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .expect("wallet2 treats empty original as the canonical address of the output keys");
+    assert!(lines(&view)
+        .iter()
+        .any(|line| line == &format!("TO: {LAB_ADDRESS}")));
+}
+
+#[test]
+fn review_derives_missing_subaddress_text_from_output_keys() {
+    let mut expected = Vec::new();
+    let mutated = encrypted_lab_with(|tx| {
+        let dest = recipient_mut(tx);
+        expected = raw_address(0x24, dest.spend_public_key, dest.view_public_key, None);
+        dest.original.clear();
+        dest.is_subaddress = true;
+        dest.is_integrated = false;
+    });
+    let mut ws = review_span();
+    let view =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .expect("a subaddress is fully determined by its output keys and network");
+    let shown = lines(&view);
+    let expected_text = String::from_utf8(expected).unwrap();
+    assert!(shown.join("\n").contains(&format!("TO: {expected_text}")));
+    assert!(shown.iter().any(|line| line.ends_with(" SUB")));
+}
+
+#[test]
+fn review_derives_missing_integrated_text_from_output_keys_and_payment_id() {
+    let payment_id = [0xa5u8; 8];
+    let mut expected = Vec::new();
+    let mutated = encrypted_lab_with(|tx| {
+        let dest = recipient_mut(tx);
+        expected = raw_address(
+            0x19,
+            dest.spend_public_key,
+            dest.view_public_key,
+            Some(payment_id),
+        );
+        dest.original.clear();
+        dest.is_subaddress = false;
+        dest.is_integrated = true;
+        let extra = TxExtra::new()
+            .with_encrypted_payment_id(payment_id)
+            .serialize();
+        tx.extra.clear();
+        for &byte in &extra {
+            tx.extra.push(byte).expect("fixed-cap extra");
+        }
+    });
+    let mut ws = review_span();
+    let view =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .expect("an integrated address is fully determined by keys, network and payment id");
+    let shown = lines(&view);
+    let expected_text = String::from_utf8(expected).unwrap();
+    assert!(
+        shown.join("").contains(&format!("TO: {expected_text}")),
+        "shown={shown:#?}, expected={expected_text}"
+    );
+}
+
+#[test]
+fn review_refuses_missing_recipient_text_with_invalid_output_keys() {
+    let mutated = encrypted_lab_with(|tx| {
+        let dest = recipient_mut(tx);
+        dest.original.clear();
+        dest.spend_public_key = [0xffu8; 32];
+    });
     let mut ws = review_span();
     assert!(
         review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
             .is_err(),
-        "the review face must not invent a destination for empty recipient text"
+        "deriving text must not turn an invalid output point into a reviewable destination"
     );
 }
 
