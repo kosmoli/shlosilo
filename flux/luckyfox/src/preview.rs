@@ -2060,16 +2060,15 @@ impl Preview {
         panel.draw_text(TEXT_MARGIN, STATUS_TOP as i32, &line, 1);
     }
 
-    /// Paint the live view into rows `top..top + VIEW_HEIGHT`, and nothing else.
+    /// Paint the plain, unmarked live view into rows `top..top + VIEW_HEIGHT`, and nothing else.
     ///
-    /// The live picture is not a diagnostic: `--scan` shows it for the same reason `--preview`
-    /// does — an operator aiming a camera at a symbol has no other way to know where this board
-    /// is pointing. Both pages need exactly these pixels and nothing more, so the picture is a
-    /// method of its own and the rows below it belong to whoever called.
+    /// This is the renderer used by the `render-bench` benchmark. Diagnostic preview and product
+    /// scan use [`Preview::draw_view_at_with_aim_frame`].
     ///
-    /// It is the **full field** at 15x, never a centre crop: a cropped view shows a larger image
-    /// than the sensor sees, which once turned "the symbol fills 47% of the frame" into what
-    /// looked like 83% and cost two rounds of misdiagnosis.
+    /// The live picture is the **full field** at 15x, never a centre crop: a cropped view shows a
+    /// larger image than the sensor sees, which once turned "the symbol fills 47% of the frame"
+    /// into what looked like 83% and cost two rounds of misdiagnosis.
+    #[cfg(feature = "render-bench")]
     pub fn draw_view_at(&self, panel: &mut Panel, top: usize) {
         self.blit_view(panel, top, &self.bits);
     }
@@ -2080,7 +2079,7 @@ impl Preview {
     /// The overlay is the middle [`TARGET_PCT`] square's four corner marks, their pixels flipped
     /// in polarity so they remain visible over both a lit phone screen and the symbol's dark
     /// modules. Both `--preview` and `--scan` use this renderer; a caller that needs the unmarked
-    /// picture uses [`Preview::draw_view_at`].
+    /// picture uses `Preview::draw_view_at`.
     ///
     /// The frame is flipped into a copy of the binarized view, so [`Preview::bits`] stays the
     /// binarizer's output for decoding and plain-view rendering.

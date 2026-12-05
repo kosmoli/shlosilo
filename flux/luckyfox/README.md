@@ -45,11 +45,12 @@ pairing count and deduplication history while the operator scans the next reques
 artifact is deferred until the session has been dropped, then presented on an operator-paced
 carousel (`cycles = 0`).
 
-The product scan page keeps the live camera view and uses six fixed rows: `SCAN QR`, context
-status, `FRAMES`, `DECODED`/`DUP`, actual-session liveness, and the footer. The context row shows a
-transient fixed notice when present, otherwise `SCAN SEED PLATE FIRST` while no session exists,
-otherwise `POINT CAMERA AT QR` while the live session is idle, and `SCANNING` once a symbol has
-been decoded. Before XMR pairing, a plate that creates a session shows `KEY LOADED`; a different
+The product scan page keeps the live camera view, carrying the same 70% short-side corner aim
+frame as `--preview`, and uses six fixed rows: `SCAN QR`, context status, `FRAMES`,
+`DECODED`/`DUP`, actual-session liveness, and the footer. The context row shows a transient fixed
+notice when present, otherwise `SCAN SEED PLATE FIRST` while no session exists, otherwise
+`POINT CAMERA AT QR` while the live session is idle, and `SCANNING` once a symbol has been
+decoded. Before XMR pairing, a plate that creates a session shows `KEY LOADED`; a different
 plate that replaces a live session shows `KEY REPLACED`. Re-scanning the same seed keeps the
 session and its latched plate notice without restarting the scan, while a different seed still
 replaces immediately. After XMR pairing, plate input is not classified at all: it is rejected as

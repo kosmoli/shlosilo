@@ -70,12 +70,13 @@
 //! chose, and the glass is not a place to draw another party's characters (the same red line
 //! `forms::failure_text` draws).
 //!
-//! Product scanning keeps the same live view but uses the fixed six-row composer documented at
-//! [`product_scan_lines`]: prompt, context, FRAMES, DECODED/DUP, actual-session liveness
-//! and footer. Its non-count words come only from forms' fixed vocabulary. A session that fails
-//! replaces the running block with those fixed words and keeps them: the words are the reason the
-//! operator is looking at a dead screen, so no later frame may paint a count over them
-//! ([`ScanPage::failure`] is sticky for exactly that reason).
+//! Product scanning keeps the same live view and carries the same measured aim frame as
+//! `--preview`, but uses the fixed six-row composer documented at [`product_scan_lines`]: prompt,
+//! context, FRAMES, DECODED/DUP, actual-session liveness and footer. Its non-count words come only
+//! from forms' fixed vocabulary. A session that fails replaces the running block with those fixed
+//! words and keeps them: the words are the reason the operator is looking at a dead screen, so no
+//! later frame may paint a count over them ([`ScanPage::failure`] is sticky for exactly that
+//! reason).
 //!
 //! Every capture leaves one line on stderr, because the board has no console and the glass
 //! cannot say why a scan is not finishing. This is a placeholder schema, not device output:
@@ -744,7 +745,7 @@ fn draw_scan_product(
     match page.failure {
         None => {
             if let Some(preview) = view {
-                preview.draw_view_at(panel, SCAN_VIEW_TOP);
+                preview.draw_view_at_with_aim_frame(panel, SCAN_VIEW_TOP);
             }
             panel.draw_text(TEXT_MARGIN, SCAN_STATUS_TOP, scan_prompt(page), BODY_SCALE);
             let status = scan_status_lines_for_page(page, accepted);
@@ -4043,12 +4044,9 @@ mod tests {
         assert!(layout::BODY_TOP + rows.len() as i32 * CELL_H <= layout::FOOTER_TOP);
     }
 
-    /// The scan page shows the picture **as the sensor gives it**: `--preview` draws an aim frame
-    /// over it (the outline of the middle 70 %, flipped in polarity), and that overlay is the
-    /// preview's, not this page's. An operator judging where the camera points should read the
-    /// picture, not a diagram drawn on top of it.
+    /// The scan page shows the same picture and measured aim frame as `--preview`.
     #[test]
-    fn the_scan_page_shows_the_picture_without_the_aim_frame() {
+    fn the_scan_page_shows_the_same_aim_frame_as_preview() {
         let mut preview = Preview::new(640, 360, 1000, 60000).expect("a preview over 360p");
         // A uniform plane: binarizing it has nothing to threshold, so every view pixel comes out
         // the same and any polarity change in the middle is impossible to miss.
@@ -4064,27 +4062,26 @@ mod tests {
         let mut aim = Panel::detached();
         preview.draw(&mut aim, &report);
 
+        let row_bytes = crate::panel::ROW_BYTES;
+        assert_eq!(
+            scan.frame()[..SCAN_VIEW_HEIGHT * row_bytes],
+            aim.frame()[preview::VIEW_TOP * row_bytes
+                ..(preview::VIEW_TOP + preview::VIEW_HEIGHT) * row_bytes]
+        );
+
         // The aim frame is an outline, so probe along its top arm and then a few rows below it.
-        // The two pages put the view at different rows (the scan page at the top, the preview
-        // centred under it), so each is read through its own offset.
-        let corners = preview::target_corners(
+        // The two pages put the view at different rows, so each is read through its own offset.
+        let (x0, y0, _, _) = preview::target_corners(
             preview::VIEW_WIDTH,
             preview::VIEW_HEIGHT,
             preview::TARGET_PCT,
-        );
-        let (x0, y0, _, _) = corners[0];
+        )[0];
         let column = (x0 + 8) as i32;
         let on_arm = y0 as i32;
-        let below = on_arm + 5;
-        assert_eq!(
-            scan.pixel(column, SCAN_VIEW_TOP as i32 + on_arm),
-            scan.pixel(column, SCAN_VIEW_TOP as i32 + below),
-            "the scan page paints one plain picture: no aim frame, no polarity change"
-        );
         assert_ne!(
-            aim.pixel(column, preview::VIEW_TOP as i32 + on_arm),
-            aim.pixel(column, preview::VIEW_TOP as i32 + below),
-            "and the preview still draws its aim frame"
+            scan.pixel(column, SCAN_VIEW_TOP as i32 + on_arm),
+            scan.pixel(column, SCAN_VIEW_TOP as i32 + on_arm + 5),
+            "the scan page paints the preview's aim frame"
         );
     }
 
