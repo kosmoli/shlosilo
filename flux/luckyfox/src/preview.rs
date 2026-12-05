@@ -995,8 +995,8 @@ pub fn downsample_field(
 ///
 /// These are **view** coordinates, not glass rows: the frame is a mark *in the picture*, and
 /// [`Preview::draw`] is what puts the picture at [`VIEW_TOP`]. Keeping the offset out of this
-/// function is what lets [`invert_target_frame`] work on the packed view — the same 9216-byte
-/// array the binarizer wrote — with no row arithmetic of its own.
+/// function is what lets [`invert_target_frame`] work on the packed view — the same
+/// [`VIEW_BYTES`] packed array the binarizer wrote — with no row arithmetic of its own.
 ///
 /// A degenerate view (0 in either axis) answers four zero boxes instead of underflowing; the
 /// arms are clamped to at most half the frame so a tiny frame cannot draw a mark wider than

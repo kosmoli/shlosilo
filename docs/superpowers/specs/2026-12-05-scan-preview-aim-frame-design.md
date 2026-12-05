@@ -34,8 +34,10 @@ Expose the existing overlay renderer as:
 pub fn draw_view_at_with_aim_frame(&self, panel: &mut Panel, top: usize)
 ```
 
-`Preview::draw` and product scan rendering both call this method. `draw_view_at` remains the plain
-view used only by the `render-bench` feature for benchmarks that need the unmodified picture.
+`Preview::draw` and product scan rendering both call this method. The request `--scan` page shares
+this same live-view renderer and therefore the same aim frame; failure pages still drop the view.
+`draw_view_at` remains the plain view used only by the `render-bench` feature for benchmarks that
+need the unmodified picture.
 
 ## Non-goals
 

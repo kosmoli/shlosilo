@@ -4058,7 +4058,7 @@ mod tests {
             .expect("a frame analyses");
 
         let mut scan = Panel::detached();
-        draw_scan(&mut scan, Some(&mut preview), None, 0);
+        draw_scan_product(&mut scan, Some(&mut preview), &ScanPage::product(), 0);
         let mut aim = Panel::detached();
         preview.draw(&mut aim, &report);
 

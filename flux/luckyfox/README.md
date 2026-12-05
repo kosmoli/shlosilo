@@ -188,6 +188,7 @@ FRAMES 3/23           accepted / declared total once the first UR header arrives
 HOME: CANCEL          the one gesture this page has
 ```
 
+Its live view uses the same 70% short-side aim frame as `--preview` and the product scan page.
 Before a usable header arrives the count is just `FRAMES 3`; a single-frame message reports
 `FRAMES 1/1`.
 
