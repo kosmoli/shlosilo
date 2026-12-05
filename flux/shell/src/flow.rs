@@ -764,6 +764,10 @@ const SIGN_FAILURE_FALLBACK: &str = "SIGN FAILED";
 /// "nothing was signed" fact explicit without re-introducing a code.
 fn refuse<C: Carrier>(carrier: &mut C, error: ShlosiloError) -> ShellError {
     let code = ShlosiloErrorCode::from_shlosilo_error(error);
+    // The glass deliberately carries only the fixed class words. Keep the exact kind and
+    // context on the operator/dev channel so a real-device refusal is actionable without
+    // putting a code or request-derived text on screen.
+    eprintln!("sign: refused error={error} code={code}");
     let text = failure_text::sign_failure_text(code)
         .to_str()
         // A fixed CStr from forms is always UTF-8; the fallback keeps the fail-closed
