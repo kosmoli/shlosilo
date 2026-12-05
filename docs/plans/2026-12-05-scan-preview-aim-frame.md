@@ -4,7 +4,7 @@
 
 **Goal:** Draw the existing measured 70% short-side corner aim frame on the product scan page's live camera preview.
 
-**Architecture:** Expose the existing preview overlay renderer as `Preview::draw_view_at_with_aim_frame`, keep `draw_view_at` as the plain-view benchmark path, and call the overlay renderer from the product scan page. The overlay is applied to a 2048 B copy of the packed view, so binarization and decoding remain unchanged.
+**Architecture:** Expose the existing preview overlay renderer as `Preview::draw_view_at_with_aim_frame`, keep `draw_view_at` as the plain-view benchmark path, and call the overlay renderer from the product scan page. The overlay is applied to a 1152 B (`VIEW_BYTES`) copy of the packed view, so binarization and decoding remain unchanged.
 
 **Tech Stack:** Rust, existing LuckyFox `Preview` and `Panel` rendering, Cargo tests/clippy/fmt, armv7 musl cross-build.
 
@@ -201,8 +201,8 @@ Expected: no diagnostics.
 **Step 3: Build both armv7 musl binaries**
 
 ```sh
-RUSTFLAGS="-C linker=rust-lld" cargo build -p shlosilo-flux-luckyfox --release --target armv7-unknown-linux-musleabihf
-RUSTFLAGS="-C linker=rust-lld" cargo build -p shlosilo-flux-luckyfox --release --target armv7-unknown-linux-musleabihf --features render-bench
+SHLOSILO_LIMITS=luckyfox RUSTFLAGS="-C linker=rust-lld" cargo build -p shlosilo-flux-luckyfox --release --target armv7-unknown-linux-musleabihf
+SHLOSILO_LIMITS=luckyfox RUSTFLAGS="-C linker=rust-lld" cargo build -p shlosilo-flux-luckyfox --release --target armv7-unknown-linux-musleabihf --features render-bench
 ```
 
 Expected: both builds succeed.

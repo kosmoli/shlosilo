@@ -19,7 +19,7 @@ Reuse the existing aim-frame geometry and polarity on the product scan page's li
 - Draw only four L-shaped corners, with 12 px arms and 1 px lines.
 - Invert the corner pixels relative to the picture so the frame remains visible over both bright
   phone screens and dark QR modules.
-- Keep the binarized view unchanged; apply the overlay to a 2048 B copy at draw time.
+- Keep the binarized view unchanged; apply the overlay to a 1152 B (`VIEW_BYTES`) copy at draw time.
 - Failure pages continue to drop the live view and remain unchanged.
 
 The 70% target is a sampling margin, not an aesthetic proportion. For a v25 symbol with its quiet
@@ -35,7 +35,7 @@ pub fn draw_view_at_with_aim_frame(&self, panel: &mut Panel, top: usize)
 ```
 
 `Preview::draw` and product scan rendering both call this method. `draw_view_at` remains the plain
-view used by benchmarks and any caller that needs the unmodified picture.
+view used only by the `render-bench` feature for benchmarks that need the unmodified picture.
 
 ## Non-goals
 
@@ -52,5 +52,5 @@ view used by benchmarks and any caller that needs the unmodified picture.
   scan page's own vertical offset.
 - Existing failure-page and view-geometry tests remain green.
 - Run the LuckyFox crate's default and `render-bench` tests, clippy, formatting, and both armv7 musl
-  builds. Flash the device and confirm the frame is visible on the live product scan preview without
-  changing decode behaviour.
+  builds with `SHLOSILO_LIMITS=luckyfox`. Flash the device and confirm the frame is visible on the live
+  product scan preview without changing decode behaviour.

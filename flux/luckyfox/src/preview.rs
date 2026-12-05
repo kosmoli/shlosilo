@@ -202,8 +202,8 @@
 //! 2 x 144 x 4 B = 1152 B.
 //!
 //! Nothing on this path allocates per frame: the capture buffer lives in [`Preview`] and the
-//! fixed-size arrays are the whole working set. [`Preview::draw`] copies the 2048 B view once per
-//! frame so that the aim frame is flipped into the copy and the binarized view itself stays the
+//! fixed-size arrays are the whole working set. [`Preview::draw`] copies the [`VIEW_BYTES`] view once
+//! per frame so that the aim frame is flipped into the copy and the binarized view itself stays the
 //! binarizer's output and nothing else.
 //!
 //! # Polarity, and what a *uniform* frame looks like
@@ -2033,7 +2033,7 @@ impl Preview {
     /// (`shot 3 ok`). Both are one 1x row and both live in the same rows, so a receipt costs the
     /// picture nothing.
     ///
-    /// The copy of the view is 2048 B once per frame, and it is what keeps [`Preview::bits`] the
+    /// The copy of the view is [`VIEW_BYTES`] once per frame, and it is what keeps [`Preview::bits`] the
     /// binarizer's output: flipping the aim frame into the live bitmap would make every caller of
     /// this type reason about when the view stopped being a view.
     ///
