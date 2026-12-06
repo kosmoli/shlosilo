@@ -61,8 +61,10 @@ early guard. Two consecutive decoded captures with no symbol clear a transient n
 an active page to `POINT CAMERA AT QR`; captures with no completed decode do not count. After
 the request set completes it shows `COMPUTING` while review is prepared. A request or unrelated QR
 before a seed plate shows `WRONG QR: SEED PLATE`; an unrelated or unknown QR with a live
-pre-pairing session shows `WRONG QR`. The `FRAMES` line has no denominator until the first usable
-UR header arrives (`FRAMES 3/23`), and a single-frame message shows `FRAMES 1/1`.
+pre-pairing session shows `WRONG QR`. The `FRAMES` line has no total until the first usable
+UR header arrives (`FRAMES 3 TOTAL 23`), and a single-frame message shows `FRAMES 1 TOTAL 1`.
+`accepted` counts distinct fountain parts, not source fragments, so it may exceed `total`; the
+word `TOTAL` keeps the two quantities from reading as a capped fraction.
 `DECODED <accepted + duplicates> DUP <duplicates>` (`DECODED 7 DUP 2`) counts valid UR frames fed
 to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics.
 
@@ -184,13 +186,15 @@ frames form one message or which words a failure gets.
 
 ```text
 SCAN REQUEST          the prompt row
-FRAMES 3/23           accepted / declared total once the first UR header arrives
+FRAMES 3 TOTAL 23     distinct accepted parts / declared source fragments
 HOME: CANCEL          the one gesture this page has
 ```
 
 Its live view uses the same 70% short-side aim frame as `--preview` and the product scan page.
 Before a usable header arrives the count is just `FRAMES 3`; a single-frame message reports
-`FRAMES 1/1`.
+`FRAMES 1 TOTAL 1`. A fountain sender can produce more distinct parts than the declared source
+fragment count, so `accepted` may exceed `total`; `TOTAL` labels the header value instead of
+implying a capped fraction.
 
 Nothing decoded reaches the glass — no QR text, no UR type name, no payload byte, no error code,
 because a QR the camera is pointed at carries whatever its author chose. A session that fails

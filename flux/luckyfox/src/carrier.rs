@@ -60,12 +60,14 @@
 //!
 //! ```text
 //! SCAN REQUEST          the prompt row, always
-//! FRAMES 3/23           accepted / declared total, once the first UR header arrives
+//! FRAMES 3 TOTAL 23      distinct accepted parts / declared source fragments
 //! HOME: CANCEL          the one gesture this page has
 //! ```
 //!
 //! Before a usable header arrives the count is just `FRAMES 3`; a single-frame message reports
-//! `FRAMES 1/1`. Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte,
+//! `FRAMES 1 TOTAL 1`. `accepted` may exceed `total` because a fountain sender emits mixed
+//! redundancy parts, so the number of distinct accepted parts can exceed the declared source
+//! fragment count. Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte,
 //! no error code — because a QR the camera happens to be pointed at carries whatever its author
 //! chose, and the glass is not a place to draw another party's characters (the same red line
 //! `forms::failure_text` draws).
@@ -481,6 +483,23 @@ fn product_before_ur(
     action
 }
 
+/// Classify one pre-UR text and repaint the notice with the assembler's accepted count.
+///
+/// The callback receives the page after classification so production can paint without borrowing
+/// the whole scanner, and tests can observe the exact count the glass would receive.
+fn product_before_ur_repainting(
+    bytes: &[u8],
+    session: Option<&mut Option<KeySession>>,
+    state: &mut ProductUiState,
+    page: &mut ScanPage,
+    accepted: usize,
+    repaint: impl FnOnce(&ScanPage, usize),
+) -> TextAction {
+    let action = product_before_ur(bytes, session, state, page);
+    repaint(page, accepted);
+    action
+}
+
 /// Choose the review status slot without touching the shell's rows.
 fn contextual_status(
     product_mode: bool,
@@ -546,7 +565,7 @@ fn scan_status_lines_with_total(
             }
             if notice.is_none() || duplicates.is_some() {
                 rows.push(match total {
-                    Some(total) => format!("FRAMES {accepted}/{total}"),
+                    Some(total) => format!("FRAMES {accepted} TOTAL {total}"),
                     None => format!("FRAMES {accepted}"),
                 });
             }
@@ -595,7 +614,7 @@ fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
         need_session
     });
     let frames = match page.total {
-        Some(total) => format!("FRAMES {accepted}/{total}"),
+        Some(total) => format!("FRAMES {accepted} TOTAL {total}"),
         None => format!("FRAMES {accepted}"),
     };
     let mut lines = std::array::from_fn(|_| String::new());
@@ -672,6 +691,23 @@ fn paint_scan_product(
 ) -> io::Result<()> {
     draw_scan_product(panel, view, page, accepted);
     panel.show()
+}
+
+/// Paint a product scan once, and latch a refused panel so later captures do not retry it.
+fn paint_scan_product_checked(
+    panel: &mut Panel,
+    preview: &mut Preview,
+    page: &ScanPage,
+    accepted: usize,
+    panel_ok: &mut bool,
+) {
+    if !*panel_ok {
+        return;
+    }
+    if let Err(error) = paint_scan_product(panel, Some(preview), page, accepted) {
+        eprintln!("scan: panel: {error}");
+        *panel_ok = false;
+    }
 }
 
 /// Draw the scan page into the panel's frame buffer and check its outer ring.
@@ -913,15 +949,13 @@ impl<'a> BoardScan<'a> {
 
     /// Repaint the scan page, unless the glass has already refused a frame.
     fn show_page(&mut self, accepted: usize) {
-        if !self.panel_ok {
-            return;
-        }
-        if let Err(error) =
-            paint_scan_product(self.panel, Some(&mut *self.preview), self.page, accepted)
-        {
-            eprintln!("scan: panel: {error}");
-            self.panel_ok = false;
-        }
+        paint_scan_product_checked(
+            self.panel,
+            &mut *self.preview,
+            self.page,
+            accepted,
+            &mut self.panel_ok,
+        );
     }
 
     /// Put a session's failure on the glass and keep it there.
@@ -937,18 +971,29 @@ impl<'a> BoardScan<'a> {
 
 impl Frames for BoardScan<'_> {
     /// Classify plate bytes in product mode before the assembler sees them as UR.
-    fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
+    fn before_ur(&mut self, bytes: &[u8], accepted: usize) -> TextAction {
         if !self.page.product {
             return TextAction::Pass;
         }
-        let product = self
-            .product
+        let Self {
+            panel,
+            preview,
+            page,
+            product,
+            panel_ok,
+            ..
+        } = self;
+        let product = product
             .as_mut()
             .expect("product scan has session and UI state");
-        let action = product_before_ur(bytes, Some(&mut product.session), product.state, self.page);
-        // The notice belongs to this capture, not to a later progress callback.
-        self.show_page(0);
-        action
+        product_before_ur_repainting(
+            bytes,
+            Some(&mut product.session),
+            product.state,
+            page,
+            accepted,
+            |page, accepted| paint_scan_product_checked(panel, preview, page, accepted, panel_ok),
+        )
     }
 
     /// Latch the first accepted UR type in product mode before another symbol arrives.
@@ -3602,6 +3647,29 @@ mod tests {
     }
 
     #[test]
+    fn product_pre_ur_repaint_keeps_the_assemblers_accepted_count() {
+        let mut page = ScanPage::product();
+        page.total = Some(6);
+        let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
+        let mut state = ProductUiState::new();
+        state.camera();
+        let mut repainted = None;
+
+        let action = product_before_ur_repainting(
+            b"https://example.com/not-a-seed",
+            Some(&mut session),
+            &mut state,
+            &mut page,
+            7,
+            |_page, accepted| repainted = Some(accepted),
+        );
+
+        assert_eq!(action, TextAction::ConsumedWith("WRONG QR"));
+        assert_eq!(repainted, Some(7));
+        assert_eq!(scan_status_lines_for_page(&page, 7)[1], "FRAMES 7 TOTAL 6");
+    }
+
+    #[test]
     fn product_camera_rejects_a_different_type_after_the_first_accepted_frame() {
         let fixture = fixture_text("../../tests/fixtures/sparrow_frames.txt");
         let frame = fixture.lines().next().unwrap();
@@ -4228,11 +4296,11 @@ mod tests {
     }
 
     #[test]
-    fn the_scan_status_shows_accepted_over_declared_total() {
+    fn the_scan_status_shows_accepted_and_declared_total() {
         assert_eq!(
             scan_status_lines_with_total(None, None, 11, Some(23), Some(4), SCAN_STATUS_ROWS),
             vec![
-                String::from("FRAMES 11/23"),
+                String::from("FRAMES 11 TOTAL 23"),
                 String::from("DECODED 15 DUP 4")
             ]
         );
@@ -4251,10 +4319,17 @@ mod tests {
             ),
             vec![
                 String::from("COMPUTING"),
-                String::from("FRAMES 3/23"),
+                String::from("FRAMES 3 TOTAL 23"),
                 String::from("DECODED 5 DUP 2"),
             ]
         );
+    }
+
+    #[test]
+    fn the_scan_status_does_not_imply_accepted_is_capped_by_total() {
+        let mut page = ScanPage::product();
+        page.total = Some(6);
+        assert_eq!(scan_status_lines_for_page(&page, 7)[1], "FRAMES 7 TOTAL 6");
     }
 
     /// The per-frame log line, pinned field by field: it is the only record of a scan that
@@ -4819,7 +4894,7 @@ mod tests {
                 .to_str()
                 .expect("forms scan notice is UTF-8")
         );
-        assert_eq!(lines[2], "FRAMES 48/59");
+        assert_eq!(lines[2], "FRAMES 48 TOTAL 59");
         assert_eq!(lines[3], "DECODED 130 DUP 82");
     }
 

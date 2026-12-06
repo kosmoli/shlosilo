@@ -183,8 +183,9 @@ pub trait Frames {
     /// Inspect decoded bytes before UR classification.
     ///
     /// The borrow lasts only for this call; the payload remains in its zeroizing owner for the
-    /// rest of this capture.
-    fn before_ur(&mut self, _bytes: &[u8]) -> TextAction {
+    /// rest of this capture. `accepted` is the assembler's current distinct-part count, supplied
+    /// so a carrier repainting a notice cannot reset the visible progress to zero.
+    fn before_ur(&mut self, _bytes: &[u8], _accepted: usize) -> TextAction {
         TextAction::Pass
     }
 
@@ -242,7 +243,7 @@ pub fn assemble(pools: &mut Pools, frames: &mut impl Frames) -> Outcome {
             continue;
         };
         progress.seen += 1;
-        match frames.before_ur(bytes.as_slice()) {
+        match frames.before_ur(bytes.as_slice(), progress.accepted) {
             TextAction::Pass => {}
             TextAction::ConsumedWith(_) => {
                 progress.ignored += 1;
@@ -572,6 +573,7 @@ mod tests {
         calls: usize,
         progress: Vec<(Progress, Option<Step>)>,
         before_ur: Vec<Vec<u8>>,
+        before_ur_accepted: Vec<usize>,
         accepted_types: Vec<String>,
         actions: std::collections::VecDeque<TextAction>,
     }
@@ -586,6 +588,7 @@ mod tests {
                 calls: 0,
                 progress: Vec::new(),
                 before_ur: Vec::new(),
+                before_ur_accepted: Vec::new(),
                 accepted_types: Vec::new(),
                 actions: std::collections::VecDeque::new(),
             }
@@ -618,8 +621,9 @@ mod tests {
             self.calls >= self.cancel_after
         }
 
-        fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
+        fn before_ur(&mut self, bytes: &[u8], accepted: usize) -> TextAction {
             self.before_ur.push(bytes.to_vec());
+            self.before_ur_accepted.push(accepted);
             self.actions.pop_front().unwrap_or(TextAction::Pass)
         }
 
@@ -659,7 +663,7 @@ mod tests {
             self.calls >= 2
         }
 
-        fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
+        fn before_ur(&mut self, bytes: &[u8], _accepted: usize) -> TextAction {
             self.observed = Zeroizing::new(bytes.to_vec());
             crate::product::handle_text(bytes, &mut self.session, &mut self.state)
         }
@@ -722,6 +726,28 @@ mod tests {
         let (progress, _) = source.last_progress().unwrap();
         assert_eq!(progress.seen, 2);
         assert_eq!(progress.ignored, 2);
+    }
+
+    #[test]
+    fn pre_ur_hook_receives_the_current_accepted_count() {
+        let mut encoder =
+            shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", &[0x42; 32], 4)
+                .expect("encoder");
+        let first = encoder.next_frame().expect("first frame");
+        let second = encoder.next_frame().expect("second frame");
+        let third = encoder.next_frame().expect("third frame");
+        assert!(is_multipart(&first), "the fixture must be multipart");
+        let mut source = Scripted::new(vec![
+            Some(first),
+            Some("not a ur".to_owned()),
+            Some(second),
+            Some(third),
+        ]);
+        assert!(matches!(
+            assemble(&mut Pools::new(), &mut source),
+            Outcome::Cancelled
+        ));
+        assert_eq!(source.before_ur_accepted, [0, 1, 1, 2]);
     }
 
     #[test]
@@ -1191,7 +1217,7 @@ mod tests {
             Some(Zeroizing::new(text.into_bytes()))
         }
 
-        fn before_ur(&mut self, bytes: &[u8]) -> TextAction {
+        fn before_ur(&mut self, bytes: &[u8], _accepted: usize) -> TextAction {
             let action = crate::product::handle_text(bytes, &mut self.session, &mut self.state);
             self.actions.push(action);
             self.notices.push(self.state.notice);
