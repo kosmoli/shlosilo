@@ -265,7 +265,7 @@ fn product_dry_run_one_plate_request_reports_real_progress_and_keeps_the_session
     );
     for wanted in [
         "001|COMPUTING",
-        "002|FRAMES 2 TOTAL 2",
+        "002|FRAMES 2/2",
         "003|DECODED 2 DUP 0",
         "004|KEY SESSION ALIVE",
     ] {

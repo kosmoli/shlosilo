@@ -60,16 +60,17 @@
 //!
 //! ```text
 //! SCAN REQUEST          the prompt row, always
-//! FRAMES 3 TOTAL 23      distinct accepted parts / declared source fragments
+//! FRAMES 3/23            reconstructed source fragments / declared source fragments
 //! HOME: CANCEL          the one gesture this page has
 //! ```
 //!
 //! Before a usable header arrives the count is just `FRAMES 3`; a single-frame message reports
-//! `FRAMES 1 TOTAL 1`. `accepted` may exceed `total` because a fountain sender emits mixed
-//! redundancy parts, so the number of distinct accepted parts can exceed the declared source
-//! fragment count. Nothing decoded ever reaches it — no QR text, no UR type name, no payload byte,
-//! no error code — because a QR the camera happens to be pointed at carries whatever its author
-//! chose, and the glass is not a place to draw another party's characters (the same red line
+//! `FRAMES 1/1`. The numerator is the decoder's solved-fragment count, so it reaches the total
+//! exactly when assembly completes. Redundant fountain equations may make the diagnostic
+//! `DECODED` count larger, but they never push the progress numerator past the total. Nothing
+//! decoded ever reaches this page — no QR text, no UR type name, no payload byte, no error code —
+//! because a QR the camera happens to be pointed at carries whatever its author chose, and the
+//! glass is not a place to draw another party's characters (the same red line
 //! `forms::failure_text` draws).
 //!
 //! Product scanning keeps the same live view and carries the same measured aim frame as
@@ -84,7 +85,7 @@
 //! cannot say why a scan is not finishing. This is a placeholder schema, not device output:
 //!
 //! ```text
-//! scan <n>: t=<t_ms> <decode_ms|-> ms qr=<ok|none|skip> src=<frame|-> accepted=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->
+//! scan <n>: t=<t_ms> <decode_ms|-> ms qr=<ok|none|skip> src=<frame|-> accepted=<n> solved=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->
 //! ```
 //!
 //! `t` is the session's elapsed time in milliseconds and `n` is the capture ordinal. `decode_ms`
@@ -438,6 +439,8 @@ struct ScanPage {
     idle: bool,
     /// Frames declared by the current UR set, once its first usable header arrives.
     total: Option<usize>,
+    /// Distinct fountain equations received during the current product scan.
+    accepted: usize,
     /// Repeated valid UR frames observed during the current product scan.
     duplicates: usize,
 }
@@ -451,6 +454,7 @@ impl ScanPage {
             session_live: false,
             idle: true,
             total: None,
+            accepted: 0,
             duplicates: 0,
         }
     }
@@ -483,7 +487,7 @@ fn product_before_ur(
     action
 }
 
-/// Classify one pre-UR text and repaint the notice with the assembler's accepted count.
+/// Classify one pre-UR text and repaint the notice with the assembler's solved count.
 ///
 /// The callback receives the page after classification so production can paint without borrowing
 /// the whole scanner, and tests can observe the exact count the glass would receive.
@@ -492,11 +496,11 @@ fn product_before_ur_repainting(
     session: Option<&mut Option<KeySession>>,
     state: &mut ProductUiState,
     page: &mut ScanPage,
-    accepted: usize,
+    solved: usize,
     repaint: impl FnOnce(&ScanPage, usize),
 ) -> TextAction {
     let action = product_before_ur(bytes, session, state, page);
-    repaint(page, accepted);
+    repaint(page, solved);
     action
 }
 
@@ -518,33 +522,30 @@ fn contextual_status(
     }
 }
 
-/// The scan page's status block: the accepted-frame count, optional decode metrics, or forms'
+/// The scan page's status block: the solved-fragment count, optional decode metrics, or forms'
 /// failure words.
 ///
 /// The failure branch is **verbatim**: forms' words *are* the user-facing vocabulary for a
 /// failure class, so they are wrapped to the glass and never edited, abbreviated or joined with
 /// anything this carrier invented. The running branch keeps a transient product notice above the
-/// counts. `FRAMES <n>` is the *accepted* count, because that is the one that moves when the
-/// operator is aiming well (a `seen` count ticks on every capture, including the ones that held
-/// nothing). Product mode adds `DECODED <accepted + duplicates> DUP <duplicates>`: the same
-/// valid-UR-frame and repeat counts that forgebox labels `fr` and `dup`.
+/// counts. `FRAMES <n>` is the *solved* count: original source fragments the fountain decoder has
+/// reconstructed. It reaches the declared total exactly when assembly is complete. Product mode
+/// adds `DECODED <accepted + duplicates> DUP <duplicates>` as scan-activity diagnostics; those
+/// counts may exceed the total because a sender can emit redundant equations.
 ///
 /// Nothing decoded can reach this function: it takes counts and forms' `&'static str`, so the
 /// UR type name, the QR text and the payload bytes have no path here at all.
-fn scan_status_lines(
-    failure: Option<&'static str>,
-    accepted: usize,
-    rows_cap: usize,
-) -> Vec<String> {
-    scan_status_lines_with_total(failure, None, accepted, None, None, rows_cap)
+fn scan_status_lines(failure: Option<&'static str>, solved: usize, rows_cap: usize) -> Vec<String> {
+    scan_status_lines_with_total(failure, None, solved, None, 0, None, rows_cap)
 }
 
 /// The same status block with the set size declared by the UR header.
 fn scan_status_lines_with_total(
     failure: Option<&'static str>,
     notice: Option<&'static str>,
-    accepted: usize,
+    solved: usize,
     total: Option<usize>,
+    accepted: usize,
     duplicates: Option<usize>,
     rows_cap: usize,
 ) -> Vec<String> {
@@ -565,8 +566,8 @@ fn scan_status_lines_with_total(
             }
             if notice.is_none() || duplicates.is_some() {
                 rows.push(match total {
-                    Some(total) => format!("FRAMES {accepted} TOTAL {total}"),
-                    None => format!("FRAMES {accepted}"),
+                    Some(total) => format!("FRAMES {solved}/{total}"),
+                    None => format!("FRAMES {solved}"),
                 });
             }
             if let Some(duplicates) = duplicates {
@@ -591,7 +592,7 @@ fn scan_status_lines_with_total(
 /// `POINT CAMERA AT QR` while idle before a multipart set is active and `SCANNING` after a
 /// decode or while collecting an active set, or the need-session hint. Counts and liveness
 /// never move when that notice changes.
-fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
+fn product_scan_lines(page: &ScanPage, solved: usize) -> [String; 5] {
     let need_session = shlosilo::failure_text::seed_scan_need_session()
         .to_str()
         .expect("forms scan notice is UTF-8");
@@ -614,8 +615,8 @@ fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
         need_session
     });
     let frames = match page.total {
-        Some(total) => format!("FRAMES {accepted} TOTAL {total}"),
-        None => format!("FRAMES {accepted}"),
+        Some(total) => format!("FRAMES {solved}/{total}"),
+        None => format!("FRAMES {solved}"),
     };
     let mut lines = std::array::from_fn(|_| String::new());
     lines[0] = scan_prompt(page).to_owned();
@@ -623,7 +624,7 @@ fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
     lines[2] = frames;
     lines[3] = format!(
         "DECODED {} DUP {}",
-        accepted + page.duplicates,
+        page.accepted + page.duplicates,
         page.duplicates
     );
     lines[4] = if page.session_live {
@@ -635,9 +636,9 @@ fn product_scan_lines(page: &ScanPage, accepted: usize) -> [String; 5] {
 }
 
 /// Compose the running scan status from the same page state the renderer draws.
-fn scan_status_lines_for_page(page: &ScanPage, accepted: usize) -> Vec<String> {
+fn scan_status_lines_for_page(page: &ScanPage, solved: usize) -> Vec<String> {
     if page.product && page.failure.is_none() {
-        return product_scan_lines(page, accepted)
+        return product_scan_lines(page, solved)
             .into_iter()
             .skip(1)
             .collect();
@@ -645,8 +646,9 @@ fn scan_status_lines_for_page(page: &ScanPage, accepted: usize) -> Vec<String> {
     scan_status_lines_with_total(
         page.failure,
         page.notice,
-        accepted,
+        solved,
         page.total,
+        page.accepted,
         page.product.then_some(page.duplicates),
         SCAN_STATUS_ROWS,
     )
@@ -657,13 +659,13 @@ fn scan_status_lines_for_page(page: &ScanPage, accepted: usize) -> Vec<String> {
 /// Product scanning uses the fixed product composer above and adds the footer separately.
 /// Diagnostic scanning keeps its compact prompt/count layout. A failure keeps forms' words only
 /// and drops the prompt, matching the board's preview-free failure page.
-fn scan_page_lines(page: &ScanPage, accepted: usize) -> Vec<String> {
+fn scan_page_lines(page: &ScanPage, solved: usize) -> Vec<String> {
     if page.failure.is_some() {
-        return scan_status_lines_for_page(page, accepted);
+        return scan_status_lines_for_page(page, solved);
     }
     let mut lines = Vec::with_capacity(6);
     lines.push(scan_prompt(page).to_owned());
-    lines.extend(scan_status_lines_for_page(page, accepted));
+    lines.extend(scan_status_lines_for_page(page, solved));
     lines
 }
 
@@ -676,9 +678,9 @@ fn paint_scan(
     panel: &mut Panel,
     view: Option<&mut Preview>,
     failure: Option<&'static str>,
-    accepted: usize,
+    solved: usize,
 ) -> io::Result<()> {
-    draw_scan(panel, view, failure, accepted);
+    draw_scan(panel, view, failure, solved);
     panel.show()
 }
 
@@ -687,9 +689,9 @@ fn paint_scan_product(
     panel: &mut Panel,
     view: Option<&mut Preview>,
     page: &ScanPage,
-    accepted: usize,
+    solved: usize,
 ) -> io::Result<()> {
-    draw_scan_product(panel, view, page, accepted);
+    draw_scan_product(panel, view, page, solved);
     panel.show()
 }
 
@@ -698,13 +700,13 @@ fn paint_scan_product_checked(
     panel: &mut Panel,
     preview: &mut Preview,
     page: &ScanPage,
-    accepted: usize,
+    solved: usize,
     panel_ok: &mut bool,
 ) {
     if !*panel_ok {
         return;
     }
-    if let Err(error) = paint_scan_product(panel, Some(preview), page, accepted) {
+    if let Err(error) = paint_scan_product(panel, Some(preview), page, solved) {
         eprintln!("scan: panel: {error}");
         *panel_ok = false;
     }
@@ -728,7 +730,7 @@ fn draw_scan(
     panel: &mut Panel,
     view: Option<&mut Preview>,
     failure: Option<&'static str>,
-    accepted: usize,
+    solved: usize,
 ) {
     draw_scan_product(
         panel,
@@ -737,7 +739,7 @@ fn draw_scan(
             failure,
             ..ScanPage::default()
         },
-        accepted,
+        solved,
     );
 }
 
@@ -775,7 +777,7 @@ fn draw_scan_product(
     panel: &mut Panel,
     view: Option<&mut Preview>,
     page: &ScanPage,
-    accepted: usize,
+    solved: usize,
 ) {
     panel.clear();
     match page.failure {
@@ -784,12 +786,12 @@ fn draw_scan_product(
                 preview.draw_view_at_with_aim_frame(panel, SCAN_VIEW_TOP);
             }
             panel.draw_text(TEXT_MARGIN, SCAN_STATUS_TOP, scan_prompt(page), BODY_SCALE);
-            let status = scan_status_lines_for_page(page, accepted);
+            let status = scan_status_lines_for_page(page, solved);
             let rows: Vec<&str> = status.iter().map(String::as_str).collect();
             panel.draw_lines_at(TEXT_MARGIN, SCAN_STATUS_TOP + CELL_H, &rows, BODY_SCALE);
         }
         Some(words) => {
-            let status = scan_status_lines(Some(words), accepted, SCAN_WORDS_ROWS);
+            let status = scan_status_lines(Some(words), solved, SCAN_WORDS_ROWS);
             let rows: Vec<&str> = status.iter().map(String::as_str).collect();
             panel.draw_lines_at(TEXT_MARGIN, layout::BODY_TOP, &rows, BODY_SCALE);
         }
@@ -948,12 +950,12 @@ impl<'a> BoardScan<'a> {
     }
 
     /// Repaint the scan page, unless the glass has already refused a frame.
-    fn show_page(&mut self, accepted: usize) {
+    fn show_page(&mut self, solved: usize) {
         paint_scan_product_checked(
             self.panel,
             &mut *self.preview,
             self.page,
-            accepted,
+            solved,
             &mut self.panel_ok,
         );
     }
@@ -971,7 +973,7 @@ impl<'a> BoardScan<'a> {
 
 impl Frames for BoardScan<'_> {
     /// Classify plate bytes in product mode before the assembler sees them as UR.
-    fn before_ur(&mut self, bytes: &[u8], accepted: usize) -> TextAction {
+    fn before_ur(&mut self, bytes: &[u8], solved: usize) -> TextAction {
         if !self.page.product {
             return TextAction::Pass;
         }
@@ -991,8 +993,8 @@ impl Frames for BoardScan<'_> {
             Some(&mut product.session),
             product.state,
             page,
-            accepted,
-            |page, accepted| paint_scan_product_checked(panel, preview, page, accepted, panel_ok),
+            solved,
+            |page, solved| paint_scan_product_checked(panel, preview, page, solved, panel_ok),
         )
     }
 
@@ -1130,6 +1132,7 @@ impl Frames for BoardScan<'_> {
             )
         );
         self.page.total = progress.total;
+        self.page.accepted = progress.accepted;
         self.page.duplicates = progress.duplicates;
         if self.page.product && step == Some(Step::Complete) {
             self.page.notice = Some(
@@ -1138,7 +1141,7 @@ impl Frames for BoardScan<'_> {
                     .expect("forms scan notice is UTF-8"),
             );
         }
-        self.show_page(progress.accepted);
+        self.show_page(progress.display_solved());
     }
 }
 
@@ -1170,7 +1173,7 @@ fn scan_cancel(product: bool, k1_down: bool, pending: impl IntoIterator<Item = I
 /// Pure on purpose, the way `layout::overflow_message` is: the operator reads this line off a
 /// file under `/root` after the run, so its fields are what the run can be judged by — a missing
 /// `duplicate` or a `qr=` that stopped appearing would make a stuck scan look like a working one.
-/// `accepted`/`duplicate`/`ignored` are the assembler's counts ([`Progress`]) and `captures` is
+/// `accepted`/`solved`/`duplicate`/`ignored` are the assembler's counts ([`Progress`]) and `captures` is
 /// this carrier's own (a capture that held nothing still advances it, which is exactly what makes
 /// "the camera is delivering, the decoder is not seeing" distinguishable from "the camera
 /// stopped"). `src_frame` identifies the capture that supplied the completion polled this turn,
@@ -1191,7 +1194,7 @@ fn scan_log_line(
     };
     format!(
         "scan {captures}: t={t_ms} {ms} ms qr={qr} src={src_frame} accepted={accepted} \
-         duplicate={duplicate} ignored={ignored} seen={seen} total={total}",
+         solved={solved} duplicate={duplicate} ignored={ignored} seen={seen} total={total}",
         qr = match qr {
             Qr::Ok => "ok",
             Qr::None => "none",
@@ -1199,6 +1202,7 @@ fn scan_log_line(
         },
         src_frame = src_frame.map_or_else(|| String::from("-"), |frame| frame.to_string()),
         accepted = progress.accepted,
+        solved = progress.solved,
         duplicate = progress.duplicates,
         ignored = progress.ignored,
         seen = progress.seen,
@@ -1803,10 +1807,11 @@ impl LuckyFoxCarrier {
                                 notice: Some(computing),
                                 session_live: session.is_some(),
                                 total: progress.total,
+                                accepted: progress.accepted,
                                 duplicates: progress.duplicates,
                                 ..ScanPage::product()
                             };
-                            Self::print_product_scan(rows_per_page, &page, progress.accepted);
+                            Self::print_product_scan(rows_per_page, &page, progress.solved);
                             return true;
                         } else {
                             self.scan_failed = true;
@@ -2024,8 +2029,8 @@ impl LuckyFoxCarrier {
     }
 
     /// Print one product-scan receipt through the same row composer and page format as `Dump`.
-    fn print_product_scan(rows_per_page: usize, scan_page: &ScanPage, accepted: usize) {
-        let rows = scan_page_lines(scan_page, accepted);
+    fn print_product_scan(rows_per_page: usize, scan_page: &ScanPage, solved: usize) {
+        let rows = scan_page_lines(scan_page, solved);
         let lines: Vec<&str> = rows.iter().map(String::as_str).collect();
         let page = Page {
             lines: &lines,
@@ -3520,6 +3525,7 @@ mod tests {
     #[test]
     fn product_scan_page_keeps_the_live_view_and_changes_only_product_text() {
         let mut page = ScanPage::product();
+        page.accepted = 99;
         assert!(page.product);
         assert!(page.idle);
         assert_eq!(page.notice, None);
@@ -3577,6 +3583,7 @@ mod tests {
         );
         page.notice = None;
         page.session_live = false;
+        page.accepted = 0;
         page.duplicates = 0;
         page.notice = Some(
             shlosilo::failure_text::seed_scan_need_session()
@@ -3647,7 +3654,7 @@ mod tests {
     }
 
     #[test]
-    fn product_pre_ur_repaint_keeps_the_assemblers_accepted_count() {
+    fn product_pre_ur_repaint_keeps_the_assemblers_solved_count() {
         let mut page = ScanPage::product();
         page.total = Some(6);
         let mut session = Some(KeySession::from_entropy(b"0123456789abcdef", b"").unwrap());
@@ -3660,13 +3667,13 @@ mod tests {
             Some(&mut session),
             &mut state,
             &mut page,
-            7,
-            |_page, accepted| repainted = Some(accepted),
+            5,
+            |_page, solved| repainted = Some(solved),
         );
 
         assert_eq!(action, TextAction::ConsumedWith("WRONG QR"));
-        assert_eq!(repainted, Some(7));
-        assert_eq!(scan_status_lines_for_page(&page, 7)[1], "FRAMES 7 TOTAL 6");
+        assert_eq!(repainted, Some(5));
+        assert_eq!(scan_status_lines_for_page(&page, 5)[1], "FRAMES 5/6");
     }
 
     #[test]
@@ -4296,16 +4303,16 @@ mod tests {
     }
 
     #[test]
-    fn the_scan_status_shows_accepted_and_declared_total() {
+    fn the_scan_status_shows_solved_and_declared_total() {
         assert_eq!(
-            scan_status_lines_with_total(None, None, 11, Some(23), Some(4), SCAN_STATUS_ROWS),
+            scan_status_lines_with_total(None, None, 7, Some(23), 11, Some(4), SCAN_STATUS_ROWS),
             vec![
-                String::from("FRAMES 11 TOTAL 23"),
+                String::from("FRAMES 7/23"),
                 String::from("DECODED 15 DUP 4")
             ]
         );
         assert_eq!(
-            scan_status_lines_with_total(None, None, 0, None, Some(0), SCAN_STATUS_ROWS),
+            scan_status_lines_with_total(None, None, 0, None, 0, Some(0), SCAN_STATUS_ROWS),
             vec![String::from("FRAMES 0"), String::from("DECODED 0 DUP 0")]
         );
         assert_eq!(
@@ -4314,22 +4321,26 @@ mod tests {
                 Some("COMPUTING"),
                 3,
                 Some(23),
+                3,
                 Some(2),
                 SCAN_STATUS_ROWS,
             ),
             vec![
                 String::from("COMPUTING"),
-                String::from("FRAMES 3 TOTAL 23"),
+                String::from("FRAMES 3/23"),
                 String::from("DECODED 5 DUP 2"),
             ]
         );
     }
 
     #[test]
-    fn the_scan_status_does_not_imply_accepted_is_capped_by_total() {
+    fn the_scan_status_uses_solved_not_accepted_for_progress() {
         let mut page = ScanPage::product();
         page.total = Some(6);
-        assert_eq!(scan_status_lines_for_page(&page, 7)[1], "FRAMES 7 TOTAL 6");
+        page.accepted = 7;
+        let lines = scan_status_lines_for_page(&page, 5);
+        assert_eq!(lines[1], "FRAMES 5/6");
+        assert_eq!(lines[2], "DECODED 7 DUP 0");
     }
 
     /// The per-frame log line, pinned field by field: it is the only record of a scan that
@@ -4339,13 +4350,14 @@ mod tests {
         let progress = Progress {
             seen: 4,
             accepted: 3,
+            solved: 2,
             duplicates: 1,
             ignored: 0,
             total: Some(23),
         };
         assert_eq!(
             scan_log_line(12, 345, Some(7), Qr::None, Some(12), &progress),
-            "scan 12: t=345 7 ms qr=none src=12 accepted=3 duplicate=1 ignored=0 seen=4 total=23"
+            "scan 12: t=345 7 ms qr=none src=12 accepted=3 solved=2 duplicate=1 ignored=0 seen=4 total=23"
         );
         // A frame that decoded: `qr=ok`, and the counts are the assembler's, not this carrier's.
         assert_eq!(
@@ -4358,18 +4370,19 @@ mod tests {
                 &Progress {
                     seen: 1,
                     accepted: 1,
+                    solved: 1,
                     duplicates: 0,
                     ignored: 0,
                     total: None,
                 }
             ),
-            "scan 1: t=5 0 ms qr=ok src=1 accepted=1 duplicate=0 ignored=0 seen=1 total=-"
+            "scan 1: t=5 0 ms qr=ok src=1 accepted=1 solved=1 duplicate=0 ignored=0 seen=1 total=-"
         );
         // A capture that held nothing still has a line: that is what tells "the camera is
         // delivering and the decoder is not seeing" from "the camera stopped".
         assert_eq!(
             scan_log_line(5, 150, Some(132), Qr::None, Some(5), &Progress::default()),
-            "scan 5: t=150 132 ms qr=none src=5 accepted=0 duplicate=0 ignored=0 seen=0 total=-"
+            "scan 5: t=150 132 ms qr=none src=5 accepted=0 solved=0 duplicate=0 ignored=0 seen=0 total=-"
         );
         // A turn with no completed decode: the ms and src fields are `-`, never the previous
         // turn's values (that would report a measurement and source this turn did not observe),
@@ -4377,12 +4390,12 @@ mod tests {
         // "no completion this turn".
         assert_eq!(
             scan_log_line(6, 180, None, Qr::Skip, None, &Progress::default()),
-            "scan 6: t=180 - ms qr=skip src=- accepted=0 duplicate=0 ignored=0 seen=0 total=-"
+            "scan 6: t=180 - ms qr=skip src=- accepted=0 solved=0 duplicate=0 ignored=0 seen=0 total=-"
         );
         // An async decode can complete on a later capture than the one that produced it.
         assert_eq!(
             scan_log_line(9, 300, Some(112), Qr::Ok, Some(7), &Progress::default()),
-            "scan 9: t=300 112 ms qr=ok src=7 accepted=0 duplicate=0 ignored=0 seen=0 total=-"
+            "scan 9: t=300 112 ms qr=ok src=7 accepted=0 solved=0 duplicate=0 ignored=0 seen=0 total=-"
         );
     }
 
@@ -4884,6 +4897,7 @@ mod tests {
             session_live: true,
             idle: true,
             total: Some(59),
+            accepted: 48,
             duplicates: 82,
             ..ScanPage::product()
         };
@@ -4894,7 +4908,7 @@ mod tests {
                 .to_str()
                 .expect("forms scan notice is UTF-8")
         );
-        assert_eq!(lines[2], "FRAMES 48 TOTAL 59");
+        assert_eq!(lines[2], "FRAMES 48/59");
         assert_eq!(lines[3], "DECODED 130 DUP 82");
     }
 
@@ -4913,6 +4927,7 @@ mod tests {
         let page = ScanPage {
             session_live: true,
             total: None,
+            accepted: 11,
             duplicates: 4,
             ..ScanPage::product()
         };
@@ -4933,7 +4948,7 @@ mod tests {
     fn scan_diagnostic_content_is_not_uppercased() {
         let words = "MiXeD Diagnostic";
         assert_eq!(
-            scan_status_lines_with_total(Some(words), None, 0, None, None, 8),
+            scan_status_lines_with_total(Some(words), None, 0, None, 0, None, 8),
             vec![String::from(words)]
         );
         assert_eq!(

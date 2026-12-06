@@ -733,6 +733,11 @@ impl<'a> UrMultipartDecoder<'a> {
         self.inner.progress()
     }
 
+    /// Number of original source fragments reconstructed so far.
+    pub fn decoded_count(&self) -> usize {
+        self.inner.decoded_count()
+    }
+
     pub fn complete(&self) -> bool {
         self.inner.complete()
     }

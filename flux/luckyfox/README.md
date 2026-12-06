@@ -62,11 +62,12 @@ an active page to `POINT CAMERA AT QR`; captures with no completed decode do not
 the request set completes it shows `COMPUTING` while review is prepared. A request or unrelated QR
 before a seed plate shows `WRONG QR: SEED PLATE`; an unrelated or unknown QR with a live
 pre-pairing session shows `WRONG QR`. The `FRAMES` line has no total until the first usable
-UR header arrives (`FRAMES 3 TOTAL 23`), and a single-frame message shows `FRAMES 1 TOTAL 1`.
-`accepted` counts distinct fountain parts, not source fragments, so it may exceed `total`; the
-word `TOTAL` keeps the two quantities from reading as a capped fraction.
-`DECODED <accepted + duplicates> DUP <duplicates>` (`DECODED 7 DUP 2`) counts valid UR frames fed
-to the assembler, including repeats, matching forgebox's `fr`/`dup` semantics.
+UR header arrives (`FRAMES 3/23`), and a single-frame message shows `FRAMES 1/1`. Its numerator
+is the decoder's solved-source-fragment count, so it reaches the total exactly when assembly is
+complete. `accepted` counts distinct fountain equations, not reconstructed fragments, and may
+exceed `total`; it is diagnostic only. `DECODED <accepted + duplicates> DUP <duplicates>`
+(`DECODED 7 DUP 2`) counts valid UR frames fed to the assembler, including repeats, matching
+forgebox's `fr`/`dup` semantics.
 
 The first assembler-accepted frame latches its exact UR type for the active set. A later frame
 with a different known type is consumed as `WRONG QR` before assembly, preserving both the set
@@ -186,15 +187,15 @@ frames form one message or which words a failure gets.
 
 ```text
 SCAN REQUEST          the prompt row
-FRAMES 3 TOTAL 23     distinct accepted parts / declared source fragments
+FRAMES 3/23            reconstructed source fragments / declared source fragments
 HOME: CANCEL          the one gesture this page has
 ```
 
 Its live view uses the same 70% short-side aim frame as `--preview` and the product scan page.
 Before a usable header arrives the count is just `FRAMES 3`; a single-frame message reports
-`FRAMES 1 TOTAL 1`. A fountain sender can produce more distinct parts than the declared source
-fragment count, so `accepted` may exceed `total`; `TOTAL` labels the header value instead of
-implying a capped fraction.
+`FRAMES 1/1`. The numerator is the decoder's solved-fragment count, so it reaches the total
+exactly when assembly completes. Redundant fountain equations may make the diagnostic
+`accepted`/`DECODED` count larger, but they never push the progress numerator past the total.
 
 Nothing decoded reaches the glass — no QR text, no UR type name, no payload byte, no error code,
 because a QR the camera is pointed at carries whatever its author chose. A session that fails
@@ -206,7 +207,7 @@ in-flight decode; the carrier never waits for a decode, so decoding never blocks
 polling. The line schema below is a placeholder, not device output:
 
 ```text
-scan <captures>: t=<t_ms> <decode_ms|-> ms qr=<ok|none|skip> src=<frame|-> accepted=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->
+scan <captures>: t=<t_ms> <decode_ms|-> ms qr=<ok|none|skip> src=<frame|-> accepted=<n> solved=<n> duplicate=<n> ignored=<n> seen=<n> total=<n|->
 ```
 
 `captures` counts every carrier frame, including captures with no symbol and captures with no
@@ -217,11 +218,12 @@ completed this turn, not merely that the submission cadence skipped the capture.
 the source capture ordinal of the completing frame, or `-` when no decode completed this turn; an
 asynchronous completion may come from an earlier capture.
 
-`accepted` counts distinct frames that entered the message, `duplicate` counts frames the set
-already held, `ignored` counts payloads that were not usable text or could not be used by the
-session, and `seen` counts every decoded QR payload handed to the assembler, including non-UR
-payloads. `total` is the size declared by the first usable UR header, `-` before that header is
-available, and `1` for a single-frame message.
+`accepted` counts distinct fountain equations that entered the message, `solved` counts the
+original source fragments reconstructed by the decoder (the progress-bar numerator), `duplicate`
+counts frames the set already held, `ignored` counts payloads that were not usable text or could
+not be used by the session, and `seen` counts every decoded QR payload handed to the assembler,
+including non-UR payloads. `total` is the size declared by the first usable UR header, `-` before
+that header is available, and `1` for a single-frame message.
 
 Decoding uses Hybrid's local threshold binarizer with `TryHarder`, QR only. Large even-sized
 frames are box-downsampled 2x over the full field before thresholding; odd dimensions stay at

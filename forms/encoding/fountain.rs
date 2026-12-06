@@ -758,6 +758,11 @@ impl<'a> FountainDecoder<'a> {
         self.fragment_length
     }
 
+    /// Number of original source fragments reconstructed so far.
+    pub fn decoded_count(&self) -> usize {
+        self.decoded_count
+    }
+
     pub fn complete(&self) -> bool {
         // `>=`, not `==`: a single feed can resolve several slots through the
         // reduction cascade when combo parts arrive before their systematics,
@@ -1139,6 +1144,38 @@ mod tests {
             dec.progress(),
             99,
             "capped at 99 when all fragments are in (100 is expressed by complete)"
+        );
+        assert!(dec.complete());
+    }
+
+    #[test]
+    fn decoded_count_tracks_solved_fragments_not_received_equations() {
+        let data = b"Ten chars!";
+        let mut enc = FountainEncoder::new(data, 4).unwrap();
+        let p1 = enc.next_part().unwrap();
+        let p2 = enc.next_part().unwrap();
+        let _p3 = enc.next_part().unwrap();
+        let _p4 = enc.next_part().unwrap();
+        let mixed = enc.next_part().unwrap();
+
+        let mut dec = FountainDecoder::new();
+        assert!(dec.receive(mixed).unwrap());
+        assert_eq!(
+            dec.decoded_count(),
+            0,
+            "a mixed equation solves no source fragment yet"
+        );
+        assert_eq!(dec.progress(), 0);
+
+        assert!(dec.receive(p1).unwrap());
+        assert_eq!(dec.decoded_count(), 1);
+        assert_eq!(dec.progress(), 33);
+
+        assert!(dec.receive(p2).unwrap());
+        assert_eq!(
+            dec.decoded_count(),
+            3,
+            "the reduction cascade solves the last fragment"
         );
         assert!(dec.complete());
     }

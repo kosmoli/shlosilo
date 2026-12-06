@@ -394,6 +394,7 @@ mod tests {
             Progress {
                 seen: 3,
                 accepted: 2,
+                solved: 2,
                 duplicates: 1,
                 ignored: 0,
                 total: Some(2),
@@ -409,6 +410,7 @@ mod tests {
             Progress {
                 seen: 1,
                 accepted: 1,
+                solved: 1,
                 duplicates: 0,
                 ignored: 0,
                 total: Some(1),
