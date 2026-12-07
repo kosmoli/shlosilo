@@ -343,10 +343,17 @@ const SCAN_WORDS_ROWS: usize = layout::ROWS_MAX;
 /// submits nothing. A no-symbol completion leaves the payload empty and does not suppress a due
 /// submission; at most one decode remains in flight.
 ///
-/// The shipped default is 5, not the synchronous baseline's 4: Feather's sequential UR carousel
-/// changes every 80 ms; at 25 fps capture, cadence 4 gives 160 ms (exactly 2x) and phase-locks,
-/// stalling half the unique frames. Cadence 5 gives 200 ms and advances the phase by 40 ms.
+/// The shipped default is 5. At 25 fps capture, fixed cadence 5 gives 200 ms; against Feather's
+/// 80 ms sequential carousel that samples only a 24-of-60 subset. A deterministic 15 ms phase
+/// nudge after every cadence boundary makes the effective decode interval 215 ms: its phase walks
+/// 16 positions (gcd(215, 80) = 5 ms) and its frame index advances 43 per 16 decodes (coprime with
+/// 60), so every carousel frame is visited. No random source is involved.
 pub const DEFAULT_DECODE_EVERY: usize = 5;
+
+/// Extra capture-grid offset applied once per decode cadence. Fifteen milliseconds makes the
+/// effective interval `40 * decode_every + 15` ms, which is never a multiple of the 40 ms capture
+/// grid and therefore cannot collapse onto Feather's 80 ms carousel phases.
+const DECODE_PHASE_NUDGE_MS: u64 = 15;
 
 /// Maximum scan-page repaint rate. Captures and decode submissions keep their own cadence;
 /// only the glass is throttled, so a 25 fps camera does not stream full frames over SPI forever.
@@ -422,6 +429,11 @@ fn decode_submission_due(frame_no: usize, decode_every: usize, payload_ready: bo
         && decode_every != 0
         && !payload_ready
         && (frame_no - 1).is_multiple_of(decode_every)
+}
+
+/// Whether this capture ends a decode cadence and should offset the next capture grid.
+fn decode_phase_nudge_due(frame_no: usize, decode_every: usize) -> bool {
+    frame_no != 0 && decode_every != 0 && frame_no.is_multiple_of(decode_every)
 }
 
 /// The scan page's state that has to outlive one capture: failure, notices and actual-session
@@ -1103,6 +1115,9 @@ impl Frames for BoardScan<'_> {
         if decode_submission_due(frame_no, self.decode_every, payload.is_some()) {
             let plane = self.preview.frame();
             let _ = self.decode.submit_latest(frame_no, plane);
+        }
+        if decode_phase_nudge_due(frame_no, self.decode_every) {
+            thread::sleep(Duration::from_millis(DECODE_PHASE_NUDGE_MS));
         }
         payload
     }
@@ -4471,12 +4486,43 @@ mod tests {
     }
 
     #[test]
-    fn default_decode_cadence_does_not_lock_to_feather_80ms() {
+    fn default_decode_cadence_visits_every_feather_frame() {
         let capture_ms = 1000 / 25;
         let sender_ms = 80;
-        let decode_ms = capture_ms * DEFAULT_DECODE_EVERY;
-        assert_ne!(decode_ms % sender_ms, 0);
-        assert_eq!(decode_ms % sender_ms, 40);
+        let total = 60u64;
+        let decode_every = DEFAULT_DECODE_EVERY;
+        let mut elapsed_ms = 0;
+        let mut sampled = Vec::new();
+        for frame_no in 1..=(80 * decode_every) {
+            if decode_submission_due(frame_no, decode_every, false) {
+                sampled.push((elapsed_ms / sender_ms) % total);
+            }
+            elapsed_ms += capture_ms;
+            if decode_phase_nudge_due(frame_no, decode_every) {
+                elapsed_ms += DECODE_PHASE_NUDGE_MS;
+            }
+        }
+        let unique: std::collections::BTreeSet<_> = sampled.iter().copied().collect();
+        assert_eq!(unique.len() as u64, total, "sampled only {unique:?}");
+    }
+
+    #[test]
+    fn decode_phase_nudge_fires_once_per_cadence() {
+        for every in 1..=8usize {
+            let nudged: Vec<usize> = (1..=24usize)
+                .filter(|&frame_no| decode_phase_nudge_due(frame_no, every))
+                .collect();
+            assert_eq!(nudged.len(), 24 / every, "every={every}");
+            assert_eq!(
+                nudged[0], every,
+                "the first cadence boundary is frame `every`"
+            );
+            for pair in nudged.windows(2) {
+                assert_eq!(pair[1] - pair[0], every, "every={every}");
+            }
+        }
+        assert!(!decode_phase_nudge_due(0, 5));
+        assert!(!decode_phase_nudge_due(1, 0));
     }
 
     /// A failure is sticky: `ScanPage` has no way back, so a later count cannot paint over the
