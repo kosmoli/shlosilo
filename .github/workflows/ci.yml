@@ -446,6 +446,13 @@ jobs:
         run: |
           SHLOSILO_LIMITS=host cargo test --locked -p shlosilo-flux-shell -p shlosilo-flux-desktop
           SHLOSILO_LIMITS=luckyfox cargo test --locked -p shlosilo-flux-luckyfox
+      # The shell's device face. `flux/shell/Cargo.toml` names the `no_std` /
+      # allocation-free form as the evidence that a bare-metal carrier can link this
+      # crate, yet no job checked it: both real carriers depend on shell with default
+      # features, so a host-only `std` macro rode to main (201869a) behind a fully green
+      # run. Same shape as the keysource embedded check above, same smallest real profile.
+      - name: "Flux shell: device face (thumbv7em, no_std, no allocator)"
+        run: SHLOSILO_LIMITS=pico2 cargo check --locked -p shlosilo-flux-shell --no-default-features --target thumbv7em-none-eabihf
       # `make pico2-uf2` still feeds the ELF through elf2uf2-rs and then rewrites
       # the block family IDs in flux/pico2/pack_uf2.py (elf2uf2-rs tags every
       # block with the RP2040 family, which the RP2350 bootrom rejects, and it

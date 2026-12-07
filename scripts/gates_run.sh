@@ -69,6 +69,14 @@ cargo test --offline --release --no-default-features --features alloc-fallback,c
   && SHLOSILO_LIMITS=host cargo clippy --offline --all-targets -p shlosilo-flux-shell -p shlosilo-flux-desktop -- -D warnings \
   && SHLOSILO_LIMITS=luckyfox cargo clippy --offline --all-targets -p shlosilo-flux-luckyfox -- -D warnings
 ) > /tmp/g_fluxhost.log 2>&1; echo "FLUXHOST=$?"
+# The shell's device face (2026-12-08): FLUXHOST above compiles shell on the HOST face only,
+# because both real carriers (luckyfox, desktop) depend on it with default features. So the
+# `no_std` / allocation-free form `flux/shell/Cargo.toml` calls the evidence for a bare-metal
+# carrier had no step at all — a host-only `eprintln!` reached main (201869a) and every gate
+# stayed zero while `cargo check -p shlosilo-flux-shell --no-default-features --target
+# thumbv7em-none-eabihf` failed to resolve the macro. Same shape as the keysource embedded
+# check in CI; the smallest real bare-metal profile is named for the same reason as EMBED1.
+SHLOSILO_LIMITS=pico2 cargo check --offline -p shlosilo-flux-shell --no-default-features --target thumbv7em-none-eabihf > /tmp/g_shelldevice.log 2>&1; echo "SHELLDEVICE=$?"
 bash scripts/clippy.sh > /tmp/g_clippy.log 2>&1; echo "CLIPPY=$?"
 cargo check --offline --target armv7-unknown-linux-gnueabihf > /tmp/g_arm.log 2>&1; echo "ARM=$?"
 # The embedded faces are compile-surface checks, not carrier builds: name the smallest

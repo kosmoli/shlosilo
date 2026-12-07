@@ -781,16 +781,32 @@ fn refuse_pairing<C: Carrier>(carrier: &mut C, error: ShlosiloError) -> ShellErr
     }
 }
 
+/// Report the exact refusal kind on the operator/dev channel, never on the glass.
+///
+/// The screen deliberately carries only forms' fixed class words (split-code red line); the
+/// kind and context stay here so a real-device refusal is actionable without putting a code
+/// or request-derived text on screen.
+///
+/// Device face: a bare-metal carrier has no stderr to write to, and `eprintln!` is a `std`
+/// macro that does not even resolve in a `no_std` crate — an ungated call here broke the
+/// device build (201869a) with every host gate green. The dev channel is a host convenience;
+/// a carrier that wants one supplies its own through its own seam.
+#[cfg(feature = "std")]
+fn report_refusal(error: ShlosiloError) {
+    let code = ShlosiloErrorCode::from_shlosilo_error(error);
+    eprintln!("sign: refused error={error} code={code}");
+}
+
+/// Device face: nothing to report to, by construction — there is no channel in this layer.
+#[cfg(not(feature = "std"))]
+fn report_refusal(_error: ShlosiloError) {}
+
 fn refuse_with_text<C: Carrier>(
     carrier: &mut C,
     error: ShlosiloError,
     text: &'static CStr,
 ) -> ShellError {
-    let code = ShlosiloErrorCode::from_shlosilo_error(error);
-    // The glass deliberately carries only the fixed class words. Keep the exact kind and
-    // context on the operator/dev channel so a real-device refusal is actionable without
-    // putting a code or request-derived text on screen.
-    eprintln!("sign: refused error={error} code={code}");
+    report_refusal(error);
     let text = text
         .to_str()
         // A fixed CStr from forms is always UTF-8; the fallback keeps the fail-closed
