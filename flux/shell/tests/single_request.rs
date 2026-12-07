@@ -68,6 +68,17 @@ fn config<'a>(keys: ShellKeys<'a>) -> ShellConfig<'a> {
     }
 }
 
+/// How many times one event landed on the carrier's event log.
+///
+/// `contains` / `position` answer "did it happen" and "where first"; neither can tell
+/// "exactly once" from "at least once". A teardown hook that fires twice would drop a
+/// caller's key session a second time — or, if the order ever changed, drop it after the
+/// artifact is already visible — and both existing assertions would still pass. Counting
+/// is what turns the structural argument (one call site) into an executable constraint.
+fn occurrences(events: &[&'static str], name: &str) -> usize {
+    events.iter().filter(|event| **event == name).count()
+}
+
 #[test]
 fn single_sign_finishes_before_emit_and_reads_only_one_request() {
     let unsigned = include_bytes!("../../../tests/fixtures/core_regtest_p2sh_p2wpkh_331b.psbt");
@@ -103,6 +114,18 @@ fn single_sign_finishes_before_emit_and_reads_only_one_request() {
         .unwrap();
     let emitted = carrier.events.iter().position(|e| *e == "emit").unwrap();
     assert!(finished < emitted, "{:?}", carrier.events);
+    assert_eq!(
+        occurrences(&carrier.events, "sign_finished"),
+        1,
+        "a successful sign finishes exactly once: {:?}",
+        carrier.events
+    );
+    assert_eq!(
+        occurrences(&carrier.events, "emit"),
+        1,
+        "one signature leaves exactly one artifact: {:?}",
+        carrier.events
+    );
 }
 
 #[test]
@@ -126,7 +149,12 @@ fn a_cancel_never_calls_sign_finished() {
         Err(ShellError::Cancelled)
     );
     assert!(carrier.emitted.is_empty());
-    assert!(!carrier.events.contains(&"sign_finished"));
+    assert_eq!(
+        occurrences(&carrier.events, "sign_finished"),
+        0,
+        "a review cancelled before signing never finishes: {:?}",
+        carrier.events
+    );
 }
 
 #[test]
@@ -151,7 +179,18 @@ fn a_sign_failure_still_finishes_before_refusal_and_never_emits() {
         Err(ShellError::Refused)
     );
     assert!(carrier.emitted.is_empty());
-    assert!(carrier.events.contains(&"sign_finished"));
+    assert_eq!(
+        occurrences(&carrier.events, "sign_finished"),
+        1,
+        "a refused signature still finishes exactly once: {:?}",
+        carrier.events
+    );
+    assert_eq!(
+        occurrences(&carrier.events, "emit"),
+        0,
+        "a refused signature emits nothing: {:?}",
+        carrier.events
+    );
 }
 
 #[test]
@@ -169,7 +208,12 @@ fn an_empty_transport_is_distinct_from_an_exchange_reply() {
         ),
         Ok(SingleOutcome::NoRequest)
     );
-    assert!(!carrier.events.contains(&"sign_finished"));
+    assert_eq!(
+        occurrences(&carrier.events, "sign_finished"),
+        0,
+        "an empty transport never reaches signing: {:?}",
+        carrier.events
+    );
 }
 
 #[test]
