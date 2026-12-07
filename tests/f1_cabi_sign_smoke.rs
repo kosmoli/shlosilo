@@ -30,6 +30,7 @@
 #![cfg(feature = "alloc-fallback")]
 
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::error::ShlosiloErrorCode;
 use shlosilo::ffi::c_abi::r3::{shlosilo_sign_session_ffi, shlosilo_sign_typed_ffi};
 use shlosilo::ffi::c_abi::shlosilo_sign_ws_len;
 use shlosilo::ffi::error_code::OK;
@@ -192,16 +193,20 @@ fn f1_typed_entry_refuses_xmr_without_records() {
     let _ = actual;
 }
 
-/// Discriminating pin: a tampered payload dies at the PAYLOAD layer (-21,
-/// garbage plaintext) — BEFORE the retention check — while a clean payload
-/// reaches -34 (retention). Two distinct codes, two distinct layers.
+/// Discriminating pin: a tampered payload cannot authenticate under the
+/// active seed (SeedMismatch = -36) — BEFORE the retention check — while a
+/// clean payload reaches -34 (retention). Two distinct codes, two layers.
 #[test]
 fn f1_sign_typed_ffi_rejects_tampered_payload() {
     let mut bad = enc_payload();
     let mid = bad.len() / 2;
     bad[mid] ^= 0x01;
     let (rc, _actual) = sign_typed(&bad);
-    assert_eq!(rc, -21, "a tampered payload must fail at the payload layer");
+    assert_eq!(
+        rc,
+        ShlosiloErrorCode::SeedMismatch as i32,
+        "a tampered payload must fail seed authentication before the retention check"
+    );
 }
 
 #[test]

@@ -121,10 +121,10 @@ pub fn decrypt_export_payload_into(
     let msg_hash = keccak256::hash(raw_data)?;
     crate::types::phase_trace::mark(trace, crate::types::phase_trace::PHASE_SIG_VERIFY);
     if !check_monero_signature(&msg_hash, &view_pub, sig)? {
-        // Signature failure is a distinct diagnostic class from a malformed
-        // container (2026-10-11 split for on-device diagnosis): -40 vs -21.
+        // Signature failure under the active seed is the wrong-seed/request
+        // mismatch class, not a device crypto fault.
         return Err(crate::error::ShlosiloError::new(
-            crate::error::ShlosiloErrorKind::CryptoEd25519SignFailed,
+            crate::error::ShlosiloErrorKind::SeedMismatch,
         ));
     }
     crate::types::phase_trace::mark(trace, crate::types::phase_trace::PHASE_SIG_OK);
@@ -706,7 +706,9 @@ mod tests {
         )
         .unwrap();
         let (_, _, other_view, _) = make_keypair(99);
-        assert!(decrypt_export_payload(&enc, OUTPUT_EXPORT_MAGIC, &other_view).is_err());
+        let refused = decrypt_export_payload(&enc, OUTPUT_EXPORT_MAGIC, &other_view)
+            .expect_err("a different view key must be refused");
+        assert_eq!(refused.kind, crate::error::ShlosiloErrorKind::SeedMismatch);
     }
 
     #[test]

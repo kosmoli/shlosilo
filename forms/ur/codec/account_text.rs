@@ -1,6 +1,6 @@
 //! Account-export text formats (S2 export legs).
 //!
-//! Three of the five export shapes a "connect software wallet" screen has to
+//! Three of the five export shapes a "connect app" screen has to
 //! offer are **plain text**, not BC-UR:
 //!
 //! | shape | consumer | why text |
@@ -180,7 +180,7 @@ pub fn monero_viewkey_json_labelled(
 
 // === format registry (what the export screen lists) =========================
 
-/// The five export shapes the "connect software wallet" screen offers, in the
+/// The five export shapes the "connect app" screen offers, in the
 /// order they are listed to the operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {

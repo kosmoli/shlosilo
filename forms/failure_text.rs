@@ -27,15 +27,15 @@ use crate::error::ShlosiloErrorCode;
 /// (class only — the split-code rule keeps diagnostics out of user text).
 pub fn sign_failure_text(code: i32) -> &'static CStr {
     match code {
-        // KeyImageRecordsMissing / KeyImageRecordsMismatch: the wallet's key
+        // KeyImageRecordsMissing / KeyImageRecordsMismatch: the request's key
         // image picture is out of step with the device's retention (fix37 fp
         // binding refuses / v2 gap policy refuses / mismatch guard refuses).
         x if x == ShlosiloErrorCode::KeyImageRecordsMissing as i32
             || x == ShlosiloErrorCode::KeyImageRecordsMismatch as i32 =>
         {
             c"SIGN FAILED
-WALLET KEY IMAGES OUT OF DATE
-RE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
+KEY IMAGES OUT OF DATE
+RE-RUN THE KEY IMAGE SYNC, THEN RETRY"
         }
         // ReviewedPayloadMismatch: the request mutated between the review page and the
         // signature. Not a request-shape problem (the same bytes would have signed a
@@ -44,7 +44,7 @@ RE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
         x if x == ShlosiloErrorCode::ReviewedPayloadMismatch as i32 => {
             c"SIGN FAILED
 REQUEST CHANGED AFTER REVIEW
-SCAN THE REQUEST AGAIN FROM YOUR WALLET"
+SCAN THE REQUEST AGAIN"
         }
         // BufferTooSmall: signed output or request exceeded a fixed buffer
         // (too many inputs / outputs for one transaction).
@@ -75,17 +75,17 @@ RE-SCAN THE REQUEST"
         }
         // InvalidDerivationPath: the request asked for a path this device does
         // not derive (foreign purpose / wrong account depth). Retrying the same
-        // request cannot help, so the hint must send the user back to the wallet.
+        // request cannot help, so the hint must send the user back to the request source.
         x if x == ShlosiloErrorCode::InvalidDerivationPath as i32 => {
             c"SIGN FAILED
 REQUEST PATH NOT SUPPORTED
-USE A STANDARD ACCOUNT FROM THIS WALLET"
+USE A STANDARD ACCOUNT"
         }
-        // UnsupportedNetwork: the request's network does not match the wallet's.
+        // UnsupportedNetwork: the request's network does not match the selected network.
         x if x == ShlosiloErrorCode::UnsupportedNetwork as i32 => {
             c"SIGN FAILED
 NETWORK NOT RECOGNIZED
-CHECK THE WALLET NETWORK SETTING"
+CHECK THE NETWORK SETTING"
         }
         // UnsupportedChainKind / MultisigNotSupported / FeatureNotImplemented:
         // a shape this firmware does not sign yet (e.g. a multisig account or a
@@ -99,6 +99,14 @@ CHECK THE WALLET NETWORK SETTING"
 REQUEST TYPE NOT SUPPORTED
 USE A SINGLE-KEY ACCOUNT"
         }
+        // SeedMismatch: the request envelope does not verify under the
+        // active seed. The actionable cause is a seed/request mismatch, not a
+        // device signing fault.
+        x if x == ShlosiloErrorCode::SeedMismatch as i32 => {
+            c"SIGN FAILED
+SEED DOES NOT MATCH
+SCAN THE MATCHING SEED PLATE"
+        }
         // CryptoError: the signing math itself failed (bad request key material
         // or an internal fault). A retry is worth one attempt.
         x if x == ShlosiloErrorCode::CryptoError as i32 => {
@@ -107,16 +115,16 @@ DEVICE COULD NOT COMPLETE THE SIGNATURE
 RETRY ONCE, THEN REPORT THE DEVICE"
         }
         // PsbtOwnershipRejected: the request's derivation records name a
-        // different wallet. Distinct from "NETWORK NOT RECOGNIZED" - this is
+        // different seed. Distinct from "NETWORK NOT RECOGNIZED" - this is
         // about WHOSE keys, not which chain.
         x if x == ShlosiloErrorCode::PsbtOwnershipRejected as i32 => {
             c"SIGN FAILED
-REQUEST NOT FROM THIS WALLET
-USE THE WALLET THIS DEVICE WAS SET UP FOR"
+REQUEST NOT FROM THIS SEED
+SCAN THE MATCHING SEED PLATE"
         }
         // PrevoutMissing: an input arrived with no prevout data, so the device
         // cannot tell which script it would be satisfying. Not a normal request
-        // shape (the wallet could not fetch the previous transaction); the user's
+        // shape (the request source could not fetch the previous transaction); the user's
         // move is to re-create the payment, not to retry this one.
         x if x == ShlosiloErrorCode::PrevoutMissing as i32 => {
             c"SIGN FAILED
@@ -136,14 +144,16 @@ REBOOT THE DEVICE AND RETRY"
 /// class (2026-10-11 split + 2026-10-29 record-cap class).
 pub fn pairing_failure_reason(code: i32) -> &'static CStr {
     match code {
-        // -20: wallet too large for pairing (record/details cap).
+        // -20: request too large for pairing (record/details cap).
         x if x == ShlosiloErrorCode::BufferTooSmall as i32 => c"TOO MANY OUTPUTS FOR THIS DEVICE",
         // -21: container shape.
         x if x == ShlosiloErrorCode::EncodingError as i32 => c"OUTPUT FORMAT NOT RECOGNIZED",
+        // -36: request envelope verified against a different seed.
+        x if x == ShlosiloErrorCode::SeedMismatch as i32 => c"SEED DOES NOT MATCH",
         // -40: envelope signature.
         x if x == ShlosiloErrorCode::CryptoError as i32 => c"OUTPUT SIGNATURE CHECK FAILED",
         // -15: pk1/pk2 ownership binding.
-        x if x == ShlosiloErrorCode::PsbtOwnershipRejected as i32 => c"OUTPUT NOT FROM THIS WALLET",
+        x if x == ShlosiloErrorCode::PsbtOwnershipRejected as i32 => c"OUTPUT NOT FROM THIS SEED",
         // -2: data error.
         x if x == ShlosiloErrorCode::InvalidArgument as i32 => c"DATA ERROR",
         _ => c"UNRECOGNIZED OUTPUT",
@@ -155,9 +165,20 @@ pub fn pairing_failure_reason(code: i32) -> &'static CStr {
 pub fn pairing_failure_hint(code: i32) -> &'static CStr {
     if code == ShlosiloErrorCode::BufferTooSmall as i32 {
         c"DEVICE LIMIT REACHED"
+    } else if code == ShlosiloErrorCode::SeedMismatch as i32 {
+        c"SCAN THE MATCHING SEED PLATE"
     } else {
         c"MOVE CAMERA AWAY, RETRY"
     }
+}
+
+/// Full three-line pairing failure page for the signer shell. The pairing leg
+/// must not borrow the generic sign-failure template: a wrong seed is an input
+/// mismatch, not a device signing fault.
+pub fn pairing_seed_mismatch_text() -> &'static CStr {
+    c"PAIRING FAILED
+SEED DOES NOT MATCH
+SCAN THE MATCHING SEED PLATE"
 }
 
 /// Prompt for the seed-plate scan page.

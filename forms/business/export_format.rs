@@ -47,7 +47,7 @@ fn err() -> ShlosiloError {
 /// Optional strings a format may carry. All borrowed: nothing here allocates.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExportLabels<'a> {
-    /// Wallet name (formats 2 and 5 carry one).
+    /// Export label (formats 2 and 5 carry one).
     pub label: Option<&'a str>,
     /// `name` written on each hdkey entry (reference firmware writes its brand).
     pub key_name: Option<&'a str>,

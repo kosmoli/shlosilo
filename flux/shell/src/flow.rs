@@ -34,6 +34,8 @@
 //! that a review happened, because nothing in a replaceable shell can. See the crate
 //! docs and the slice report for where that guarantee actually lives today.
 
+use core::ffi::CStr;
+
 use shlosilo::business::review;
 use shlosilo::business::sign::{carve_sign_ws, sign_reviewed_ws, SignInput, WalletKiRecord};
 use shlosilo::business::xmr_pairing::{
@@ -633,12 +635,12 @@ fn pairing_leg<C: Carrier>(
     // Pairing produces Cake's key-image shape too; reject a contradictory
     // session-declared dialect before carving, deriving keys or parsing.
     if let Err(e) = config.keys.validate_cake_profile() {
-        return Err(refuse(carrier, e));
+        return Err(refuse_pairing(carrier, e));
     }
     // Workspace first (the same order forms' FFI entry uses): a span too small is a
     // capacity answer with forms' words, never a partial carve.
     let Some(mut pairing_ws) = carve_pairing_ws(sign_ws) else {
-        return Err(refuse(
+        return Err(refuse_pairing(
             carrier,
             ShlosiloError::with_context(
                 ShlosiloErrorKind::BufferTooSmall,
@@ -652,14 +654,14 @@ fn pairing_leg<C: Carrier>(
     // the refusals below — zeroizes them.
     let keys = match monero_keys(config.keys.seed()) {
         Ok(keys) => keys,
-        Err(e) => return Err(refuse(carrier, e)),
+        Err(e) => return Err(refuse_pairing(carrier, e)),
     };
     // Entropy → RNG, the sanctioned derivation (Z2.4d-3): HKDF over the caller's slice with
     // a context that absorbs THIS request's container bytes, so two different exports can
     // never share a nonce/k even if the caller lends the same entropy twice.
     let mut rng = match export_encrypt_rng(config.entropy, &export_context(payload)) {
         Ok(rng) => rng,
-        Err(e) => return Err(refuse(carrier, ShlosiloError::from(e))),
+        Err(e) => return Err(refuse_pairing(carrier, ShlosiloError::from(e))),
     };
     let outcome = match process_output_export_with_records(
         keys.view.expose(),
@@ -673,7 +675,7 @@ fn pairing_leg<C: Carrier>(
         None,
     ) {
         Ok(outcome) => outcome,
-        Err(e) => return Err(refuse(carrier, e)),
+        Err(e) => return Err(refuse_pairing(carrier, e)),
     };
     Ok(outcome.written)
 }
@@ -764,11 +766,32 @@ const SIGN_FAILURE_FALLBACK: &str = "SIGN FAILED";
 /// "nothing was signed" fact explicit without re-introducing a code.
 fn refuse<C: Carrier>(carrier: &mut C, error: ShlosiloError) -> ShellError {
     let code = ShlosiloErrorCode::from_shlosilo_error(error);
+    refuse_with_text(carrier, error, failure_text::sign_failure_text(code))
+}
+
+/// Pairing has its own failure page: a seed mismatch is an input mismatch, not
+/// a device signing fault. Other pairing failures keep the existing sign-page
+/// vocabulary until they receive an equally specific class.
+fn refuse_pairing<C: Carrier>(carrier: &mut C, error: ShlosiloError) -> ShellError {
+    let code = ShlosiloErrorCode::from_shlosilo_error(error);
+    if code == ShlosiloErrorCode::SeedMismatch as i32 {
+        refuse_with_text(carrier, error, failure_text::pairing_seed_mismatch_text())
+    } else {
+        refuse(carrier, error)
+    }
+}
+
+fn refuse_with_text<C: Carrier>(
+    carrier: &mut C,
+    error: ShlosiloError,
+    text: &'static CStr,
+) -> ShellError {
+    let code = ShlosiloErrorCode::from_shlosilo_error(error);
     // The glass deliberately carries only the fixed class words. Keep the exact kind and
     // context on the operator/dev channel so a real-device refusal is actionable without
     // putting a code or request-derived text on screen.
     eprintln!("sign: refused error={error} code={code}");
-    let text = failure_text::sign_failure_text(code)
+    let text = text
         .to_str()
         // A fixed CStr from forms is always UTF-8; the fallback keeps the fail-closed
         // property if that ever stops being true (never show raw bytes on a screen).

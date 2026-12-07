@@ -325,9 +325,9 @@ mod tests {
 
     #[test]
     fn a_wrap_never_cuts_a_word_that_would_fit_on_the_next_row() {
-        // The board run that motivated this: "…this device has set up for" arrived as
+        // The board run that motivated this: a long hint arrived as
         // "…this d" / "evice has set up for", which reads as a typo.
-        let line = "use the wallet this device has set up for";
+        let line = "scan the matching seed plate";
         let rows = wrap_line(line, BODY_COLS);
         for row in &rows {
             assert!(row.chars().count() <= BODY_COLS, "row too long: {row:?}");
@@ -343,8 +343,8 @@ mod tests {
             );
         }
         assert!(
-            rows.iter().any(|r| r.contains("device")),
-            "device must stay whole: {rows:?}"
+            rows.iter().any(|r| r.contains("seed")),
+            "seed must stay whole: {rows:?}"
         );
     }
 

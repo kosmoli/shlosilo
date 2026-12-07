@@ -10,8 +10,8 @@ the wiring contract is pinned at the source level (same approach as
 test_pairing_flow.py's STATIC half).
 
 Pinned contract (2026-10-09):
-  1. single-frame leg, no session: prompt "import a wallet first /
-     scan the plate first" + keep scanning -- sign_run is ONLY reachable behind the
+  1. single-frame leg, no session: prompt "scan seed plate first" + keep
+     scanning -- sign_run is ONLY reachable behind the
      explicit one-shot 'sign fixture' arm;
   2. multipart completion leg, no session: same prompt + ur_intake_reset() +
      keep scanning, again arm-gated before sign_run;
@@ -21,8 +21,8 @@ Pinned contract (2026-10-09):
 
 DYNAMIC half: not reachable from the host -- the guard is pure firmware C
 routing (scan frame -> sign_run), with no FFI surface to drive it. The
-on-device check is the acceptance run: scan xmr-txunsigned with no wallet ->
-"import a wallet first / scan the plate first" on screen + "keep scanning" on UART0.
+on-device check is the acceptance run: scan xmr-txunsigned with no seed session ->
+"scan seed plate first" on screen + "keep scanning" on UART0.
 
 Run: python3 flux/forgebox/scripts/test_no_session_sign_guard.py
 """
@@ -35,6 +35,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 PRODUCT_TASK = REPO / "flux/forgebox/src/tasks/product_task.c"
 SE_SMOKE = REPO / "flux/forgebox/src/tasks/se_smoke.c"
+FAILURE_TEXT = REPO / "forms/failure_text.rs"
 
 fails = []
 
@@ -63,6 +64,7 @@ def block(src: str, opener: str) -> str:
 def main() -> int:
     src = PRODUCT_TASK.read_text(encoding="utf-8")
     se = SE_SMOKE.read_text(encoding="utf-8")
+    failure_src = FAILURE_TEXT.read_text(encoding="utf-8")
 
     print("== no-session sign guard (Bug A, product_task.c)")
 
@@ -71,7 +73,7 @@ def main() -> int:
     pin(
         "prompt lives in the STATUS slot (l1) with progress cleared",
         'UiScanProgress(0);' in block(src, "static void no_session_prompt(void)")
-        and 'UiScanInfo("import a wallet first", "", "", "");' in block(src, "static void no_session_prompt(void)"),
+        and 'UiScanInfo("scan seed plate first", "", "", "");' in block(src, "static void no_session_prompt(void)"),
     )
     pin(
         "status-slot lifecycle: QR out of view clears slot + re-arms prompt",
@@ -122,8 +124,8 @@ def main() -> int:
     pin("single-frame: arm consumed one-shot", "g_fixture_sign_ok = 0;" in single)
     # follow-up (2026-10-09): the single-frame no-session leg runs the SAME
     # type filter as the multipart completion leg BEFORE the import prompt --
-    # a non-sign frame with no session is "not a sign request", not "import a
-    # wallet first" (the pre-filter shape prompted import for every type).
+    # a non-sign frame with no session is "not a sign request", not "scan seed
+    # plate first" (the pre-filter shape prompted import for every type).
     pin(
         "single-frame: type filter before the no-session prompt",
         "ur_type_is_sign(g_ur_type)" in single
@@ -139,8 +141,8 @@ def main() -> int:
     # 2. shared prompt copy
     prompt = block(src, "static void no_session_prompt(void)")
     pin(
-        "prompt copy: single line 'import a wallet first'",
-        "import a wallet first" in prompt and "scan the plate first" not in prompt,
+        "prompt copy: single line 'scan seed plate first'",
+        "scan seed plate first" in prompt and "scan the plate first" not in prompt,
     )
 
     # 3. multipart completion leg
@@ -240,7 +242,7 @@ if __name__ == "__main__":
     #    three failure classes (format -21 / signature -40 / ownership -15)
     pin(
         "pairing failure vocabulary split by class",
-        '"output format not recognized"' in src
-        and '"output signature check failed"' in src
-        and '"output not from this wallet"' in src,
+        '"OUTPUT FORMAT NOT RECOGNIZED"' in failure_src
+        and '"OUTPUT SIGNATURE CHECK FAILED"' in failure_src
+        and '"OUTPUT NOT FROM THIS SEED"' in failure_src,
     )

@@ -27,10 +27,11 @@ use shlosilo::chain::xmr::key_image_export::{encrypt_export_payload_into, OUTPUT
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text::{
-    pairing_failure_hint, pairing_failure_reason, seed_scan_alive, seed_scan_computing,
-    seed_scan_key_loaded, seed_scan_key_replaced, seed_scan_need_session, seed_scan_point_to_qr,
-    seed_scan_prompt, seed_scan_rejected, seed_scan_scanning, seed_scan_unreadable,
-    seed_scan_wrong_plate, seed_scan_wrong_qr, seed_scan_wrong_unsigned, sign_failure_text,
+    pairing_failure_hint, pairing_failure_reason, pairing_seed_mismatch_text, seed_scan_alive,
+    seed_scan_computing, seed_scan_key_loaded, seed_scan_key_replaced, seed_scan_need_session,
+    seed_scan_point_to_qr, seed_scan_prompt, seed_scan_rejected, seed_scan_scanning,
+    seed_scan_unreadable, seed_scan_wrong_plate, seed_scan_wrong_qr, seed_scan_wrong_unsigned,
+    sign_failure_text,
 };
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
@@ -48,15 +49,19 @@ use rand_chacha::rand_core::SeedableRng as _;
 fn sign_failure_text_matches_fixed_vocabulary() {
     assert_eq!(
         sign_failure_text(-34).to_bytes(),
-        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
+        b"SIGN FAILED\nKEY IMAGES OUT OF DATE\nRE-RUN THE KEY IMAGE SYNC, THEN RETRY"
     );
     assert_eq!(
         sign_failure_text(-35).to_bytes(),
-        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
+        b"SIGN FAILED\nKEY IMAGES OUT OF DATE\nRE-RUN THE KEY IMAGE SYNC, THEN RETRY"
+    );
+    assert_eq!(
+        sign_failure_text(ShlosiloErrorCode::SeedMismatch as i32).to_bytes(),
+        b"SIGN FAILED\nSEED DOES NOT MATCH\nSCAN THE MATCHING SEED PLATE"
     );
     assert_eq!(
         sign_failure_text(ShlosiloErrorCode::ReviewedPayloadMismatch as i32).to_bytes(),
-        b"SIGN FAILED\nREQUEST CHANGED AFTER REVIEW\nSCAN THE REQUEST AGAIN FROM YOUR WALLET"
+        b"SIGN FAILED\nREQUEST CHANGED AFTER REVIEW\nSCAN THE REQUEST AGAIN"
     );
     assert_eq!(
         sign_failure_text(-20).to_bytes(),
@@ -79,11 +84,11 @@ fn sign_failure_text_matches_fixed_vocabulary() {
     );
     assert_eq!(
         sign_failure_text(-32).to_bytes(),
-        b"SIGN FAILED\nREQUEST PATH NOT SUPPORTED\nUSE A STANDARD ACCOUNT FROM THIS WALLET"
+        b"SIGN FAILED\nREQUEST PATH NOT SUPPORTED\nUSE A STANDARD ACCOUNT"
     );
     assert_eq!(
         sign_failure_text(-12).to_bytes(),
-        b"SIGN FAILED\nNETWORK NOT RECOGNIZED\nCHECK THE WALLET NETWORK SETTING"
+        b"SIGN FAILED\nNETWORK NOT RECOGNIZED\nCHECK THE NETWORK SETTING"
     );
     for code in [-10, -13, -14] {
         assert_eq!(
@@ -98,7 +103,7 @@ fn sign_failure_text_matches_fixed_vocabulary() {
     );
     assert_eq!(
         sign_failure_text(-15).to_bytes(),
-        b"SIGN FAILED\nREQUEST NOT FROM THIS WALLET\nUSE THE WALLET THIS DEVICE WAS SET UP FOR"
+        b"SIGN FAILED\nREQUEST NOT FROM THIS SEED\nSCAN THE MATCHING SEED PLATE"
     );
     // -16: the request carried no prevout for an input (the wallet could not
     // fetch the previous transaction). Distinct from ownership: there we know the
@@ -183,6 +188,19 @@ fn pairing_failure_words_match_fixed_vocabulary() {
         pairing_failure_hint(-21).to_bytes(),
         b"MOVE CAMERA AWAY, RETRY"
     );
+    // -36: request envelope verified against a different seed.
+    assert_eq!(
+        pairing_failure_reason(-36).to_bytes(),
+        b"SEED DOES NOT MATCH"
+    );
+    assert_eq!(
+        pairing_failure_hint(-36).to_bytes(),
+        b"SCAN THE MATCHING SEED PLATE"
+    );
+    assert_eq!(
+        pairing_seed_mismatch_text().to_bytes(),
+        b"PAIRING FAILED\nSEED DOES NOT MATCH\nSCAN THE MATCHING SEED PLATE"
+    );
     // -40: envelope signature
     assert_eq!(
         pairing_failure_reason(-40).to_bytes(),
@@ -191,7 +209,7 @@ fn pairing_failure_words_match_fixed_vocabulary() {
     // -15: pk1/pk2 ownership binding
     assert_eq!(
         pairing_failure_reason(-15).to_bytes(),
-        b"OUTPUT NOT FROM THIS WALLET"
+        b"OUTPUT NOT FROM THIS SEED"
     );
     // -2: data error
     assert_eq!(pairing_failure_reason(-2).to_bytes(), b"DATA ERROR");
@@ -224,6 +242,7 @@ fn every_fixed_ui_entry_is_ascii_uppercase() {
     for code in [
         ShlosiloErrorCode::KeyImageRecordsMissing as i32,
         ShlosiloErrorCode::KeyImageRecordsMismatch as i32,
+        ShlosiloErrorCode::SeedMismatch as i32,
         ShlosiloErrorCode::ReviewedPayloadMismatch as i32,
         ShlosiloErrorCode::BufferTooSmall as i32,
         ShlosiloErrorCode::EncodingError as i32,
@@ -241,11 +260,12 @@ fn every_fixed_ui_entry_is_ascii_uppercase() {
     ] {
         assert_upper(sign_failure_text(code).to_str().unwrap());
     }
-    for code in [-20, -21, -40, -15, -2, -1, 0, 12_345] {
+    for code in [-20, -21, -36, -40, -15, -2, -1, 0, 12_345] {
         assert_upper(pairing_failure_reason(code).to_str().unwrap());
         assert_upper(pairing_failure_hint(code).to_str().unwrap());
     }
     for words in [
+        pairing_seed_mismatch_text(),
         seed_scan_prompt(),
         seed_scan_alive(),
         seed_scan_computing(),
@@ -278,7 +298,7 @@ fn fp_mismatch_chain_reaches_visible_word() {
     assert_eq!(code, -34);
     assert_eq!(
         sign_failure_text(code).to_bytes(),
-        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
+        b"SIGN FAILED\nKEY IMAGES OUT OF DATE\nRE-RUN THE KEY IMAGE SYNC, THEN RETRY"
     );
 
     let err = ShlosiloError::new(ShlosiloErrorKind::KeyImageRecordMismatch);
@@ -286,7 +306,26 @@ fn fp_mismatch_chain_reaches_visible_word() {
     assert_eq!(code, -35);
     assert_eq!(
         sign_failure_text(code).to_bytes(),
-        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY"
+        b"SIGN FAILED\nKEY IMAGES OUT OF DATE\nRE-RUN THE KEY IMAGE SYNC, THEN RETRY"
+    );
+}
+
+#[test]
+fn seed_mismatch_chain_reaches_visible_words() {
+    let err = ShlosiloError::new(ShlosiloErrorKind::SeedMismatch);
+    let code = ShlosiloErrorCode::from_shlosilo_error(err);
+    assert_eq!(code, ShlosiloErrorCode::SeedMismatch as i32);
+    assert_eq!(
+        sign_failure_text(code).to_bytes(),
+        b"SIGN FAILED\nSEED DOES NOT MATCH\nSCAN THE MATCHING SEED PLATE"
+    );
+    assert_eq!(
+        pairing_failure_reason(code).to_bytes(),
+        b"SEED DOES NOT MATCH"
+    );
+    assert_eq!(
+        pairing_failure_hint(code).to_bytes(),
+        b"SCAN THE MATCHING SEED PLATE"
     );
 }
 

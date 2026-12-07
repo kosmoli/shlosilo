@@ -1,6 +1,6 @@
-//! Account-export FFI: session handle + format id → the bytes a wallet scans.
+//! Account-export FFI: session handle + format id → the bytes an app scans.
 //!
-//! The device's "connect software wallet" screen lists five wire shapes (see
+//! The device's "connect app" screen lists five wire shapes (see
 //! `business::export_format::ExportFormat`) and has to turn the one the operator
 //! picked into a QR payload. This entry is that turn: it takes the live
 //! `KeySession` (the seed stays inside the library, as everywhere else), the

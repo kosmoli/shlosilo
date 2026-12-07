@@ -435,7 +435,7 @@ static void __attribute__((noinline)) RunDump(void)
 /* 'sign fixture': arm the ONE-SHOT legacy fixture-key sign (product_task.c).
  * The next scanned sign UR signs with the idx12 fixture key exactly as the
  * old no-session fallback did, then the arm clears. Smoke/acceptance anchor
- * runs only -- the product flow prompts "import a wallet first" instead. */
+ * runs only -- the product flow prompts "scan seed plate first" instead. */
 static void __attribute__((noinline)) RunSignFixture(void)
 {
     if (ProductSignFixtureArm == NULL) {

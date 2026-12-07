@@ -162,7 +162,7 @@ fn a_wrong_seed_refuses_without_printing_a_review() {
     let (ok, stdout, stderr) = dump_pages(&frames, &wrong_seed);
     assert!(
         !ok,
-        "a container this wallet cannot decrypt must not end in success\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        "a container this seed cannot decrypt must not end in success\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     let rows = row_texts(&stdout);
     assert!(
@@ -173,7 +173,7 @@ fn a_wrong_seed_refuses_without_printing_a_review() {
         !rows.iter().any(|row| row.starts_with("SEND ")),
         "no amount row may exist for a refused request\nrows: {rows:#?}"
     );
-    // forms' word table for the encoding class, verbatim — never a code, never the payload.
+    // forms' word table for seed mismatch, verbatim — never a code, never the payload.
     // Reassembled from the rows because the glass wraps at 21 columns.
     let words = rows.join(" ");
     assert!(
@@ -181,8 +181,8 @@ fn a_wrong_seed_refuses_without_printing_a_review() {
         "the refusal must print forms' fixed words\nrows: {rows:#?}"
     );
     assert!(
-        words.contains("REQUEST DATA NOT RECOGNIZED"),
-        "the encoding-class phrase, not a diagnostic\nrows: {rows:#?}"
+        words.contains("SEED DOES NOT MATCH") && words.contains("SCAN THE MATCHING SEED PLATE"),
+        "the seed-mismatch phrase and its recovery action, not a diagnostic\nrows: {rows:#?}"
     );
     assert!(
         !stdout.contains(LAB_ADDRESS),

@@ -198,8 +198,8 @@ fn a_wrong_view_key_refuses_and_draws_no_page() {
     match refused {
         Err(error) => assert_eq!(
             error.kind,
-            ShlosiloErrorKind::EncodingInvalidFormat,
-            "a container this wallet cannot decrypt is an invalid request, not a capacity problem"
+            ShlosiloErrorKind::SeedMismatch,
+            "a container that cannot authenticate under this seed is a seed mismatch, not a capacity problem"
         ),
         Ok(view) => panic!(
             "a wrong view key produced a {} row page: {:?}",

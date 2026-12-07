@@ -301,7 +301,7 @@ fn fp_mismatch_error_reaches_fixed_screen_word() {
     assert_eq!(code, -34, "the fp-mismatch refusal must map to FFI -34");
     assert_eq!(
         sign_failure_text(code).to_bytes(),
-        b"SIGN FAILED\nWALLET KEY IMAGES OUT OF DATE\nRE-RUN THE WALLET KEY IMAGE SYNC, THEN RETRY",
+        b"SIGN FAILED\nKEY IMAGES OUT OF DATE\nRE-RUN THE KEY IMAGE SYNC, THEN RETRY",
         "the refusal must surface as the fixed visible word (split-code red line)"
     );
 }

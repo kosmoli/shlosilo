@@ -813,7 +813,9 @@ pub(crate) fn decrypt_unsigned_txset_with_chacha_key(
     let view_pub = (ED25519_BASEPOINT_TABLE * &v_scalar).compress().to_bytes();
     let msg_hash = crate::encoding::keccak256::hash(raw_data)?;
     if !check_monero_signature(&msg_hash, &view_pub, sig_bytes)? {
-        return Err(err());
+        return Err(crate::error::ShlosiloError::new(
+            crate::error::ShlosiloErrorKind::SeedMismatch,
+        ));
     }
 
     // 2. ChaCha20-Legacy decryption
@@ -1207,7 +1209,9 @@ pub fn decrypt_and_parse_unsigned_tx<'a>(
     let view_pub = (ED25519_BASEPOINT_TABLE * &*v_scalar).compress().to_bytes();
     let msg_hash = crate::encoding::keccak256::hash(raw_data)?;
     if !check_monero_signature(&msg_hash, &view_pub, sig_bytes)? {
-        return Err(err());
+        return Err(crate::error::ShlosiloError::new(
+            crate::error::ShlosiloErrorKind::SeedMismatch,
+        ));
     }
 
     let ct = &raw_data[NONCE_LEN..];

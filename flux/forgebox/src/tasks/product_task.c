@@ -2065,7 +2065,7 @@ static int ur_type_unsupported(const char *type)
  * be the silent FALLBACK whenever a sign UR was scanned with NO session --
  * the device signed with the smoke-anchor fixture key and the wallet rejected
  * the result (Cake rc=-21, wrong key). No-session sign requests now prompt
- * "import a wallet first" prompt + keep scanning.
+ * "scan seed plate first" prompt + keep scanning.
  *
  * The legacy path is preserved as an EXPLICIT one-shot entry instead: the
  * smoke/acceptance anchor run ('sign fixture' dev console, se_smoke.c) arms
@@ -2323,7 +2323,7 @@ static void no_session_prompt(void)
      * the prompt instead of a stale 'scanning N%'); redundant copy lines
      * removed per 2026-10-09 UI review. */
     UiScanProgress(0);
-    UiScanInfo("import a wallet first", "", "", "");
+    UiScanInfo("scan seed plate first", "", "", "");
 }
 
 /* One scanned frame that starts with "ur:". Single-part frames sign right
@@ -3037,7 +3037,7 @@ static void hold_failure_page(void)
 
 /* ---------------- UR carousel session (F3 output side) ---------------- */
 
-/* ---------------- S2 account export ("connect software wallet") -----------
+/* ---------------- S2 account export ("connect app") -------------------
  *
  * The six wire shapes live in forms (`business::export_format`); this side only
  * carries the choice. Labels come straight from the library so the menu and the
@@ -3143,7 +3143,7 @@ static void export_show(unsigned id)
         g_export_qr = 1;
         g_export_static = 0;    /* the carousel runs */
         UiGotoPage(UI_PAGE_QR);
-        UiSetLast("export: scan with wallet");
+        UiSetLast("export: scan to connect");
         return;
     }
 
@@ -3179,7 +3179,7 @@ static void export_show(unsigned id)
     UiShowQrFrame((const char *)buf, 0, 1);     /* copies into QR scratch */
     memset(buf, 0, cap);                        /* the view key was in there */
     SramFree(buf);
-    UiSetLast("export: scan with wallet");
+    UiSetLast("export: scan to connect");
 }
 
 /* Polled from the idle branch while the list page is up. */

@@ -307,7 +307,7 @@ fn draw_zones(ok_label: &str, back_label: &str) {
 /// Used by the `ui ur` job: the payload is split by the core's
 /// `UrMultipartEncoder` (fountain frames, 200 B fragments) and each frame
 /// is drawn briefly, cycling - which is how anything larger than a single
-/// QR can be handed to a scanning wallet (a 3458-byte XMR signature is
+/// QR can be handed to a scanning app (a 3458-byte XMR signature is
 /// well past the ~2953-byte single-frame v40/ECC-L ceiling).
 pub fn qr_carousel_frame(content: &str, seq: usize, total: usize) -> Result<(), ()> {
     clear(false);
@@ -355,7 +355,7 @@ pub fn draw(page: Page, qr_text: Option<&str>) -> Result<(), ()> {
             draw_zones("sign", "back");
         }
         Page::Qr => {
-            text_center(40, "scan with wallet", 1, true);
+            text_center(40, "scan to connect", 1, true);
             let content = qr_text.unwrap_or(DEMO_UR);
             qr(content)?;
             draw_zones("next", "back");

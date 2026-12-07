@@ -1063,7 +1063,7 @@ static void handle_press(int x, int y)
                 return;
             }
         } else if (g_page == UI_PAGE_WELCOME) {
-            /* S2 export: `connect software wallet` - the product task opens
+            /* S2 export: `connect app` - the product task opens
              * the format list (it owns the key session check). */
             snprintf(msg, sizeof(msg), "wire: export account (%d,%d)", x, y);
             g_export_req = 1;
@@ -1087,7 +1087,7 @@ static void handle_press(int x, int y)
         g_home_req = 1;
         g_page = UI_PAGE_WELCOME;
     } else if (UiIsContinueButton(x, y)) {
-        /* WP4 UX `camera`: open the scanner — plate on welcome, wallet
+        /* WP4 UX `camera`: open the scanner — plate on welcome, sign
          * request anywhere else (entering SCAN auto-starts capture). */
         if (g_page == UI_PAGE_CONFIRM) {
             snprintf(msg, sizeof(msg), "camera: accept import (%d,%d)", x, y);

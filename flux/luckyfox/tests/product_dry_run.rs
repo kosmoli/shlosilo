@@ -41,6 +41,13 @@ fn pairing_request_path() -> std::path::PathBuf {
         .expect("the KI pairing fixture exists")
 }
 
+fn unsigned_request_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/xmr_txunsigned_frames.txt")
+        .canonicalize()
+        .expect("the XMR unsigned fixture exists")
+}
+
 /// Public owner entropy for the real KI-pairing capture in golden_ki_pairing_1020.rs.
 fn ki_fixture_plate() -> String {
     Mnemonic::from_entropy(&[0x22u8; 32])
@@ -526,4 +533,64 @@ fn product_dry_run_paired_stage_rejects_plate_and_repeated_pairing() {
         stderr.contains("/dev/urandom"),
         "dry-run must name its host entropy source\nstderr:\n{stderr}"
     );
+}
+
+#[test]
+fn product_dry_run_wrong_seed_pairing_reports_seed_mismatch() {
+    let request = pairing_request_path();
+    let script = format!(
+        "input camera\nscan plate {ABANDON_PLATE}\nscan request {}\n",
+        request.display()
+    );
+    let output = run_dry_run_with_options(&script, Some("6"), "mainnet");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstderr:\n{stderr}"
+    );
+    for wanted in [
+        "000|PAIRING FAILED",
+        "001|SEED DOES NOT MATCH",
+        "002|SCAN THE MATCHING",
+        "003|SEED PLATE",
+    ] {
+        assert!(
+            stdout.contains(wanted),
+            "stdout is missing {wanted:?}\n{stdout}"
+        );
+    }
+    assert!(!stdout.contains("DEVICE COULD NOT"), "{stdout}");
+    assert!(stderr.contains("error=SeedMismatch code=-36"), "{stderr}");
+}
+
+#[test]
+fn product_dry_run_wrong_seed_unsigned_reports_seed_mismatch() {
+    let request = unsigned_request_path();
+    let script = format!(
+        "input camera\nscan plate {ABANDON_PLATE}\nscan request {}\n",
+        request.display()
+    );
+    let output = run_dry_run_with_options(&script, Some("6"), "mainnet");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstderr:\n{stderr}"
+    );
+    for wanted in [
+        "000|SIGN FAILED",
+        "001|SEED DOES NOT MATCH",
+        "002|SCAN THE MATCHING",
+        "003|SEED PLATE",
+    ] {
+        assert!(
+            stdout.contains(wanted),
+            "stdout is missing {wanted:?}\n{stdout}"
+        );
+    }
+    assert!(!stdout.contains("REQUEST DATA NOT"), "{stdout}");
+    assert!(stderr.contains("error=SeedMismatch code=-36"), "{stderr}");
 }

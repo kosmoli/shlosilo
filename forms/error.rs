@@ -94,14 +94,18 @@ pub enum ShlosiloErrorKind {
     /// `m_transfers` — an uncovered position would import a placeholder and
     /// corrupt the phone's spent-tracking, so the sign REFUSES instead.
     KeyImageRecordMissing = 0x0306_0001,
-    /// A wallet key image record (or a second input) disagrees with the key
+    /// A key image record (or a second input) disagrees with the key
     /// image already placed at the same wallet transfer index — record list
     /// misalignment guard (an off-by-one retained list would otherwise import
-    /// shifted key images into the phone wallet).
+    /// shifted key images into the request source).
     KeyImageRecordMismatch = 0x0306_0002,
     /// PIN-3 claimability self-audit failed (2026-10-28 F7 lesson): the
     /// receiver-side identity does not resolve for this output.
     OutputUnclaimable = 0x0306_0003,
+    /// A request envelope failed its signature check under the active seed.
+    /// The common actionable cause is a seed/request mismatch; keep it
+    /// separate from a generic crypto failure so the UI can say so.
+    SeedMismatch = 0x0306_0004,
 
     // ─── L2a marshaling(0x04xx_xxxx) ───
     /// output_buf capacity insufficient
@@ -118,7 +122,7 @@ pub enum ShlosiloErrorKind {
     PsbtOwnershipMismatch = 0x0403_0001,
     /// The request carried no prevout data for an input, so the spent script
     /// (and thus the template we would sign) is unknowable. Not a normal
-    /// request shape: it appears when the wallet could not fetch the previous
+    /// request shape: it appears when the request source could not fetch the previous
     /// transaction (a failing upstream node), and the device refuses rather
     /// than guessing a script type.
     PrevoutMissing = 0x0403_0002,
@@ -253,10 +257,12 @@ pub enum ShlosiloErrorCode {
     InvalidMnemonic = -31,
     InvalidDerivationPath = -32,
     InvalidDiceRolls = -33,
-    /// wallet key image records do not cover the container's key_images span
+    /// key image records do not cover the container's key_images span
     KeyImageRecordsMissing = -34,
-    /// wallet key image record disagrees with the source-derived key image
+    /// key image record disagrees with the source-derived key image
     KeyImageRecordsMismatch = -35,
+    /// request envelope signature does not verify under the active seed
+    SeedMismatch = -36,
     CryptoError = -40,
     InvariantViolation = -99,
 }
@@ -307,6 +313,7 @@ impl ShlosiloErrorCode {
             ShlosiloErrorKind::InvariantViolation => Self::InvariantViolation,
             ShlosiloErrorKind::KeyImageRecordMissing => Self::KeyImageRecordsMissing,
             ShlosiloErrorKind::KeyImageRecordMismatch => Self::KeyImageRecordsMismatch,
+            ShlosiloErrorKind::SeedMismatch => Self::SeedMismatch,
             ShlosiloErrorKind::OutputUnclaimable => Self::InvalidArgument,
         };
         code as i32
