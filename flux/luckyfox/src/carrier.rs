@@ -51,9 +51,9 @@
 //! `--review --scan` turns the board into a scanner. [`BoardScan`] is the hardware half of
 //! [`crate::scan::Frames`]: one capture ([`Camera::capture_y`]), one auto-exposure decision (the
 //! same controller `--preview` runs, over the same sensor controls), a nonblocking poll/submit of
-//! the asynchronous decode worker, and one page on the glass per turn. The worker owns rxing and
-//! permits at most one decode in flight; the carrier never waits for a decode, so decoding never
-//! blocks painting or key polling.
+//! the asynchronous decode worker, and one page on the glass at most every 100 ms. The worker
+//! owns rxing and permits at most one decode in flight; the carrier never waits for a decode, so
+//! decoding never blocks painting or key polling.
 //!
 //! The diagnostic scan page is fixed text and the assembler's frame count, and that is a rule
 //! rather than a layout:
@@ -343,6 +343,15 @@ const SCAN_WORDS_ROWS: usize = layout::ROWS_MAX;
 /// submits nothing. A no-symbol completion leaves the payload empty and does not suppress a due
 /// submission; at most one decode remains in flight.
 pub const DEFAULT_DECODE_EVERY: usize = 4;
+
+/// Maximum scan-page repaint rate. Captures and decode submissions keep their own cadence;
+/// only the glass is throttled, so a 25 fps camera does not stream full frames over SPI forever.
+const SCAN_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The first and final scan frames are forced; all others wait for the repaint interval.
+fn scan_repaint_due(elapsed: Duration, force: bool) -> bool {
+    force || elapsed >= SCAN_REPAINT_INTERVAL
+}
 
 // Compile-time receipts for the page above: the fixed product status has four rows under its
 // prompt, and neither the running block nor the failure words can reach the footer row.
@@ -868,7 +877,7 @@ struct BoardScanArgs<'a> {
 }
 
 /// The board behind [`scan::Frames`]: one capture per turn, at most one decode in flight, one
-/// page per turn of the loop.
+/// page per repaint interval of the loop.
 ///
 /// It holds the four hardware handles it needs mutably for the length of a session — camera,
 /// sensor, glass, keys — plus the Y-plane buffer (`camera.y_bytes()`, allocated once), the
@@ -891,6 +900,8 @@ struct BoardScan<'a> {
     captures: usize,
     /// When this scan session started, for the log line's elapsed timestamp.
     started: Instant,
+    /// When the glass was last painted; capture and decode cadences are independent of it.
+    last_paint: Instant,
     /// Capture that supplied the last completed decode; `None` when no decode completed this turn.
     decoded_frame: Option<usize>,
     /// How often this session submits captures for decoding (see [`DEFAULT_DECODE_EVERY`]).
@@ -938,6 +949,7 @@ impl<'a> BoardScan<'a> {
             product,
             captures: 0,
             started: Instant::now(),
+            last_paint: Instant::now(),
             decoded_frame: None,
             decode_every: decode_every.max(1),
             decode_ms: None,
@@ -1141,7 +1153,11 @@ impl Frames for BoardScan<'_> {
                     .expect("forms scan notice is UTF-8"),
             );
         }
-        self.show_page(progress.display_solved());
+        let force_paint = self.captures == 1 || step == Some(Step::Complete);
+        if scan_repaint_due(self.last_paint.elapsed(), force_paint) {
+            self.show_page(progress.display_solved());
+            self.last_paint = Instant::now();
+        }
     }
 }
 
@@ -2536,6 +2552,19 @@ mod tests {
     use crate::product::ProductUiState;
     use crate::scan::TextAction;
     use shlosilo::types::key_session::KeySession;
+
+    #[test]
+    fn scan_repaint_throttle_waits_for_the_interval() {
+        assert!(!scan_repaint_due(Duration::from_millis(99), false));
+        assert!(scan_repaint_due(Duration::from_millis(100), false));
+        assert!(scan_repaint_due(Duration::from_millis(101), false));
+    }
+
+    #[test]
+    fn scan_repaint_force_paints_first_and_final_frames() {
+        assert!(scan_repaint_due(Duration::ZERO, true));
+        assert!(scan_repaint_due(Duration::from_millis(1), true));
+    }
 
     #[test]
     fn render_failure_screen_is_uppercase_for_an_edge_overflow() {
