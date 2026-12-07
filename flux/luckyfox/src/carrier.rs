@@ -256,6 +256,12 @@ fn render_failure_screen(error: &RenderError) -> &'static str {
     }
 }
 
+/// The complete board page for a review that cannot be shown in full.
+///
+/// Fixed vocabulary only: no payload text, page geometry or other internal detail may reach
+/// this screen. The carrier waits for one semantic key action and then cancels.
+const OVERFLOW_SCREEN: [&str; 2] = ["PAGE TOO LONG", "CANCELLED"];
+
 impl From<io::Error> for RenderError {
     fn from(error: io::Error) -> Self {
         RenderError::Io(error)
@@ -1261,6 +1267,11 @@ pub struct LuckyFoxCarrier {
     dry_run_finished: bool,
     /// The page last drawn, for [`Platform::Dump`]'s scripted paging.
     last_page: Option<(usize, usize)>,
+    /// Whether the last drawn page exceeded the glass and was replaced by the failure page.
+    ///
+    /// This is the action gate: an overflowing page may neither advance nor confirm on any
+    /// platform. It is reset by every [`Carrier::draw`] from that page's composition.
+    page_overflow: bool,
     /// Artifacts retained for reporting, in order.
     ///
     /// A session may answer exchange legs before it signs (design 2026-11-30 §2 I5), so "what
@@ -1306,6 +1317,7 @@ impl LuckyFoxCarrier {
             emitted: Vec::new(),
             emitted_count: 0,
             last_page: None,
+            page_overflow: false,
             frames: None,
             deferred: None,
             defer_next_emit: false,
@@ -1400,6 +1412,7 @@ impl LuckyFoxCarrier {
             emitted: Vec::new(),
             emitted_count: 0,
             last_page: None,
+            page_overflow: false,
             frames: None,
             deferred: None,
             defer_next_emit: false,
@@ -1451,6 +1464,7 @@ impl LuckyFoxCarrier {
             emitted: Vec::new(),
             emitted_count: 0,
             last_page: None,
+            page_overflow: false,
             frames: None,
             deferred: None,
             defer_next_emit: false,
@@ -1478,6 +1492,7 @@ impl LuckyFoxCarrier {
             emitted: Vec::new(),
             emitted_count: 0,
             last_page: None,
+            page_overflow: false,
             frames: None,
             deferred: None,
             defer_next_emit: false,
@@ -1506,6 +1521,7 @@ impl LuckyFoxCarrier {
             emitted: Vec::new(),
             emitted_count: 0,
             last_page: None,
+            page_overflow: false,
             frames: None,
             deferred: None,
             defer_next_emit: false,
@@ -2349,10 +2365,10 @@ fn draw_static_text(panel: &mut Panel, text: &str) -> Result<(u8, usize), QrErro
     Ok((frame.version(), frame.modules()))
 }
 
-/// One ASCII line on stderr when a page needed more rows than the glass holds.
+/// One fixed ASCII line on stderr when a page needed more rows than the glass holds.
 ///
-/// The only permitted degradation: the rows that do not fit are not drawn, and this says so
-/// by page name and by number instead of letting the page look complete.
+/// The page is not degraded into a truncated review: the carrier replaces it with a fixed
+/// failure screen on the board, prints nothing to stdout in headless modes, and cancels.
 fn report_overflow(composed: &Composed<'_>) {
     if let Some(overflow) = &composed.overflow {
         eprintln!("{}", layout::overflow_message(overflow));
@@ -2425,6 +2441,23 @@ impl Carrier for LuckyFoxCarrier {
         }
         report_overflow(&composed);
         self.last_page = Some((page.page, page.pages));
+        self.page_overflow = composed.overflow.is_some();
+
+        if self.page_overflow {
+            match &mut self.platform {
+                Platform::Board { panel, .. } => {
+                    panel.clear();
+                    panel.draw_block_centred(&OVERFLOW_SCREEN, BODY_SCALE);
+                    if let Err(error) = panel.show() {
+                        eprintln!("panel: {error}");
+                    }
+                }
+                // Headless stdout is either the page dump or the artifact frame stream. Neither
+                // may receive a truncated review; the fixed stderr diagnostic above is enough.
+                Platform::Dump { .. } | Platform::DumpFrames | Platform::DryRun { .. } => {}
+            }
+            return;
+        }
 
         match &mut self.platform {
             Platform::Dump { rows_per_page } | Platform::DryRun { rows_per_page } => {
@@ -2486,21 +2519,62 @@ impl Carrier for LuckyFoxCarrier {
     /// answers [`Action::Cancel`], so `--dump-pages` prints every page and signs nothing.
     /// [`Platform::DumpFrames`] turns the pages the same way and then answers
     /// [`Action::Confirm`]: its subject is the artifact, so it must reach the signature.
+    ///
+    /// An overflowing page is the exception on every platform: it answers [`Action::Cancel`]
+    /// without advancing or confirming. On the board the fixed failure screen stays up until
+    /// one semantic key action acknowledges it.
     fn action(&mut self) -> Action {
         let last_page = self.last_page;
+        let overflow = self.page_overflow;
         let keys = match &mut self.platform {
             Platform::Board { keys, .. } => keys,
-            Platform::Dump { .. } => return Self::scripted(last_page, Action::Cancel),
-            Platform::DumpFrames => return Self::scripted(last_page, Action::Confirm),
-            Platform::DryRun { .. } => return Self::scripted(last_page, Action::Confirm),
+            Platform::Dump { .. } => {
+                return if overflow {
+                    Action::Cancel
+                } else {
+                    Self::scripted(last_page, Action::Cancel)
+                };
+            }
+            Platform::DumpFrames => {
+                return if overflow {
+                    Action::Cancel
+                } else {
+                    Self::scripted(last_page, Action::Confirm)
+                };
+            }
+            Platform::DryRun { .. } => {
+                return if overflow {
+                    Action::Cancel
+                } else {
+                    Self::scripted(last_page, Action::Confirm)
+                };
+            }
         };
         loop {
             match keys.next() {
-                Ok(Input::Chord { .. }) => return Action::Confirm,
+                Ok(Input::Chord { .. }) => {
+                    return if overflow {
+                        Action::Cancel
+                    } else {
+                        Action::Confirm
+                    };
+                }
                 Ok(Input::K1Hold { .. }) => return Action::Cancel,
                 Ok(Input::Edge(event)) => match (event.key, event.edge) {
-                    (crate::keys::KeyId::K1, KeyEdge::Released) => return Action::Prev,
-                    (crate::keys::KeyId::K2, KeyEdge::Released) => return Action::Next,
+                    (crate::keys::KeyId::K1, KeyEdge::Released) => {
+                        return if overflow {
+                            Action::Cancel
+                        } else {
+                            Action::Prev
+                        };
+                    }
+                    (crate::keys::KeyId::K2, KeyEdge::Released) => {
+                        return if overflow {
+                            Action::Cancel
+                        } else {
+                            Action::Next
+                        };
+                    }
                     // Press edges: nothing to do yet, keep waiting.
                     _ => continue,
                 },
@@ -3289,6 +3363,152 @@ mod tests {
         };
         carrier.draw(&last);
         assert_eq!(carrier.action(), Action::Cancel);
+    }
+
+    #[test]
+    fn an_overflowing_board_page_shows_only_the_fixed_failure_screen() {
+        let long = "y".repeat(200);
+        let lines = [long.as_str(), long.as_str()];
+        let page = Page {
+            lines: &lines,
+            page: 1,
+            pages: 1,
+            status: None,
+        };
+        let mut carrier = LuckyFoxCarrier::new(
+            Panel::detached_ok(),
+            Keys::detached(),
+            RequestSource::none(),
+        );
+
+        carrier.draw(&page);
+
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this carrier is a board");
+        };
+        let mut expected = Panel::detached_ok();
+        expected.draw_block_centred(&["PAGE TOO LONG", "CANCELLED"], BODY_SCALE);
+        assert_eq!(
+            panel.frame(),
+            expected.frame(),
+            "an overflowing review must be replaced by the fixed failure page"
+        );
+    }
+
+    #[test]
+    fn an_overflowing_board_page_cancels_every_semantic_action() {
+        let long = "y".repeat(200);
+        let lines = [long.as_str(), long.as_str()];
+        let page = Page {
+            lines: &lines,
+            page: 1,
+            pages: 2,
+            status: None,
+        };
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+
+        for (gesture, samples) in [
+            ("confirm chord", vec![both, both, idle, idle]),
+            ("previous page", vec![k1, idle]),
+            ("next page", vec![k2, idle]),
+        ] {
+            let mut carrier = LuckyFoxCarrier::new(
+                Panel::detached_ok(),
+                Keys::detached_scripted(samples),
+                RequestSource::none(),
+            );
+
+            carrier.draw(&page);
+
+            assert_eq!(
+                carrier.action(),
+                Action::Cancel,
+                "{gesture} on an overflowing page must cancel, never advance or sign"
+            );
+        }
+    }
+
+    #[test]
+    fn headless_overflow_cancels_before_paging_or_confirming() {
+        let long = "y".repeat(200);
+        let lines = [long.as_str(), long.as_str()];
+        let mut carriers: [(&str, LuckyFoxCarrier); 3] = [
+            (
+                "dump-frames",
+                LuckyFoxCarrier::dump_frames(RequestSource::none()),
+            ),
+            (
+                "dry-run",
+                LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), VecDeque::new()),
+            ),
+            ("dump", LuckyFoxCarrier::dump(6, RequestSource::none())),
+        ];
+
+        for (name, carrier) in &mut carriers {
+            for (page, pages) in [(1, 2), (2, 2)] {
+                carrier.draw(&Page {
+                    lines: &lines,
+                    page,
+                    pages,
+                    status: None,
+                });
+                assert_eq!(
+                    carrier.action(),
+                    Action::Cancel,
+                    "{name} must cancel an overflowing page instead of advancing or confirming"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fitting_page_after_overflow_keeps_normal_headless_confirmation() {
+        let long = "y".repeat(200);
+        let overflow_lines = [long.as_str(), long.as_str()];
+        let fitting_lines = ["a", "b"];
+        let mut carriers: [(&str, LuckyFoxCarrier); 2] = [
+            (
+                "dump-frames",
+                LuckyFoxCarrier::dump_frames(RequestSource::none()),
+            ),
+            (
+                "dry-run",
+                LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), VecDeque::new()),
+            ),
+        ];
+
+        for (name, carrier) in &mut carriers {
+            carrier.draw(&Page {
+                lines: &overflow_lines,
+                page: 1,
+                pages: 1,
+                status: None,
+            });
+            assert_eq!(carrier.action(), Action::Cancel, "{name} overflow");
+            carrier.draw(&Page {
+                lines: &fitting_lines,
+                page: 1,
+                pages: 1,
+                status: None,
+            });
+            assert_eq!(
+                carrier.action(),
+                Action::Confirm,
+                "{name} must confirm a fitting last page after the overflow gate clears"
+            );
+        }
     }
 
     #[test]

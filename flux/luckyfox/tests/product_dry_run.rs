@@ -295,6 +295,36 @@ fn product_dry_run_one_plate_request_reports_real_progress_and_keeps_the_session
 }
 
 #[test]
+fn product_dry_run_marks_psbt_change_from_the_live_key_session() {
+    let request = request_path();
+    let script = format!(
+        "input camera\nscan plate {}\nscan request {}\n",
+        fixture_plate(),
+        request.display()
+    );
+    let output = run_dry_run(&script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstderr:\n{stderr}"
+    );
+
+    assert!(
+        stdout.contains("002|CHANGE 649017 SATS"),
+        "the product review must label the signing key's change output using the live session fingerprint\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("006|TO YOU 500 SATS"),
+        "the signing key's own receive output must remain to you:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("SEND "),
+        "no output in this self-payment may be labelled send:\n{stdout}"
+    );
+}
+
+#[test]
 fn product_dry_run_invalid_plate_is_consumed_and_the_request_keeps_the_session() {
     let request = request_path();
     let invalid_plate = "9999".repeat(12);

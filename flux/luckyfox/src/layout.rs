@@ -89,11 +89,11 @@ pub struct Overflow {
 /// Field order is draw order: `rows` top to bottom, then `footer` on its own row.
 #[derive(Debug)]
 pub struct Composed<'a> {
-    /// Wrapped rows in draw order, already cut to what fits.
+    /// Wrapped rows in draw order; empty when the page overflows.
     pub rows: Vec<Row<'a>>,
     /// The footer row's exact text, right-aligned on the cell grid.
     pub footer: String,
-    /// `Some` when rows had to be dropped to fit.
+    /// `Some` when the page needs more rows than the glass holds and is rejected.
     pub overflow: Option<Overflow>,
 }
 
@@ -196,12 +196,15 @@ pub fn footer_text(page: &Page<'_>) -> String {
     text
 }
 
-/// Turn one shell page into rows, wrapping each line and cutting the page to what fits.
+/// Turn one shell page into rows, wrapping each line and rejecting the page if it does not fit.
 ///
 /// The first row keeps the 2x title treatment **when it fits there** (at most
 /// [`TITLE_COLS`] = 10 characters). A longer first line is drawn at 1x like the rest: at 2x
 /// it would run past the glass, and truncating it is not an option, so the scale gives way
 /// instead of the text. Every other row is 1x.
+///
+/// Overflow is fail-closed: [`Composed::rows`] is empty whenever [`Composed::overflow`] is
+/// present, so no caller can accidentally paint or print a truncated review.
 pub fn compose<'a>(page: &Page<'a>) -> Composed<'a> {
     let mut rows: Vec<Row<'_>> = Vec::new();
     for (index, line) in page.lines.iter().enumerate() {
@@ -222,7 +225,7 @@ pub fn compose<'a>(page: &Page<'a>) -> Composed<'a> {
         capacity: ROWS_MAX,
     });
     if overflow.is_some() {
-        rows.truncate(ROWS_MAX);
+        rows.clear();
     }
 
     Composed {
@@ -236,12 +239,10 @@ pub fn compose<'a>(page: &Page<'a>) -> Composed<'a> {
 ///
 /// Pure on purpose: the wording is a contract (it is what an operator or a log reader sees
 /// when a review was not shown in full), so it is pinned by a test rather than assembled
-/// inline where nothing can check it.
-pub fn overflow_message(overflow: &Overflow) -> String {
-    format!(
-        "page {}/{}: {} wrapped rows exceed the {} the glass holds; drawing the first {}",
-        overflow.page, overflow.pages, overflow.wrapped, overflow.capacity, overflow.capacity
-    )
+/// inline where nothing can check it. The report is deliberately fixed: payload-derived
+/// geometry is not needed to say that the page cannot be confirmed.
+pub fn overflow_message(_overflow: &Overflow) -> &'static str {
+    "page overflow: cancelled"
 }
 
 /// The pixel row each composed row starts at, in the same order as `rows`.
@@ -398,18 +399,43 @@ mod tests {
         assert_eq!(overflow.pages, 3);
         assert_eq!(overflow.wrapped, 60);
         assert_eq!(overflow.capacity, ROWS_MAX);
-        assert_eq!(composed.rows.len(), ROWS_MAX);
-        // The report is one line naming the page and the numbers, and it is the whole
-        // degradation: the rows that do not fit are dropped, never silently re-flowed.
+        assert!(
+            composed.rows.is_empty(),
+            "an overflowing page must not expose a truncated review"
+        );
+        // The report is one fixed line: no page geometry or payload-derived detail is needed
+        // to say that the page cannot be confirmed.
         let message = overflow_message(&overflow);
         eprintln!("overflow report: {message}");
-        assert_eq!(
-            message,
-            "page 2/3: 60 wrapped rows exceed the 12 the glass holds; drawing the first 12"
-        );
-        // What is drawn is the first rows of the page, in order, not a re-flow.
-        assert_eq!(composed.rows[0].text, &long[..BODY_COLS]);
+        assert_eq!(message, "page overflow: cancelled");
         assert_eq!(composed.footer, footer_text(&page(&lines, 2, 3)));
+    }
+
+    #[test]
+    fn a_default_six_line_eth_page_with_long_calldata_fails_closed() {
+        let destination = format!("TO: 0x{}", "22".repeat(20));
+        let calldata = format!("DATA 0x{}", "ab".repeat(128));
+        let lines = [
+            "ETH SEND REQUEST",
+            "CHAIN 1 ethereum",
+            destination.as_str(),
+            "VALUE 999 WEI",
+            "GAS LIMIT 21000",
+            calldata.as_str(),
+        ];
+        assert_eq!(lines.len(), DEFAULT_ROWS);
+
+        let composed = compose(&page(&lines, 1, 1));
+        let overflow = composed.overflow.expect("long calldata exceeds the glass");
+        assert_eq!(overflow.page, 1);
+        assert_eq!(overflow.pages, 1);
+        assert_eq!(overflow.wrapped, 20);
+        assert_eq!(overflow.capacity, ROWS_MAX);
+        assert!(
+            composed.rows.is_empty(),
+            "the default six-line page must not leak a truncated calldata row"
+        );
+        assert_eq!(overflow_message(&overflow), "page overflow: cancelled");
     }
 
     #[test]

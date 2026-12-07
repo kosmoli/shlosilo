@@ -180,6 +180,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use shlosilo::business::export_format;
+use shlosilo::derivation::bip32_secp256k1::master_fingerprint_from_seed;
 use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_shell::{
@@ -1157,7 +1158,8 @@ fn review(options: &Options) -> Result<ExitCode, String> {
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
-        master_fingerprint: options.master_fingerprint,
+        master_fingerprint: review_fingerprint(options, Some(&seed))
+            .map_err(|error| error.to_string())?,
         rows_per_page: options.rows,
         entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
@@ -1445,7 +1447,11 @@ fn run_product_loop(
                             let config = ShellConfig {
                                 keys: ShellKeys::Session(key_session),
                                 network: options.network,
-                                master_fingerprint: options.master_fingerprint,
+                                master_fingerprint: review_fingerprint(
+                                    options,
+                                    Some(key_session.seed().expose()),
+                                )
+                                .map_err(|error| error.to_string())?,
                                 rows_per_page: options.rows,
                                 entropy: &*entropy,
                                 dedupe_exchange: true,
@@ -1742,7 +1748,11 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
-        master_fingerprint: options.master_fingerprint,
+        master_fingerprint: review_fingerprint(
+            options,
+            options.seed.as_ref().map(|seed| &seed[..]),
+        )
+        .map_err(|error| error.to_string())?,
         rows_per_page: options.rows,
         entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
@@ -1795,7 +1805,8 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
-        master_fingerprint: options.master_fingerprint,
+        master_fingerprint: review_fingerprint(options, Some(&seed))
+            .map_err(|error| error.to_string())?,
         rows_per_page: options.rows,
         entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
@@ -2142,6 +2153,26 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
 
     eprintln!("preview: stopped after {index} frame(s) ({stop}), {taken} shutter(s) taken");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Resolve the master fingerprint used to label Bitcoin change outputs.
+///
+/// An explicit `--mfp` remains a diagnostic override. Otherwise the fingerprint comes from the
+/// same seed or live key session that will sign the request; without a seed there is no key
+/// identity, so `None` is the only honest answer.
+fn review_fingerprint(
+    options: &Options,
+    seed: Option<&[u8]>,
+) -> Result<Option<[u8; 4]>, ShellError> {
+    if let Some(fingerprint) = options.master_fingerprint {
+        return Ok(Some(fingerprint));
+    }
+    match seed {
+        Some(seed) => master_fingerprint_from_seed(seed)
+            .map(Some)
+            .map_err(|_| ShellError::Misconfigured),
+        None => Ok(None),
+    }
 }
 
 /// Map the flow's ending onto this carrier's documented exit codes.
