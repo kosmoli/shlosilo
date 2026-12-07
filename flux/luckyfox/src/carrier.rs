@@ -342,7 +342,11 @@ const SCAN_WORDS_ROWS: usize = layout::ROWS_MAX;
 /// capture due, but a turn that polls a payload-ready completion or finds the worker busy still
 /// submits nothing. A no-symbol completion leaves the payload empty and does not suppress a due
 /// submission; at most one decode remains in flight.
-pub const DEFAULT_DECODE_EVERY: usize = 4;
+///
+/// The shipped default is 5, not the synchronous baseline's 4: Feather's sequential UR carousel
+/// changes every 80 ms; at 25 fps capture, cadence 4 gives 160 ms (exactly 2x) and phase-locks,
+/// stalling half the unique frames. Cadence 5 gives 200 ms and advances the phase by 40 ms.
+pub const DEFAULT_DECODE_EVERY: usize = 5;
 
 /// Maximum scan-page repaint rate. Captures and decode submissions keep their own cadence;
 /// only the glass is throttled, so a 25 fps camera does not stream full frames over SPI forever.
@@ -4462,8 +4466,17 @@ mod tests {
             }
         }
         // The default keeps the picture near the preview's own rate while still decoding several
-        // times a second: 4 gives 1 decode per 4 captures.
-        assert_eq!(DEFAULT_DECODE_EVERY, 4);
+        // times a second: 5 gives 1 decode per 5 captures.
+        assert_eq!(DEFAULT_DECODE_EVERY, 5);
+    }
+
+    #[test]
+    fn default_decode_cadence_does_not_lock_to_feather_80ms() {
+        let capture_ms = 1000 / 25;
+        let sender_ms = 80;
+        let decode_ms = capture_ms * DEFAULT_DECODE_EVERY;
+        assert_ne!(decode_ms % sender_ms, 0);
+        assert_eq!(decode_ms % sender_ms, 40);
     }
 
     /// A failure is sticky: `ScanPage` has no way back, so a later count cannot paint over the

@@ -29,9 +29,13 @@ because it is a pixel fact, not a pagination decision.
 ```bash
 # on the board: no file and no command-line seed
 ./luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2] \
-          [--width 2304 --height 1296] [--decode-every 4] [--rows 6] \
+          [--width 2304 --height 1296] [--decode-every 5] [--rows 6] \
           [--network testnet|mainnet|regtest] [--mfp <8 hex>] [--dwell-ms 120]
 ```
+
+`--decode-every` defaults to 5. Feather's sequential UR carousel changes every 80 ms; at 25 fps
+capture, cadence 4 samples exactly twice per QR period and can stall on half the unique frames,
+while cadence 5 advances the sampling phase by 40 ms per submission.
 
 No arguments means the product MAIN page, not the diagnostic identity page. MAIN shows
 `SHLOSILI / READY` with `K1 EXPORT K2 CAMERA`: K1 opens export and K2 scans a request for
