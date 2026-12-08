@@ -418,3 +418,11 @@ monero-bulletproofs-generators = { path = "vendor/monero-bulletproofs-generators
 # untouched; exit condition: upstream exposes a no-alloc encode face.
 base58-monero = { path = "vendor/base58-monero" }
 std-shims = { path = "vendor/std-shims" }
+
+[[example]]
+name = "probe_leg3_transfers"
+required-features = ["chain-xmr"]
+
+[[example]]
+name = "probe_leg2_keyimages"
+required-features = ["chain-xmr"]
