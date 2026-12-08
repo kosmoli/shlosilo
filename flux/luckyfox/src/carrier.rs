@@ -110,7 +110,7 @@ use crate::dry_run::ScriptedScan;
 use crate::keys::{Input, KeyEdge, KeyId, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
 use crate::panel::{Panel, CELL_H, TEXT_MARGIN};
-use crate::preview::{self, Preview};
+use crate::preview::{self, ExposureControl, Preview};
 use crate::product::{
     handle_text, request_type_allowed, ProductInput, ProductPage, ProductUiState,
 };
@@ -876,6 +876,17 @@ struct ProductScan<'a> {
     state: &'a mut ProductUiState,
 }
 
+/// The two scan-policy knobs that are not camera geometry.
+///
+/// Kept together so adding another policy does not turn the carrier constructors
+/// into positional-argument lotteries; the camera node, sensor node and geometry
+/// remain explicit because they are the hardware identity of the scan.
+#[derive(Clone, Copy, Debug)]
+pub struct ScanOptions {
+    pub decode_every: usize,
+    pub exposure_control: ExposureControl,
+}
+
 /// Everything [`BoardScan::new`] needs from its caller.
 struct BoardScanArgs<'a> {
     camera: &'a mut Camera,
@@ -1348,7 +1359,7 @@ impl LuckyFoxCarrier {
         sensor: &str,
         width: u32,
         height: u32,
-        decode_every: usize,
+        options: ScanOptions,
     ) -> io::Result<LuckyFoxCarrier> {
         let camera = Camera::open(device, width, height)
             .map_err(|error| io::Error::new(error.kind(), format!("camera: {error}")))?;
@@ -1365,23 +1376,25 @@ impl LuckyFoxCarrier {
 
         eprintln!(
             "scan: {device} driver {:?} card {:?} ({}x{} NV12, {} B of Y per capture) sensor \
-             {sensor} exposure {exposure} gain {gain} decode every {} capture(s)",
+             {sensor} exposure {exposure} gain {gain} ae {:?} decode every {} capture(s)",
             camera.driver(),
             camera.card(),
             camera.width(),
             camera.height(),
             camera.y_bytes(),
-            decode_every.max(1),
+            options.exposure_control,
+            options.decode_every.max(1),
         );
 
         let mut panel = panel;
         // The viewfinder (and its exposure controller) owns the capture buffer, so it has to be
         // built here: `Preview` sizes itself from the geometry the camera just negotiated.
-        let mut preview = Preview::new(
+        let mut preview = Preview::new_with_control(
             camera.width() as usize,
             camera.height() as usize,
             exposure,
             gain,
+            options.exposure_control,
         )
         .map_err(|error| io::Error::new(error.kind(), format!("preview: {error}")))?;
         // The page goes up before the first capture, picture area still blank: an operator
@@ -1399,7 +1412,7 @@ impl LuckyFoxCarrier {
                 preview: Box::new(preview),
                 pools: Pools::new(),
                 page: ScanPage::default(),
-                decode_every: decode_every.max(1),
+                decode_every: options.decode_every.max(1),
             },
             staged: None,
             staged_ready: false,
@@ -1429,10 +1442,10 @@ impl LuckyFoxCarrier {
         sensor: &str,
         width: u32,
         height: u32,
-        decode_every: usize,
+        options: ScanOptions,
     ) -> io::Result<LuckyFoxCarrier> {
         let mut carrier =
-            LuckyFoxCarrier::scanning(panel, keys, device, sensor, width, height, decode_every)?;
+            LuckyFoxCarrier::scanning(panel, keys, device, sensor, width, height, options)?;
         let Platform::Board { panel, .. } = &mut carrier.platform else {
             unreachable!("scanning constructs a board")
         };

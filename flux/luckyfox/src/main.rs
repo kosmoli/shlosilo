@@ -190,12 +190,12 @@ use shlosilo_flux_shell::{
 use zeroize::Zeroizing;
 
 use crate::camera::{Camera, SensorControls};
-use crate::carrier::{CarouselExit, LuckyFoxCarrier};
+use crate::carrier::{CarouselExit, LuckyFoxCarrier, ScanOptions};
 use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys};
 use crate::layout::ROWS_MAX;
 use crate::memory::ShellMemory;
 use crate::panel::{chars_fit, clip_chars, text_width, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
-use crate::preview::{Preview, Sampling, Shutter};
+use crate::preview::{ExposureControl, Preview, Sampling, Shutter};
 use crate::product::{ProductInput, ProductPage, ProductUiState};
 use crate::request::RequestSource;
 
@@ -210,7 +210,7 @@ const _: fn(&mut Preview, &mut Panel, &preview::FrameReport) -> std::io::Result<
 const USAGE: &str =
     "usage: shlosilo-flux-luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2]
                               [--width W] [--height H] [--decode-every N] [--rows N]
-                              [--network X] [--mfp M] [--dwell-ms MS]
+                              [--ae self|rkaiq] [--network X] [--mfp M] [--dwell-ms MS]
        shlosilo-flux-luckyfox --product-dry-run SCRIPT [--rows N] [--network X] [--mfp M]
        shlosilo-flux-luckyfox [--identity|--panel-test|--keys|--carrier-demo]
        shlosilo-flux-luckyfox --capture-frame PATH [--frames N] [--device /dev/video11]
@@ -379,6 +379,9 @@ struct Options {
     device: String,
     /// `--sensor`: the V4L2 sub-device node the sensor's exposure/gain controls live on.
     sensor: String,
+    /// `--ae`: who owns exposure. `rkaiq` is the #111 experiment path; it never writes
+    /// the sensor controls from this process.
+    ae: ExposureControl,
     /// `--shots`: the directory `--preview`'s shutter writes its eight slots to.
     shots: PathBuf,
     /// `--width` / `--height`: the capture geometry to negotiate with the driver.
@@ -404,6 +407,7 @@ impl core::fmt::Debug for Options {
             .field("frames", &self.frames)
             .field("device", &self.device)
             .field("sensor", &self.sensor)
+            .field("ae", &self.ae)
             .field("shots", &self.shots)
             .field("width", &self.width)
             .field("height", &self.height)
@@ -486,6 +490,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut frames = DEFAULT_FRAMES;
     let mut device = String::from(camera::DEFAULT_DEVICE);
     let mut sensor = String::from(camera::DEFAULT_SENSOR);
+    let mut ae = ExposureControl::SelfControlled;
     let mut shots = PathBuf::from(preview::DEFAULT_SHOTS_DIR);
     let mut width = camera::DEFAULT_WIDTH;
     let mut height = camera::DEFAULT_HEIGHT;
@@ -533,6 +538,16 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
             }
             "--device" => device = value(&mut arguments, "--device")?,
             "--sensor" => sensor = value(&mut arguments, "--sensor")?,
+            "--ae" => {
+                let raw = value(&mut arguments, "--ae")?;
+                ae = match raw.as_str() {
+                    "self" => ExposureControl::SelfControlled,
+                    "rkaiq" => ExposureControl::External,
+                    other => {
+                        return Err(ParseError::Message(format!("--ae: {other:?} (self|rkaiq)")))
+                    }
+                };
+            }
             "--shots" => {
                 let raw = value(&mut arguments, "--shots")?;
                 // An empty value is a typo that would otherwise surface as `create_dir_all`
@@ -762,6 +777,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
         frames,
         device,
         sensor,
+        ae,
         shots,
         width,
         height,
@@ -1104,7 +1120,10 @@ fn review(options: &Options) -> Result<ExitCode, String> {
             &options.sensor,
             options.width,
             options.height,
-            options.decode_every,
+            ScanOptions {
+                decode_every: options.decode_every,
+                exposure_control: options.ae,
+            },
         )
         .map_err(|e| e.to_string())?;
         eprintln!(
@@ -1185,7 +1204,10 @@ fn product_loop(options: &Options) -> Result<ExitCode, String> {
         &options.sensor,
         options.width,
         options.height,
-        options.decode_every,
+        ScanOptions {
+            decode_every: options.decode_every,
+            exposure_control: options.ae,
+        },
     )
     .map_err(|e| e.to_string())?
     .with_playback(carrier::Playback {
@@ -1989,11 +2011,12 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
     // relative to the real thing — not to a guess that would be a jump on the first frame.
     let exposure = sensor.exposure().map_err(|e| format!("sensor: {e}"))?;
     let gain = sensor.gain().map_err(|e| format!("sensor: {e}"))?;
-    let mut preview = Preview::new(
+    let mut preview = Preview::new_with_control(
         camera.width() as usize,
         camera.height() as usize,
         exposure,
         gain,
+        options.ae,
     )
     .map_err(|e| format!("preview: {e}"))?;
     // Sized to the capture, allocated once: the shutter copies each frame before writing it, so
@@ -2015,7 +2038,7 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
 
     eprintln!(
         "preview: {} driver {:?} card {:?} ({}x{} full field -> {vw}x{vh} 1bpp) \
-         sensor {} exposure {exposure} gain {gain} shots {} ({slots} slots, {bytes} B each; \
+         sensor {} exposure {exposure} gain {gain} ae {:?} shots {} ({slots} slots, {bytes} B each; \
          short press = shot, hold or both keys = stop)",
         options.device,
         camera.driver(),
@@ -2023,6 +2046,7 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
         camera.width(),
         camera.height(),
         options.sensor,
+        options.ae,
         shutter.dir().display(),
         slots = preview::SHOT_SLOTS,
         bytes = camera.y_bytes(),
@@ -2231,6 +2255,23 @@ mod tests {
     /// Parse a command line the way `main` does.
     fn parse_args(args: &[&str]) -> Result<Options, ParseError> {
         parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn ae_flag_defaults_to_self_and_accepts_only_the_two_named_owners() {
+        assert_eq!(
+            parse_args(&["--preview"]).unwrap().ae,
+            ExposureControl::SelfControlled
+        );
+        assert_eq!(
+            parse_args(&["--preview", "--ae", "self"]).unwrap().ae,
+            ExposureControl::SelfControlled
+        );
+        assert_eq!(
+            parse_args(&["--preview", "--ae", "rkaiq"]).unwrap().ae,
+            ExposureControl::External
+        );
+        assert!(parse_args(&["--preview", "--ae", "auto"]).is_err());
     }
 
     #[test]

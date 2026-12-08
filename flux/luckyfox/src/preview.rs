@@ -1849,6 +1849,19 @@ pub struct FrameReport {
     pub aim: u8,
 }
 
+/// Who owns the sensor's exposure/gain decision.
+///
+/// `SelfControlled` is the product default: [`Preview`] runs the measured
+/// deadbanded controller and the caller writes its requests to the sensor.
+/// `External` is the #111 experiment path: an official rkaiq 3A daemon owns
+/// the controls, so the preview only measures and draws and never asks the
+/// caller to write the sensor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExposureControl {
+    SelfControlled,
+    External,
+}
+
 /// The preview's working set, allocated once and reused for every frame.
 ///
 /// Splitting it out of the loop in `main` is what makes the whole pipeline testable with a
@@ -1866,6 +1879,8 @@ pub struct Preview {
     blocks: BlockMeans,
     /// The exposure controller.
     ae: AutoExposure,
+    /// Who is allowed to turn the controller's decision into a sensor write.
+    exposure_control: ExposureControl,
     /// The last shutter's receipt, while it is still inside its [`SHOT_NOTICE`] window. Takes
     /// the status line's place, not the picture's: what the operator is aiming at must never be
     /// covered by an acknowledgement.
@@ -1880,7 +1895,29 @@ impl Preview {
     /// [`VIEW_HEIGHT`] rows has fewer pixels than the view and would have to be invented. An
     /// operator who asked for `--width 64` wants to know that before the loop starts. The default
     /// capture (1920x1080) is fifteen times the view on both axes.
+    #[cfg(test)]
     pub fn new(src_w: usize, src_h: usize, exposure: u32, gain: u32) -> io::Result<Preview> {
+        Self::new_with_control(
+            src_w,
+            src_h,
+            exposure,
+            gain,
+            ExposureControl::SelfControlled,
+        )
+    }
+
+    /// Same working set, with an explicit owner for the exposure decision.
+    ///
+    /// The default constructor is the product path. `External` exists for the
+    /// #111 rkaiq A/B: the caller still opens the sensor node to read the
+    /// current setting, but no decision made here is ever written back.
+    pub fn new_with_control(
+        src_w: usize,
+        src_h: usize,
+        exposure: u32,
+        gain: u32,
+        exposure_control: ExposureControl,
+    ) -> io::Result<Preview> {
         if src_w == 0 || src_h == 0 {
             return Err(io::Error::other(format!(
                 "a {src_w}x{src_h} capture has no pixels"
@@ -1901,6 +1938,7 @@ impl Preview {
             bits: [0u8; VIEW_BYTES],
             blocks: BlockMeans::new(),
             ae: AutoExposure::new(exposure, gain),
+            exposure_control,
             notice: None,
         })
     }
@@ -1972,7 +2010,10 @@ impl Preview {
         let focus_us = focus_started.elapsed().as_micros();
         #[cfg(feature = "render-bench")]
         let ae_started = Instant::now();
-        let change = self.ae.update(stats.mean, stats.clip_pct);
+        let change = match self.exposure_control {
+            ExposureControl::SelfControlled => self.ae.update(stats.mean, stats.clip_pct),
+            ExposureControl::External => None,
+        };
         #[cfg(feature = "render-bench")]
         let ae_us = ae_started.elapsed().as_micros();
         #[cfg(feature = "render-bench")]
@@ -2019,7 +2060,10 @@ impl Preview {
             focus,
             setting: self.ae.setting(),
             change,
-            settle: self.ae.settle_frames(),
+            settle: match self.exposure_control {
+                ExposureControl::SelfControlled => self.ae.settle_frames(),
+                ExposureControl::External => 0,
+            },
             // The aim is derived from the same clipping figure the decision used, so the log
             // cannot disagree with the controller.
             aim: effective_target(stats.clip_pct) as u8,
@@ -2148,6 +2192,21 @@ impl core::fmt::Debug for Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// External 3A owns the sensor: the preview still measures and draws, but must never
+    /// produce a write request that would fight the external controller.
+    #[test]
+    fn external_exposure_control_never_asks_for_a_sensor_write() {
+        let mut preview =
+            Preview::new_with_control(640, 360, 1000, 60000, ExposureControl::External)
+                .expect("a preview over 360p");
+        for pixel in preview.frame_mut().iter_mut() {
+            *pixel = 255;
+        }
+        let report = preview.analyze(Sampling::Strided).expect("analyze");
+        assert_eq!(report.change, None);
+        assert_eq!(report.settle, 0);
+    }
 
     /// The aiming view shows the same field as the measuring view: same corners, same centre,
     /// same proportions — the difference is detail, never framing. That is the whole licence for

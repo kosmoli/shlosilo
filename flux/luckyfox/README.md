@@ -698,6 +698,33 @@ the mean was compared against, `settle` is how many frames the controller is sti
 distinguishable in a log and a distance sweep can be plotted off it afterwards (walk the board in
 and out, watch `focus` — its peak is the focused distance).
 
+#### Experimental external 3A: `--ae rkaiq`
+
+The default is `--ae self`, the measured controller above. The experiment branch also accepts
+`--ae rkaiq`, which keeps capture, decode and preview unchanged but **never writes the sensor
+controls from this process**. An official 3A daemon owns them instead:
+
+```bash
+# Start the vendor 3A engine first; it waits for the V4L2 stream-start event.
+adb shell "LD_LIBRARY_PATH=/oem/usr/lib:/oem/lib:/usr/lib:/lib \
+  /oem/usr/bin/rkaiq_3A_server --silent >/root/rkaiq.log 2>&1 &"
+adb shell "/root/luckyfox --preview --ae rkaiq"
+# Stop the daemon when the experiment is over (it normally exits on stream-stop).
+```
+
+This flag is also accepted by `--product` and `--review --scan`. It is an **experiment seam**, not
+a new product default: the self-controlled loop remains the default until a real QR target A/B
+shows the external engine is better on the actual inbound workload. The daemon is not started or
+stopped by the carrier; that ownership stays with the experiment script so a failed daemon cannot
+silently change product behaviour.
+
+A first real-target A/B (2026-12-09) decoded the same 506-byte `ur:xmr-output` with the product's
+own `rxing` reader. The self-controlled frame at `exposure=1624 / gain=459` did **not** decode;
+manual `gain=128` decoded at four exposure settings; the official 3A daemon converged to
+`exposure=408 / gain=374` and decoded. The QR was fully visible at an 8–10 degree tilt, so the
+limiting factor was the self-controlled gain/highlight handling, not the angle. This is evidence
+for the experiment, not yet a product-default switch.
+
 #### The shutter: a short press saves the frame on the glass
 
 | gesture | what happens | why |
