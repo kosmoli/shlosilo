@@ -725,6 +725,11 @@ manual `gain=128` decoded at four exposure settings; the official 3A daemon conv
 limiting factor was the self-controlled gain/highlight handling, not the angle. This is evidence
 for the experiment, not yet a product-default switch.
 
+The product-mode follow-up was decisive: with the operator holding the same position and angle,
+the first `qr=ok` arrived **158 ms** after scan start and the decode took **104 ms**. The screen
+then showed `wrong qr`, which is the product stage's semantic rejection of the UR type, not a
+decode failure. The self-controlled build could not decode this target at the same angle.
+
 #### The shutter: a short press saves the frame on the glass
 
 | gesture | what happens | why |
