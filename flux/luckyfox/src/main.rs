@@ -170,11 +170,12 @@ mod preview;
 mod product;
 mod qr;
 mod request;
+mod rkaiq;
 mod scan;
 
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -379,8 +380,8 @@ struct Options {
     device: String,
     /// `--sensor`: the V4L2 sub-device node the sensor's exposure/gain controls live on.
     sensor: String,
-    /// `--ae`: who owns exposure. `rkaiq` is the #111 experiment path; it never writes
-    /// the sensor controls from this process.
+    /// `--ae`: who owns exposure. `rkaiq` is the product default and never writes
+    /// the sensor controls from this process; `self` is the diagnostic/emergency fallback.
     ae: ExposureControl,
     /// `--shots`: the directory `--preview`'s shutter writes its eight slots to.
     shots: PathBuf,
@@ -444,6 +445,18 @@ fn main() -> ExitCode {
         }
     };
 
+    if options.ae == ExposureControl::External
+        && (matches!(options.mode, Mode::Product | Mode::Preview)
+            || (options.mode == Mode::Review && options.scan))
+    {
+        if let Err(error) =
+            rkaiq::daemon_ready(Path::new(rkaiq::RKAIQ_PIDFILE), Path::new(rkaiq::RKAIQ_EXE))
+        {
+            eprintln!("rkaiq: {error}");
+            return ExitCode::from(1);
+        }
+    }
+
     let result = match options.mode {
         Mode::Product => product_loop(&options),
         Mode::ProductDryRun => dry_run::run(&options),
@@ -490,7 +503,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut frames = DEFAULT_FRAMES;
     let mut device = String::from(camera::DEFAULT_DEVICE);
     let mut sensor = String::from(camera::DEFAULT_SENSOR);
-    let mut ae = ExposureControl::SelfControlled;
+    let mut ae = ExposureControl::External;
     let mut shots = PathBuf::from(preview::DEFAULT_SHOTS_DIR);
     let mut width = camera::DEFAULT_WIDTH;
     let mut height = camera::DEFAULT_HEIGHT;
@@ -2258,10 +2271,10 @@ mod tests {
     }
 
     #[test]
-    fn ae_flag_defaults_to_self_and_accepts_only_the_two_named_owners() {
+    fn ae_flag_defaults_to_rkaiq_and_accepts_only_the_two_named_owners() {
         assert_eq!(
             parse_args(&["--preview"]).unwrap().ae,
-            ExposureControl::SelfControlled
+            ExposureControl::External
         );
         assert_eq!(
             parse_args(&["--preview", "--ae", "self"]).unwrap().ae,

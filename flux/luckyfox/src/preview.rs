@@ -1851,11 +1851,11 @@ pub struct FrameReport {
 
 /// Who owns the sensor's exposure/gain decision.
 ///
-/// `SelfControlled` is the product default: [`Preview`] runs the measured
-/// deadbanded controller and the caller writes its requests to the sensor.
-/// `External` is the #111 experiment path: an official rkaiq 3A daemon owns
+/// `External` (rkaiq) is the product default: an official rkaiq 3A daemon owns
 /// the controls, so the preview only measures and draws and never asks the
-/// caller to write the sensor.
+/// caller to write the sensor. `SelfControlled` is the diagnostic/emergency
+/// fallback: [`Preview`] runs the measured deadbanded controller and the caller
+/// writes its requests to the sensor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExposureControl {
     SelfControlled,
@@ -1908,9 +1908,9 @@ impl Preview {
 
     /// Same working set, with an explicit owner for the exposure decision.
     ///
-    /// The default constructor is the product path. `External` exists for the
-    /// #111 rkaiq A/B: the caller still opens the sensor node to read the
-    /// current setting, but no decision made here is ever written back.
+    /// `External` is the product default: the caller still opens the sensor node to read the
+    /// current setting, but no decision made here is ever written back. `SelfControlled` is the
+    /// diagnostic/emergency fallback, where the caller writes the controller's requests.
     pub fn new_with_control(
         src_w: usize,
         src_h: usize,
