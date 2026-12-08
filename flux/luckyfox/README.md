@@ -4,7 +4,9 @@ The first real-hardware carrier of `flux/shell`: a Luckfox Pico Mini B (RV1103, 
 armv7l), a 128x128 SSD1327 OLED on SPI0, two keys. **Status: product flow** — pixels,
 keys, camera QR decode, the product loop, real account exports, run entropy, the whole review
 flow on a fixture request, and the outbound leg (UR framing + a QR carousel on the glass) are
-real. With no arguments it runs the product loop.
+real. The product exposure owner is the official rkaiq 3A daemon; the supported entrypoint is
+`scripts/start_product.sh`, with `scripts/rollback_self.sh` reserved for diagnostics and
+emergency recovery. With no arguments the carrier itself runs the product loop.
 
 ## Who owns what
 
@@ -26,12 +28,26 @@ because it is a pixel fact, not a pagination decision.
 
 ## The default product loop
 
+The carrier defaults to `--ae rkaiq` for Product, Preview and `--review --scan`. On the board,
+start it through the supervised product entrypoint rather than launching the carrier directly:
+
 ```bash
-# on the board: no file and no command-line seed
-./luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2] \
+# on the board: supported product entrypoint (foreground supervisor)
+/root/luckyfox-scripts/start_product.sh
+
+# underlying carrier CLI, for diagnostics after preflight or with --ae self
+/root/shlosilo-flux-luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2] \
           [--width 2304 --height 1296] [--decode-every 1] [--rows 6] \
-          [--network testnet|mainnet|regtest] [--mfp <8 hex>] [--dwell-ms 120]
+          [--network testnet|mainnet|regtest|monero-mainnet|monero-stagenet|monero-testnet] \
+          [--mfp <8 hex>] [--dwell-ms 120] [--ae rkaiq]
 ```
+
+`start_product.sh` launches the carrier with `--product --network monero-mainnet`; rkaiq is
+the binary default, so the wrapper does not need to pass `--ae rkaiq`. `--ae self` is a
+diagnostic/emergency fallback, not the normal product path. See
+[Running it on the board](#running-it-on-the-board) for deployment, inspection and rollback
+commands, and [Product exposure control](#product-exposure-control-rkaiq-by-default) for the
+daemon preflight and lifecycle contract.
 
 `--decode-every` defaults to 1. Every capture is eligible for the asynchronous decoder; the
 worker's single-buffer backpressure sets the actual decode rate. Fixed cadences such as 5 can
@@ -162,18 +178,34 @@ is not a claim of real-wallet acceptance, radio/camera behaviour, or on-device t
                                     -> carousel: forms' UR frames -> QR at 1 px/module, n times
 ```
 
+### Direct diagnostic safety prerequisite
+
+> Stop the foreground supervisor with Ctrl-C and wait for `CLEANED_PRODUCT=1` before any direct
+> carrier diagnostic. A reused rkaiq daemon can survive supervisor shutdown. Before any direct
+> `--ae self` diagnostic, stop any remaining daemon with the identity-checked command:
+>
+> ```bash
+> adb shell 'start-stop-daemon --stop --pidfile /root/rkaiq_3A_server.pid --exec /oem/usr/bin/rkaiq_3A_server --oknodo'
+> ```
+>
+> Verify no rkaiq daemon remains before direct self-mode camera access; otherwise self sensor
+> writes can contend with rkaiq. Direct External diagnostics require the healthy-daemon preflight
+> and must not run concurrently with the supervisor.
+
 Two commands drive it:
 
 ```bash
-# on the board: decode, review, sign on the key chord, then run the QR carousel
-./luckyfox --review --in /root/request.ur --seed-hex <128 hex digits> \
-           [--rows 6] [--network testnet|mainnet|regtest] [--mfp <8 hex>] \
-           [--dwell-ms 120] [--cycles 3]
+# on the board: Sparrow signet UR:CRYPTO-PSBT fixture; review/sign, then QR carousel
+adb shell "/root/shlosilo-flux-luckyfox --review --in /root/request.ur --seed-hex '<128 hex digits>' \
+           --rows 6 --network testnet --mfp '<8 hex>' \
+           --dwell-ms 120 --cycles 3"
 
-# on the board, no file: read the request off the camera, then the same review and sign
-./luckyfox --review --scan --seed-hex <128 hex digits> \
-           [--device /dev/video11] [--sensor /dev/v4l-subdev2] \
-           [--width 2304 --height 1296] [--rows 6] [--dwell-ms 120] [--cycles 3]
+# on the board with a healthy rkaiq daemon: XMR mainnet request off the camera,
+# then review and sign (External is the default)
+adb shell "/root/shlosilo-flux-luckyfox --review --scan --seed-hex '<128 hex digits>' \
+           --device /dev/video11 --sensor /dev/v4l-subdev2 \
+           --width 2304 --height 1296 --rows 6 --network monero-mainnet \
+           --dwell-ms 120 --cycles 3"
 
 # on any host, no panel and no keys: print exactly the rows the glass would get
 cargo run --offline -p shlosilo-flux-luckyfox -- \
@@ -576,25 +608,106 @@ cannot — which is why the device tree must have it. `/sys/class/gpio` needs ro
 ## Running it on the board
 
 The stock image ships SPI0 **disabled** in its device tree (no `/dev/spidev0.0`); a patched
-`boot.img` enables it. With that in place:
+`boot.img` enables it. With that in place, build a static ARM binary on the host (no board
+toolchain needed):
 
 ```bash
-# build a static ARM binary on the host (no board toolchain needed)
 RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" SHLOSILO_LIMITS=luckyfox \
   cargo build --offline --release -p shlosilo-flux-luckyfox \
   --target armv7-unknown-linux-musleabihf
+```
 
-adb push target/armv7-unknown-linux-musleabihf/release/shlosilo-flux-luckyfox /root/luckyfox
-adb shell "chmod 755 /root/luckyfox"
-adb shell "/root/luckyfox"                  # product MAIN page (same as --product)
-adb shell "/root/luckyfox --identity"       # diagnostic identity page
-adb shell "/root/luckyfox --panel-test"     # white / black / checkerboard / border, 1 s each
-adb shell "/root/luckyfox --keys"           # live K1/K2 page + an event per key press (Ctrl-C)
-adb shell "/root/luckyfox --carrier-demo"   # one synthetic Page through the Carrier seam
+### Deploy and start the normal rkaiq product
+
+Keep the deployed binary versioned and expose it through one stable symlink. The supervisor
+resolves that symlink at launch and records the resolved path, so retargeting it for a later
+release does not change the identity of an already-running carrier. Stop any running supervisor
+with Ctrl-C and wait for its cleanup markers before deploying a new release.
+
+```bash
+# Run from the repository root. Replace RELEASE with the release identifier.
+RELEASE=20261209-rkaiq
+adb shell 'mkdir -p /root/luckyfox-versions /root/luckyfox-scripts'
+adb push target/armv7-unknown-linux-musleabihf/release/shlosilo-flux-luckyfox \
+  "/root/luckyfox-versions/shlosilo-flux-luckyfox.$RELEASE"
+adb push flux/luckyfox/scripts/product_launch.sh \
+  flux/luckyfox/scripts/start_product.sh \
+  flux/luckyfox/scripts/rollback_self.sh /root/luckyfox-scripts/
+adb shell "chmod 755 /root/luckyfox-versions/shlosilo-flux-luckyfox.$RELEASE /root/luckyfox-scripts/*.sh"
+adb shell "ln -sfn /root/luckyfox-versions/shlosilo-flux-luckyfox.$RELEASE /root/shlosilo-flux-luckyfox"
+adb shell 'readlink -f /root/shlosilo-flux-luckyfox'
+
+# Foreground supervisor: leave this adb shell running while using the product.
+adb shell /root/luckyfox-scripts/start_product.sh
+```
+
+The supervisor prints startup markers to its terminal: `DAEMON_REUSED`, `DAEMON_STARTED`,
+`DAEMON_PID`, `PRODUCT_PID`, `PRODUCT_EXE`, `PRODUCT_SHA` and `PRODUCT_ARGS`. On shutdown it
+prints `CLEANED_PRODUCT` and `CLEANED_DAEMON`. `DAEMON_STARTED=1` means this supervisor owns
+the daemon and will stop it on exit; `DAEMON_REUSED=1` means it leaves that daemon running.
+
+In a second board shell, inspect the live identities and the append-only logs:
+
+```bash
+adb shell 'printf "product pid: "; cat /root/luckyfox-product.pid; \
+  printf "product exe sidecar: "; cat /root/luckyfox-product.pid.exe; \
+  pid=$(cat /root/luckyfox-product.pid); \
+  printf "running product exe: "; readlink -f /proc/$pid/exe; \
+  printf "running product args: "; tr "\0" " " </proc/$pid/cmdline; echo'
+adb shell 'pid=$(cat /root/rkaiq_3A_server.pid); \
+  printf "running rkaiq exe: "; readlink -f /proc/$pid/exe; \
+  printf "running rkaiq args: "; tr "\0" " " </proc/$pid/cmdline; echo'
+adb shell 'tail -n 80 /root/luckyfox-product.log'
+adb shell 'tail -n 80 /root/rkaiq_3A_server.log'
+```
+
+Stop the supervisor with Ctrl-C in its adb shell and wait for the cleanup markers. A second
+launcher fails immediately while `/root/luckyfox-product.lock` is held; do not bypass the lock
+or kill processes by name.
+
+### Emergency self fallback and restore
+
+After stopping the normal supervisor, switch to the self-controlled diagnostic/emergency path:
+
+```bash
+adb shell /root/luckyfox-scripts/rollback_self.sh
+```
+
+`rollback_self.sh` stops any discovered rkaiq daemon before starting the carrier with
+`--product --network monero-mainnet --ae self`. Verify the live arguments and then open the
+camera scan page so the carrier logs its selected exposure owner:
+
+```bash
+adb shell 'pid=$(cat /root/luckyfox-product.pid); \
+  printf "self product args: "; tr "\0" " " </proc/$pid/cmdline; echo; \
+  tail -n 80 /root/luckyfox-product.log'
+```
+
+The args must contain `--ae self`, and the scan startup line must contain `ae SelfControlled`.
+A stale `/root/rkaiq_3A_server.pid` may remain after rollback because the wrapper did not own
+that daemon; it is harmless, and the next rkaiq launch validates or replaces it through `/proc`
+discovery. To return to the normal rkaiq product path, stop the rollback supervisor with Ctrl-C,
+wait for `CLEANED_PRODUCT=1`, and run:
+
+```bash
+adb shell /root/luckyfox-scripts/start_product.sh
+```
+
+### Diagnostic carrier modes
+
+These direct invocations use the stable symlink. They are diagnostics, not the supported
+product service entrypoint. First apply the
+[direct diagnostic safety prerequisite](#direct-diagnostic-safety-prerequisite):
+
+```bash
+adb shell "/root/shlosilo-flux-luckyfox --identity"       # diagnostic identity page
+adb shell "/root/shlosilo-flux-luckyfox --panel-test"     # white / black / checkerboard / border, 1 s each
+adb shell "/root/shlosilo-flux-luckyfox --keys"           # live K1/K2 page + an event per key press (Ctrl-C)
+adb shell "/root/shlosilo-flux-luckyfox --carrier-demo"   # one synthetic Page through the Carrier seam
 adb push tests/fixtures/sparrow_frames.txt /root/request.ur
-adb shell "/root/luckyfox --review --in /root/request.ur --seed-hex <128 hex digits> --rows 6"
-# aiming aid: live binarized view of the whole field + a 70 % aim frame, any key exits
-adb shell "/root/luckyfox --preview"
+adb shell "/root/shlosilo-flux-luckyfox --review --in /root/request.ur --seed-hex '<128 hex digits>' --rows 6"
+# aiming aid with the self controller; no rkaiq preflight in this diagnostic mode
+adb shell "/root/shlosilo-flux-luckyfox --preview --ae self"
 ```
 
 Exit codes: 0 ok, 1 a device was unavailable or an argument value was wrong, 2 unknown
@@ -605,8 +718,13 @@ missing bus or an unexportable pin, because both are normal on a board.
 
 ### `--preview`: aiming the camera
 
+`--preview` is a diagnostic mode and defaults to External like Product. The command below
+selects the self controller so this aiming aid can run without an rkaiq daemon; omit
+`--ae self` only when the daemon preflight already passes. Apply the
+[direct diagnostic safety prerequisite](#direct-diagnostic-safety-prerequisite) before running it.
+
 ```bash
-adb shell "/root/luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2] [--shots DIR]"
+adb shell "/root/shlosilo-flux-luckyfox --preview --ae self [--device /dev/video11] [--sensor /dev/v4l-subdev2] [--shots DIR]"
 ```
 
 One frame per pass: the **whole** 1920x1080 frame box-averaged down to 128x72 — the same 16:9 as
@@ -698,37 +816,62 @@ the mean was compared against, `settle` is how many frames the controller is sti
 distinguishable in a log and a distance sweep can be plotted off it afterwards (walk the board in
 and out, watch `focus` — its peak is the focused distance).
 
-#### Experimental external 3A: `--ae rkaiq`
+#### Product exposure control: rkaiq by default
 
-The default is `--ae self`, the measured controller above. The experiment branch also accepts
-`--ae rkaiq`, which keeps capture, decode and preview unchanged but **never writes the sensor
-controls from this process**. An official 3A daemon owns them instead:
+`--ae rkaiq` is the product default for Product, Preview and `--review --scan`. It keeps
+capture, QR decode and rendering unchanged, but the carrier **never writes exposure or gain
+controls from this process**; the official `/oem/usr/bin/rkaiq_3A_server` owns them. `--ae self`
+selects the measured controller above and is supported only for diagnostics or emergency
+rollback.
 
-```bash
-# Start the vendor 3A engine first; it waits for the V4L2 stream-start event.
-adb shell "LD_LIBRARY_PATH=/oem/usr/lib:/oem/lib:/usr/lib:/lib \
-  /oem/usr/bin/rkaiq_3A_server --silent >/root/rkaiq.log 2>&1 &"
-adb shell "/root/luckyfox --preview --ae rkaiq"
-# Stop the daemon when the experiment is over (it normally exits on stream-stop).
-```
+The supported product entrypoint is `flux/luckyfox/scripts/start_product.sh`. The emergency
+entrypoint is `flux/luckyfox/scripts/rollback_self.sh`. Both use `product_launch.sh`, which owns
+the supervised lifecycle:
 
-This flag is also accepted by `--product` and `--review --scan`. It is an **experiment seam**, not
-a new product default: the self-controlled loop remains the default until a real QR target A/B
-shows the external engine is better on the actual inbound workload. The daemon is not started or
-stopped by the carrier; that ownership stays with the experiment script so a failed daemon cannot
-silently change product behaviour.
+- A non-blocking `flock` on `/root/luckyfox-product.lock` admits one supervisor at a time.
+- Existing carrier and rkaiq processes are discovered through `/proc/<pid>/exe`, not by broad
+  name kills. A live, identity-matching rkaiq daemon is reused; otherwise the wrapper starts
+  `/oem/usr/bin/rkaiq_3A_server --silent` with the board library path and verifies its identity
+  before launching the carrier.
+- The carrier starts as `--product --network monero-mainnet` with rkaiq as the binary default.
+  On exit or a handled signal, the wrapper stops the carrier and stops the rkaiq daemon only if
+  it started that daemon. `rollback_self.sh` instead stops discovered rkaiq daemons before
+  starting `--ae self`.
+- Cleanup is bound to the launch-time resolved executable and process start time. A recycled
+  PID or a retargeted `/root/shlosilo-flux-luckyfox` symlink therefore cannot redirect a stop
+  to a different process.
+- `/root/luckyfox-product.pid` and `/root/rkaiq_3A_server.pid` contain numeric PIDs.
+  `/root/luckyfox-product.pid.exe` records the carrier's resolved executable path. The product
+  pidfile and sidecar are removed after normal carrier exit or successful cleanup, and retained
+  on failed cleanup. The daemon pidfile is removed only when this wrapper started and owns that
+  daemon; rollback may leave a stale daemon pidfile, which the next rkaiq launch validates or
+  replaces through `/proc` discovery. `/root/luckyfox-product.log` and
+  `/root/rkaiq_3A_server.log` are append-only across launches.
 
-A first real-target A/B (2026-12-09) decoded the same 506-byte `ur:xmr-output` with the product's
-own `rxing` reader. The self-controlled frame at `exposure=1624 / gain=459` did **not** decode;
-manual `gain=128` decoded at four exposure settings; the official 3A daemon converged to
+External mode fails closed. Before opening the camera in External Product, Preview or
+`--review --scan`, the carrier reads `/root/rkaiq_3A_server.pid` and requires the matching
+`/proc/<pid>/exe` to resolve to `/oem/usr/bin/rkaiq_3A_server`. A missing or malformed pidfile,
+a dead/stale PID, or a live PID running the wrong executable is a startup error (`rkaiq: ...`
+on stderr, exit 1); the carrier does not continue with the last sensor settings. `--ae self`
+bypasses this rkaiq preflight. Direct carrier invocation in External mode is diagnostic and is
+safe only after that preflight passes; use the wrapper for normal product operation.
+
+The real-target QR A/B on 2026-12-09 decoded the same 506-byte `ur:xmr-output` with the
+product's own `rxing` reader. The self-controlled frame at `exposure=1624 / gain=459` did
+**not** decode; manual `gain=128` decoded at four exposure settings; rkaiq converged to
 `exposure=408 / gain=374` and decoded. The QR was fully visible at an 8–10 degree tilt, so the
-limiting factor was the self-controlled gain/highlight handling, not the angle. This is evidence
-for the experiment, not yet a product-default switch.
+limiting factor was the self-controlled gain/highlight handling, not the angle. In the
+product-mode follow-up, with the operator holding the same position and angle, the first
+`qr=ok` arrived **158 ms** after scan start and the decode took **104 ms**. The screen then
+showed `wrong qr`, the product stage's semantic rejection of the UR type rather than a decode
+failure. The self-controlled build could not decode this target at the same angle.
 
-The product-mode follow-up was decisive: with the operator holding the same position and angle,
-the first `qr=ok` arrived **158 ms** after scan start and the decode took **104 ms**. The screen
-then showed `wrong qr`, which is the product stage's semantic rejection of the UR type, not a
-decode failure. The self-controlled build could not decode this target at the same angle.
+The accepted mainnet flow followed on 2026-12-09: the known public TEST2 test seed (no seed
+material is reproduced here) produced a 13-frame unsigned request, review completed, and the
+carrier emitted a **6730 B signed artifact in 12 frames**. Feather broadcast it; the transaction
+was accepted in **block 3823593** with **6 confirmations at observation** and a **0.0306 XMR**
+fee. Txid:
+`49e3cb32083ff0a819e4411aa714cc60da173fe59a3b9914ce894d74546e9f1a`.
 
 #### The shutter: a short press saves the frame on the glass
 
@@ -779,8 +922,10 @@ open is:
   no progress display and no "the peer has the artifact" acknowledgement — the protocol for
   that is the peer's.
 - **Persistence**: no wallet, settings store or seed is kept on flash. The product session is
-  in memory and the seed comes from a scanned plate (or `--seed-hex` in diagnostic review mode);
-  the only files this carrier writes are `--preview`'s ring of eight shutter frames (`--shots`).
+  in memory and the seed comes from a scanned plate (or `--seed-hex` in diagnostic review mode).
+  The carrier writes no files in Product mode; `--preview` writes the ring of eight shutter
+  frames (`--shots`), and `--capture-frame` appends raw frames. The product supervisor separately
+  owns the append-only logs, numeric pidfiles and product executable sidecar described above.
 - **Diagnostic one-shot modes**: `--review` handles one request and `--dump-pages` /
   `--dump-frames` handle one recording; they do not run the interactive product loop. The
   default no-argument mode is that loop, and `--carrier-demo` remains a synthetic seam check.
