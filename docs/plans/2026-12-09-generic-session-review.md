@@ -105,7 +105,21 @@
 
 ### Task 5: Full verification and real-device acceptance
 
-**Status:** In progress (Task 4 sealed at `961c4da`; integration fixes `a0aaa6e`).
+**Status:** In progress — host/gate side complete; ForgeBox real-device acceptance pending.
+
+**Host-side evidence (2026-12-09):**
+- Full worktree gate batch: **47/47 exit 0** after integration fixes.
+- Whole-branch integration review: **APPROVED**.
+- Clean mainnet image: identity `350ae77`, `SHLOSILO_XMR_NETWORK=90`,
+  `mh1903.bin` sha256 `734e0e8e…`, OTA sha256 `8153b46f…`; container verification
+  `mark/compressed_hash/compressed_signature/original_hash/original_signature` all true.
+- Clean stagenet acceptance image: identity `350ae77`, `SHLOSILO_XMR_NETWORK=91`,
+  raw sha256 `119b4e76…`, OTA sha256 `1e56336c…`; container verification all true.
+- LuckyFox `--dump-pages` oracle: 2 pages, sha256 `0a576eca…`.
+- Host C-ABI probe (`shlosilo_review_session_ffi`, network 91): 7 semantic lines;
+  after LuckyFox 21-column wrap, 11/11 rows match the oracle exactly.
+- ForgeBox route suite: **30/30 pins**, including compiled lossless-wrap harness and
+  mutation checks for WDT, network, overflow, and wipe paths.
 
 **Objective:** Prove the shared API across host, C ABI, LuckyFox, and ForgeBox hardware.
 
