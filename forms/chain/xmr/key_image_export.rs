@@ -481,13 +481,12 @@ pub fn generate_key_image_export_into<R: RngCore + CryptoRng>(
     Ok((written, details.offset))
 }
 
-/// Single-output key image + signature (aligned with keystone `generate_key_image`).
-fn compute_key_image_with_signature<R: RngCore + CryptoRng>(
+/// Derive the matched per-output secret using wallet2's candidate order.
+fn derive_input_sk(
     view_sk: &[u8; 32],
     spend_sk: &Scalar,
     detail: &ExportedTransferDetail,
-    rng: &mut R,
-) -> Result<([u8; 32], [u8; 64])> {
+) -> Result<Zeroizing<Scalar>> {
     // Derivation-key SELECTION by MATCHING (2026-10-16, wallet2
     // `is_out_to_acc_precomp` parity): the old (major,minor) index rule picked
     // additional_tx_keys[idx] for subaddress records, but a change output to
@@ -520,12 +519,12 @@ fn compute_key_image_with_signature<R: RngCore + CryptoRng>(
     let mut input_sk =
         derive_candidate(&detail.tx_pubkey).filter(|sk| input_key_matches(sk, &detail.pubkey));
     if input_sk.is_none() {
-        let idx = detail.internal_output_index as usize;
+        let idx = usize::try_from(detail.internal_output_index).ok();
         let add = &detail.additional_tx_keys;
         let keyed: Option<&[u8; 32]> = if add.len() == 1 {
             Some(&*add[0])
         } else {
-            add.get(idx).map(|k| &**k)
+            idx.and_then(|i| add.get(i)).map(|k| &**k)
         };
         if let Some(k) = keyed {
             input_sk = derive_candidate(k).filter(|sk| input_key_matches(sk, &detail.pubkey));
@@ -540,12 +539,36 @@ fn compute_key_image_with_signature<R: RngCore + CryptoRng>(
     if input_pub != detail.pubkey {
         return Err(err());
     }
+    Ok(input_sk)
+}
 
-    // I = input_sk · Hp(P)
-    let image: [u8; 32] = {
-        let point: curve25519_dalek::EdwardsPoint = Point::biased_hash(detail.pubkey).into();
-        (point * *input_sk).compress().to_bytes()
-    };
+/// Compute `I = input_sk · Hp(P)` for an already-derived input secret.
+fn key_image_from_input_sk(detail: &ExportedTransferDetail, input_sk: &Scalar) -> [u8; 32] {
+    let point: curve25519_dalek::EdwardsPoint = Point::biased_hash(detail.pubkey).into();
+    (point * input_sk).compress().to_bytes()
+}
+
+/// Compute one transfer's key image using the pairing path's exact derivation.
+// The leg-3 sign path becomes the first non-test caller in Task 3.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn compute_key_image(
+    view_sk: &[u8; 32],
+    spend_sk: &Scalar,
+    detail: &ExportedTransferDetail,
+) -> Result<[u8; 32]> {
+    let input_sk = derive_input_sk(view_sk, spend_sk, detail)?;
+    Ok(key_image_from_input_sk(detail, &input_sk))
+}
+
+/// Single-output key image + signature (aligned with keystone `generate_key_image`).
+fn compute_key_image_with_signature<R: RngCore + CryptoRng>(
+    view_sk: &[u8; 32],
+    spend_sk: &Scalar,
+    detail: &ExportedTransferDetail,
+    rng: &mut R,
+) -> Result<([u8; 32], [u8; 64])> {
+    let input_sk = derive_input_sk(view_sk, spend_sk, detail)?;
+    let image = key_image_from_input_sk(detail, &input_sk);
 
     // Accompanying signature: prefix = the image itself
     let sig = generate_key_image_signature(&image, &input_sk, rng)?;
@@ -567,6 +590,60 @@ mod tests {
         let sk_b = sk.to_bytes();
         let pk = (ED25519_BASEPOINT_TABLE * &sk).compress().to_bytes();
         (sk_b, pk, sk_b, pk) // (spend_sk, spend_pub, view_sk, view_pub)
+    }
+
+    fn valid_main_address_detail(view_sk: &[u8; 32], spend_sk: &Scalar) -> ExportedTransferDetail {
+        let tx_pubkey = [0x22u8; 32];
+        let offset =
+            crate::chain::xmr::subaddress::calc_output_key_offset(view_sk, &tx_pubkey, 0, 0, 0)
+                .unwrap();
+        let input_sk = *spend_sk + Scalar::from_bytes_mod_order(offset);
+        ExportedTransferDetail {
+            pubkey: (ED25519_BASEPOINT_TABLE * &input_sk).compress().to_bytes(),
+            tx_pubkey,
+            ..ExportedTransferDetail::default()
+        }
+    }
+
+    #[test]
+    fn compute_key_image_matches_pairing_image() {
+        let (spend_sk, _, view_sk, _) = make_keypair(5);
+        let spend_sk = Scalar::from_bytes_mod_order(spend_sk);
+        let detail = valid_main_address_detail(&view_sk, &spend_sk);
+        let mut rng = rng_from(5);
+
+        let (pairing_image, _) =
+            compute_key_image_with_signature(&view_sk, &spend_sk, &detail, &mut rng).unwrap();
+        let image = compute_key_image(&view_sk, &spend_sk, &detail).unwrap();
+
+        assert_eq!(image, pairing_image);
+    }
+
+    #[test]
+    fn compute_key_image_rejects_unmatched_output_pubkey() {
+        let (spend_sk, _, view_sk, _) = make_keypair(5);
+        let spend_sk = Scalar::from_bytes_mod_order(spend_sk);
+        let mut detail = valid_main_address_detail(&view_sk, &spend_sk);
+        detail.pubkey = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order([99u8; 32]))
+            .compress()
+            .to_bytes();
+
+        let refused = compute_key_image(&view_sk, &spend_sk, &detail)
+            .expect_err("an output pubkey matching no candidate must be refused");
+        assert_eq!(refused.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    }
+
+    #[test]
+    fn derive_input_sk_uses_checked_output_index_conversion() {
+        let source = include_str!("key_image_export.rs");
+        let production = source
+            .split("#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("test module marker");
+
+        assert!(production.contains("usize::try_from(detail.internal_output_index).ok()"));
+        let truncating_cast = concat!("detail.internal_output_index", " as usize");
+        assert!(!production.contains(truncating_cast));
     }
 
     /// A3a-18 (external audit 2026-11-19): the phase ladder reaches an observer passed as a

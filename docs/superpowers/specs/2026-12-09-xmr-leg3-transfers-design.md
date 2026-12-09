@@ -53,10 +53,13 @@ the data it consumes.
 ### D2 — one key-image primitive, two consumers
 
 Extract the existing per-detail key-image derivation from
-`compute_key_image_with_signature` into `compute_key_image(view_sk, spend_sk,
-detail) -> Result<[u8;32]>`. The pairing path calls it and then adds the existing
-ring signature; the sign path calls it directly. Candidate selection remains
-main-tx-key first, then the indexed additional key, with output-pubkey matching.
+`compute_key_image_with_signature` into two shared pieces:
+`derive_input_sk(view_sk, spend_sk, detail)` and
+`key_image_from_input_sk(detail, input_sk)`. `compute_key_image` derives once
+and returns the image; the pairing path derives once and reuses the same
+`input_sk` for both the image and the existing ring signature. Candidate
+selection remains main-tx-key first, then the indexed additional key, with
+output-pubkey matching.
 
 ### D3 — caller-owned transfer pool
 
