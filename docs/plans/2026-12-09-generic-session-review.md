@@ -112,8 +112,8 @@
 - Review page shows the full 95-character mainnet address over two rows, send
   `0.00123302 XMR`, fee `0.00000307 XMR`, and `1/1 wire: sign`.
 - Txid `8575f9dde2b7e4698a9fe5b85237942043026745bbe36afbbf7aead18f7a9458`
-  is relayed in the local mainnet mempool; `double_spend_seen=false` and
-  `txnFee=30700000` piconero matches the screen.
+  is mined in mainnet block `3824079` (3 confirmations at query), 1535 B;
+  `double_spend_seen=false` and `txnFee=30700000` piconero matches the screen.
 - Evidence: `~/works/shlosilo-forgebox-session-review-20261209/`.
 
 **Host-side evidence (2026-12-09):**
