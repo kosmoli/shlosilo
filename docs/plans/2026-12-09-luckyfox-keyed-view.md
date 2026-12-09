@@ -62,7 +62,7 @@
 
 ### Task 3: LuckyFox CLI and MAIN toggle
 
-**Status:** pending
+**Status:** ✅ Completed in `813f8ea` (spec + quality PASS; LuckyFox 338+15 tests, shell 17, desktop 12; ARMv7 cross-check, clippy/fmt/diff check green).
 
 **Objective:** Add the explicit CLI initial value and the product MAIN chord toggle with exact UI text.
 
