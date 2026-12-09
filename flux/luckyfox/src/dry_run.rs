@@ -48,6 +48,7 @@ impl DryRunScript {
                     let input = match rest {
                         "camera" => ProductInput::Camera,
                         "export" => ProductInput::Export,
+                        "wire" => ProductInput::ToggleWireView,
                         "prev" => ProductInput::Prev,
                         "next" => ProductInput::Next,
                         "select" => ProductInput::Select,
@@ -154,7 +155,7 @@ mod tests {
     #[test]
     fn parser_accepts_every_input_action() {
         let script = DryRunScript::parse(
-            "input camera\ninput export\ninput prev\ninput next\ninput select\ninput home\n",
+            "input camera\ninput export\ninput wire\ninput prev\ninput next\ninput select\ninput home\n",
         )
         .expect("all input actions parse");
         assert_eq!(
@@ -162,6 +163,7 @@ mod tests {
             VecDeque::from([
                 ProductInput::Camera,
                 ProductInput::Export,
+                ProductInput::ToggleWireView,
                 ProductInput::Prev,
                 ProductInput::Next,
                 ProductInput::Select,

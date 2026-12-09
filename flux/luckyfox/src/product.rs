@@ -11,6 +11,7 @@ use shlosilo::entropy::bip39_words;
 use shlosilo::entropy::seed_qr::{self, SeedQrClass};
 use shlosilo::failure_text;
 use shlosilo::types::key_session::KeySession;
+use shlosilo_flux_shell::WireView;
 use zeroize::Zeroizing;
 
 use crate::keys::{Input, KeyEdge, KeyId};
@@ -43,6 +44,7 @@ pub enum ScanIntent {
 pub enum ProductInput {
     Export,
     Camera,
+    ToggleWireView,
     Prev,
     Next,
     Select,
@@ -54,6 +56,7 @@ pub enum ProductInput {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProductUiState {
     pub page: ProductPage,
+    pub wire_view: WireView,
     pub intent: ScanIntent,
     pub export_pending: bool,
     pub export_index: usize,
@@ -74,6 +77,7 @@ impl ProductUiState {
     pub const fn new() -> Self {
         Self {
             page: ProductPage::Main,
+            wire_view: WireView::Indexed,
             intent: ScanIntent::Sign,
             export_pending: false,
             export_index: 0,
@@ -83,6 +87,13 @@ impl ProductUiState {
             active_type: [0; 64],
             active_type_len: 0,
         }
+    }
+
+    pub fn toggle_wire_view(&mut self) {
+        self.wire_view = match self.wire_view {
+            WireView::Indexed => WireView::Keyed,
+            WireView::Keyed => WireView::Indexed,
+        };
     }
 
     pub fn main(&mut self) {
@@ -294,6 +305,7 @@ pub fn map_product_input(page: ProductPage, input: Input) -> ProductInput {
             (KeyId::K2, KeyEdge::Released) => ProductInput::Camera,
             _ => ProductInput::None,
         },
+        (ProductPage::Main, Input::Chord { .. }) => ProductInput::ToggleWireView,
         (ProductPage::ExportList, Input::Edge(event)) => match (event.key, event.edge) {
             (KeyId::K1, KeyEdge::Released) => ProductInput::Prev,
             (KeyId::K2, KeyEdge::Released) => ProductInput::Next,
@@ -670,12 +682,45 @@ mod tests {
             map_product_input(ProductPage::Main, tap(KeyId::K2)),
             ProductInput::Camera
         );
-        for input in [press(KeyId::K1), press(KeyId::K2), chord(), hold()] {
+        assert_eq!(
+            map_product_input(ProductPage::Main, chord()),
+            ProductInput::ToggleWireView
+        );
+        for input in [press(KeyId::K1), press(KeyId::K2), hold()] {
             assert_eq!(
                 map_product_input(ProductPage::Main, input),
                 ProductInput::None
             );
         }
+    }
+
+    #[test]
+    fn wire_view_toggle_flips_only_the_selected_view() {
+        let mut state = ProductUiState::new();
+        assert_eq!(state.wire_view, WireView::Indexed);
+
+        state.export_with_session();
+        state.export_pending = true;
+        state.export_index = 2;
+        state.wrong_qr();
+        state.latch_plate("KEY LOADED");
+        state.xmr_paired = true;
+        state.accept_type("xmr-output");
+        let before = state;
+
+        state.toggle_wire_view();
+
+        assert_eq!(
+            state,
+            ProductUiState {
+                wire_view: WireView::Keyed,
+                ..before
+            }
+        );
+
+        state.toggle_wire_view();
+
+        assert_eq!(state, before);
     }
 
     #[test]

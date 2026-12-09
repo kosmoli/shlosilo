@@ -38,7 +38,7 @@
 //! * `--product-dry-run SCRIPT` runs the same product loop, review/sign path, teardown and UR
 //!   rendering on a host with no panel, keys, camera, sensor or `/dev/hwrng`; entropy comes
 //!   directly from `/dev/urandom`. Its line-oriented ASCII script supplies independent FIFO
-//!   queues of `input camera|export|prev|next|select|home` and `scan plate TEXT`,
+//!   queues of `input camera|export|wire|prev|next|select|home` and `scan plate TEXT`,
 //!   `scan request PATH`, `scan cancel` events. Blank lines and lines whose first non-space
 //!   character is `#` are ignored. `--seed-hex`, `--in` and `--scan` are rejected.
 //! * `--review` runs the whole flow on the board: get the request — from `--in`, a recorded
@@ -211,25 +211,29 @@ const _: fn(&mut Preview, &mut Panel, &preview::FrameReport) -> std::io::Result<
 const USAGE: &str =
     "usage: shlosilo-flux-luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2]
                               [--width W] [--height H] [--decode-every N] [--rows N]
-                              [--ae self|rkaiq] [--network X] [--mfp M] [--dwell-ms MS]
+                              [--ae self|rkaiq] [--network X] [--mfp M] [--wire-view indexed|keyed]
+                              [--dwell-ms MS]
        shlosilo-flux-luckyfox --product-dry-run SCRIPT [--rows N] [--network X] [--mfp M]
+                              [--wire-view indexed|keyed]
        shlosilo-flux-luckyfox [--identity|--panel-test|--keys|--carrier-demo]
        shlosilo-flux-luckyfox --capture-frame PATH [--frames N] [--device /dev/video11]
                               [--width W] [--height H]
        shlosilo-flux-luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]
                               [--width W] [--height H] [--shots DIR]
        shlosilo-flux-luckyfox --review --in F --seed-hex H [--rows N] [--network X] [--mfp M]
-                              [--dwell-ms MS] [--cycles N]
+                              [--wire-view indexed|keyed] [--dwell-ms MS] [--cycles N]
        shlosilo-flux-luckyfox --review --scan --seed-hex H [--device /dev/video11]
                               [--sensor /dev/v4l-subdev2] [--rows N] [--network X] [--mfp M]
-                              [--dwell-ms MS] [--cycles N]
+                              [--wire-view indexed|keyed] [--dwell-ms MS] [--cycles N]
        shlosilo-flux-luckyfox --dump-pages --in F [--rows N] [--seed-hex H] [--network X] [--mfp M]
+                              [--wire-view indexed|keyed]
        shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]
+                              [--wire-view indexed|keyed]
 
 networks: mainnet|testnet|regtest|monero-mainnet|monero-stagenet|monero-testnet
 
 product-dry-run SCRIPT grammar (blank lines and lines whose first non-space char is # are ignored):
-  input camera|export|prev|next|select|home
+  input camera|export|wire|prev|next|select|home
   scan plate TEXT
   scan request PATH
   scan cancel
@@ -323,6 +327,8 @@ fn select_mode(mode: &mut Option<Mode>, parsed: Mode, argument: &str) -> Result<
 /// rule `forms::entropy::mnemonic` follows).
 struct Options {
     mode: Mode,
+    /// `--wire-view`: the initial XMR wire-tail shape; indexed is the default.
+    wire_view: WireView,
     /// `--in`: the request file (one `ur:` frame per line).
     input: Option<PathBuf>,
     /// `--product-dry-run`: the script that supplies product inputs and scans.
@@ -395,6 +401,7 @@ impl core::fmt::Debug for Options {
         formatter
             .debug_struct("Options")
             .field("mode", &self.mode)
+            .field("wire_view", &self.wire_view)
             .field("input", &self.input)
             .field("product_script", &self.product_script)
             .field("scan", &self.scan)
@@ -492,6 +499,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
     let mut seed: Option<[u8; 64]> = None;
     let mut rows = layout::DEFAULT_ROWS;
     let mut network = Network::BitcoinTestnet;
+    let mut wire_view = WireView::Indexed;
     let mut master_fingerprint: Option<[u8; 4]> = None;
     let mut dwell_ms = carrier::DEFAULT_DWELL_MS;
     let mut cycles = carrier::DEFAULT_CYCLES;
@@ -659,6 +667,18 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
                     }
                 };
             }
+            "--wire-view" => {
+                let raw = value(&mut arguments, "--wire-view")?;
+                wire_view = match raw.as_str() {
+                    "indexed" => WireView::Indexed,
+                    "keyed" => WireView::Keyed,
+                    other => {
+                        return Err(ParseError::Message(format!(
+                            "--wire-view: {other:?} (indexed|keyed)"
+                        )))
+                    }
+                };
+            }
             "--mfp" => {
                 master_fingerprint = Some(parse_fixed_hex::<4>(&value(&mut arguments, "--mfp")?)?)
             }
@@ -772,6 +792,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
 
     Ok(Options {
         mode,
+        wire_view,
         input,
         product_script,
         scan,
@@ -1288,7 +1309,7 @@ fn run_product_loop(
             if rendered_page != Some(page) {
                 match page {
                     ProductPage::Main | ProductPage::ExportList => {
-                        draw_product_page(&mut carrier, page, state.export_index);
+                        draw_product_page(&mut carrier, page, state.export_index, state.wire_view);
                     }
                     // Error is painted by enter_product_error so fixed refusal and scan-failure
                     // words keep ownership of the glass.
@@ -1337,7 +1358,7 @@ fn run_product_loop(
                             );
                             state.main();
                         }
-                        ProductInput::None => {}
+                        ProductInput::None | ProductInput::ToggleWireView => {}
                         ProductInput::Prev | ProductInput::Next | ProductInput::Select => {}
                     }
                 }
@@ -1433,10 +1454,15 @@ fn run_product_loop(
                         }
                         ProductInput::Prev | ProductInput::Next => {
                             if move_export_selection(&mut state, input) {
-                                draw_product_page(&mut carrier, page, state.export_index);
+                                draw_product_page(
+                                    &mut carrier,
+                                    page,
+                                    state.export_index,
+                                    state.wire_view,
+                                );
                             }
                         }
-                        ProductInput::None => {}
+                        ProductInput::None | ProductInput::ToggleWireView => {}
                         ProductInput::Export | ProductInput::Camera => {}
                     }
                 }
@@ -1681,9 +1707,21 @@ fn move_export_selection(state: &mut ProductUiState, input: ProductInput) -> boo
 
 /// The static text on the product pages, kept separate from drawing so the exact vocabulary
 /// can be pinned without opening the panel.
-fn product_page_text(page: ProductPage) -> Option<(&'static [&'static str], &'static str)> {
+fn product_page_text(
+    page: ProductPage,
+    wire_view: WireView,
+) -> Option<(&'static [&'static str], &'static str)> {
     match page {
-        ProductPage::Main => Some((&["SHLOSILI", "READY"], "K1 EXPORT K2 CAMERA")),
+        ProductPage::Main => Some(match wire_view {
+            WireView::Indexed => (
+                &["SHLOSILI", "READY", "WIRE INDEXED", "BOTH=WIRE"],
+                "K1 EXPORT K2 CAMERA",
+            ),
+            WireView::Keyed => (
+                &["SHLOSILI", "READY", "WIRE KEYED", "BOTH=WIRE"],
+                "K1 EXPORT K2 CAMERA",
+            ),
+        }),
         ProductPage::Error => Some((&["ERROR", "ANY KEY HOME"], "ANY=HOME")),
         ProductPage::ExportList => None,
         _ => None,
@@ -1691,14 +1729,19 @@ fn product_page_text(page: ProductPage) -> Option<(&'static [&'static str], &'st
 }
 
 /// Draw the static product pages; the shell and scanner own every other page.
-fn draw_product_page(carrier: &mut LuckyFoxCarrier, page: ProductPage, export_index: usize) {
+fn draw_product_page(
+    carrier: &mut LuckyFoxCarrier,
+    page: ProductPage,
+    export_index: usize,
+    wire_view: WireView,
+) {
     if page == ProductPage::ExportList {
         if let Some(selection) = export_list_page(export_index) {
             carrier.draw(&selection.page());
         }
         return;
     }
-    let Some((lines, status)) = product_page_text(page) else {
+    let Some((lines, status)) = product_page_text(page, wire_view) else {
         return;
     };
     carrier.draw(&Page {
@@ -1713,7 +1756,12 @@ fn draw_product_page(carrier: &mut LuckyFoxCarrier, page: ProductPage, export_in
 fn enter_product_error(carrier: &mut LuckyFoxCarrier, state: &mut ProductUiState, paint: bool) {
     state.error();
     if paint {
-        draw_product_page(carrier, ProductPage::Error, state.export_index);
+        draw_product_page(
+            carrier,
+            ProductPage::Error,
+            state.export_index,
+            state.wire_view,
+        );
     }
 }
 
@@ -2289,6 +2337,57 @@ mod tests {
             ExposureControl::External
         );
         assert!(parse_args(&["--preview", "--ae", "auto"]).is_err());
+    }
+
+    #[test]
+    fn wire_view_flag_defaults_to_indexed_and_accepts_only_named_views() {
+        assert_eq!(parse_args(&[]).unwrap().wire_view, WireView::Indexed);
+
+        let seed = "11".repeat(64);
+        let keyed = parse_args(&[
+            "--wire-view",
+            "keyed",
+            "--dump-frames",
+            "--in",
+            "x",
+            "--seed-hex",
+            seed.as_str(),
+        ])
+        .expect("keyed is a named wire view");
+        assert_eq!(keyed.mode, Mode::DumpFrames);
+        assert_eq!(keyed.wire_view, WireView::Keyed);
+
+        let indexed = parse_args(&[
+            "--wire-view",
+            "indexed",
+            "--dump-frames",
+            "--in",
+            "x",
+            "--seed-hex",
+            seed.as_str(),
+        ])
+        .expect("indexed is a named wire view");
+        assert_eq!(indexed.wire_view, WireView::Indexed);
+
+        for bad in ["cake", "KEYED", ""] {
+            let error = parse_args(&["--wire-view", bad]).expect_err("invalid wire view");
+            let ParseError::Message(message) = error else {
+                panic!("an invalid --wire-view is a message: {error:?}")
+            };
+            assert!(message.contains("--wire-view"), "{message}");
+            assert!(message.contains("indexed|keyed"), "{message}");
+        }
+
+        let error = parse_args(&["--wire-view"]).expect_err("missing wire view");
+        let ParseError::Message(message) = error else {
+            panic!("a missing --wire-view value is a message: {error:?}")
+        };
+        assert_eq!(message, "--wire-view needs a value");
+
+        let debug = format!("{keyed:?}");
+        assert!(debug.contains("wire_view: Keyed"), "{debug}");
+        assert!(!debug.contains(&seed), "the seed stays redacted: {debug}");
+        assert!(USAGE.contains("--wire-view indexed|keyed"));
     }
 
     #[test]
@@ -2892,6 +2991,7 @@ mod main {
             assert!(parse_args(&["--product-dry-run"]).is_err());
             assert!(parse_args(&["--product", "--product-dry-run", "flow.txt"]).is_err());
             assert!(USAGE.contains("--product-dry-run SCRIPT"));
+            assert!(USAGE.contains("input camera|export|wire|prev|next|select|home"));
             assert!(USAGE.contains("scan plate TEXT"));
         }
 
@@ -3027,16 +3127,23 @@ mod main {
 
         #[test]
         fn static_product_pages_use_exact_uppercase_labels() {
-            let (lines, status) =
-                product_page_text(ProductPage::Main).expect("the main page is static");
-            assert_eq!(lines, &["SHLOSILI", "READY"]);
-            assert_eq!(status, "K1 EXPORT K2 CAMERA");
+            for (wire_view, wire_line) in [
+                (WireView::Indexed, "WIRE INDEXED"),
+                (WireView::Keyed, "WIRE KEYED"),
+            ] {
+                let (lines, status) = product_page_text(ProductPage::Main, wire_view)
+                    .expect("the main page is static");
+                assert_eq!(lines, &["SHLOSILI", "READY", wire_line, "BOTH=WIRE"]);
+                assert_eq!(status, "K1 EXPORT K2 CAMERA");
+            }
 
-            let (lines, status) =
-                product_page_text(ProductPage::Error).expect("the error page is static");
+            let (lines, status) = product_page_text(ProductPage::Error, WireView::Indexed)
+                .expect("the error page is static");
             assert_eq!(lines, &["ERROR", "ANY KEY HOME"]);
             assert_eq!(status, "ANY=HOME");
-            assert!(product_page_text(ProductPage::ExportList).is_none());
+            for wire_view in [WireView::Indexed, WireView::Keyed] {
+                assert!(product_page_text(ProductPage::ExportList, wire_view).is_none());
+            }
         }
 
         #[test]

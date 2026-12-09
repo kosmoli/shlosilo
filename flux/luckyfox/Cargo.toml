@@ -36,7 +36,7 @@ path = "src/main.rs"
 render-bench = []
 
 [dependencies]
-shlosilo = { path = "../.." }
+shlosilo = { path = "../..", features = ["profile-keystone"] }
 shlosilo-flux-shell = { path = "../shell" }
 # Decoded QR text is plaintext until classified (seed plates are key material).
 zeroize = { version = "1.7", default-features = false, features = ["zeroize_derive"] }
