@@ -185,3 +185,39 @@ fn transfer_pool_is_aligned_initialised_and_disjoint() {
         "transfer pool overlaps the signed-tx wire slots"
     );
 }
+
+/// The decrypt scratch must cover every accepted inbound payload, and the keyed
+/// map must cover the worst-case union of new-output splits, parsed leg-3
+/// transfers, and retained key images. The transfer count comes from the real
+/// carve so the deployment cap can stay crate-private.
+#[cfg(feature = "chain-xmr")]
+#[test]
+fn sign_workspace_covers_full_plaintext_and_keyed_union() {
+    let layout = SignWsLayout::compute();
+    let mut backing = std::vec![0u8; layout.total];
+    let ws = carve_sign_ws(&mut backing).expect("carve sign workspace");
+    let plain = shlosilo::types::caps::SIGN_WS_PLAIN;
+    let tki = shlosilo::types::caps::SIGN_WS_TKI;
+    let required_tki = shlosilo::types::caps::SIGN_WS_SPLITS
+        + ws.transfers.len()
+        + shlosilo::types::caps::SIGN_WS_RETAINED;
+
+    println!(
+        "profile={} SignWsLayout::compute().total={} plain={} transfers={} tki={} required_tki={}",
+        shlosilo::limits::PROFILE,
+        layout.total,
+        plain,
+        ws.transfers.len(),
+        tki,
+        required_tki
+    );
+    assert_eq!(
+        plain,
+        shlosilo::limits::UR_PAYLOAD_MAX,
+        "plaintext scratch must cover the full inbound payload"
+    );
+    assert!(
+        tki >= required_tki,
+        "keyed map capacity {tki} is below the three-source union {required_tki}"
+    );
+}

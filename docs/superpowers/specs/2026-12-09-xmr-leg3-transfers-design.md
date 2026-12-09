@@ -101,6 +101,11 @@ parser/fill can be tested independently. The follow-up capacity task sets:
 - `SIGN_WS_TKI = SIGN_WS_SPLITS + SIGN_WS_TRANSFERS + SIGN_WS_RETAINED` (currently
   64 + 128 + 128 = 320), the worst-case distinct keyed-map union.
 
+Both constants remain Rust-internal layout breakdown and are excluded from the
+generated C header. The C ABI exposes only the aggregate workspace requirement
+through `shlosilo_sign_ws_len()`; C carriers query that function rather than
+reproducing either expression.
+
 Measured before the change: `ExportedTransferDetail` is 368 B, 128 entries are
 47,104 B, and `SignWsLayout::compute().total` is 2,921,767 B on the host. The
 workspace is caller-owned PSRAM/heap on ForgeBox and LuckyFox; the review path

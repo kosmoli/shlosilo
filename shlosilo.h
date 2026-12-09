@@ -794,13 +794,6 @@
 
 #if defined(SHLOSILO_CHAIN_XMR)
 /**
- * Workspace: plaintext scratch == max unsigned-txset plain budget.
- */
-#define SIGN_WS_PLAIN 16384
-#endif
-
-#if defined(SHLOSILO_CHAIN_XMR)
-/**
  * Workspace: unsigned-model tx slots.
  */
 #define SIGN_WS_TXES 8
@@ -838,7 +831,7 @@
 
 #if defined(SHLOSILO_CHAIN_XMR)
 /**
- * Workspace: tx_extra bytes == max plain budget.
+ * Workspace: tx_extra scratch (historical 16 KiB deployment cap).
  */
 #define SIGN_WS_EXTRA 16384
 #endif
@@ -877,15 +870,6 @@
  * max(selected_transfers)+1 over the wallet's transfer space.
  */
 #define SIGN_WS_KI 128
-
-#if defined(SHLOSILO_CHAIN_XMR)
-/**
- * Workspace: tx key image records (flat).
- * Raised 128 -> 256 (WP4): the Keyed tail's two-fill union =
- * new outputs (≤100) + retained transfers (≤128).
- */
-#define SIGN_WS_TKI 256
-#endif
 
 #if defined(SHLOSILO_CHAIN_XMR)
 /**

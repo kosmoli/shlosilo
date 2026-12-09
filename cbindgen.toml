@@ -156,4 +156,7 @@ exclude = [
   "SIGHASH_ALL",
   "SCALAR_LEN",
   "COMPRESSED_POINT_LEN",
+  # Internal layout breakdown; C carriers query shlosilo_sign_ws_len().
+  "SIGN_WS_PLAIN",
+  "SIGN_WS_TKI",
 ]

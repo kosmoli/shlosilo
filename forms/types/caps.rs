@@ -162,12 +162,14 @@ pub const ETH_UR_ORIGIN_MAX_LEN: usize = 64;
 
 // ── Z3.3b sign-workspace deployment caps (single source of truth: the shell,
 // the SignWsLayout carve, and the shlosilo_sign_ws_len() query all size from
-// these — contract 3 of the C-ABI workspace design). Counts mirror the
-// historical shell caps (behavior-identical); tuning is deployment work.
+// these — contract 3 of the C-ABI workspace design). Capacity changes must
+// update the layout pins and the per-profile budget report together.
 
-/// Workspace: plaintext scratch == max unsigned-txset plain budget.
+/// Workspace: plaintext scratch for the full accepted inbound UR payload.
+/// The decrypt buffer must hold the complete container before parsing; tying it
+/// to `UR_PAYLOAD_MAX` keeps transport acceptance and decrypt capacity in sync.
 #[cfg(feature = "chain-xmr")]
-pub const SIGN_WS_PLAIN: usize = 16384;
+pub const SIGN_WS_PLAIN: usize = crate::limits::UR_PAYLOAD_MAX;
 /// Workspace: unsigned-model tx slots.
 #[cfg(feature = "chain-xmr")]
 pub const SIGN_WS_TXES: usize = 8;
@@ -192,7 +194,7 @@ pub(crate) const SIGN_WS_TRANSFERS: usize = 128;
 /// Workspace: selected-transfers bytes (flat).
 #[cfg(feature = "chain-xmr")]
 pub const SIGN_WS_SEL: usize = 256;
-/// Workspace: tx_extra bytes == max plain budget.
+/// Workspace: tx_extra scratch (historical 16 KiB deployment cap).
 #[cfg(feature = "chain-xmr")]
 pub const SIGN_WS_EXTRA: usize = 16384;
 /// Workspace: model destinations (flat).
@@ -216,11 +218,11 @@ pub const SIGN_WS_TX_BYTES: usize = 16 * 1024 * 8;
 // (the `ki` region, `SIGN_WS_KI * 32` B) is gated in `SignWsLayout`, which is
 // where the budget lives — hiding the constant would only break shared code.
 pub const SIGN_WS_KI: usize = 128;
-/// Workspace: tx key image records (flat).
-/// Raised 128 -> 256 (WP4): the Keyed tail's two-fill union =
-/// new outputs (≤100) + retained transfers (≤128).
+/// Workspace: tx key image records (flat), sized for the worst-case distinct
+/// keyed-map union: new-output splits + leg-3 transfers + fp-matched retention.
+/// De-duplication can only reduce this bound; over-cap input refuses explicitly.
 #[cfg(feature = "chain-xmr")]
-pub const SIGN_WS_TKI: usize = 256;
+pub const SIGN_WS_TKI: usize = SIGN_WS_SPLITS + SIGN_WS_TRANSFERS + SIGN_WS_RETAINED;
 /// Workspace: selected-transfers record bytes (flat).
 #[cfg(feature = "chain-xmr")]
 pub const SIGN_WS_SEL_OUT: usize = 256;
