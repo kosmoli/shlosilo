@@ -35,6 +35,7 @@
 #include "hal_touch.h"
 #include "shlosilo_ui.h"
 #include "ui_layout.h"
+#include "review_wrap.h"
 #include "shlosilo.h"
 /* Generated projection of shlosilo's platform resource profile (build.rs writes it next
  * to shlosilo.h for this carrier only). The C side never chooses these numbers; it
@@ -306,6 +307,11 @@ static unsigned g_review_count;
  * fit, and running out here surfaced as "request too large" *after* the whole
  * request had been scanned and decoded (2026-11-17). */
 static char g_review_lines[SHLOSILO_LIMITS_REVIEW_LINES_MAX * (REVIEW_LINE_MAX + 1) + 1];
+/* Physical rows shown on the current review page. They contain wrapped copies
+ * of recipient/data text, so they live at file scope only so review_render_wipe
+ * can explicitly zero both the bytes and the UI-facing pointers on every exit. */
+static char g_review_rows[UI_RV_LINES][REVIEW_WRAP_COLS + 1];
+static const char *g_review_row_ptrs[UI_RV_LINES];
 static uint8_t *g_review_ws;
 
 /* Sample touch once; record a fresh press on `back` for whichever session is
@@ -2136,18 +2142,22 @@ static const char *review_line(unsigned idx)
     return (p < end) ? p : "";
 }
 
-static void review_render(void)
+static void review_render_wipe(void)
 {
-    static char l[REVIEW_PAGE_LINES][48];
-    /* UiReviewShow takes an ARRAY OF POINTERS. Passing the char[12][48] itself
-     * would make the callee reinterpret the first four characters of each row
-     * as an address (2026-11-05: the review page crashed the device the moment
-     * the message completed). Keep the pointers and the storage in sync here. */
-    static const char *lptr[REVIEW_PAGE_LINES];
+    memset(g_review_rows, 0, sizeof(g_review_rows));
+    memset(g_review_row_ptrs, 0, sizeof(g_review_row_ptrs));
+}
+
+static int review_render(void)
+{
+    /* UiReviewShow takes an ARRAY OF POINTERS. Passing the char array itself
+     * would make the callee reinterpret the first characters of each row as an
+     * address (2026-11-05: the review page crashed the device the moment the
+     * message completed). Keep the pointers and the storage in sync here. */
     char foot[48];
-    /* The line range of this page comes from the library: it owns the glue semantics
-     * (a label and its value stay on one page) and the geometry derived from them. The
-     * carrier only says how many rows its screen holds. */
+    /* The semantic line range of this page comes from the library: it owns the
+     * glue semantics (a label and its value stay on one page). The carrier then
+     * hard-wraps those semantic lines into physical rows without reordering. */
     unsigned first = 0;
     unsigned page_len = 0;
     unsigned k;
@@ -2157,21 +2167,39 @@ static void review_render(void)
     if (shlosilo_review_page_span(g_review_count, g_review_break_mask,
                                   REVIEW_PAGE_LINES, g_review_page,
                                   &first, &page_len) != 0) {
-        page_len = 0;
+        UiSetLast("review unavailable - not signed");
+        return 0;
     }
 
     for (k = 0; k < page_len; k++) {
         unsigned idx = first + k;
+        const char *line;
+        unsigned chunks;
+        unsigned chunk;
+
         if (idx >= g_review_count) {
             break;
         }
-        snprintf(l[k], sizeof(l[k]), "%s", review_line(idx));
-        lptr[k] = l[k];
-        n++;
+        line = review_line(idx);
+        chunks = review_wrap_count(line, REVIEW_WRAP_COLS);
+        for (chunk = 0; chunk < chunks; chunk++) {
+            if (n >= UI_RV_LINES) {
+                UiSetLast("review unavailable - not signed");
+                return 0;
+            }
+            if (!review_wrap_chunk(line, REVIEW_WRAP_COLS, chunk,
+                                   g_review_rows[n], sizeof(g_review_rows[n]))) {
+                UiSetLast("review unavailable - not signed");
+                return 0;
+            }
+            g_review_row_ptrs[n] = g_review_rows[n];
+            n++;
+        }
     }
     snprintf(foot, sizeof(foot), "%u/%u  wire: %s", g_review_page + 1u,
              g_review_pages, last ? "sign" : "next");
-    UiReviewShow(lptr, n, foot);
+    UiReviewShow(g_review_row_ptrs, n, foot);
+    return 1;
 }
 
 /* 1 = operator confirmed (sign now), 0 = drop the request. */
@@ -2187,9 +2215,11 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
     if (!review_type_gated(type)) {
         return 1;                       /* unchanged flow */
     }
-    if (g_key_session == NULL &&
-        shlosilo_ur_type_review_needs_key_ffi((const uint8_t *)type,
-                                               type ? (unsigned)strlen(type) : 0u) != 0) {
+    int needs_key = shlosilo_ur_type_review_needs_key_ffi(
+        (const uint8_t *)type, type ? (unsigned)strlen(type) : 0u) != 0;
+    unsigned network = needs_key ? SHLOSILO_XMR_NETWORK : 0u;
+
+    if (g_key_session == NULL && needs_key) {
         UiSetLast("review unavailable - not signed");
         return 0;                       /* fail closed: XMR needs the live view key */
     }
@@ -2201,8 +2231,8 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
         UiSetLast("review: out of memory - not signed");
         return 0;                       /* fail closed */
     }
-    /* network 0 is a placeholder: the coin type inside the PSBT decides the address
-     * prefix (see business::review::infer_network). */
+    /* BTC/ETH keep network 0 and infer it from the request. XMR review uses the
+     * compile-time network byte selected by SHLOSILO_XMR_NETWORK. */
     {
         /* Our own master fingerprint lets the review mark the change output
          * instead of pretending every output is a payment. Derived from the
@@ -2213,8 +2243,12 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
             shlosilo_key_session_fingerprint(g_key_session, fp, sizeof(fp)) == 0) {
             fp_ptr = fp;
         }
+        /* XMR review runs multi-second CryptoNight. Keep the independent WDT
+         * guard feeding across either review FFI branch until the page data is
+         * ready to paint. */
+        g_sign_busy = 1;
         if (g_key_session != NULL) {
-            rc = shlosilo_review_session_ffi(g_key_session, type, payload, plen, 0, fp_ptr,
+            rc = shlosilo_review_session_ffi(g_key_session, type, payload, plen, network, fp_ptr,
                                              g_review_ws, ws_need,
                                              (uint8_t *)g_review_lines, sizeof(g_review_lines),
                                              &used, &count, &flags, &in_out,
@@ -2236,6 +2270,7 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
                                       * summary cannot leave a usable binding behind. */
                                      g_reviewed_digest);
         }
+        g_sign_busy = 0;
     }
     ExtFree(g_review_ws);
     g_review_ws = NULL;
@@ -2295,7 +2330,13 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
      * repaints when the review page is already current, so without the
      * UiGotoPage below the gate ran invisibly — the screen kept showing the
      * frozen scan page while the loop waited for `wire` (2026-11-05). */
-    review_render();
+    if (!review_render()) {
+        g_reviewed_valid = 0;
+        g_review_active = 0;
+        review_render_wipe();
+        UiTouchReset();
+        return 0;
+    }
     UiGotoPage(UI_PAGE_REVIEW);
 
     while (g_review_active) {
@@ -2312,7 +2353,12 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
                 break;
             }
             g_review_page++;
-            review_render();
+            if (!review_render()) {
+                g_reviewed_valid = 0;
+                g_review_active = 0;
+                review_render_wipe();
+                break;
+            }
         }
         WDT_ReloadCounter();            /* this loop owns the WDT while it runs */
         osDelay(20);
@@ -2321,8 +2367,10 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
     g_review_active = 0;
     g_review_wire_req = 0;
     g_review_cancel_req = 0;
-    /* The blob can contain a recipient address — wipe it on the way out. */
+    /* The blob and the wrapped physical rows can contain recipient/data text —
+     * wipe both copies on every exit after rendering. */
     memset(g_review_lines, 0, sizeof(g_review_lines));
+    review_render_wipe();
     g_review_count = 0;
     UiTouchReset();
     return confirmed;

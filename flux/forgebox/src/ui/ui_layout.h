@@ -118,17 +118,16 @@
  * banner (the sign call is synchronous - the page is painted once before it
  * blocks, so no live region is needed). */
 /* Review page (W0-1): sign-request summary, one ink, text only.
- * `wire` advances pages and turns into the confirm key on the last page. */
+ * `wire` advances pages and turns into the confirm key on the last page.
+ * Forms paginates 12 semantic lines per page. Each semantic line may hard-wrap
+ * into two 56-column physical rows, so the body reserves 24 rows at 18 px pitch;
+ * the page indicator stays below the body instead of floating mid-screen. */
 #define UI_RV_TITLE_Y        40
 #define UI_RV_TITLE_SCALE    3
-/* Body geometry (2026-11-05, first real-device layout review): a 46 px pitch
- * spread nine short lines over three pages while two thirds of the panel sat
- * empty. 30 px pitch fits twelve lines (the whole typical BTC review) on one
- * page; the page indicator moves under the body instead of floating mid-screen. */
 #define UI_RV_BODY_Y0        120
-#define UI_RV_LINE_PITCH     30
-#define UI_RV_LINES          12
-#define UI_RV_FOOT_Y         ((UI_RV_BODY_Y0) + (UI_RV_LINES) * (UI_RV_LINE_PITCH) - 10)
+#define UI_RV_LINE_PITCH     18
+#define UI_RV_LINES          24
+#define UI_RV_FOOT_Y         ((UI_RV_BODY_Y0) + (UI_RV_LINES) * (UI_RV_LINE_PITCH) + 6)
 #define UI_RV_LINE_SCALE     1
 
 #define UI_NG_TITLE_Y        64

@@ -57,14 +57,12 @@
 
 /* Per-line storage for the status and review text.
  *
- * MUST be >= the review data layer's line budget: `business::review` emits lines of
- * up to 48 characters (`REVIEW_LINE_MAX`), and the UI used to hold only 40, so every
- * long line was silently cut with snprintf - a 42-character bech32 address lost its
- * last three characters on screen (2026-11-11 operator report: "...8vd67lf" shown as
- * "...8vd67"). 56 = 48 + the NUL + headroom. `ui_rv_line_fits()` below keeps the two
- * ends from drifting apart again. */
-#define LIVE_LINE_BYTES 56
-#define REVIEW_LINE_BUDGET 48 /* mirrors business::review::REVIEW_LINE_MAX */
+ * Review semantic lines can be 104 characters. product_task hard-wraps them to
+ * REVIEW_LINE_BUDGET columns before they reach this UI, so each physical row
+ * needs 56 characters plus its NUL. Keep the storage and static assert in sync
+ * with that wrap width so a later shrink cannot silently truncate addresses. */
+#define LIVE_LINE_BYTES 57
+#define REVIEW_LINE_BUDGET 56 /* physical hard-wrap columns */
 
 /* Input poll hook (see shlosilo_ui.h): invoked from every synchronous wait
  * so the product task keeps sampling touch while the UI is blocked. */
@@ -108,9 +106,10 @@ static uint8_t g_scan_progress;
 
 /* Sign page summary lines (set via UiSignInfo before the page is shown). */
 static char g_sign_l1[LIVE_LINE_BYTES] = "";
-/* Review page (W0-1): up to UI_RV_LINES body lines + footer (page indicator
- * and what `wire` does here). Sized by the layout so the draw loop can walk it. */
-static char g_rv_lines[UI_RV_LINES][LIVE_LINE_BYTES];
+/* Review page (W0-1): up to UI_RV_LINES physical rows + footer. The product
+ * task keeps the wrapped row storage alive for the whole review page, so the
+ * UI retains pointers instead of duplicating 24 x 57 bytes in .bss. */
+static const char *g_rv_lines[UI_RV_LINES];
 static unsigned g_rv_line_count;
 static char g_rv_foot[LIVE_LINE_BYTES] = "";
 static char g_sign_l2[LIVE_LINE_BYTES] = "";
@@ -1224,27 +1223,41 @@ void UiSignInfo(const char *line1, const char *line2, const char *line3)
     }
 }
 
-/* The two ends of the review text contract live in different layers (forms emits up
- * to REVIEW_LINE_BUDGET, the UI stores it here): assert the UI side is big enough so a
- * later shrink cannot silently truncate addresses again. */
+/* The two ends of the review text contract live in different layers (the
+ * carrier wraps to REVIEW_LINE_BUDGET columns, the UI stores each physical row
+ * here): assert the UI side is big enough so a later shrink cannot silently
+ * truncate addresses again. */
 _Static_assert(LIVE_LINE_BYTES > REVIEW_LINE_BUDGET,
                "review line storage must hold REVIEW_LINE_BUDGET chars + NUL");
+_Static_assert(UI_RV_FOOT_Y >= UI_RV_BODY_Y0 + UI_RV_LINES * UI_RV_LINE_PITCH,
+               "review footer must follow the final physical row");
+_Static_assert(UI_RV_FOOT_Y + UI_FONT_GLYPH_H <= UI_FOOTER_L1_Y,
+               "review footer must clear the live footer band");
 
 void UiReviewShow(const char *const *lines, unsigned count, const char *foot)
 {
-    unsigned rv_n = (count > UI_RV_LINES) ? UI_RV_LINES : count;
-
-    for (unsigned rv_i = 0; rv_i < rv_n; rv_i++) {
-        const char *src = (lines != NULL && lines[rv_i] != NULL) ? lines[rv_i] : "";
-        /* Fail visibly instead of eating characters: a line longer than the buffer
-         * would be cut silently, and a truncated address is worse than none. */
-        if (strlen(src) >= sizeof(g_rv_lines[rv_i])) {
-            printf("ui: review line %u truncated (%u > %u)\r\n",
-                   rv_i, (unsigned)strlen(src), (unsigned)sizeof(g_rv_lines[rv_i]));
-        }
-        snprintf(g_rv_lines[rv_i], sizeof(g_rv_lines[rv_i]), "%s", src);
+    if (count > UI_RV_LINES) {
+        printf("ui: review row overflow (%u > %u)\r\n", count, UI_RV_LINES);
+        g_rv_line_count = 0;
+        UiSetLast("review unavailable - not signed");
+        return;
     }
-    g_rv_line_count = rv_n;
+
+    for (unsigned rv_i = 0; rv_i < count; rv_i++) {
+        const char *src = (lines != NULL && lines[rv_i] != NULL) ? lines[rv_i] : "";
+        /* Fail visibly instead of eating characters: a line longer than the
+         * physical row budget would be cut silently, and a truncated address
+         * is worse than none. product_task's wrapped storage stays alive. */
+        if (strlen(src) >= LIVE_LINE_BYTES) {
+            printf("ui: review line %u truncated (%u > %u)\r\n",
+                   rv_i, (unsigned)strlen(src), (unsigned)LIVE_LINE_BYTES);
+            g_rv_line_count = 0;
+            UiSetLast("review unavailable - not signed");
+            return;
+        }
+        g_rv_lines[rv_i] = src;
+    }
+    g_rv_line_count = count;
     snprintf(g_rv_foot, sizeof(g_rv_foot), "%s", foot ? foot : "");
     if (g_page == UI_PAGE_REVIEW && g_fb != NULL && g_band != NULL) {
         draw_page();

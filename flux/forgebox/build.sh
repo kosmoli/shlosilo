@@ -73,6 +73,15 @@ LANGUAGE_SCRIPT="python3 data_loader.py"
 # C-host runtime hooks live in flux/forgebox/staticlib/.
 SHLOSILO_TARGET="${SHLOSILO_TARGET:-thumbv7em-none-eabihf}"
 
+# XMR review network byte: 90 mainnet (default), 91 stagenet, 92 testnet.
+# The same value reaches CMake as a compile definition; BTC/ETH remain network 0.
+SHLOSILO_XMR_NETWORK="${SHLOSILO_XMR_NETWORK:-90}"
+case "$SHLOSILO_XMR_NETWORK" in
+    90|91|92) ;;
+    *) echo "SHLOSILO_XMR_NETWORK must be 90, 91, or 92 (got '$SHLOSILO_XMR_NETWORK')" >&2; exit 1 ;;
+esac
+echo "XMR review network: ${SHLOSILO_XMR_NETWORK}"
+
 # ---- key-supply module switch (design 密钥供给 §11) ----
 # SHLOSILO_WITH_SE=0 builds the plate-only flavor: the SE key-supply module is left out on BOTH
 # sides of the ABI - the Rust `se` feature (--no-default-features: no SeKeySource, no SE FFI
@@ -259,6 +268,7 @@ execute_build() {
     # the probe flavor consumes its own copy of libshlosilo.a, never the canonical one.
     cmake_parm="${cmake_parm} -DSHLOSILO_WITH_SE=${SE_CMAKE}"
     cmake_parm="${cmake_parm} -DSHLOSILO_PATH=${SHLOSILO_DIR}"
+    cmake_parm="${cmake_parm} -DSHLOSILO_XMR_NETWORK=${SHLOSILO_XMR_NETWORK}"
     # C objects are the long pole of this build (FreeRTOS + LVGL + vendor libs,
     # a full rebuild per CI run). When a compiler cache is installed, route the
     # C/ASM compile steps through it; nothing changes when it is absent.

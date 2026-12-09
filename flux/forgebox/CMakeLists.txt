@@ -61,6 +61,15 @@ set(COMMON_DEFINITIONS
     ATCA_HAL_I2C
 )
 
+# Monero network byte used by XMR review: 90 mainnet (default), 91 stagenet,
+# 92 testnet. BTC/ETH keep network 0 and infer their network from the request.
+set(SHLOSILO_XMR_NETWORK "90" CACHE STRING "Monero network byte for XMR review (90/91/92)")
+if(NOT SHLOSILO_XMR_NETWORK MATCHES "^(90|91|92)$")
+    message(FATAL_ERROR "SHLOSILO_XMR_NETWORK must be one of 90/91/92 (got '${SHLOSILO_XMR_NETWORK}')")
+endif()
+list(APPEND COMMON_DEFINITIONS SHLOSILO_XMR_NETWORK=${SHLOSILO_XMR_NETWORK})
+message(STATUS "XMR review network: ${SHLOSILO_XMR_NETWORK}")
+
 # Include paths
 set(EXTERNAL_INCLUDE_PATH
     external

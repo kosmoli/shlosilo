@@ -19,12 +19,20 @@ no-session and pairing flow tests:
 Run: python3 flux/forgebox/scripts/test_review_session_route.py
 """
 
+import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 PRODUCT_TASK = REPO / "flux/forgebox/src/tasks/product_task.c"
+UI_LAYOUT = REPO / "flux/forgebox/src/ui/ui_layout.h"
+SHLOSILO_UI = REPO / "flux/forgebox/src/ui/shlosilo_ui.c"
+CMAKE = REPO / "flux/forgebox/CMakeLists.txt"
+BUILD_SH = REPO / "flux/forgebox/build.sh"
+REVIEW_WRAP = REPO / "flux/forgebox/src/tasks/review_wrap.h"
 
 fails = []
 
@@ -56,6 +64,117 @@ def block(src: str, opener: str, start: int = 0) -> str:
 
 def compact(src: str) -> str:
     return re.sub(r"\s+", "", src)
+
+
+def c_define(path: Path, name: str) -> int:
+    match = re.search(rf"^#define\s+{name}\s+(\d+)", path.read_text(encoding="utf-8"), re.M)
+    if not match:
+        raise AssertionError(f"missing numeric define {name} in {path}")
+    return int(match.group(1))
+
+
+WRAP_HARNESS = r"""
+#include <stdio.h>
+#include <string.h>
+#include "review_wrap.h"
+
+static int check(const char *label, const char *text)
+{
+    char joined[105];
+    size_t used = 0;
+    unsigned chunks = review_wrap_count(text, REVIEW_WRAP_COLS);
+
+    if (chunks != 2) {
+        fprintf(stderr, "%s: expected 2 chunks, got %u\n", label, chunks);
+        return 1;
+    }
+    for (unsigned i = 0; i < chunks; i++) {
+        char chunk[REVIEW_WRAP_COLS + 1];
+        size_t len;
+        if (!review_wrap_chunk(text, REVIEW_WRAP_COLS, i, chunk, sizeof(chunk))) {
+            fprintf(stderr, "%s: chunk %u refused\n", label, i);
+            return 1;
+        }
+        len = strlen(chunk);
+        if (len == 0 || len > REVIEW_WRAP_COLS) {
+            fprintf(stderr, "%s: chunk %u has bad length %zu\n", label, i, len);
+            return 1;
+        }
+        memcpy(joined + used, chunk, len);
+        used += len;
+    }
+    joined[used] = '\0';
+    if (used != strlen(text) || strcmp(joined, text) != 0) {
+        fprintf(stderr, "%s: loss/duplication after rejoin\n", label);
+        return 1;
+    }
+    printf("%s: %u chunks, %zu bytes lossless\n", label, chunks, used);
+    return 0;
+}
+
+int main(void)
+{
+    char address[100];
+    char max_line[105];
+    const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+    for (size_t i = 0; i < 99; i++) {
+        address[i] = alphabet[i % (sizeof(alphabet) - 1)];
+    }
+    address[99] = '\0';
+    for (size_t i = 0; i < 104; i++) {
+        max_line[i] = alphabet[(i * 7 + 3) % (sizeof(alphabet) - 1)];
+    }
+    max_line[104] = '\0';
+
+    if (check("99-char address", address) != 0) {
+        return 1;
+    }
+    if (check("104-char max line", max_line) != 0) {
+        return 2;
+    }
+    puts("PASS: review_wrap splits 99/104-char lines losslessly into 2 chunks");
+    return 0;
+}
+"""
+
+
+def compiled_wrap_check() -> bool:
+    if not REVIEW_WRAP.is_file():
+        print("  review_wrap.h missing")
+        return False
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+        harness_c = Path(tmp) / "review_wrap_test.c"
+        harness_bin = Path(tmp) / "review_wrap_test"
+        harness_c.write_text(WRAP_HARNESS, encoding="utf-8")
+        try:
+            subprocess.run(
+                [
+                    "gcc",
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-I",
+                    str(REVIEW_WRAP.parent),
+                    "-o",
+                    str(harness_bin),
+                    str(harness_c),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            result = subprocess.run(
+                [str(harness_bin)], capture_output=True, text=True, check=False
+            )
+        except subprocess.CalledProcessError as exc:
+            print(exc.stderr or exc.stdout or str(exc))
+            return False
+    print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    return result.returncode == 0
 
 
 def reviews_before_sign(path: str) -> bool:
@@ -109,10 +228,15 @@ def main() -> int:
         no_key = ""
     pin(
         "no-session key-needing review fails closed through review-unavailable",
-        "shlosilo_ur_type_review_needs_key_ffi(" in no_key
+        "needs_key" in no_key
         and 'UiSetLast("review unavailable - not signed");' in no_key
         and "return 0;" in no_key
-        and (not no_key or gate.index(no_key) < gate.index(ws_query)),
+        and (
+            not no_key
+            or gate.index("int needs_key = shlosilo_ur_type_review_needs_key_ffi(")
+            < gate.index(no_key)
+            < gate.index(ws_query)
+        ),
     )
 
     try:
@@ -149,11 +273,11 @@ def main() -> int:
         "review publishes the digest only after a non-empty successful summary",
         gate.index("g_reviewed_valid = 1;")
         > gate.index("if (rc != 0 || count == 0)")
-        and gate.index("g_reviewed_valid = 1;") < gate.index("review_render();"),
+        and gate.index("g_reviewed_valid = 1;") < gate.index("review_render("),
     )
     pin(
         "review page rendering and review-page routing are preserved",
-        "review_render();" in gate and "UiGotoPage(UI_PAGE_REVIEW);" in gate,
+        "review_render(" in gate and "UiGotoPage(UI_PAGE_REVIEW);" in gate,
     )
 
     sign_calls = list(re.finditer(r"shlosilo_sign_session_view_ffi\(", sign))
@@ -261,6 +385,119 @@ def main() -> int:
         < multi_refusal.index("return;")
         and "sign_run(" not in multi_refusal,
     )
+
+    gate_c = compact(gate)
+    wdt_set = gate_c.find("g_sign_busy=1;")
+    wdt_clear = gate_c.find("g_sign_busy=0;")
+    session_review = gate_c.find("shlosilo_review_session_ffi(")
+    keyless_review = gate_c.find("shlosilo_review_ffi(")
+    pin(
+        "WDT busy flag covers both review FFI branches",
+        gate.count("g_sign_busy = 1;") == 1
+        and gate.count("g_sign_busy = 0;") == 1
+        and 0 <= wdt_set < session_review
+        and 0 <= wdt_set < keyless_review
+        and session_review < wdt_clear
+        and keyless_review < wdt_clear
+        and wdt_clear < gate_c.index("ExtFree(g_review_ws)"),
+    )
+    pin(
+        "XMR review uses SHLOSILO_XMR_NETWORK while keyless review keeps network 0",
+        "intneeds_key=shlosilo_ur_type_review_needs_key_ffi(" in gate_c
+        and "unsignednetwork=needs_key?SHLOSILO_XMR_NETWORK:0u;" in gate_c
+        and "shlosilo_review_session_ffi(g_key_session,type,payload,plen,network,fp_ptr,"
+        in gate_c
+        and "shlosilo_review_ffi(type,payload,plen,0,fp_ptr," in gate_c,
+    )
+
+    cmake_src = CMAKE.read_text(encoding="utf-8")
+    build_src = BUILD_SH.read_text(encoding="utf-8")
+    pin(
+        "CMake validates XMR network 90/91/92 and emits the compile definition",
+        'set(SHLOSILO_XMR_NETWORK "90" CACHE STRING' in cmake_src
+        and 'MATCHES "^(90|91|92)$"' in cmake_src
+        and "SHLOSILO_XMR_NETWORK=${SHLOSILO_XMR_NETWORK}" in cmake_src,
+    )
+    pin(
+        "build.sh defaults XMR network to 90 and passes the env setting to CMake",
+        'SHLOSILO_XMR_NETWORK="${SHLOSILO_XMR_NETWORK:-90}"' in build_src
+        and "90|91|92" in build_src
+        and "-DSHLOSILO_XMR_NETWORK=${SHLOSILO_XMR_NETWORK}" in build_src,
+    )
+
+    ui_layout_src = UI_LAYOUT.read_text(encoding="utf-8")
+    ui_src = SHLOSILO_UI.read_text(encoding="utf-8")
+    pin(
+        "review layout allows 24 physical rows at 18 px pitch",
+        c_define(UI_LAYOUT, "UI_RV_LINES") == 24
+        and c_define(UI_LAYOUT, "UI_RV_LINE_PITCH") == 18
+        and "_Static_assert(UI_RV_FOOT_Y >= UI_RV_BODY_Y0 + UI_RV_LINES * UI_RV_LINE_PITCH"
+        in ui_src
+        and "_Static_assert(UI_RV_FOOT_Y + UI_FONT_GLYPH_H <= UI_FOOTER_L1_Y" in ui_src,
+    )
+    pin(
+        "review storage holds 56 chars plus NUL and keeps the static assert",
+        c_define(SHLOSILO_UI, "LIVE_LINE_BYTES") == 57
+        and c_define(SHLOSILO_UI, "REVIEW_LINE_BUDGET") == 56
+        and "static const char *g_rv_lines[UI_RV_LINES];" in ui_src
+        and "_Static_assert(LIVE_LINE_BYTES > REVIEW_LINE_BUDGET" in ui_src,
+    )
+    pin(
+        "forms pagination remains 12 semantic lines per page",
+        c_define(PRODUCT_TASK, "REVIEW_PAGE_LINES") == 12,
+    )
+
+    try:
+        render = block(src, "static int review_render(void)")
+    except (ValueError, AssertionError):
+        render = ""
+    render_c = compact(render)
+    pin(
+        "review_render hard-wraps semantic lines with review_wrap helpers",
+        "staticintreview_render(void)" in compact(src)
+        and "review_wrap_count(" in render_c
+        and "review_wrap_chunk(" in render_c
+        and "UI_RV_LINES" in render_c,
+    )
+    try:
+        overflow = block(render, "if (n >= UI_RV_LINES)")
+    except (ValueError, AssertionError):
+        overflow = ""
+    pin(
+        "review_render fails closed on physical-row overflow",
+        'UiSetLast("review unavailable - not signed");' in overflow
+        and "return0;" in compact(overflow),
+    )
+    render_guards = list(re.finditer(r"if \(!review_render\(\)\)", gate))
+    guard_blocks = [block_at(gate, match.start()) for match in render_guards]
+    pin(
+        "review_gate honors render failure before rendering or signing",
+        len(guard_blocks) == 2
+        and all("g_reviewed_valid = 0;" in guard for guard in guard_blocks)
+        and all("return 0;" in guard or "break;" in guard for guard in guard_blocks),
+    )
+
+    try:
+        wipe = block(src, "static void review_render_wipe(void)")
+    except (ValueError, AssertionError):
+        wipe = ""
+    wipe_c = compact(wipe)
+    loop = block_at(gate, gate.index("while (g_review_active)"))
+    after_loop = gate[gate.index(loop) + len(loop) :]
+    pin(
+        "wrapped review rows are file-scope and wiped on every render exit",
+        "staticcharg_review_rows[UI_RV_LINES][REVIEW_WRAP_COLS+1];" in compact(src)
+        and "staticconstchar*g_review_row_ptrs[UI_RV_LINES];" in compact(src)
+        and "memset(g_review_rows,0,sizeof(g_review_rows));" in wipe_c
+        and "memset(g_review_row_ptrs,0,sizeof(g_review_row_ptrs));" in wipe_c
+        and len(guard_blocks) == 2
+        and all("review_render_wipe();" in guard for guard in guard_blocks)
+        and "review_render_wipe();" in after_loop
+        and after_loop.index("memset(g_review_lines, 0, sizeof(g_review_lines));")
+        < after_loop.index("review_render_wipe();"),
+    )
+
+    pin("compiled review_wrap harness preserves 99/104-char lines", compiled_wrap_check())
 
     print()
     if fails:
