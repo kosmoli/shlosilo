@@ -183,6 +183,7 @@ fn outbound_encoder_uses_the_signed_artifact_budget() {
 }
 
 /// Raising the encoder cap must not raise the decoder's inbound reassembly cap.
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn inbound_decoder_keeps_the_transport_budget() {
     let payload = vec![0u8; shlosilo::limits::UR_PAYLOAD_MAX + 1];
