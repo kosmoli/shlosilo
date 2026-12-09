@@ -97,6 +97,9 @@
 
 **Files:**
 - Modify: `flux/luckyfox/src/main.rs`
+- Modify: `flux/luckyfox/tests/product_dry_run.rs`
+- Create: `tests/fixtures/xmr_leg3_never_paired_frames.txt`
+- Modify: `tests/fixtures/README.md`
 - Modify: `flux/luckyfox/README.md`
 - Modify: `docs/plans/2026-12-09-xmr-leg3-transfers.md`
 
