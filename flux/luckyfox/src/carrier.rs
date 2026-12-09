@@ -4482,6 +4482,7 @@ mod tests {
                 entropy: &[],
                 // One recorded file, read once: no camera re-reads to guard against.
                 dedupe_exchange: false,
+                wire_view: shlosilo_flux_shell::WireView::Indexed,
             };
             let result = shlosilo_flux_shell::run_once(&mut carrier, &config, &mut memory.borrow());
             assert!(result.is_ok(), "{fixture}: {result:?}");
@@ -4786,6 +4787,7 @@ mod tests {
             // twice is two messages the recorder captured — the pre-camera semantics, kept here
             // so the pairing tests pin what a file means rather than what a camera needs.
             dedupe_exchange: false,
+            wire_view: shlosilo_flux_shell::WireView::Indexed,
         }
     }
 

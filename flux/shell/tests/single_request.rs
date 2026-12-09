@@ -6,7 +6,7 @@ use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_shell::{
     run_once_single, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError, ShellKeys,
-    SingleOutcome, Workspaces,
+    SingleOutcome, WireView, Workspaces,
 };
 
 fn seed() -> [u8; 64] {
@@ -65,6 +65,7 @@ fn config<'a>(keys: ShellKeys<'a>) -> ShellConfig<'a> {
         rows_per_page: 6,
         entropy: &[],
         dedupe_exchange: false,
+        wire_view: WireView::Indexed,
     }
 }
 

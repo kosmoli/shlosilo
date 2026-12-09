@@ -55,6 +55,15 @@
 //! seams are deliberately absent — the slice report lists them as follow-ups instead of
 //! guessing their shape here. Entropy is not a seam yet either: it arrives as a
 //! [`ShellConfig`] field the caller lends per run (`I4`).
+//!
+//! # XMR wire view
+//!
+//! [`ShellConfig::wire_view`] selects the XMR signing tail for one run. [`WireView::Indexed`]
+//! is the default and preserves wallet2's positional key-image shape; [`WireView::Keyed`]
+//! selects Keystone's empty positional array plus all new-output and retained key images.
+//! Keyed signing requires the shell's `profile-keystone` feature. A bound session must match
+//! the selected view, checked before XMR parsing or review. BTC/ETH ignore the selector, and
+//! pairing legs always remain Cake-shaped.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -67,7 +76,7 @@ pub mod workspace;
 pub use error::ShellError;
 pub use flow::{
     run_once, run_once_single, run_once_single_with_history, ExchangeHistory, ShellConfig,
-    ShellKeys, SingleOutcome, TYPE_NAME_MAX,
+    ShellKeys, SingleOutcome, WireView, TYPE_NAME_MAX,
 };
 pub use surface::{Action, Carrier, OutPiece, Page, Request};
 pub use workspace::{workspace_bytes, WorkspaceSizes, Workspaces};

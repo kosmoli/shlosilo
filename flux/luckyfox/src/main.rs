@@ -186,7 +186,7 @@ use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_shell::{
     run_once, run_once_single_with_history, Carrier, ExchangeHistory, Page, ShellConfig,
-    ShellError, ShellKeys, SingleOutcome,
+    ShellError, ShellKeys, SingleOutcome, WireView,
 };
 use zeroize::Zeroizing;
 
@@ -1197,6 +1197,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
+        wire_view: WireView::Indexed,
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
     Ok(flow_exit_code(&result, carrier.emitted(), carrier.emits()))
@@ -1490,6 +1491,7 @@ fn run_product_loop(
                                 rows_per_page: options.rows,
                                 entropy: &*entropy,
                                 dedupe_exchange: true,
+                                wire_view: WireView::Indexed,
                             };
                             run_once_single_with_history(
                                 &mut carrier,
@@ -1793,6 +1795,7 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
+        wire_view: WireView::Indexed,
     };
     match run_once(&mut carrier, &config, &mut memory.borrow()) {
         // By construction: the dump turns every page and then cancels, so this is how a
@@ -1847,6 +1850,7 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
+        wire_view: WireView::Indexed,
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
     let code = flow_exit_code(&result, carrier.emitted(), carrier.emits());

@@ -99,7 +99,7 @@ use shlosilo::ur::ur_encode::{self, UrTypeTag};
 use shlosilo::ur::ur_multipart;
 use shlosilo_flux_shell::{
     run_once, workspace_bytes, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError,
-    ShellKeys, Workspaces,
+    ShellKeys, WireView, Workspaces,
 };
 
 const USAGE: &str =
@@ -611,6 +611,7 @@ fn main() -> ExitCode {
         // The desktop carrier is handed one request per run (no camera, no re-reads), so the
         // same exchange request cannot arrive twice and there is nothing to dedupe.
         dedupe_exchange: false,
+        wire_view: WireView::Indexed,
     };
     // The workspace is the carrier's (this carrier's) memory, not the shell's: this is the
     // seam design §10 gap 5 was about. The owner is dropped when the run ends.

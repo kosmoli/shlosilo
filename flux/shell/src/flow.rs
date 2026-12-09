@@ -11,7 +11,7 @@
 //!                 -> lines + break mask
 //!                 forms review::page_count/span                        -> this page's rows
 //!                 carrier.draw(page) / carrier.action()
-//!                   Confirm on last page -> forms sign_reviewed_ws (ws.sign_ws, ws.pairing_ki, entropy, ws.out)
+//!                   Confirm on last page -> forms sign_reviewed_ws_views (tail, ws.sign_ws, ws.pairing_ki, entropy, ws.out)
 //!                              -> carrier.emit(out piece)        -> return
 //!                   refusal -> forms failure_text words          -> carrier.draw(fixed page)
 //!       Unsupported: forms' fixed words                                -> return Err
@@ -36,7 +36,7 @@
 use core::ffi::CStr;
 
 use shlosilo::business::review;
-use shlosilo::business::sign::{carve_sign_ws, sign_reviewed_ws, SignInput, WalletKiRecord};
+use shlosilo::business::sign::{carve_sign_ws, sign_reviewed_ws_views, SignInput, WalletKiRecord};
 use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
 };
@@ -49,7 +49,7 @@ use shlosilo::encoding::sha256;
 use shlosilo::error::{ErrorContext, ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text;
 use shlosilo::network::Network;
-use shlosilo::profile::{profile_current, tail_view};
+use shlosilo::profile::{self, profile_current};
 use shlosilo::types::key_session::KeySession;
 use shlosilo::types::SecretBytes;
 use shlosilo::ur::type_table;
@@ -75,6 +75,33 @@ const ANSWERED_MAX: usize = 8;
 /// *different* name, and the type table would answer for the wrong request.
 pub const TYPE_NAME_MAX: usize = 64;
 
+/// The XMR wire-tail shape selected for one shell run.
+///
+/// This is a neutral shell selector: carriers choose a view, while forms owns the
+/// profile-to-canonical translation. BTC and ETH ignore it, and pairing legs remain
+/// Cake-shaped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WireView {
+    /// wallet2's full positional key-image array and wallet-owned tx key images.
+    #[default]
+    Indexed,
+    /// Keystone's empty positional array plus all new-output and retained key images.
+    Keyed,
+}
+
+impl WireView {
+    /// Resolve the selected view through forms' protocol-profile table.
+    ///
+    /// `Keyed` returns [`ShlosiloErrorKind::FeatureNotImplemented`] when forms was built
+    /// without the `profile-keystone` feature.
+    pub fn tail_view(self) -> Result<TailView, ShlosiloError> {
+        profile::tail_view(match self {
+            Self::Indexed => profile::ProfileId::CakeCupcake,
+            Self::Keyed => profile::ProfileId::Keystone,
+        })
+    }
+}
+
 /// Borrowed key material for one shell run.
 pub enum ShellKeys<'a> {
     /// A caller-lent BIP-39 seed.
@@ -92,21 +119,26 @@ impl<'a> ShellKeys<'a> {
         }
     }
 
-    /// Refuse a bound session whose protocol profile would produce a non-Cake
-    /// XMR wire shape. Seed keys and unbound sessions keep historical behavior.
+    /// Refuse a bound session whose protocol profile contradicts the selected
+    /// XMR wire shape. Seed keys and unbound sessions accept either view.
     ///
     /// Mirrors the forms C-ABI invariant: a profile declared at pairing time
-    /// must not be contradicted by a later Cake-shaped pairing or signing leg.
-    pub fn validate_cake_profile(&self) -> Result<(), ShlosiloError> {
+    /// must not be contradicted by a later pairing or signing leg.
+    pub fn validate_tail_view(&self, tail: TailView) -> Result<(), ShlosiloError> {
         let Self::Session(session) = self else {
             return Ok(());
         };
         if let Some(bound) = profile_current(session) {
-            if tail_view(bound)? != TailView::CAKE {
+            if profile::tail_view(bound)? != tail {
                 return Err(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch));
             }
         }
         Ok(())
+    }
+
+    /// Pairing remains Cake-shaped regardless of the selected signing view.
+    pub fn validate_cake_profile(&self) -> Result<(), ShlosiloError> {
+        self.validate_tail_view(TailView::CAKE)
     }
 }
 
@@ -126,6 +158,9 @@ pub struct ShellConfig<'a> {
     /// (forms' own derivation, `business::sign`'s path), so a pairing reply and a signature
     /// in one session always belong to one wallet.
     pub keys: ShellKeys<'a>,
+    /// XMR wire-tail shape for this run. The default preserves wallet2's indexed view;
+    /// BTC and ETH ignore the selector, and pairing legs always remain Cake-shaped.
+    pub wire_view: WireView,
     /// Wallet network, used by the review renderer when the request cannot tell its own
     /// network (forms prefers the request's derivation when present).
     pub network: Network,
@@ -452,6 +487,7 @@ fn run_loop<C: Carrier>(
         // that ships today does. Inventing a page here, or inventing a refusal, would both
         // be a policy this layer has no business making.
         let tag = UrTypeTag::from_name(type_name.as_str());
+        let mut tail = TailView::CAKE;
         // Two gates, one question: does this request get a page? A keyless page (PSBT, ETH)
         // is the table's `review_gated`; an XMR page needs the wallet's view key, which forms
         // obtains from the live session or seed, so it is reviewed here — while a carrier
@@ -460,10 +496,14 @@ fn run_loop<C: Carrier>(
         if type_table::review_gated(type_name.as_str())
             || type_table::review_needs_key(type_name.as_str())
         {
-            // The signing leg below is Cake-shaped. Check a session-declared dialect before
-            // forms parses an XMR txset or draws review.
+            // Only XMR uses the selected wire view. Resolve and validate it before forms
+            // parses the txset or draws review; BTC/ETH keep TailView::CAKE.
             if review::needs_view_key(tag) {
-                if let Err(e) = config.keys.validate_cake_profile() {
+                tail = match config.wire_view.tail_view() {
+                    Ok(tail) => tail,
+                    Err(e) => return Err(refuse(carrier, e)),
+                };
+                if let Err(e) = config.keys.validate_tail_view(tail) {
                     return Err(refuse(carrier, e));
                 }
             }
@@ -558,7 +598,8 @@ fn run_loop<C: Carrier>(
             Ok(digest) => digest,
             Err(e) => return Err(refuse(carrier, e)),
         };
-        let signed = sign_reviewed_ws(
+        let signed = sign_reviewed_ws_views(
+            tail,
             SignInput::Seed {
                 seed: config.keys.seed(),
             },

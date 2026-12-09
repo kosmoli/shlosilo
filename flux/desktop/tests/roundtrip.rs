@@ -27,7 +27,7 @@ use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
 use shlosilo_flux_shell::{
     run_once, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError, ShellKeys,
-    Workspaces,
+    WireView, Workspaces,
 };
 
 /// The unsigned fixture, exactly as Bitcoin Core produced it.
@@ -165,6 +165,7 @@ fn config() -> ShellConfig<'static> {
         entropy: &[],
         // A pipe is fed once per run (no re-reads), so there is nothing to dedupe.
         dedupe_exchange: false,
+        wire_view: WireView::Indexed,
     }
 }
 
