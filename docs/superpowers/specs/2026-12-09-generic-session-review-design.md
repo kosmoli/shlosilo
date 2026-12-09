@@ -26,6 +26,7 @@ input, and call order.
 ```rust
 pub enum ReviewKeys<'a> {
     None,
+    Seed(&'a [u8; 64]),
     Session(&'a KeySession),
 }
 
@@ -48,8 +49,10 @@ pub fn build_request(
 
 Dispatch rules:
 
-- XMR unsigned types with `ReviewKeys::Session`: derive the Monero view key through
-  forms' existing derivation and call `build_xmr_request` with `ws.sign_ws`.
+- XMR unsigned types with `ReviewKeys::Session`: borrow the session's stored Monero view
+  key and call `build_xmr_request` with `ws.sign_ws`.
+- XMR unsigned types with `ReviewKeys::Seed`: derive the view key through forms' existing
+  Monero derivation, keep it in a zeroizing owner, and call `build_xmr_request`.
 - XMR unsigned types with `ReviewKeys::None`: preserve the existing keyless refusal
   (`ChainKindUnsupported`).
 - BTC/ETH: call the existing `build` with `ws.arena`, `ws.recs`, and `ws.typed_data`.

@@ -21,6 +21,7 @@
 **Steps:**
 1. Write `tests/session_review.rs` against the new API. Cover:
    - XMR session review equals `build_xmr_request` for the lab fixture.
+   - XMR `ReviewKeys::Seed` equals `build_xmr_request` after the same forms derivation.
    - XMR `ReviewKeys::None` preserves `ChainKindUnsupported`.
    - Wrong session seed returns `SeedMismatch` and no page.
    - BTC session review equals keyless `build` for the Sparrow fixture.
@@ -44,10 +45,10 @@
 1. Run the existing shell/LuckyFox review tests as a baseline and record counts.
 2. Replace the `if review::needs_view_key(tag) { ... } else { ... }` branch with one `review::build_request` call. Build `ReviewWorkspace` from the existing `review_arena`, `review_recs`, `review_typed`, and `sign_ws` spans.
 3. Keep `validate_cake_profile()` before review. Keep pagination, action handling, digest binding, and signing unchanged.
-4. Remove the now-unused `monero_keys` import and update the flow module diagram.
+4. Remove the review-only key derivation and update the flow module diagram; keep the pairing export helper and its imports.
 5. Run shell tests, LuckyFox tests, clippy, and fmt. Confirm XMR `--dump-pages` output is unchanged for the lab fixture.
 
-**Acceptance:** no `monero_keys` or `build_xmr_request` reference remains in `flux/shell`; all existing review-page tests remain green.
+**Acceptance:** no review-path `monero_keys` or `build_xmr_request` reference remains in `flux/shell` (the pairing export helper remains); all existing review-page tests remain green.
 
 ### Task 3: C-ABI session review exports and generated surfaces
 
