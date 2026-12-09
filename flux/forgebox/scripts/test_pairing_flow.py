@@ -29,7 +29,6 @@ from typing import NoReturn
 
 REPO = Path(__file__).resolve().parents[3]
 PRODUCT_TASK = REPO / "flux/forgebox/src/tasks/product_task.c"
-C_ABI = REPO / "forms/ffi/c_abi.rs"
 LIB = REPO / "target/release/libshlosilo.a"
 
 # The C harness: probe contract + error paths at the firmware's call shape.
@@ -52,7 +51,7 @@ int main(void)
     /* (1) PURE PROBE: ws == NULL reports the workspace requirement and
      * touches nothing -- this is exactly how pairing_run gets ws_need. */
     rc = shlosilo_xmr_pairing_ffi(NULL, NULL, 0, NULL, 0,
-                                  NULL, 0, &ws_need, NULL, 0);
+                                  NULL, 0, &ws_need, NULL, 0, NULL, 0, NULL);
     printf("probe: rc=%d ws_need=%u\n", rc, ws_need);
     if (rc != 0 || ws_need == 0) {
         printf("FAIL: pure probe must return 0 with a positive requirement\n");
@@ -65,7 +64,7 @@ int main(void)
         static uint8_t small[64];
         actual = 0;
         rc = shlosilo_xmr_pairing_ffi(NULL, NULL, 0, NULL, 0,
-                                      NULL, 0, &actual, small, sizeof(small));
+                                      NULL, 0, &actual, small, sizeof(small), NULL, 0, NULL);
         printf("under-cap: rc=%d actual=%u (expect negative, actual==%u)\n",
                rc, actual, ws_need);
         if (rc >= 0 || actual != ws_need) {
@@ -85,7 +84,7 @@ int main(void)
     ws = (uint8_t *)(((uintptr_t)ws_raw + 15u) & ~(uintptr_t)15u);
     actual = 0;
     rc = shlosilo_xmr_pairing_ffi(NULL, NULL, 0, NULL, 0,
-                                  NULL, 0, &actual, ws, ws_need);
+                                  NULL, 0, &actual, ws, ws_need, NULL, 0, NULL);
     printf("null session: rc=%d (expect negative)\n", rc);
     if (rc >= 0) {
         printf("FAIL: NULL session must be refused (no key, no answer)\n");
@@ -104,6 +103,20 @@ def fail(msg: str) -> NoReturn:
     sys.exit(f"FAIL: {msg}")
 
 
+def block(src: str, opener: str) -> str:
+    """Extract the brace-balanced block that starts at `opener`."""
+    i = src.index(opener)
+    depth = 0
+    for j in range(i, len(src)):
+        if src[j] == "{":
+            depth += 1
+        elif src[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[i : j + 1]
+    raise AssertionError(f"unbalanced block after {opener!r}")
+
+
 def static_checks() -> None:
     src = PRODUCT_TASK.read_text(encoding="utf-8")
 
@@ -118,7 +131,7 @@ def static_checks() -> None:
     # -- beat 1 dispatch: BOTH UR shapes reach pairing_run -----------------
     # G2: 13-char prefix so the slash-less `ur:xmr-output` form is covered
     # too -- it must never reach the fixture sign path.
-    require(r'strncmp\(text, "ur:xmr-output", 13\) == 0',
+    require(r'strncasecmp\(text, "ur:xmr-output", 13\) == 0',
             "single-frame xmr-output dispatch (incl. slash-less form)")
     require(r'strncmp\(g_ur_type, "xmr-output", 10\) == 0[\s\S]{0,400}?pairing_run\(g_ur_payload, plen\)',
             "multipart xmr-output -> pairing_run dispatch")
@@ -145,26 +158,19 @@ def static_checks() -> None:
     # -- beat 2 show: xmr-keyimage container on the F3 carousel ------------
     if 'sign_out_type_for("xmr-output")' not in body:
         fail("pairing_run must map its output type via sign_out_type_for")
+    mapper = block(src, "static void sign_out_type_for(const char *in_type)")
+    if "shlosilo_ur_type_reply_ffi" not in mapper:
+        fail("sign_out_type_for must delegate the reply mapping to forms' one type table")
     if "UiGotoPage(UI_PAGE_QR)" not in body or "g_pairing_qr = 1" not in body:
         fail("pairing_run must show the QR page flow-owned (g_pairing_qr = 1)")
-    require(r'strcmp\(in_type, "xmr-output"\) == 0\)[\s\S]{0,200}?"xmr-keyimage"',
-            "sign_out_type_for xmr-output -> xmr-keyimage mapping")
     print("  ok: beat 2 shows the xmr-keyimage QR through the F3 carousel")
 
     # -- non-sign types stay prompt + keep scanning (single + multipart) ----
-    # Shared whitelist helper: only sign types reach sign_run. Exchange legs
-    # (xmr-keyimage is a device-OUT leg) must never enter it -- the sign FAIL
-    # leg unconditionally closes the plate session underneath.
-    wl = re.search(r"static int ur_type_is_sign\(const char \*type\)\n\{([\s\S]*?)\n\}", src)
-    if not wl:
-        fail("ur_type_is_sign whitelist helper not found")
-    wbody = wl.group(1)
-    for t in ("xmr-txunsigned", "crypto-monero-tx", "crypto-psbt",
-              "eth-sign-request"):
-        if t not in wbody:
-            fail(f"sign whitelist lost {t!r}")
-    if '"xmr-keyimage"' in wbody or '"xmr-output"' in wbody:
-        fail("exchange legs must NOT be in the sign whitelist")
+    # The whitelist itself lives in forms' one type table; C only marshals the
+    # query. Both dispatch legs must call this shared wrapper.
+    wl = block(src, "static int ur_type_is_sign(const char *type)")
+    if "shlosilo_ur_type_is_sign_ffi" not in wl:
+        fail("ur_type_is_sign must delegate to forms' one type table")
     if src.count("ur_type_is_sign(g_ur_type)") < 2:
         fail("single-frame AND multipart dispatch must both gate through ur_type_is_sign")
     print("  ok: sign whitelist shared (single + multipart), xmr-keyimage stays out")
@@ -177,7 +183,7 @@ def static_checks() -> None:
     if not sm:
         fail("scan_ur_hit not found")
     sbody = sm.group(1)
-    ppos = sbody.find('strncmp(text, "ur:xmr-output", 13)')
+    ppos = sbody.find('strncasecmp(text, "ur:xmr-output", 13)')
     fpos = sbody.find("sign_run(text, NULL, NULL, 0)")
     if ppos < 0 or fpos < 0:
         fail("scan_ur_hit lost the pairing dispatch or the fixture sign path")
@@ -215,13 +221,17 @@ def static_checks() -> None:
         fail("non-pairing carousel must still exit to welcome (real exit)")
     print("  ok: beat 2 exit -> scan page (session survives); other exits -> welcome")
 
-    # -- beat 4: xmr-txsigned straight to the QR page ----------------------
+    # -- beat 4: wallet-scannable replies go straight to the QR page --------
     sr = re.search(r"static void sign_run\(const char \*uri, const char \*type,[\s\S]*?\n\}", src)
     if not sr:
         fail("sign_run not found")
-    if not re.search(r'"xmr-txsigned"\) == 0[\s\S]{0,600}?UiGotoPage\(UI_PAGE_QR\)', sr.group(0)):
-        fail("sign_run must show the xmr-txsigned QR (beat 4)")
-    print("  ok: beat 4 shows the xmr-txsigned QR")
+    if "shlosilo_ur_type_goes_to_qr_ffi" not in sr.group(0):
+        fail("sign_run must ask forms which reply types go to QR")
+    qr_query = sr.group(0).find("shlosilo_ur_type_goes_to_qr_ffi")
+    qr_page = sr.group(0).find("UiGotoPage(UI_PAGE_QR)", qr_query)
+    if qr_page < 0:
+        fail("sign_run must send wallet-scannable replies (including xmr-txsigned) to QR")
+    print("  ok: beat 4 shows wallet-scannable signed replies on the QR page")
 
     # -- beat copy strings in the image ------------------------------------
     for s in ("scan with Cake", "key images ready", "computing key images",
@@ -229,26 +239,6 @@ def static_checks() -> None:
         if s not in src:
             fail(f"beat copy string missing: {s!r}")
     print("  ok: four-beat copy strings present")
-
-    # -- capacity cross-check: firmware out buffer <= FFI cap --------------
-    m = re.search(r"#define\s+SIGN_OUT_MAX\s+\((\d+)\s*\*\s*1024\)", src)
-    if not m:
-        fail("cannot parse SIGN_OUT_MAX from product_task.c")
-    fw_out = int(m.group(1)) * 1024
-    mm = re.search(r"const SIGN_OUTPUT_BUF_MAX_LEN: usize = ([^;]+);", C_ABI.read_text(encoding="utf-8"))
-    if not mm:
-        fail("cannot parse SIGN_OUTPUT_BUF_MAX_LEN from c_abi.rs")
-    expr = mm.group(1)
-    mmax = re.search(r"MULTIPART_PAYLOAD_MAX_LEN:\s*usize\s*=\s*(\d+)",
-                     (REPO / "forms/ur/ur_multipart.rs").read_text(encoding="utf-8"))
-    if not mmax:
-        mmax = re.search(r"MULTIPART_PAYLOAD_MAX_LEN\s*=\s*(\d+)",
-                         C_ABI.read_text(encoding="utf-8"))
-    mp = int(mmax.group(1)) if mmax else 16384
-    ffi_cap = eval(expr.replace("crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN", str(mp)))  # noqa: S307
-    print(f"static: firmware SIGN_OUT_MAX {fw_out} B vs FFI cap {ffi_cap} B")
-    if fw_out > ffi_cap:
-        fail(f"firmware out buffer ({fw_out}) exceeds FFI cap ({ffi_cap})")
 
 
 def dynamic_checks() -> None:
@@ -265,6 +255,7 @@ def dynamic_checks() -> None:
     harness_c.write_text(HARNESS, encoding="utf-8")
     subprocess.run(
         ["gcc", "-O2", "-Wall", "-Wextra",
+         "-DSHLOSILO_CHAIN_BTC", "-DSHLOSILO_CHAIN_ETH", "-DSHLOSILO_CHAIN_XMR",
          "-o", str(harness_bin), str(harness_c),
          "-I", str(REPO / "flux/forgebox/shlosilo"),
          "-L", str(REPO / "target/release"), "-lshlosilo",

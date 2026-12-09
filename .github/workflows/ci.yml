@@ -420,6 +420,10 @@ jobs:
           # two copies of the same grep (that is how this step went red while
           # the local batch stayed green).
           bash scripts/check_hostsim.sh
+      - name: ForgeBox host regression dependencies
+        run: python3 -m pip install --user --disable-pip-version-check zxing-cpp pillow
+      - name: ForgeBox C-host regressions
+        run: bash scripts/check_forgebox_host_scripts.sh
       # Lint the appearance crates on their real targets. They are workspace
       # members but NOT default members (the workspace root is itself a
       # package, so default-members = the root alone), which kept them out of

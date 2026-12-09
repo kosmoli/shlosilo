@@ -163,28 +163,30 @@ def main() -> int:
         "multipart: the no-session guard returns before the sign",
         guard.rstrip().endswith("return;\n        }"),
     )
-    # every sign_run site in the scan dispatch must sit directly behind a
-    # guard header (nearest enclosing `if (`): the one-shot arm, the
-    # session-only single-frame branch, the sign-type classification, or the
-    # session-checked multipart completion (order pinned above). A bare
-    # `sign_run(` with no guard in front of it is the pre-fix fallback shape.
+    # Every sign_run site is pinned to a semantic guard above. The review-gate
+    # arms need their own ordering pin: the sign sits AFTER a `gate <= 0` block
+    # that returns, so a nearest-`if` grep would incorrectly see the nested
+    # `gate == 0` branch and report a false unguarded call.
     sites = [m.start() for m in re.finditer(r"sign_run\(", hit)]
-    guard_headers = (
-        "if (g_fixture_sign_ok)",
-        "if (slash2 == NULL)",
-        "if (g_key_session == NULL)",
-        "if (!ur_type_is_sign(g_ur_type))",
-        "if (ur_single_decode(text, &plen) == 0)",
-    )
-    bare = []
-    for s in sites:
-        k = hit.rfind("if (", 0, s)
-        if k < 0 or not hit[k:].startswith(guard_headers):
-            bare.append(s)
+    single_gate = block(hit, "if (gate <= 0)")
+    multipart_gate = block(complete_leg, "if (gate <= 0)")
+    single_sign = hit.index("sign_run(NULL, g_ur_type, g_ur_payload, plen);")
+    multipart_sign = complete_leg.rindex("sign_run(NULL, g_ur_type, g_ur_payload, plen);")
     pin(
-        f"scan dispatch: all {len(sites)} sign_run sites sit behind a guard",
-        len(sites) == 4 and not bare,
-        f"unguarded offsets {bare}",
+        "scan dispatch: exactly four sign_run sites with the pinned call shapes",
+        len(sites) == 4
+        and hit.count("sign_run(text, NULL, NULL, 0);") == 1
+        and hit.count("sign_run(NULL, g_ur_type, g_ur_payload, plen);") == 3,
+    )
+    pin(
+        "single-frame session sign follows the returning review gate",
+        "return;" in single_gate
+        and hit.index(single_gate) + len(single_gate) <= single_sign,
+    )
+    pin(
+        "multipart session sign follows the returning review gate",
+        "return;" in multipart_gate
+        and complete_leg.index(multipart_gate) + len(multipart_gate) <= multipart_sign,
     )
 
     # 4. explicit legacy entry (smoke/acceptance anchor)

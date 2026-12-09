@@ -108,6 +108,9 @@ bash flux/host-sim/build.sh > /tmp/g_hostsim.log 2>&1; echo "HOSTSIM_BUILD=$?"
 # shared with CI — it used to be a `grep -c` here that only printed counts, so a
 # changed exit shape passed locally while CI failed on its own copy of the grep.
 bash scripts/check_hostsim.sh > /tmp/g_sim.log 2>&1; echo "HOSTSIM_RUN=$?"
+# ForgeBox C-host regressions: keep the no-session sign guard, pairing flow,
+# carousel FFI, QR renderer, and wrap parity live in the batch.
+PYTHON="${PYTHON:-python3}" bash scripts/check_forgebox_host_scripts.sh > /tmp/g_forgeboxscripts.log 2>&1; echo "FORGEBOXSCRIPTS=$?"
 bash flux/forgebox/build.sh > /tmp/g_forgebox.log 2>&1; echo "FORGEBOX=$?"
 # The reference build must not be a field-diagnosis build. `SIGN_FAIL_HEX` is a CMake `option()`,
 # so it is CACHED: a one-off `SHLOSILO_SIGN_FAIL_HEX=1` build leaves it ON and every later plain

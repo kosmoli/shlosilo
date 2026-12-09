@@ -60,14 +60,23 @@ int main(void)
 {
     struct UrMultipartEncoder *enc;
     struct UrMultipartDecoder *dec;
-    unsigned int flen = 0;
+    unsigned int flen = 0, enc_ws_len = 0, dec_ws_len = 0;
     int rc, i, count = -1, fed = 0, maxlen = 0;
+    uint8_t *enc_ws, *dec_ws;
 
     printf("firmware frame buffer: %d bytes; payload: %d bytes (%s)\n",
            CAROUSEL_FRAME_MAX, DEMO_PAYLOAD_LEN, DEMO_PAYLOAD_TYPE);
 
+    enc_ws_len = shlosilo_ur_encode_ws_len();
+    dec_ws_len = shlosilo_ur_decode_ws_len();
+    enc_ws = (uint8_t *)malloc(enc_ws_len);
+    dec_ws = (uint8_t *)malloc(dec_ws_len);
+    if (enc_ws == NULL || dec_ws == NULL) {
+        printf("FAIL: cannot allocate encoder/decoder workspaces\n");
+        return 1;
+    }
     enc = shlosilo_ur_encode_begin(DEMO_PAYLOAD_TYPE, g_demo_payload,
-                                   DEMO_PAYLOAD_LEN, 200);
+                                   DEMO_PAYLOAD_LEN, 200, enc_ws, enc_ws_len);
     if (enc == NULL) {
         printf("FAIL: encode_begin returned NULL\n");
         return 1;
@@ -82,7 +91,7 @@ int main(void)
         printf("probe: next_cyclic(512B) rc=%d (expect negative; frames must not be consumed)\n", rc);
     }
 
-    dec = shlosilo_ur_decode_new();
+    dec = shlosilo_ur_decode_new(dec_ws, dec_ws_len);
     if (dec == NULL) {
         printf("FAIL: decode_new returned NULL\n");
         return 1;
@@ -150,6 +159,8 @@ int main(void)
 
     shlosilo_ur_encode_free(enc);
     shlosilo_ur_decode_free(dec);
+    free(enc_ws);
+    free(dec_ws);
     return 0;
 }
 """
