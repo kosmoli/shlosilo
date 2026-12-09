@@ -2095,9 +2095,9 @@ int ProductSignFixtureArm(void)
  *   wire  → next page; ON THE LAST PAGE wire is the confirm key
  *   home  → cancel + zeroize the session (the common home drain does it)
  *
- * XMR keeps its shipped flow: its four legs are session-bound and were
- * validated end to end against real wallets, so gating them would change a
- * product path rather than close a blind-signing hole.
+ * XMR unsigned requests use the same gate through the live key session, so the
+ * review view is built from the session's stored view key rather than bypassing
+ * operator confirmation.
  *
  * Fail-closed: when the summary cannot be built (no memory, parse failure,
  * FFI error) the request is NOT signed. A refused signature costs a retry; a
@@ -2106,11 +2106,13 @@ int ProductSignFixtureArm(void)
 #define REVIEW_PAGE_LINES 12u
 
 /* Non-zero for the request types we can summarize into an operator-readable
- * review. Everything else (XMR legs, unknown types) bypasses the gate. */
+ * review. XMR types are included so a missing required key fails closed. */
 static int review_type_gated(const char *type)
 {
     return shlosilo_ur_type_review_gated_ffi((const uint8_t *)type,
-                                             type ? (unsigned)strlen(type) : 0u) != 0;
+                                             type ? (unsigned)strlen(type) : 0u) != 0 ||
+           shlosilo_ur_type_review_needs_key_ffi((const uint8_t *)type,
+                                                 type ? (unsigned)strlen(type) : 0u) != 0;
 }
 
 /* idx-th NUL-separated line of the blob the FFI filled. */
@@ -2185,7 +2187,14 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
     if (!review_type_gated(type)) {
         return 1;                       /* unchanged flow */
     }
-    ws_need = shlosilo_review_ws_len();
+    if (g_key_session == NULL &&
+        shlosilo_ur_type_review_needs_key_ffi((const uint8_t *)type,
+                                               type ? (unsigned)strlen(type) : 0u) != 0) {
+        UiSetLast("review unavailable - not signed");
+        return 0;                       /* fail closed: XMR needs the live view key */
+    }
+    ws_need = shlosilo_review_session_ws_len((const uint8_t *)type,
+                                              type ? (unsigned)strlen(type) : 0u);
     g_review_ws = (uint8_t *)ExtMalloc(ws_need);
     if (g_review_ws == NULL) {
         printf("review: ws alloc fail (%u)\r\n", ws_need);
@@ -2204,16 +2213,29 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
             shlosilo_key_session_fingerprint(g_key_session, fp, sizeof(fp)) == 0) {
             fp_ptr = fp;
         }
-        rc = shlosilo_review_ffi(type, payload, plen, 0, fp_ptr,
-                                 g_review_ws, ws_need,
-                                 (uint8_t *)g_review_lines, sizeof(g_review_lines),
-                                 &used, &count, &flags, &in_out,
-                                 &g_review_break_mask,
-                                 /* out_reviewed_digest (S11a): the digest of the exact
-                                  * bytes this page was built from. Only published when
-                                  * the review itself succeeds (see below), so a failed
-                                  * summary cannot leave a usable binding behind. */
-                                 g_reviewed_digest);
+        if (g_key_session != NULL) {
+            rc = shlosilo_review_session_ffi(g_key_session, type, payload, plen, 0, fp_ptr,
+                                             g_review_ws, ws_need,
+                                             (uint8_t *)g_review_lines, sizeof(g_review_lines),
+                                             &used, &count, &flags, &in_out,
+                                             &g_review_break_mask,
+                                             /* out_reviewed_digest (S11a): the digest of the exact
+                                              * bytes this page was built from. Only published when
+                                              * the review itself succeeds (see below), so a failed
+                                              * summary cannot leave a usable binding behind. */
+                                             g_reviewed_digest);
+        } else {
+            rc = shlosilo_review_ffi(type, payload, plen, 0, fp_ptr,
+                                     g_review_ws, ws_need,
+                                     (uint8_t *)g_review_lines, sizeof(g_review_lines),
+                                     &used, &count, &flags, &in_out,
+                                     &g_review_break_mask,
+                                     /* out_reviewed_digest (S11a): the digest of the exact
+                                      * bytes this page was built from. Only published when
+                                      * the review itself succeeds (see below), so a failed
+                                      * summary cannot leave a usable binding behind. */
+                                     g_reviewed_digest);
+        }
     }
     ExtFree(g_review_ws);
     g_review_ws = NULL;
