@@ -59,7 +59,7 @@
 
 ### Task 3: Caller-owned transfer pool and keyed fill
 
-**Status:** In progress (Task 2 sealed at `6d6928d`).
+**Status:** ✅ Completed in `9488cb9` (spec + quality PASS; 56 passed, 1 existing ignored; pico2 `thumbv7em` no_std check, clippy, fmt and diff check green). Mixed positional/keyed tail-view combinations fail closed before workspace work.
 
 **Objective:** Parse transfers in the sign workspace and fill the keyed map from them.
 
