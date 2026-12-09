@@ -12,6 +12,8 @@
 
 ### Task 1: Real fixtures and strict transfers parser
 
+**Status:** ✅ Completed in `bfaddc9` (spec + quality PASS; 66 passed, 2 existing ignored).
+
 **Objective:** Add real leg-3 fixtures and a strict optional parse entry without changing the lightweight review parser.
 
 **Files:**
@@ -38,6 +40,8 @@
 **Acceptance:** real tuple values match the probe receipt; present malformed transfers fail closed; review path allocation and behaviour are unchanged.
 
 ### Task 2: Extract the shared key-image primitive
+
+**Status:** In progress (Task 1 sealed at `bfaddc9`).
 
 **Objective:** Reuse the exact pairing derivation in signing without changing pairing bytes.
 
