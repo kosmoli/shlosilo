@@ -1218,7 +1218,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
-        wire_view: WireView::Indexed,
+        wire_view: options.wire_view,
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
     Ok(flow_exit_code(&result, carrier.emitted(), carrier.emits()))
@@ -1272,6 +1272,7 @@ fn run_product_loop(
     let mut ki_count = 0usize;
     let mut history = ExchangeHistory::default();
     let mut state = ProductUiState::new();
+    state.wire_view = options.wire_view;
     let mut rendered_page: Option<ProductPage> = None;
 
     if carrier.is_dry_run() {
@@ -1358,7 +1359,16 @@ fn run_product_loop(
                             );
                             state.main();
                         }
-                        ProductInput::None | ProductInput::ToggleWireView => {}
+                        ProductInput::ToggleWireView => {
+                            state.toggle_wire_view();
+                            draw_product_page(
+                                &mut carrier,
+                                page,
+                                state.export_index,
+                                state.wire_view,
+                            );
+                        }
+                        ProductInput::None => {}
                         ProductInput::Prev | ProductInput::Next | ProductInput::Select => {}
                     }
                 }
@@ -1517,7 +1527,7 @@ fn run_product_loop(
                                 rows_per_page: options.rows,
                                 entropy: &*entropy,
                                 dedupe_exchange: true,
-                                wire_view: WireView::Indexed,
+                                wire_view: state.wire_view,
                             };
                             run_once_single_with_history(
                                 &mut carrier,
@@ -1843,7 +1853,7 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
-        wire_view: WireView::Indexed,
+        wire_view: options.wire_view,
     };
     match run_once(&mut carrier, &config, &mut memory.borrow()) {
         // By construction: the dump turns every page and then cancels, so this is how a
@@ -1898,7 +1908,7 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
-        wire_view: WireView::Indexed,
+        wire_view: options.wire_view,
     };
     let result = run_once(&mut carrier, &config, &mut memory.borrow());
     let code = flow_exit_code(&result, carrier.emitted(), carrier.emits());

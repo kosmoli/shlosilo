@@ -111,4 +111,31 @@
 4. On ForgeBox and LuckyFox, run `xmr-txunsigned -> review -> confirm -> xmr-txsigned` with no pairing legs; capture the signed artifact and wallet acceptance/txid.
 5. Update the handoff and pool only after device evidence exists.
 
+#### LuckyFox keyed carrier sub-task
+
+- [x] Thread `--wire-view indexed|keyed` through Product, review, dump-pages and dump-frames;
+  MAIN chord toggles and repaints `WIRE INDEXED` / `WIRE KEYED`. Implementation:
+  [`flux/luckyfox/src/main.rs`](../../flux/luckyfox/src/main.rs); operator contract:
+  [`flux/luckyfox/README.md`](../../flux/luckyfox/README.md).
+- [x] Prove the shared product loop can sign the real never-paired leg-3 request without an
+  `xmr-keyimage` leg, then decode/decrypt the signed UR and assert empty positional key images
+  plus 16 keyed entries. Test:
+  [`product_dry_run.rs::product_dry_run_keyed_view_signs_real_leg3_without_pairing`](../../flux/luckyfox/tests/product_dry_run.rs);
+  fixture: [`xmr_leg3_never_paired_frames.txt`](../../tests/fixtures/xmr_leg3_never_paired_frames.txt)
+  (source/hash: [`tests/fixtures/README.md`](../../tests/fixtures/README.md)).
+- Evidence:
+  - host RED: `SHLOSILO_LIMITS=luckyfox cargo test -p shlosilo-flux-luckyfox --test
+    product_dry_run product_dry_run_keyed_view_signs_real_leg3_without_pairing -- --exact`
+    → `0 passed; 1 failed`, panicked at `input wire repaints MAIN keyed`.
+  - host GREEN: the same exact test → `1 passed; 0 failed`; the full `product_dry_run` target
+    → `11 passed; 0 failed`.
+  - LuckyFox full suite → `338 + 11 + 3 + 2 = 354 passed; 1 ignored` (unit,
+    `product_dry_run`, `review_overflow`, `xmr_review_pages`).
+  - shell `--features profile-keystone` → `2 + 9 + 5 + 1 = 17 passed`;
+    `cargo clippy --all-targets -- -D warnings`, `cargo fmt --all -- --check`, and
+    `git diff --check` → exit 0.
+  - clean LuckyFox device artifact identity / sha256 / limits profile: _pending Task 5_
+  - on-device never-paired and after-pairing signed-frame decode: _pending Task 5_
+  - wallet acceptance / txid: _pending Task 5_
+
 **Acceptance:** host/gate checks green; both carriers complete the two-leg flow with a real wallet; indexed regression remains unchanged.

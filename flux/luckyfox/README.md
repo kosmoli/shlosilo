@@ -39,7 +39,7 @@ start it through the supervised product entrypoint rather than launching the car
 /root/shlosilo-flux-luckyfox [--product] [--device /dev/video11] [--sensor /dev/v4l-subdev2] \
           [--width 2304 --height 1296] [--decode-every 1] [--rows 6] \
           [--network testnet|mainnet|regtest|monero-mainnet|monero-stagenet|monero-testnet] \
-          [--mfp <8 hex>] [--dwell-ms 120] [--ae rkaiq]
+          [--mfp <8 hex>] [--dwell-ms 120] [--ae rkaiq] [--wire-view indexed|keyed]
 ```
 
 `start_product.sh` launches the carrier with `--product --network monero-mainnet`; rkaiq is
@@ -59,6 +59,19 @@ No arguments means the product MAIN page, not the diagnostic identity page. MAIN
 signing. With no live session, K1 first scans a seed plate; otherwise export uses the retained
 session. `--seed-hex` and `--in` are usage errors in this mode. `--identity` remains available
 for the diagnostic page.
+
+`--wire-view indexed|keyed` selects the initial XMR signed-artifact tail; **indexed is the
+default** and preserves wallet2's existing positional key-image shape. On MAIN, the two-key
+chord toggles the selection and immediately repaints `WIRE INDEXED` or `WIRE KEYED`, with
+`BOTH=WIRE` on the page. The choice is **runtime-only**: it is not auto-detected from a request
+and is not persisted, so a restart returns to the CLI value (or indexed when omitted). BTC/ETH
+signing and the Cake-shaped XMR pairing legs are unchanged.
+
+Keyed mode uses the Keystone dialect: the positional `key_images` array stays empty and
+`tx_key_images` carries new outputs plus wallet2 leg-3 `new_transfers` (and any retained,
+fingerprint-matched records). Therefore a compatible wallet2 leg-3 transfer can be signed
+**without the output/key-image pairing legs**. The host product dry-run proves this path with
+the real never-paired stagenet fixture; it is not a claim of on-device or wallet acceptance.
 
 The panel, keys, camera and sensor open once. The shell workspace is allocated once and entropy
 is read once for the whole run. Exchange legs keep their key session, retained key images,
@@ -129,7 +142,7 @@ confirm only the final page; exhausting either scripted queue ends the run succe
 The script grammar is:
 
 ```text
-input camera|export|prev|next|select|home
+input camera|export|wire|prev|next|select|home
 scan plate TEXT
 scan request PATH
 scan cancel
@@ -138,8 +151,10 @@ scan cancel
 Blank lines and lines whose first non-space character is `#` are ignored. `TEXT` is the rest of
 the line and may contain spaces (a standard 12/24-word BIP-39 plate); `PATH` is likewise the rest
 of the line. Inputs and scans form **independent FIFO queues**, each preserving its own order.
-The product loop decides when it asks for an input and when it asks for a scan, so a camera
-session can consume a plate followed by a request without another `input camera`.
+`input wire` is the scripted equivalent of the MAIN two-key chord: it toggles indexed/keyed and
+repaints MAIN before the next queued action. The product loop decides when it asks for an input
+and when it asks for a scan, so a camera session can consume a plate followed by a request
+without another `input camera`.
 
 A minimal signing-and-export session looks like this (the plate must own the request; a valid
 phrase for a different wallet is refused by forms):
@@ -218,7 +233,9 @@ cargo run --offline -p shlosilo-flux-luckyfox -- \
 
 `--review` takes exactly one transport: `--in FILE` or `--scan`. Both end in the same assembler
 (`scan::assemble`), so a recorded frame set and a camera session cannot disagree about which
-frames form one message or which words a failure gets.
+frames form one message or which words a failure gets. `--review`, `--dump-pages` and
+`--dump-frames` also accept `--wire-view indexed|keyed` and pass it to the shell; Product starts
+from the same CLI value and can then change it with the MAIN chord.
 
 ### `--scan`: the camera as the inbound leg (M3b)
 

@@ -5,8 +5,14 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use shlosilo::chain::xmr::signed_txset::{
+    decrypt_signed_txset, deserialize_signed_plain, PendingTx, SignedTxSetPools, TxKeyImageEntry,
+};
+use shlosilo::chain::xmr::unsigned_txset::{TxDestinationEntry, TxSourceEntry};
 use shlosilo::entropy::bip39_words::get_word_by_index;
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::types::key_session::KeySession;
+use shlosilo::ur::ur_multipart::{ur_decode_ws_place, UrDecodeWsLayout};
 
 const ABANDON_PLATE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -46,6 +52,13 @@ fn unsigned_request_path() -> std::path::PathBuf {
         .join("../../tests/fixtures/xmr_txunsigned_frames.txt")
         .canonicalize()
         .expect("the XMR unsigned fixture exists")
+}
+
+fn leg3_never_paired_request_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/xmr_leg3_never_paired_frames.txt")
+        .canonicalize()
+        .expect("the real never-paired leg-3 UR fixture exists")
 }
 
 /// Public owner entropy for the real KI-pairing capture in golden_ki_pairing_1020.rs.
@@ -623,4 +636,126 @@ fn product_dry_run_wrong_seed_unsigned_reports_seed_mismatch() {
     }
     assert!(!stdout.contains("REQUEST DATA NOT"), "{stdout}");
     assert!(stderr.contains("error=SeedMismatch code=-36"), "{stderr}");
+}
+
+#[test]
+fn product_dry_run_keyed_view_signs_real_leg3_without_pairing() {
+    let request = leg3_never_paired_request_path();
+    let plate = ki_fixture_plate();
+    let script = format!(
+        "input wire\ninput camera\nscan plate {plate}\nscan request {}\n",
+        request.display()
+    );
+    let output = run_dry_run_with_options(&script, None, "monero-stagenet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+
+    let indexed = stdout.find("WIRE INDEXED").expect("MAIN starts indexed");
+    let keyed = stdout
+        .find("WIRE KEYED")
+        .expect("input wire repaints MAIN keyed");
+    assert!(
+        indexed < keyed,
+        "the initial indexed page must precede the toggled keyed page\nstdout:\n{stdout}"
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("emit: xmr-txsigned "))
+            .count(),
+        1,
+        "the keyed request must emit exactly one signed artifact\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.to_ascii_lowercase().contains("ur:xmr-keyimage"),
+        "the no-pairing keyed flow must not emit a key-image leg\nstdout:\n{stdout}"
+    );
+
+    let frames: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ur:"))
+        })
+        .collect();
+    assert!(
+        !frames.is_empty()
+            && frames
+                .iter()
+                .all(|frame| frame.to_ascii_lowercase().starts_with("ur:xmr-txsigned/")),
+        "stdout must carry the signed UR frame set\nstdout:\n{stdout}"
+    );
+
+    let layout = UrDecodeWsLayout::compute();
+    let mut workspace = vec![0u8; layout.total];
+    let handle = ur_decode_ws_place(&mut workspace).expect("place UR decode workspace");
+    let decoder = unsafe { &mut *handle };
+    for frame in &frames {
+        decoder
+            .receive_frame(frame)
+            .expect("receive signed UR frame");
+    }
+    assert!(decoder.complete(), "the signed UR frame set must complete");
+    let needed = decoder
+        .payload_len()
+        .expect("signed payload length")
+        .expect("completed signed payload");
+    let mut signed = vec![0u8; needed];
+    let len = decoder
+        .payload_into(&mut signed)
+        .expect("copy signed payload")
+        .expect("completed signed payload");
+    signed.truncate(len);
+
+    let session = KeySession::from_entropy(&[0x22u8; 32], b"").expect("public lab session");
+    let plain = decrypt_signed_txset(&signed, session.monero().view_sk.expose())
+        .expect("decrypt the signed leg-3 artifact");
+
+    let mut ptx = core::array::from_fn::<Option<PendingTx<'_>>, 2, _>(|_| None);
+    let mut selected = [0u8; 256];
+    let mut key_images_str = [0u8; 4096];
+    let mut dests = core::array::from_fn::<_, 16, _>(|_| TxDestinationEntry::default());
+    let mut sources = core::array::from_fn::<Option<TxSourceEntry>, 32, _>(|_| None);
+    let mut splitted = core::array::from_fn::<_, 64, _>(|_| TxDestinationEntry::default());
+    let mut construction_selected = [0usize; 256];
+    let mut extra = [0u8; 8192];
+    let mut construction_dests =
+        core::array::from_fn::<_, 64, _>(|_| TxDestinationEntry::default());
+    let mut subaddr_indices = [0u32; 256];
+    let mut key_images = [[0u8; 32]; 128];
+    let mut tx_key_images =
+        core::array::from_fn::<TxKeyImageEntry, 320, _>(|_| TxKeyImageEntry::default());
+    let parsed = deserialize_signed_plain(
+        &plain,
+        &mut SignedTxSetPools {
+            ptx: &mut ptx,
+            sel: &mut selected,
+            ki_str: &mut key_images_str,
+            dests: &mut dests,
+            sources: &mut sources,
+            splitted: &mut splitted,
+            cons_sel: &mut construction_selected,
+            extra: &mut extra,
+            cons_dests: &mut construction_dests,
+            subidx: &mut subaddr_indices,
+            key_images: &mut key_images,
+            tx_key_images: &mut tx_key_images,
+        },
+    )
+    .expect("parse signed plaintext");
+
+    assert!(
+        parsed.key_images.is_empty(),
+        "keyed view must keep positional key_images empty"
+    );
+    assert_eq!(
+        parsed.tx_key_images.len(),
+        16,
+        "keyed view must carry all 14 leg-3 transfers plus 2 new outputs"
+    );
 }

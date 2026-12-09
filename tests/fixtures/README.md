@@ -377,3 +377,19 @@
 - **隐私**: stagenet 实验钱包，容器加密于公开实验熵派生的 view key；可公开提交。
 - **⚠️ 入库教训**: 与其它 `.bin` fixture 一样受 `.gitignore` 的 `*.bin` 规则影响，
   入库时必须 `git add -f` 并用 `git ls-files` 核实。
+
+## xmr_leg3_never_paired_frames.txt
+
+- **来源**: `/home/komo/works/shlosilo-xmr-leg3-transfers-20261209/ur-frames/xmr_leg3_never_paired.txt`
+  逐字节复制；真实 Monero stagenet wallet2 never-paired `unsigned_tx_set` 的 UR fountain
+  帧归档，对应上文 `xmr_leg3_never_paired.bin`（14 条 leg-3 transfers）。
+- **网络 / 钱包**: Monero stagenet；公开实验熵 `0x22×32` 经 `KeySession` 派生 view key，
+  无真实资金。
+- **大小**: 24,188 bytes；76 个 UR 帧（帧头 `1-37` … `76-37`，含 fountain 冗余帧）。
+- **SHA-256**: `77704ed3f4c8f79c602608171d75f612075f7142ec495bdcbf95482256cade2b`
+  （复制后实测，与源文件逐字节相同）。
+- **用途**: `flux/luckyfox/tests/product_dry_run.rs` 的 keyed no-pairing 产品流回归：
+  从 `WireView::Indexed` 经 `input wire` 切到 keyed，扫描公开 lab plate 与本帧集，
+  断言只发 `xmr-txsigned`、不发 `xmr-keyimage`；再解码、解密并断言 positional
+  `key_images` 为空、`tx_key_images.len() == 16`。
+- **隐私**: stagenet 实验钱包，容器加密于公开实验熵派生的 view key；可公开提交。
