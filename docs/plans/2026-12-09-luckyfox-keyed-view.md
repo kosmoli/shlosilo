@@ -91,7 +91,7 @@
 
 ### Task 4: LuckyFox production wiring and integration
 
-**Status:** pending
+**Status:** ✅ Completed in `d121399` (spec + quality PASS; product dry-run 11, LuckyFox 338+16, shell 17; ARMv7 cross-check, clippy/fmt/diff check green). Real 76-frame fixture sha256 `77704ed3…`.
 
 **Objective:** Pass the selected view through every LuckyFox shell entry and prove the product loop can sign keyed without pairing.
 
