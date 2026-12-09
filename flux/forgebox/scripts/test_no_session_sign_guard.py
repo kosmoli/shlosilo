@@ -112,7 +112,8 @@ def main() -> int:
     single = block(src, "if (slash2 == NULL && g_key_session == NULL)")
     pin(
         "single-frame: sign_run only behind the one-shot arm",
-        "g_fixture_sign_ok" in single
+        "if (g_fixture_sign_ok)" in single
+        and "g_fixture_sign_ok" in single
         and single.index("g_fixture_sign_ok")
         < single.index("sign_run(text, NULL, NULL, 0)"),
     )
@@ -153,7 +154,13 @@ def main() -> int:
         "multipart: session check + prompt + intake reset before sign",
         "no_session_prompt();" in guard and "ur_intake_reset();" in guard,
     )
-    pin("multipart: arm consumed one-shot", "g_fixture_sign_ok = 0;" in guard)
+    pin(
+        "multipart: one-shot arm gates sign_run and is consumed",
+        "if (g_fixture_sign_ok)" in guard
+        and "g_fixture_sign_ok = 0;" in guard
+        and guard.index("if (g_fixture_sign_ok)")
+        < guard.index("sign_run(NULL, g_ur_type, g_ur_payload, plen);"),
+    )
     pin(
         "multipart: sign_run(NULL, ...) only after the session check",
         hit.index("if (g_key_session == NULL)")
