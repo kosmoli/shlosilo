@@ -500,8 +500,20 @@ fn write_map_entries<S: Sink>(sink: &mut S, map: KvMap<'_>) -> Result<()> {
 /// The wire layer\'s CompactSize / element counts are all bounded by this limit — a malicious QR feeding
 /// `0xff ‖ u64::MAX` must not trigger an addition-overflow panic (panic=abort on device = DoS)
 /// or a `with_capacity(usize::MAX)` capacity-overflow abort.
-/// The limit aligns with TxTemplate PAYLOAD_MAX (16 KiB; measured real PSBT is 12 KB) × 4 margin.
-pub(crate) const PSBT_WIRE_MAX_LEN: u64 = 64 * 1024;
+/// The limit is the inbound UR transport cap, so a reassembled request fits both
+/// the transport decoder and this parser. Signed output uses the separate
+/// `types::caps::SIGN_OUTPUT_BUF_MAX_LEN` budget.
+pub(crate) const PSBT_WIRE_MAX_LEN: u64 = crate::limits::UR_PAYLOAD_MAX as u64;
+
+#[cfg(test)]
+mod wire_budget_pin {
+    use super::PSBT_WIRE_MAX_LEN;
+
+    #[test]
+    fn wire_budget_is_the_inbound_transport_cap() {
+        assert_eq!(PSBT_WIRE_MAX_LEN, crate::limits::UR_PAYLOAD_MAX as u64);
+    }
+}
 
 /// Compact size varint decoding (P0-01 hardened version)
 ///
@@ -879,8 +891,9 @@ pub fn parse_psbt_into<'a>(
         return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
     }
     // F-13 (external audit 2026-11-19): the per-field caps bound one length/count field, not the
-    // container. A PSBT with many small maps could therefore exceed the 64 KiB budget in total
-    // and still parse — and the writer sized its allocation from the sum without a ceiling.
+    // container. A PSBT with many small maps could therefore exceed the inbound
+    // UR budget in total and still parse — and the writer sized its allocation
+    // from the sum without a ceiling.
     // The whole wire is budgeted once, here, so every downstream field cap works inside a
     // bounded container.
     if bytes.len() as u64 > PSBT_WIRE_MAX_LEN {
@@ -1023,11 +1036,11 @@ pub fn serialize_psbt_into(psbt: &Psbt<'_>, out: &mut [u8]) -> Result<usize> {
 /// Alloc-face convenience: serialize into a `Vec`.
 ///
 /// F-13 (external audit 2026-11-19): this sized the allocation from the summed length with no
-/// ceiling. A parse can stay inside the 64 KiB container budget and still grow past it when
-/// signatures are added, so the result is checked against the same `PSBT_WIRE_MAX_LEN` the
-/// parser enforces — the budget is one number, applied on both sides. Device paths use
-/// [`serialize_psbt_into`] against the caller's buffer, which fails with a required length
-/// instead of allocating.
+/// ceiling. A parse can stay inside the inbound UR container budget and still grow past it
+/// when signatures are added, so this allocating convenience remains bounded by
+/// `PSBT_WIRE_MAX_LEN`; production device paths use [`serialize_psbt_into`] against the
+/// caller's signed-artifact buffer (`types::caps::SIGN_OUTPUT_BUF_MAX_LEN`), which fails with
+/// a required length instead of allocating.
 pub fn serialize_psbt(psbt: &Psbt<'_>) -> Result<Vec<u8>> {
     let len = serialize_psbt_len(psbt);
     if len as u64 > PSBT_WIRE_MAX_LEN {

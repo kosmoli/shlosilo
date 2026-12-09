@@ -8,16 +8,20 @@
 //!    (~65 B of data for the 130-character fragments the Cake family sends),
 //!    i.e. ~16 KiB. Raising that constant alone accepts frames that can never be
 //!    assembled.
-//! 2. **Outbound** (device → wallet) is ours to choose: 64 KiB, because we pick
-//!    the fragment length and the wallet's decoder is the limit.
+//! 2. **Outbound** (device → wallet) is bounded by the signed-artifact budget,
+//!    `SIGN_OUTPUT_BYTES = UR_PAYLOAD_MAX + 16 KiB`; the encoder may frame anything
+//!    the sign FFI can emit, while the decoder keeps the smaller inbound cap.
 //! 3. The Rust caps and the firmware constants must agree - a mismatch shows up
 //!    either as "collected but cannot buffer" or as a sign that succeeds into a
 //!    buffer the carousel cannot carry.
-//! 4. The outbound budget gate accepts a 64 KiB buffer and refuses one byte more
-//!    without writing partial output.
+//! 4. The outbound budget gate accepts the signed-artifact buffer and refuses one
+//!    byte more without writing partial output.
 
 use core::ffi::c_uint;
 use std::ffi::CString;
+
+use shlosilo::error::ShlosiloErrorKind;
+use shlosilo::ur::ur_multipart::{UrMultipartDecoder, UrMultipartEncoder};
 
 const PRODUCT_TASK_C: &str = include_str!("../flux/forgebox/src/tasks/product_task.c");
 
@@ -158,4 +162,37 @@ fn inbound_cap_stays_within_what_the_slots_can_assemble() {
         "the inbound cap ({INBOUND}) must stay under what {slots} slots can assemble \
          with {SENDER_FRAGMENT}-byte fragments ({reachable})"
     );
+}
+
+/// The encoder's content cap is the signed-artifact budget, not the inbound transport cap.
+#[test]
+fn outbound_encoder_uses_the_signed_artifact_budget() {
+    let payload = vec![0u8; OUTBOUND];
+    let encoder = UrMultipartEncoder::new("crypto-psbt", &payload, 200)
+        .expect("a signed artifact at the FFI cap must be frameable");
+    assert!(
+        encoder.fragment_count() <= shlosilo::limits::UR_SOURCE_FRAGMENTS_MAX,
+        "the outbound artifact must fit the profile's source-fragment domain"
+    );
+
+    let too_large = vec![0u8; OUTBOUND + 1];
+    let error = UrMultipartEncoder::new("crypto-psbt", &too_large, 200)
+        .err()
+        .expect("one byte over the signed-artifact budget must be refused");
+    assert_eq!(error.kind, ShlosiloErrorKind::UrPayloadTooLarge);
+}
+
+/// Raising the encoder cap must not raise the decoder's inbound reassembly cap.
+#[test]
+fn inbound_decoder_keeps_the_transport_budget() {
+    let payload = vec![0u8; shlosilo::limits::UR_PAYLOAD_MAX + 1];
+    let mut encoder = UrMultipartEncoder::new("crypto-psbt", &payload, 200)
+        .expect("the outbound encoder accepts this signed-artifact-sized payload");
+    let frame = encoder.next_frame().expect("one outbound frame");
+
+    let mut decoder = UrMultipartDecoder::new();
+    let error = decoder
+        .receive_frame(&frame)
+        .expect_err("the inbound decoder must refuse a message above its own cap");
+    assert_eq!(error.kind, ShlosiloErrorKind::UrPayloadTooLarge);
 }

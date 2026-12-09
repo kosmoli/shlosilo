@@ -265,22 +265,24 @@ pub const CLSAG_PROOF_MAX: usize = 32 * (RING_MAX + 3);
 //
 // - Inbound (a wallet -> us) is bounded by our **reassembly slots**, not by a
 //   memory budget: the fountain decoder completes at `decoded_count >=
-//   sequence_count`, and `sequence_count = ceil(message / fragment)`. With
-//   `UR_WS_DECODED_SLOTS = 1024` and the 130-character fragments wallets send by
-//   default (bytewords minimal is 4 chars per 2 bytes, so ~65 B of data per part)
-//   the ceiling is ~65 KiB, which is why `ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN`
-//   is 65536: raising one without the other produces a session that never
-//   completes (progress parks at 99%) - frames are accepted one by one and the
-//   request can never be signed. History: both were 256/16384 until a real
-//   43-input PSBT (61,138 B, `tests/fixtures/psbt_43_inputs_signet.psbt`) showed
-//   the pair could not cover a 40-UTXO consolidation.
-// - Outbound (us -> a wallet) is ours to choose: we pick the fragment length, so
-//   the wallet's decoder - not our slot count - is the limit. 64 KiB covers a
-//   29-input spend under the measured size model (722 + 2131·N_in + 711·N_out).
+//   sequence_count`, and `sequence_count = ceil(message / fragment)`. The
+//   profile owns `UR_PAYLOAD_MAX`; `build.rs` keeps it under
+//   `UR_WS_DECODED_SLOTS x 240 B` (61,440 B on the full profiles). Raising one
+//   without the other produces a session that never completes (progress parks
+//   at 99%) - frames are accepted one by one and the request can never be
+//   signed. History: the slot count and payload cap were raised together after
+//   a real 43-input PSBT (61,138 B, `tests/fixtures/psbt_43_inputs_signet.psbt`)
+//   showed the old pair could not cover a 40-UTXO consolidation.
+// - Outbound (us -> a wallet) is bounded by the signed-artifact budget. Signing
+//   can append fields to a request that already fills the inbound cap, so the
+//   encoder and sign FFI share `SIGN_OUTPUT_BUF_MAX_LEN`, derived in `build.rs`
+//   as `UR_PAYLOAD_MAX + 16 KiB`. The wallet's decoder - not our inbound slot
+//   count - is the limit; this larger budget never raises decoder acceptance.
 
 /// Largest signed artifact we emit, and therefore the caller-buffer budget the
-/// sign FFI accepts: 64 KiB of payload plus the 512-byte container slack the
-/// old `MULTIPART_PAYLOAD_MAX_LEN + 512` shape used.
+/// sign FFI accepts: the inbound `UR_PAYLOAD_MAX` plus 16 KiB of headroom for
+/// the fields signing appends. `build.rs` derives `SIGN_OUTPUT_BYTES` from that
+/// same inbound cap; this constant only projects it, never repeats arithmetic.
 /// ABI-visible name (cbindgen exports it as `SIGN_OUTPUT_BUF_MAX_LEN`), because the
 /// carrier sizes its outbound buffer from it. Keeping it `pub(crate)` made the C side
 /// carry a second copy of the same arithmetic - the exact "one number, two homes"

@@ -17,8 +17,9 @@
 //! 1. the 12 KB fixture: multi-frame in → review → sign → multi-frame out, decoded back and
 //!    compared with the direct sign, then parsed: both inputs carry a final scriptSig /
 //!    witness and the in/out counts are the fixture's own;
-//! 2. the 61 KB / 43-input fixture: multi-frame in → review → sign, and the *outbound* frame
-//!    ceiling measured (see the note on the test — it is a profile number, not a bug);
+//! 2. the 61 KB / 43-input fixture: multi-frame in → review → sign → multi-frame out,
+//!    frame-compared with the direct sign even though the artifact exceeds the inbound UR
+//!    cap;
 //! 3. the failure surface: a frame missing, frame sequence metadata contradicting its own
 //!    part, and a corrupted body — each must answer with forms' fixed words, write no
 //!    frame, and not panic;
@@ -357,16 +358,12 @@ fn sparrow_12k_round_trips_through_multiframe_frames() {
 
 /// The 43-input / 61,138 B request through the same path.
 ///
-/// **The inbound half is the whole point of the fixture** and it is fully asserted: 306
-/// frames assemble, the review runs, forms signs. The **outbound** half stops at a
-/// ceiling that is nobody's bug in this carrier — `UrMultipartEncoder::new` refuses a
-/// payload above `limits::UR_PAYLOAD_MAX` (61,440 B on every profile: it is the *inbound*
-/// UR ceiling), and this fixture's signed artifact is 65,671 B. So the carrier reports
-/// forms' capacity words and writes no frame. Asserting it here (rather than lowering a
-/// profile to make the test green) is deliberate: the numbers are measured below, and the
-/// ceiling is a design question for the UR layer, not something a carrier may paper over.
+/// The inbound half assembles 306 frames, the review runs, and forms signs. The signed
+/// artifact is larger than the inbound UR cap but smaller than the signed-artifact budget,
+/// so the outbound half must frame it and match frames independently generated from the
+/// direct signed bytes; it is not decoded by our inbound-limited decoder.
 #[test]
-fn psbt_43_inputs_assembles_reviews_signs_and_measures_the_outbound_ceiling() {
+fn psbt_43_inputs_assembles_reviews_signs_and_frames_the_signed_artifact() {
     let dir = TempDir::new("43in");
     let frames = request_frames(PSBT_43, IN_FRAG_43);
     let request = write_frames(&dir, "request.ur", &frames, "psbt_43_inputs");
@@ -382,7 +379,10 @@ fn psbt_43_inputs_assembles_reviews_signs_and_measures_the_outbound_ceiling() {
         stdout.lines().take(40).collect::<Vec<_>>().join("\n")
     );
 
-    // ── the request assembled and the operator saw the real thing ──
+    assert!(
+        output.status.success(),
+        "the large request must sign and frame successfully: {stderr:?}"
+    );
     assert!(
         stderr.contains(&format!("request ur:crypto-psbt ({} bytes)", PSBT_43.len())),
         "the carrier assembled the full 61 KB request: {stderr:?}"
@@ -391,14 +391,29 @@ fn psbt_43_inputs_assembles_reviews_signs_and_measures_the_outbound_ceiling() {
         stdout.contains("IN 43 / OUT"),
         "the review carries forms' in/out line for a 43-input request: {stdout:?}"
     );
-    assert!(
-        stdout.starts_with("[page 1/"),
-        "the review paged: {stdout:?}"
-    );
 
-    // ── the signed artifact is real, and it is over the framing ceiling ──
+    let text = std::fs::read_to_string(&reply).expect("the reply file exists");
+    let out_frames: Vec<String> = text
+        .lines()
+        .map(str::to_owned)
+        .filter(|line| line.starts_with("ur:"))
+        .collect();
+    assert!(
+        out_frames.len() > 1,
+        "the 43-input signed artifact must travel as multiple frames"
+    );
+    for (index, frame) in out_frames.iter().enumerate() {
+        assert!(
+            frame.starts_with(&format!(
+                "ur:crypto-psbt/{}-{}/",
+                index + 1,
+                out_frames.len()
+            )),
+            "frame {index} carries its own sequence metadata: {frame}"
+        );
+    }
     let mut oracle = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
-    let signed_len = shlosilo::business::sign::sign_with_entropy(
+    let oracle_len = shlosilo::business::sign::sign_with_entropy(
         shlosilo::business::sign::SignInput::Seed { seed: &seed() },
         UrTypeTag::CryptoPsbt,
         PSBT_43,
@@ -406,36 +421,38 @@ fn psbt_43_inputs_assembles_reviews_signs_and_measures_the_outbound_ceiling() {
         &mut oracle,
     )
     .expect("the 43-input request signs");
-    println!(
-        "{} B request -> {} in-frames -> {signed_len} B signed (outbound frame ceiling {})",
-        PSBT_43.len(),
-        frames.len(),
-        ur_multipart::MULTIPART_PAYLOAD_MAX_LEN
+    let signed = &oracle[..oracle_len];
+    let mut expected_encoder = UrMultipartEncoder::new("crypto-psbt", signed, OUT_FRAG)
+        .expect("the direct signed artifact is frameable");
+    let expected_frames: Vec<String> = (0..expected_encoder.fragment_count())
+        .map(|_| expected_encoder.next_frame().expect("expected frame"))
+        .collect();
+    assert_eq!(
+        out_frames, expected_frames,
+        "the carrier must frame the direct sign entry's exact bytes"
     );
     assert!(
-        signed_len > ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-        "the fixture is the one that exceeds the outbound ceiling; if this ever fails, the \
-         profile grew a bigger UR budget and this test should assert a real round trip instead"
+        signed.len() > ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
+        "this fixture must exercise the larger outbound budget"
+    );
+    assert!(
+        signed.len() <= shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN,
+        "the signed artifact must fit the FFI output budget"
     );
 
-    // ── so the carrier refused to frame, in forms' words, and wrote nothing ──
-    assert_eq!(
-        output.status.code(),
-        Some(5),
-        "flow finished, artifact could not be framed (exit 5): {stderr:?}"
-    );
-    assert!(
-        stderr.contains("SIGN FAILED") && stderr.contains("REQUEST TOO LARGE"),
-        "the refusal uses forms' fixed capacity words: {stderr:?}"
-    );
-    assert!(
-        !reply.exists(),
-        "no frame set may be written for an artifact that does not fit"
-    );
-    // Nothing on stdout claims an artifact was written.
-    assert!(
-        !stdout.contains("wrote "),
-        "no write claim on the refusal path: {stdout:?}"
+    // The request is inside the inbound parser budget. The signed artifact is
+    // intentionally not fed back through that inbound-limited parser; the
+    // frame comparison above is its outbound acceptance check.
+    let request_psbt = parse(PSBT_43);
+    assert_eq!(request_psbt.unsigned_tx.inputs.len(), 43);
+    assert_eq!(request_psbt.unsigned_tx.outputs.len(), 1);
+    println!(
+        "{} B request -> {} in-frames -> {} B signed -> {} out-frames (inbound cap {})",
+        PSBT_43.len(),
+        frames.len(),
+        signed.len(),
+        out_frames.len(),
+        ur_multipart::MULTIPART_PAYLOAD_MAX_LEN
     );
 }
 

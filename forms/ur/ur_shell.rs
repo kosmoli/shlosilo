@@ -11,10 +11,10 @@
 //!   content; anything else — bare containers, indefinite/foreign CBOR,
 //!   truncated heads, non-exact lengths — passes through untouched.
 //! - Outbound (`ur_message_wrap_into`): the container is wrapped in the short
-//!   shell forms (`0x58` + 1-byte length / `0x59` + 2-byte length) before
-//!   bytewords, so peers that decode with `CborLite::decodeBytes` (monero_c
-//!   importKeyImagesUR / submitTransactionUR, Cupcake exportKeyImagesUR /
-//!   signUR) receive the shape they expect.
+//!   shell forms (`0x58` + 1-byte length / `0x59` + 2-byte length / `0x5a` +
+//!   4-byte length) before bytewords, so peers that decode with
+//!   `CborLite::decodeBytes` (monero_c importKeyImagesUR / submitTransactionUR,
+//!   Cupcake exportKeyImagesUR / signUR) receive the shape they expect.
 //!
 //! The exact-exhaustion criterion is what prevents misfiring on bare
 //! containers: their magic starts with `0x4d` ('M' of the Monero magics),
@@ -72,10 +72,11 @@ pub fn ur_message_content(msg: &[u8]) -> &[u8] {
 }
 
 /// Outbound shell head for `content_len` bytes: `0x58` + 1-byte length up to
-/// 255 B, `0x59` + 2-byte length up to 65535 B; below 24 B the canonical
-/// short head `0x40+len` (RFC 8949 §4.2 — the `44aabbccdd` shape minicbor,
-/// ur-registry and monero_c `CborLite::encodeBytes` all emit).
-pub(crate) fn shell_head(content_len: usize, out: &mut [u8; 3]) -> Result<usize> {
+/// 255 B, `0x59` + 2-byte length up to 65535 B, and `0x5a` + 4-byte length
+/// above that; below 24 B the canonical short head `0x40+len` (RFC 8949 §4.2 —
+/// the `44aabbccdd` shape minicbor, ur-registry and monero_c `CborLite::encodeBytes`
+/// all emit).
+pub(crate) fn shell_head(content_len: usize, out: &mut [u8; 5]) -> Result<usize> {
     // Canonical CBOR (RFC 8949 §4.2 minimal encoding) — matches what
     // minicbor/ur-registry emit (official vector `44aabbccdd`); the old
     // always-0x58 head was a non-minimal encoding some strict decoders refuse.
@@ -90,6 +91,10 @@ pub(crate) fn shell_head(content_len: usize, out: &mut [u8; 3]) -> Result<usize>
         out[0] = 0x59;
         out[1..3].copy_from_slice(&(content_len as u16).to_be_bytes());
         Ok(3)
+    } else if let Ok(len) = u32::try_from(content_len) {
+        out[0] = 0x5a;
+        out[1..5].copy_from_slice(&len.to_be_bytes());
+        Ok(5)
     } else {
         Err(ShlosiloError::new(ShlosiloErrorKind::UrPayloadTooLarge))
     }
@@ -97,7 +102,7 @@ pub(crate) fn shell_head(content_len: usize, out: &mut [u8; 3]) -> Result<usize>
 
 /// Total wire length of the shelled message (head + content).
 pub fn ur_message_shell_len(content_len: usize) -> Result<usize> {
-    let mut head = [0u8; 3];
+    let mut head = [0u8; 5];
     shell_head(content_len, &mut head).map(|hn| hn + content_len)
 }
 
@@ -108,7 +113,7 @@ pub fn ur_message_wrap_into<const N: usize>(
     content: &[u8],
     out: &mut heapless::Vec<u8, N>,
 ) -> Result<()> {
-    let mut head = [0u8; 3];
+    let mut head = [0u8; 5];
     let hn = shell_head(content.len(), &mut head)?;
     for &b in head[..hn].iter().chain(content.iter()) {
         out.push(b)
@@ -214,9 +219,15 @@ mod tests {
         assert_eq!(&out[..3], &[0x59, 0x01, 0x2c][..]); // 300 = 0x012c
         assert_eq!(ur_message_content(&out), &big[..]);
 
-        // too large for the short forms → explicit error, no truncation
-        let mut out: heapless::Vec<u8, 8> = heapless::Vec::new();
-        assert!(ur_message_wrap_into(&[0u8; 8], &mut out).is_err()); // capacity 8 < 2+8
-        assert!(ur_message_shell_len(0x1_0000).is_err());
+        // A short caller buffer still refuses explicitly — never truncates.
+        let mut tiny: heapless::Vec<u8, 8> = heapless::Vec::new();
+        assert!(ur_message_wrap_into(&[0u8; 8], &mut tiny).is_err()); // capacity 8 < 2+8
+
+        // 64 KiB needs the 5-byte (0x5a) head, not a refusal: signed artifacts
+        // can exceed the inbound transport cap while remaining frameable.
+        let mut head = [0u8; 5];
+        assert_eq!(shell_head(0x1_0000, &mut head).unwrap(), 5);
+        assert_eq!(head, [0x5a, 0x00, 0x01, 0x00, 0x00]);
+        assert_eq!(ur_message_shell_len(0x1_0000).unwrap(), 0x1_0005);
     }
 }

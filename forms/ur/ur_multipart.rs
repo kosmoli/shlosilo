@@ -49,9 +49,10 @@ fn wire_len(n: u64) -> Result<usize> {
         .ok_or_else(|| err(ShlosiloErrorKind::UrPayloadTooLarge))
 }
 
-/// Multipart payload limit — aligned with TxTemplate 16 KiB (same source as the v2-security §4 size guardrail)
-/// Inbound payload budget: the platform profile's `ur_payload_max`, which `build.rs`
-/// keeps under `UR_WS_DECODED_SLOTS x 240 B` (the part domain's real ceiling).
+/// Multipart **inbound** payload limit — the decoder's reassembly budget.
+/// The platform profile's `ur_payload_max`, which `build.rs` keeps under
+/// `UR_WS_DECODED_SLOTS x 240 B` (the part domain's real ceiling). Outbound
+/// encoding deliberately uses the larger signed-artifact budget instead.
 pub const MULTIPART_PAYLOAD_MAX_LEN: usize = crate::limits::UR_PAYLOAD_MAX;
 // The platform profile (`limits/<profile>.toml`) is the source of truth:
 // any drift between this constant and the generated ceiling is a build error.
@@ -87,8 +88,10 @@ pub struct UrMultipartEncoder<'a> {
 }
 
 impl<'a> UrMultipartEncoder<'a> {
+    /// Outbound content is bounded by the signed-artifact budget shared with the
+    /// sign FFI. This deliberately does not raise the decoder's inbound cap.
     pub fn new(type_name: &str, payload: &'a [u8], max_fragment_len: usize) -> Result<Self> {
-        if payload.len() > MULTIPART_PAYLOAD_MAX_LEN {
+        if payload.len() > crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN {
             return Err(err(ShlosiloErrorKind::UrPayloadTooLarge));
         }
         let type_ok = !type_name.is_empty()
@@ -118,7 +121,7 @@ impl<'a> UrMultipartEncoder<'a> {
         // "invalid CBOR in UR" while the identical payload as a single QR was
         // accepted (2026-11-12, reproduced against hummingbird's own decoder:
         // "class ByteString cannot be cast to class Map").
-        let mut head = [0u8; 3];
+        let mut head = [0u8; 5];
         let hn = match UrTypeTag::from_name(type_name) {
             // Unknown names keep the bytes-type shell: that is the only reading
             // with a track record on this path (xmr-* and crypto-psbt).
@@ -183,7 +186,7 @@ impl<'a> UrMultipartEncoder<'a> {
     /// Test/legacy convenience (allocates). Production paths use `next_frame_into`.
     #[cfg(any(feature = "alloc-fallback", test))]
     pub fn next_frame(&mut self) -> Result<alloc::string::String> {
-        let mut scratch = alloc::vec![0u8; MULTIPART_PAYLOAD_MAX_LEN + 32];
+        let mut scratch = alloc::vec![0u8; PART_CBOR_SCRATCH_MAX];
         let mut out = alloc::vec![0u8; MULTIPART_FRAME_MAX_LEN];
         let n = self.next_frame_into(&mut scratch, &mut out)?;
         alloc::string::String::from_utf8(out[..n].to_vec())
@@ -193,7 +196,7 @@ impl<'a> UrMultipartEncoder<'a> {
     /// Test/legacy convenience (allocates). Production paths use `next_cyclic_frame_into`.
     #[cfg(any(feature = "alloc-fallback", test))]
     pub fn next_cyclic_frame(&mut self) -> Result<alloc::string::String> {
-        let mut scratch = alloc::vec![0u8; MULTIPART_PAYLOAD_MAX_LEN + 32];
+        let mut scratch = alloc::vec![0u8; PART_CBOR_SCRATCH_MAX];
         let mut out = alloc::vec![0u8; MULTIPART_FRAME_MAX_LEN];
         let n = self.next_cyclic_frame_into(&mut scratch, &mut out)?;
         alloc::string::String::from_utf8(out[..n].to_vec())
