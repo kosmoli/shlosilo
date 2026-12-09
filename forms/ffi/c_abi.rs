@@ -3801,7 +3801,7 @@ pub unsafe extern "C" fn shlosilo_review_session_ffi(
         // dereference relies on that contract.
         let session_ref = unsafe { &*session };
         let view = if needs_key {
-            let sign_ws = unsafe { core::slice::from_raw_parts_mut(ws, ws_len as usize) };
+            let sign_ws = unsafe { core::slice::from_raw_parts_mut(ws, ws_need) };
             let mut arena = [];
             let mut recs = [];
             let mut typed_data = [];
