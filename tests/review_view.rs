@@ -12,6 +12,11 @@
 // API it uses does not exist.
 #![cfg(feature = "chain-btc")]
 
+mod common;
+
+#[cfg(feature = "chain-eth")]
+use common::ETH_SIGN_REQUEST_URI;
+use common::SPARROW_MFP;
 use shlosilo::business::review::{self, flag};
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::error::ShlosiloErrorKind;
@@ -55,12 +60,6 @@ const CAKE_LEGACY_PSBT: &[u8] = &[
 /// P2PKH script and the input carries the whole previous transaction (0x00), not a
 /// witness UTXO. The operator must still see the fee and the fee rate for these.
 const LEGACY_P2PKH_1IN1OUT: &[u8] = include_bytes!("fixtures/core_regtest_p2pkh_1in1out.psbt");
-
-/// The eth-sign-request UR already verified in the smoke task (EIP-1559 transfer).
-/// `chain-eth`-only: the two tests below are the only consumers, and both drive the
-/// EVM review surface (a chain-less build answers `ChainKindUnsupported` by design).
-#[cfg(feature = "chain-eth")]
-const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
 
 const ARENA: usize = 16 * 1024;
 const RECS: usize = 128;
@@ -606,14 +605,13 @@ fn network_follows_the_psbt_coin_type_not_the_caller() {
 /// `to:`).
 #[test]
 fn change_output_is_labelled_when_our_fingerprint_is_known() {
-    let mfp = [0xf3u8, 0xb9, 0x96, 0x0b];
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let view = review::build(
         UrTypeTag::CryptoPsbt,
         SPARROW_PSBT,
         Network::BitcoinTestnet,
-        Some(&mfp),
+        Some(&SPARROW_MFP),
         &mut arena,
         &mut recs,
         &mut typed_data_ws(),
@@ -635,14 +633,13 @@ fn change_output_is_labelled_when_our_fingerprint_is_known() {
 /// review that only reads 0x02 shows both outputs of this real PSBT as payments.
 #[test]
 fn taproot_outputs_are_labelled_from_the_output_tap_derivation() {
-    let mfp = [0xf3u8, 0xb9, 0x96, 0x0b];
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let view = review::build(
         UrTypeTag::CryptoPsbt,
         SPARROW_P2TR_2IN2OUT,
         Network::BitcoinTestnet,
-        Some(&mfp),
+        Some(&SPARROW_MFP),
         &mut arena,
         &mut recs,
         &mut typed_data_ws(),
@@ -678,14 +675,13 @@ fn taproot_outputs_are_labelled_from_the_output_tap_derivation() {
 /// operator's attention for nothing.
 #[test]
 fn taproot_default_sighash_is_not_a_warning() {
-    let mfp = [0xf3u8, 0xb9, 0x96, 0x0b];
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let view = review::build(
         UrTypeTag::CryptoPsbt,
         SPARROW_P2TR_2IN2OUT,
         Network::BitcoinTestnet,
-        Some(&mfp),
+        Some(&SPARROW_MFP),
         &mut arena,
         &mut recs,
         &mut typed_data_ws(),
@@ -714,7 +710,7 @@ fn taproot_default_sighash_is_not_a_warning() {
         UrTypeTag::CryptoPsbt,
         &patched,
         Network::BitcoinTestnet,
-        Some(&mfp),
+        Some(&SPARROW_MFP),
         &mut arena2,
         &mut recs2,
         &mut typed_data_ws(),

@@ -22,10 +22,13 @@
 
 extern crate alloc;
 
+mod common;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use common::USDC;
 use shlosilo::business::review;
 use shlosilo::business::sign::{
     carve_sign_ws, sign_with_entropy_ws, sign_with_network, SignInput, SignWsLayout,
@@ -36,8 +39,6 @@ use shlosilo::ur::codec::eth_signature::parse_eth_signature;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
 const SEED: [u8; 64] = [7u8; 64];
-/// USDC on mainnet — the verifying contract every document below is bound to.
-const USDC: &str = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
 
 // ─── request plumbing ───────────────────────────────────────────────────────
 

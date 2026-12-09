@@ -35,12 +35,13 @@
 //! (chain id, destination, value, calldata size, decoded ERC-20 selector).
 //! XMR was the third gap: its container is encrypted with `CN(view_sk)`, so a page cannot be
 //! built from the payload alone and [`build`] (which takes no key material, by design) keeps
-//! answering `ChainKindUnsupported` for it. The keyed entry is
-//! [`build_xmr_request`]: the wallet's view key decrypts the container through the **signing
-//! path's own parser** (`business::review` never parses XMR itself — see
-//! `chain::xmr::review_facts`), and the resulting facts are rendered by [`build_xmr`]. A
-//! carrier that holds the wallet's keys (the product shell) calls the keyed entry; a keyless
-//! caller cannot, and gets the same refusal it got before.
+//! answering `ChainKindUnsupported` for it. [`build_request`] is the generic key-dispatching
+//! entry: for XMR it borrows the session's stored view key or derives a view key from a seed
+//! into a zeroizing owner, then calls its XMR arm [`build_xmr_request`]. That arm decrypts the
+//! container through the **signing path's own parser** (`business::review` never parses XMR
+//! itself — see `chain::xmr::review_facts`), and [`build_xmr`] performs key-free rendering of
+//! the resulting facts. Carriers call [`build_request`]; a keyless caller cannot review XMR
+//! and gets the same refusal it got before.
 //!
 //! ## Chain axis (design note §9.3-2, batch 1)
 //!
@@ -68,6 +69,7 @@ use crate::chain::eth::eip712_pool::{self, Eip712Node, Eip712Pool, KIND_ARRAY, K
 use crate::chain::xmr::review_facts::XmrReviewFacts;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
+use crate::types::key_session::KeySession;
 use crate::ur::ur_encode::UrTypeTag;
 
 /// Maximum lines in one review view (paging budget, not a display budget).
@@ -413,6 +415,80 @@ fn push_sanitized_message(view: &mut ReviewView, msg: &[u8]) -> Result<()> {
 pub type PsbtRecs<'a> = &'a mut [KvRec];
 #[cfg(not(feature = "chain-btc"))]
 pub type PsbtRecs<'a> = &'a mut [u8];
+
+/// Key material available to the generic review entry.
+///
+/// BTC and ETH pages are built entirely from public request bytes, so their
+/// variants ignore the key source. XMR unsigned containers need the Monero view
+/// key and therefore accept only [`ReviewKeys::Seed`] or [`ReviewKeys::Session`].
+pub enum ReviewKeys<'a> {
+    None,
+    Seed(&'a [u8; 64]),
+    Session(&'a KeySession),
+}
+
+/// Caller-owned scratch space for the generic review entry.
+///
+/// The same layout serves every chain: BTC consumes `arena` / `recs`, ETH
+/// consumes `typed_data`, and XMR consumes `sign_ws`.
+pub struct ReviewWorkspace<'a> {
+    pub arena: &'a mut [u8],
+    pub recs: PsbtRecs<'a>,
+    pub typed_data: &'a mut [u8],
+    pub sign_ws: &'a mut [u8],
+}
+
+/// Build a review view with an optional seed or live session.
+///
+/// This is the chain-dispatching forms boundary shared by carriers. XMR borrows
+/// the session's stored view key, or derives it from a seed into a zeroizing
+/// owner; BTC/ETH delegate to [`build`] and ignore the key source. With no key,
+/// XMR keeps [`build`]'s existing `ChainKindUnsupported` refusal.
+pub fn build_request(
+    keys: ReviewKeys<'_>,
+    type_tag: UrTypeTag,
+    payload: &[u8],
+    network: Network,
+    master_fingerprint: Option<[u8; 4]>,
+    ws: ReviewWorkspace<'_>,
+) -> Result<ReviewView> {
+    #[cfg(feature = "chain-xmr")]
+    if needs_view_key(type_tag) {
+        match keys {
+            ReviewKeys::Session(session) => {
+                return build_xmr_request(
+                    session.monero().view_sk.expose(),
+                    payload,
+                    network,
+                    ws.sign_ws,
+                );
+            }
+            ReviewKeys::Seed(seed) => {
+                let key_pair = crate::derivation::monero_reduce_scalar::derive(
+                    seed,
+                    &crate::derivation::monero_reduce_scalar::MoneroPath::mainnet(0),
+                )?;
+                let view_sk = zeroize::Zeroizing::new(
+                    crate::curve_primitive::ed25519::scalar_to_bytes(key_pair.view_priv()),
+                );
+                return build_xmr_request(&view_sk, payload, network, ws.sign_ws);
+            }
+            ReviewKeys::None => {}
+        }
+    }
+    #[cfg(not(feature = "chain-xmr"))]
+    let _ = keys;
+
+    build(
+        type_tag,
+        payload,
+        network,
+        master_fingerprint.as_ref(),
+        ws.arena,
+        ws.recs,
+        ws.typed_data,
+    )
+}
 
 /// Build the review view for a decoded sign request.
 ///
@@ -2020,9 +2096,9 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
 // ─── XMR unsigned txset (design 2026-11-30 §9) ──────────────────────────────
 //
 // The page is a projection of `chain::xmr::review_facts`, which runs the SIGNING path's
-// parser over the container. Nothing here parses XMR, and nothing here sees a key: the
-// key lives in `build_xmr_request`, one call deep, in a `Zeroizing` owner inside
-// `facts_from_unsigned`.
+// parser over the container. [`build_request`] is the generic key-dispatching entry: it
+// passes a borrowed session view key or a zeroizing seed-derived view-key owner to
+// [`build_xmr_request`]. Only [`build_xmr`] rendering is key-free.
 
 /// Does the review of this request need the wallet's Monero view key?
 ///
@@ -2044,13 +2120,14 @@ pub fn needs_view_key(type_tag: UrTypeTag) -> bool {
     false
 }
 
-/// Build the XMR review page from the request container itself — the keyed entry.
+/// Build the XMR review page from the request container itself.
 ///
-/// An XMR page cannot be built from ciphertext, which is why [`build`] (no key material, by
-/// design) cannot render one: `view_sk` decrypts the container through the signing path's own
-/// parser, and the page is a projection of the model that parser produced. The key is
-/// borrowed, used, and wiped inside that call — it is never stored, never a field of the
-/// facts and never a character on the page.
+/// [`build_request`] is the generic key-dispatching entry; this is its XMR
+/// unsigned-container arm. An XMR page cannot be built from ciphertext, which is why
+/// [`build`] (no key material, by design) cannot render one: `view_sk` decrypts the
+/// container through the signing path's own parser, and the page is a projection of the
+/// model that parser produced. The key is borrowed, used, and wiped inside that call — it
+/// is never stored, never a field of the facts and never a character on the page.
 ///
 /// `ws` is the span the review carves its pools, CryptoNight scratchpad and decrypted
 /// transient from. The session lends the **sign workspace**: it already holds exactly these
