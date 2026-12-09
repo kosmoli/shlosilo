@@ -12,6 +12,8 @@
 
 ### Task 1: Forms generic session review API
 
+**Status:** ✅ Completed in `96578f4` (spec + quality PASS; 54 targeted tests green).
+
 **Objective:** Add `ReviewKeys`, `ReviewWorkspace`, and `build_request` with XMR/BTC/ETH dispatch and line-identical behavior.
 
 **Files:**
@@ -34,6 +36,8 @@
 **Acceptance:** all targeted tests pass with non-zero counts; XMR/BTC/ETH line parity is exact; no allocation is added.
 
 ### Task 2: Switch LuckyFox shell to the generic API
+
+**Status:** In progress (Task 1 sealed at `96578f4`).
 
 **Objective:** Remove the XMR-specific key-derivation branch from `flux/shell` and call `review::build_request`.
 
