@@ -142,3 +142,46 @@ fn the_capacity_query_covers_the_input_tables() {
         tables
     );
 }
+
+#[test]
+fn transfer_pool_is_aligned_initialised_and_disjoint() {
+    use shlosilo::chain::xmr::output_export::ExportedTransferDetail;
+
+    let layout = SignWsLayout::compute();
+    let mut backing = std::vec![0xAAu8; layout.total + 3];
+    let ws = carve_sign_ws(&mut backing[3..]).expect("carve sign workspace");
+    assert_eq!(ws.transfers.len(), 128, "caller-owned leg-3 transfer cap");
+    assert_eq!(
+        ws.transfers.as_ptr() as usize % core::mem::align_of::<ExportedTransferDetail>(),
+        0,
+        "transfer pool must honour its element alignment"
+    );
+    for (i, detail) in ws.transfers.iter().enumerate() {
+        assert_eq!(detail.pubkey, [0u8; 32], "transfer[{i}].pubkey");
+        assert_eq!(
+            detail.internal_output_index, 0,
+            "transfer[{i}].internal index"
+        );
+        assert_eq!(detail.global_output_index, 0, "transfer[{i}].global index");
+        assert_eq!(detail.tx_pubkey, [0u8; 32], "transfer[{i}].tx_pubkey");
+        assert_eq!(detail.flags, 0, "transfer[{i}].flags");
+        assert_eq!(detail.amount, 0, "transfer[{i}].amount");
+        assert!(
+            detail.additional_tx_keys.is_empty(),
+            "transfer[{i}] additional keys"
+        );
+        assert_eq!(detail.major, 0, "transfer[{i}].major");
+        assert_eq!(detail.minor, 0, "transfer[{i}].minor");
+    }
+
+    let transfers = (
+        ws.transfers.as_ptr() as usize,
+        core::mem::size_of_val(ws.transfers),
+        "transfers",
+    );
+    let tx_bytes = (ws.tx_bytes.as_ptr() as usize, ws.tx_bytes.len(), "tx_bytes");
+    assert!(
+        transfers.0 + transfers.1 <= tx_bytes.0 || tx_bytes.0 + tx_bytes.1 <= transfers.0,
+        "transfer pool overlaps the signed-tx wire slots"
+    );
+}

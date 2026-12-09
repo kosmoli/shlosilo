@@ -186,6 +186,9 @@ pub const SIGN_WS_RETAINED: usize = 128;
 /// Workspace: splitted destinations (flat).
 #[cfg(feature = "chain-xmr")]
 pub const SIGN_WS_SPLITS: usize = 64;
+/// Workspace: leg-3 transfer details (caller-owned, flat).
+#[cfg(feature = "chain-xmr")]
+pub(crate) const SIGN_WS_TRANSFERS: usize = 128;
 /// Workspace: selected-transfers bytes (flat).
 #[cfg(feature = "chain-xmr")]
 pub const SIGN_WS_SEL: usize = 256;

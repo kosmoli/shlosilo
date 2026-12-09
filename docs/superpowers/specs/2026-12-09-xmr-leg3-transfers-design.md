@@ -87,6 +87,10 @@ require positional coverage: its safety comes from the signed transaction's own
 vin key images plus the keyed map. Selected-source mismatch checks remain active.
 Indexed behaviour and its pairing requirement are unchanged.
 
+The only accepted combinations are `(WalletIndexedFull, Wallet2Owned)` and
+`(Empty, AllPlusRetained)`. Both mixed pairs are rejected with
+`ShlosiloErrorKind::BufferKindMismatch` before seed derivation or workspace work.
+
 ### D6 — capacity widening lands after structure
 
 Initial structural work keeps `SIGN_WS_PLAIN` and `SIGN_WS_TKI` unchanged so the

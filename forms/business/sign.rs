@@ -334,6 +334,16 @@ pub fn sign_with_entropy_ws(
     )
 }
 
+/// Reject mixed positional/keyed tail views before seed derivation or workspace work.
+fn validate_tail_view(tail: crate::canonical::TailView) -> Result<()> {
+    use crate::canonical::{KeyImagesPositionalView, TxKeyImagesView};
+    match (tail.key_images, tail.tx_key_images) {
+        (KeyImagesPositionalView::WalletIndexedFull, TxKeyImagesView::Wallet2Owned)
+        | (KeyImagesPositionalView::Empty, TxKeyImagesView::AllPlusRetained) => Ok(()),
+        _ => Err(err(ShlosiloErrorKind::BufferKindMismatch)),
+    }
+}
+
 /// Wire-tail-view entry (WP3): the same signing flow, materializing the tail
 /// per the caller's canonical view. The profile layer maps `ProfileId` onto
 /// [`crate::canonical::TailView`] — the core consumes only canonical
@@ -350,6 +360,7 @@ pub fn sign_with_entropy_ws_views(
     scratch: Option<&mut [u8]>,
     output_buf: &mut [u8],
 ) -> Result<usize> {
+    validate_tail_view(tail)?;
     let t_total = crate::device_timing::Mark::start(crate::device_timing::STAGE_PBKDF2);
     let seed = resolve_seed(&sign_input)?;
     t_total.end();
@@ -490,6 +501,9 @@ pub struct SignWs<'a> {
     pub dests: &'a mut [crate::chain::xmr::unsigned_txset::TxDestinationEntry],
     #[cfg(feature = "chain-xmr")]
     pub subaddr_indices: &'a mut [u32],
+    /// Leg-3 transfer details parsed by the strict sign entry.
+    #[cfg(feature = "chain-xmr")]
+    pub transfers: &'a mut [crate::chain::xmr::output_export::ExportedTransferDetail],
     // Z3.2b: sign-face backings (the SignedTxSet model + per-tx carve pools).
     #[cfg(feature = "chain-xmr")]
     pub ptx: &'a mut [Option<crate::chain::xmr::signed_txset::PendingTx<'a>>],
@@ -678,6 +692,8 @@ pub struct SignWsLayout {
     pub tx_inputs: usize,
     #[cfg(feature = "chain-xmr")]
     pub ring_lens: usize,
+    #[cfg(feature = "chain-xmr")]
+    transfers: usize,
 }
 
 /// Alignment the workspace **base** must have. `ws_next` computes offsets as if the
@@ -696,6 +712,8 @@ fn ws_next(off: &mut usize, align: usize, size: usize) -> usize {
 
 impl SignWsLayout {
     pub fn compute() -> Self {
+        #[cfg(feature = "chain-xmr")]
+        use crate::chain::xmr::output_export::ExportedTransferDetail;
         #[cfg(feature = "chain-xmr")]
         use crate::chain::xmr::signed_txset::{PendingTx, TxKeyImageEntry};
         #[cfg(feature = "chain-xmr")]
@@ -856,6 +874,12 @@ impl SignWsLayout {
             core::mem::align_of::<usize>(),
             core::mem::size_of::<usize>() * crate::limits::XMR_INPUTS_MAX,
         );
+        #[cfg(feature = "chain-xmr")]
+        let transfers = ws_next(
+            &mut off,
+            core::mem::align_of::<ExportedTransferDetail>(),
+            core::mem::size_of::<ExportedTransferDetail>() * c::SIGN_WS_TRANSFERS,
+        );
         // Trailing pad so the total satisfies the widest alignment, plus the worst-case
         // base shift: the capacity query must be a *sufficient* number, or a caller that
         // allocates exactly `total` could fail to carve an unaligned buffer.
@@ -914,6 +938,8 @@ impl SignWsLayout {
             tx_inputs,
             #[cfg(feature = "chain-xmr")]
             ring_lens,
+            #[cfg(feature = "chain-xmr")]
+            transfers,
         }
     }
 }
@@ -927,6 +953,8 @@ impl SignWsLayout {
 /// initialized after carving (Option slots to `None`, Default-able leaves to
 /// `default()`, POD spans zeroed) so no uninit value is ever observable.
 pub fn carve_sign_ws(buf: &mut [u8]) -> Option<SignWs<'_>> {
+    #[cfg(feature = "chain-xmr")]
+    use crate::chain::xmr::output_export::ExportedTransferDetail;
     #[cfg(feature = "chain-xmr")]
     use crate::chain::xmr::signed_txset::{PendingTx, TxKeyImageEntry};
     #[cfg(feature = "chain-xmr")]
@@ -1074,6 +1102,13 @@ pub fn carve_sign_ws(buf: &mut [u8]) -> Option<SignWs<'_>> {
     let ring_lens: &mut [usize] = unsafe { at(base, l.ring_lens, crate::limits::XMR_INPUTS_MAX) };
     #[cfg(feature = "chain-xmr")]
     ring_lens.fill(0);
+    #[cfg(feature = "chain-xmr")]
+    let transfers: &mut [ExportedTransferDetail] =
+        unsafe { at(base, l.transfers, c::SIGN_WS_TRANSFERS) };
+    #[cfg(feature = "chain-xmr")]
+    for slot in transfers.iter_mut() {
+        unsafe { core::ptr::write(slot, ExportedTransferDetail::default()) };
+    }
     Some(SignWs {
         #[cfg(feature = "chain-xmr")]
         plain,
@@ -1091,6 +1126,8 @@ pub fn carve_sign_ws(buf: &mut [u8]) -> Option<SignWs<'_>> {
         dests,
         #[cfg(feature = "chain-xmr")]
         subaddr_indices: subidx,
+        #[cfg(feature = "chain-xmr")]
+        transfers,
         #[cfg(feature = "chain-xmr")]
         ptx,
         #[cfg(feature = "chain-xmr")]
@@ -1137,6 +1174,30 @@ pub fn carve_sign_ws(buf: &mut [u8]) -> Option<SignWs<'_>> {
 /// rng usage: BP+/CLSAG/encryption nonce + signing k; the tx_key r entropy comes from the entropy derivation.
 #[cfg(all(feature = "chain-xmr", feature = "tx-phase-timing-ffi"))]
 use crate::tx_phase_hook::PhaseProbe;
+
+/// Append one keyed-map entry, enforcing wallet2's output-pubkey map semantics:
+/// identical duplicates are skipped; conflicting images for one pubkey refuse.
+#[cfg(feature = "chain-xmr")]
+fn push_tki_dedup(
+    tki: &mut crate::types::SliceVec<'_, crate::chain::xmr::signed_txset::TxKeyImageEntry>,
+    entry: crate::chain::xmr::signed_txset::TxKeyImageEntry,
+) -> Result<()> {
+    for existing in tki.iter() {
+        if existing.output_pubkey == entry.output_pubkey {
+            if existing.key_image != entry.key_image {
+                return Err(ShlosiloError::new(
+                    ShlosiloErrorKind::KeyImageRecordMismatch,
+                ));
+            }
+            return Ok(());
+        }
+    }
+    if tki.len() >= tki.capacity() {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
+    }
+    tki.push(entry)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))
+}
 
 #[allow(clippy::too_many_arguments)] // frozen arg list + the scratch region
 #[cfg(feature = "chain-xmr")]
@@ -1198,21 +1259,23 @@ fn sign_xmr_with_ws<'a>(
     // the whole block before return on every path — now over caller memory.
     // Zero secret-lifetimes depend on this workspace (secrets live in
     // SecretBytes/Zeroizing owners).
-    let mut unsigned_tx = crate::chain::xmr::unsigned_txset::decrypt_and_parse_unsigned_tx(
-        encrypted_unsigned,
-        &view_sec,
-        &cn_key,
-        core::mem::take(&mut ws.plain),
-        crate::chain::xmr::unsigned_txset::UnsignedTxPools {
-            txes: core::mem::take(&mut ws.txes),
-            sources: core::mem::take(&mut ws.sources),
-            splitted_dsts: core::mem::take(&mut ws.splitted_dsts),
-            selected_transfers: core::mem::take(&mut ws.selected_transfers),
-            extra: core::mem::take(&mut ws.extra),
-            dests: core::mem::take(&mut ws.dests),
-            subaddr_indices: core::mem::take(&mut ws.subaddr_indices),
-        },
-    )?;
+    let mut unsigned_tx =
+        crate::chain::xmr::unsigned_txset::decrypt_and_parse_unsigned_tx_with_transfers(
+            encrypted_unsigned,
+            &view_sec,
+            &cn_key,
+            core::mem::take(&mut ws.plain),
+            crate::chain::xmr::unsigned_txset::UnsignedTxPools {
+                txes: core::mem::take(&mut ws.txes),
+                sources: core::mem::take(&mut ws.sources),
+                splitted_dsts: core::mem::take(&mut ws.splitted_dsts),
+                selected_transfers: core::mem::take(&mut ws.selected_transfers),
+                extra: core::mem::take(&mut ws.extra),
+                dests: core::mem::take(&mut ws.dests),
+                subaddr_indices: core::mem::take(&mut ws.subaddr_indices),
+            },
+            core::mem::take(&mut ws.transfers),
+        )?;
     #[cfg(feature = "tx-phase-timing-ffi")]
     if let Some(p) = px1.as_mut() {
         p.end();
@@ -1299,9 +1362,6 @@ fn sign_xmr_with_ws<'a>(
     if ws.ki.len() < ki_span {
         return Err(cap_err(ki_span));
     }
-    if ws.tki.len() < total_dsts + total_sources {
-        return Err(cap_err(total_dsts));
-    }
     if ws.sel.len() < total_sel {
         return Err(cap_err(total_sel));
     }
@@ -1368,6 +1428,21 @@ fn sign_xmr_with_ws<'a>(
             ));
         }
         ki_sv[idx] = r.key_image;
+    }
+    let transfers_count = unsigned_tx
+        .transfers
+        .as_ref()
+        .map(|transfers| transfers.details.len())
+        .unwrap_or(0);
+    let tki_upper_bound = match tail.tx_key_images {
+        crate::canonical::TxKeyImagesView::Wallet2Owned => total_dsts,
+        crate::canonical::TxKeyImagesView::AllPlusRetained => total_dsts
+            .checked_add(transfers_count)
+            .and_then(|count| count.checked_add(retained_n))
+            .ok_or_else(|| cap_err(usize::MAX))?,
+    };
+    if ws.tki.len() < tki_upper_bound {
+        return Err(cap_err(tki_upper_bound));
     }
     let mut tki_sv = crate::types::SliceVec::new(core::mem::take(&mut ws.tki));
     let mut sel_rest: &mut [u8] = core::mem::take(&mut ws.sel);
@@ -1709,16 +1784,22 @@ fn sign_xmr_with_ws<'a>(
             if let Some(p) = px17.as_mut() {
                 p.end();
             }
-            tki_sv
-                .push(TxKeyImageEntry {
-                    output_pubkey: stealth,
-                    key_image: image,
-                })
-                .map_err(|_| {
-                    crate::error::ShlosiloError::new(
-                        crate::error::ShlosiloErrorKind::BufferTooSmall,
-                    )
-                })?;
+            let entry = TxKeyImageEntry {
+                output_pubkey: stealth,
+                key_image: image,
+            };
+            match tail.tx_key_images {
+                crate::canonical::TxKeyImagesView::Wallet2Owned => {
+                    tki_sv.push(entry).map_err(|_| {
+                        crate::error::ShlosiloError::new(
+                            crate::error::ShlosiloErrorKind::BufferTooSmall,
+                        )
+                    })?;
+                }
+                crate::canonical::TxKeyImagesView::AllPlusRetained => {
+                    push_tki_dedup(&mut tki_sv, entry)?;
+                }
+            }
         }
 
         #[cfg(feature = "tx-phase-timing-ffi")]
@@ -1749,42 +1830,54 @@ fn sign_xmr_with_ws<'a>(
             })?;
     }
 
-    // WP3 keystone two-fill tail: the retained transfer KIs go AFTER the
-    // per-tx new outputs (keystone's transfer.rs:1250-then-:1271 order).
+    // WP3 keystone two-fill tail, extended by leg-3: all new outputs first,
+    // then wallet2's transferred details, then non-duplicate retained records
+    // (keystone's transfer.rs:1250-then-:1271 order).
     if tail.tx_key_images == crate::canonical::TxKeyImagesView::AllPlusRetained {
+        if let Some(transfers) = unsigned_tx.transfers.as_ref() {
+            let spend_sk = zeroize::Zeroizing::new(
+                curve25519_dalek::scalar::Scalar::from_bytes_mod_order(*spend_sec),
+            );
+            for detail in transfers.details.iter() {
+                let key_image = crate::chain::xmr::key_image_export::compute_key_image(
+                    &view_sec, &spend_sk, detail,
+                )?;
+                push_tki_dedup(
+                    &mut tki_sv,
+                    TxKeyImageEntry {
+                        output_pubkey: detail.pubkey,
+                        key_image,
+                    },
+                )?;
+            }
+        }
         for e in &retained_stage[..retained_n] {
-            tki_sv
-                .push(TxKeyImageEntry {
+            push_tki_dedup(
+                &mut tki_sv,
+                TxKeyImageEntry {
                     output_pubkey: e.one_time_pub,
                     key_image: e.key_image,
-                })
-                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
+                },
+            )?;
         }
     }
-    // Gap policy v2 (pool #32/#48, 2026-10-21 — red pins 5/6, option A):
-    // an uncovered position REFUSES the sign (KeyImageRecordMissing). The v1
-    // conservative gap filler (d22ec10 — a derived key image of a spent input
-    // stamped into every gap slot) is retired: wallet2's
-    // `import_key_images(signed_txs.key_images)` writes every entry
-    // POSITIONALLY into `m_transfers[i]` ("trusting imported one", mirror-
-    // replay-proven), so an unrelated filler corrupts the phone's spent
-    // tracking for whichever transfer owns that slot — the exact pollution
-    // vector pins 5/6 refuse to let ship. Recordless signing is a deliberate
-    // UX cost: pair first (xmr-output beat, the `Outputs (all)` variant);
-    // the recordless-signing endgames (persistent record store / keystone-
-    // shape empty array) are the LuckyFox phase. A record/source mismatch
-    // still refuses earlier (KeyImageRecordMismatch): the selected-index
-    // cross-check is the cross-wallet contamination guard.
-    for i in 0..ki_span {
-        if ki_sv[i] == KI_POISON {
-            return Err(ShlosiloError::new(ShlosiloErrorKind::KeyImageRecordMissing));
+    // Positional gap policy v2 (pool #32/#48): WalletIndexedFull refuses an
+    // uncovered position instead of shipping a placeholder that wallet2 would
+    // import positionally into `m_transfers[i]`. Keyed Empty does not require
+    // positional coverage: its safety comes from the signed transaction's vin
+    // key images plus the keyed map. Selected-source and retained-record
+    // mismatch checks above remain active for both views.
+    if tail.key_images == crate::canonical::KeyImagesPositionalView::WalletIndexedFull {
+        for i in 0..ki_span {
+            if ki_sv[i] == KI_POISON {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::KeyImageRecordMissing));
+            }
         }
     }
 
     // The tail materializes per the canonical view: the positional `key_images`
     // array ships wallet-indexed on the Cake view and stays EMPTY on the
-    // keystone view (the pre-fill/records/gap validation above still ran —
-    // the sign's safety policy is view-independent).
+    // keystone view; only the former requires complete positional coverage.
     let empty_ki: &mut [[u8; 32]] = &mut [];
     let set = SignedTxSet {
         ptx: ptx_sv,

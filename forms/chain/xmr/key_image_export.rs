@@ -549,8 +549,6 @@ fn key_image_from_input_sk(detail: &ExportedTransferDetail, input_sk: &Scalar) -
 }
 
 /// Compute one transfer's key image using the pairing path's exact derivation.
-// The leg-3 sign path becomes the first non-test caller in Task 3.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compute_key_image(
     view_sk: &[u8; 32],
     spend_sk: &Scalar,

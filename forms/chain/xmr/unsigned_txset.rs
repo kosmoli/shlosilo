@@ -1187,6 +1187,38 @@ pub fn decrypt_and_parse_unsigned_tx<'a>(
     scratch: &mut [u8],
     pools: UnsignedTxPools<'a>,
 ) -> Result<UnsignedTx<'a>> {
+    decrypt_and_parse_unsigned_tx_inner(data, view_sk, chacha_key, scratch, pools, None)
+}
+
+/// Fused decrypt+strict-parse for the signing path. The leg-3 transfer suffix
+/// is parsed into caller-owned storage; the lightweight entry above keeps its
+/// historical ignore-remainder behaviour.
+pub fn decrypt_and_parse_unsigned_tx_with_transfers<'a>(
+    data: &[u8],
+    view_sk: &[u8; 32],
+    chacha_key: &zeroize::Zeroizing<[u8; 32]>,
+    scratch: &mut [u8],
+    pools: UnsignedTxPools<'a>,
+    details_out: &'a mut [ExportedTransferDetail],
+) -> Result<UnsignedTx<'a>> {
+    decrypt_and_parse_unsigned_tx_inner(
+        data,
+        view_sk,
+        chacha_key,
+        scratch,
+        pools,
+        Some(details_out),
+    )
+}
+
+fn decrypt_and_parse_unsigned_tx_inner<'a>(
+    data: &[u8],
+    view_sk: &[u8; 32],
+    chacha_key: &zeroize::Zeroizing<[u8; 32]>,
+    scratch: &mut [u8],
+    pools: UnsignedTxPools<'a>,
+    details_out: Option<&'a mut [ExportedTransferDetail]>,
+) -> Result<UnsignedTx<'a>> {
     // Consumers live behind alloc-fallback / cfg(test); unused on the no-alloc face.
     #[allow(unused_imports)]
     use chacha20::cipher::{KeyIvInit, StreamCipher};
@@ -1228,7 +1260,10 @@ pub fn decrypt_and_parse_unsigned_tx<'a>(
     plain.copy_from_slice(ct);
     let mut cipher = ChaCha20Legacy::new_from_slices(&**chacha_key, nonce).map_err(|_| err())?;
     cipher.apply_keystream(plain);
-    let result = deserialize_unsigned_tx(plain, pools);
+    let result = match details_out {
+        Some(details_out) => deserialize_unsigned_tx_with_transfers(plain, pools, details_out),
+        None => deserialize_unsigned_tx(plain, pools),
+    };
     // forms-internal secret duty: the whole plaintext scratch is wiped before return,
     // on every path (Ok and Err alike) — not just the ct region the caller never
     // asked to police.
