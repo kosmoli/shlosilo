@@ -37,7 +37,7 @@
 
 ### Task 2: Switch LuckyFox shell to the generic API
 
-**Status:** In progress (Task 1 sealed at `96578f4`).
+**Status:** ✅ Completed in `0556513` (spec + quality PASS; 363 passed, 1 ignored).
 
 **Objective:** Remove the XMR-specific key-derivation branch from `flux/shell` and call `review::build_request`.
 
@@ -55,6 +55,8 @@
 **Acceptance:** no review-path `monero_keys` or `build_xmr_request` reference remains in `flux/shell` (the pairing export helper remains); all existing review-page tests remain green.
 
 ### Task 3: C-ABI session review exports and generated surfaces
+
+**Status:** In progress (Task 2 sealed at `0556513`).
 
 **Objective:** Expose the generic review API to C with exact workspace sizing and preserve the old keyless ABI.
 
