@@ -12,7 +12,7 @@
 
 ### Task 1: Forms reviewed-sign view entry
 
-**Status:** pending
+**Status:** ✅ Completed in `7f2c12a` (spec + quality PASS; 13 keyed-sign tests, 8 review-binding tests, pico2 `thumbv7em` no_std check, clippy/fmt/diff check green).
 
 **Objective:** Add a reviewed-sign entry that preserves digest-before-workspace ordering while accepting the caller's tail view.
 
@@ -22,7 +22,7 @@
 - Modify: `tests/xmr_leg3_keyed_sign.rs`
 
 **Steps:**
-1. Add a test in `forms/business/review_binding.rs` that calls `sign_reviewed_ws_views(TailView::KEYED, ...)` with a deliberately mismatched reviewed digest, an unusable seed and a zero-length output buffer. Assert `InvariantViolation`, proving the digest gate runs before seed/workspace work.
+1. Add a test in `forms/business/review_binding.rs` that calls `sign_reviewed_ws_views(TailView::KEYED, ...)` with a deliberately mismatched reviewed digest, an unusable seed and a zero-length output buffer. Assert `ReviewedPayloadMismatch`, proving the digest gate runs before seed/workspace work.
 2. Add a test in `tests/xmr_leg3_keyed_sign.rs` that calls `sign_reviewed_ws_views(TailView::KEYED, ...)` on `NEVER_PAIRED` with no retention and a valid `ReviewedDigest`. Decrypt and parse the signed plaintext; assert empty positional key images and 16 keyed entries.
 3. Run the two tests and capture the expected compile-red for the missing API.
 4. Implement `sign_reviewed_ws_views` with the frozen signature from the design. Make `sign_reviewed_ws` delegate to it with `TailView::CAKE`; do not change any other signing logic.
