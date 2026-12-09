@@ -179,7 +179,7 @@ struct SynthRec {
 /// count) + records. `offset`/`total` model wallet2 partial exports.
 fn synth_plain(offset: u64, total: u64, recs: &[SynthRec]) -> Vec<u8> {
     let mut p = Vec::new();
-    p.push(0x01); // has_transfers
+    p.push(0x03); // has_transfers
     push_varint(&mut p, offset);
     push_varint(&mut p, total);
     push_varint(&mut p, recs.len() as u64);

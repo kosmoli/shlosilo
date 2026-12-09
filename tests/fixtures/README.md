@@ -355,3 +355,25 @@
   fixture 熵 `0x22×32` 派生（同 `tests/xmr_subaddr_sign_roundtrip.rs` 政策）。
 - **⚠️ 入库教训**: `.gitignore` 的 `*.bin` 会静默吞掉它——新增后必须 `git add -f` 并用
   `git ls-files` 核实真在索引里（`tx2_cake_real_unsigned.bin` 的同一个坑）。
+
+## xmr_leg3_{never_paired,after_pairing,offset8}.bin
+
+- **来源**: `/home/komo/works/shlosilo-xmr-leg3-transfers-20261209/fixtures/` 的
+  2026-12-09 归档件，逐字节复制；Monero stagenet 钱包经 wallet2
+  `dump_tx_to_str` / `export_outputs(all=false)` 产出的真实 `unsigned_tx_set` v2。
+- **网络 / 钱包**: Monero stagenet；公开实验熵 `0x22×32` 经 `KeySession` 派生
+  view key，无真实资金。
+- **大小 / SHA-256 / transfers 元组**:
+
+  | fixture | 大小 | SHA-256 | offset / total / count |
+  |---|---:|---|---|
+  | `xmr_leg3_never_paired.bin` | 4,728 B | `e7c797902561b03d00c70752f4b8a26110d9bd377438fd3cda0307d1752680d9` | 0 / 14 / 14 |
+  | `xmr_leg3_after_pairing.bin` | 2,066 B | `5a14229de34adf97dfe21eed1f7356f352abd7fc6c96d6e97ee7959a4d66ab69` | 14 / 14 / 0 |
+  | `xmr_leg3_offset8.bin` | 2,225 B | `aa174432593ca4c5856cad0286cf5e46f998954efa04a59d007b4aa7592c8def` | 8 / 10 / 2 |
+
+- **用途**: `tests/xmr_leg3_transfers.rs` —— 真实 leg-3 suffix 的 offset/total/count
+  金标、严格解析与曲线点校验、轻量 review 解析器保持 `transfers: None` 的回归钉子。
+  `after_pairing` 证明已配对前缀仍可携带 `total=14` 的空 suffix。
+- **隐私**: stagenet 实验钱包，容器加密于公开实验熵派生的 view key；可公开提交。
+- **⚠️ 入库教训**: 与其它 `.bin` fixture 一样受 `.gitignore` 的 `*.bin` 规则影响，
+  入库时必须 `git add -f` 并用 `git ls-files` 核实。

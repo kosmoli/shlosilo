@@ -172,7 +172,7 @@ fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
 /// tests/pin_failure_text.rs).
 fn build_plain(count: usize, view_sk: &[u8; 32], spend_sk: &[u8; 32]) -> Vec<u8> {
     let mut plain = Vec::new();
-    encode_varint(1, &mut plain); // has_transfers
+    encode_varint(3, &mut plain); // has_transfers
     encode_varint(0, &mut plain); // offset
     encode_varint(count as u64, &mut plain); // transfers total
     encode_varint(count as u64, &mut plain); // record count

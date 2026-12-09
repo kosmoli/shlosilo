@@ -719,7 +719,7 @@ mod tests {
 
         // Build the plaintext ExportedTransferDetails (main-address output: major=0,minor=0)
         let mut plain = Vec::new();
-        plain.extend_from_slice(&[0x01]); // has_transfers
+        plain.extend_from_slice(&[0x03]); // has_transfers
         plain.extend_from_slice(&[0x00]); // offset
         plain.extend_from_slice(&[0x01]); // total
         plain.extend_from_slice(&[0x01]); // record_count

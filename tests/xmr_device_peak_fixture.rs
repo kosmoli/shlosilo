@@ -141,7 +141,10 @@ fn build_fixture(seed: &[u8; 64]) -> (String, zeroize::Zeroizing<Vec<u8>>) {
             subaddr_indices: shlosilo::types::SliceVec::new(&mut f_sub),
         }))
         .unwrap();
-    let unsigned = UnsignedTx { txes: f_txd_f };
+    let unsigned = UnsignedTx {
+        txes: f_txd_f,
+        transfers: None,
+    };
     let plain = serialize_unsigned_tx(&unsigned);
     let mut enc_rng = rand_chacha::ChaCha20Rng::from_seed([0xABu8; 32]);
     let encrypted = encrypt_unsigned_txset(plain, &view_sec, &mut enc_rng).expect("encrypt");

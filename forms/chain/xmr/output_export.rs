@@ -115,12 +115,17 @@ fn read_varint(data: &[u8], off: &mut usize) -> Result<u64> {
             .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
         *off += 1;
         // Monero/keystone varint: 7 bits per byte, high bit = continue
-        // (LEB128, aligned with keystone varinteger::decode_with_offset)
+        // (LEB128, aligned with keystone varinteger::decode_with_offset).
+        // The tenth group may carry only bit 0; anything higher would be
+        // shifted out of u64 and silently change the wire value.
+        if shift + 7 > 64 && u64::from(b & 0x7F) > (u64::MAX >> shift) {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
         value |= u64::from(b & 0x7F) << shift;
-        shift += 7;
         if b & 0x80 == 0 {
             break;
         }
+        shift += 7;
         if shift >= 64 {
             return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
         }
@@ -138,7 +143,31 @@ fn read_u8_32(data: &[u8], off: &mut usize) -> Result<[u8; 32]> {
     Ok(out)
 }
 
+fn validate_curve_point(bytes: [u8; 32]) -> Result<()> {
+    if crate::monero_ed25519::CompressedPoint::from(bytes)
+        .decompress()
+        .is_none()
+    {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+    Ok(())
+}
+
 impl ExportedTransferDetails<'_> {
+    /// Validate every curve point carried by the export. Wallet2 uses these
+    /// points to derive output key images, so accepting a non-point would turn
+    /// a malformed suffix into a signing failure later in the keyed path.
+    pub fn validate_curve_points(&self) -> Result<()> {
+        for detail in self.details.iter() {
+            validate_curve_point(detail.pubkey)?;
+            validate_curve_point(detail.tx_pubkey)?;
+            for key in detail.additional_tx_keys.iter() {
+                validate_curve_point(**key)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Aligned with keystone `ExportedTransferDetails::from_bytes`.
     /// Z2.3 C3b-1 (2026-09-24, option 2): parse-into — the details list lives in a
     /// caller-provided slice (capacity is a deployment parameter, over-cap is explicit Err).
@@ -148,6 +177,11 @@ impl ExportedTransferDetails<'_> {
     ) -> Result<ExportedTransferDetails<'a>> {
         let mut off = 0usize;
         let has_transfers = read_varint(bytes, &mut off)?;
+        // keystone3-firmware `rust/apps/monero/src/outputs.rs:58-61`:
+        // only the empty short form (0) and the full tuple arity (3) are legal.
+        if has_transfers != 0 && has_transfers != 3 {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
         if has_transfers == 0 {
             // A3a-04 (external audit 2026-11-19): the reference implementation checks
             // exhaustion in the empty form too — keystone3-firmware
@@ -359,6 +393,57 @@ mod tests {
     use super::*;
     use alloc::vec;
 
+    #[test]
+    fn read_varint_rejects_tenth_group_overflow() {
+        let mut max = [0xffu8; 10];
+        max[9] = 0x01;
+        let mut off = 0usize;
+        assert_eq!(read_varint(&max, &mut off).unwrap(), u64::MAX);
+
+        let mut overflow = [0x80u8; 10];
+        overflow[9] = 0x02;
+        let mut off = 0usize;
+        assert_eq!(
+            read_varint(&overflow, &mut off).unwrap_err().kind,
+            ShlosiloErrorKind::EncodingInvalidFormat
+        );
+    }
+
+    #[test]
+    fn export_parser_rejects_tenth_group_overflow() {
+        let mut bytes = [0x80u8; 10];
+        bytes[9] = 0x02;
+        let mut details: [ExportedTransferDetail; 4] = core::array::from_fn(|_| Default::default());
+        assert_eq!(
+            ExportedTransferDetails::from_bytes(&bytes, &mut details)
+                .unwrap_err()
+                .kind,
+            ShlosiloErrorKind::EncodingInvalidFormat
+        );
+    }
+
+    #[test]
+    fn tuple_head_rejects_one_and_two() {
+        let mut details: [ExportedTransferDetail; 4] = core::array::from_fn(|_| Default::default());
+        for head in [1u8, 2] {
+            assert_eq!(
+                ExportedTransferDetails::from_bytes(&[head, 0, 0, 0], &mut details)
+                    .unwrap_err()
+                    .kind,
+                ShlosiloErrorKind::EncodingInvalidFormat,
+                "tuple head {head} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn tuple_head_three_parses() {
+        let mut details: [ExportedTransferDetail; 4] = core::array::from_fn(|_| Default::default());
+        let parsed = ExportedTransferDetails::from_bytes(&[3, 0, 0, 0], &mut details).unwrap();
+        assert_eq!((parsed.offset, parsed.size), (0, 0));
+        assert!(parsed.details.is_empty());
+    }
+
     fn encode_varint_leb(v: u64) -> Vec<u8> {
         // Independent implementation for fixture construction (does not depend on transaction::encode_varint; cross-validated)
         let mut out = Vec::new();
@@ -399,7 +484,7 @@ mod tests {
     #[test]
     fn parse_single_detail() {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&encode_varint_leb(1)); // has_transfers
+        bytes.extend_from_slice(&encode_varint_leb(3)); // has_transfers
         bytes.extend_from_slice(&encode_varint_leb(0)); // offset
         bytes.extend_from_slice(&encode_varint_leb(1)); // total
         bytes.extend_from_slice(&encode_varint_leb(1)); // record_count
@@ -426,7 +511,7 @@ mod tests {
     #[test]
     fn parse_multiple_details() {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&encode_varint_leb(1));
+        bytes.extend_from_slice(&encode_varint_leb(3));
         bytes.extend_from_slice(&encode_varint_leb(42));
         bytes.extend_from_slice(&encode_varint_leb(3)); // total
         bytes.extend_from_slice(&encode_varint_leb(3)); // record_count
@@ -455,7 +540,7 @@ mod tests {
     #[test]
     fn truncated_input_rejected() {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&encode_varint_leb(1));
+        bytes.extend_from_slice(&encode_varint_leb(3));
         bytes.extend_from_slice(&encode_varint_leb(0));
         bytes.extend_from_slice(&encode_varint_leb(1));
         bytes.extend_from_slice(&encode_varint_leb(0));

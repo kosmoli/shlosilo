@@ -83,7 +83,7 @@ fn build_plain(
     spend_sk: &[u8; 32],
 ) -> (Vec<u8>, Vec<SynthOut>) {
     let mut plain = Vec::new();
-    encode_varint(1, &mut plain); // has_transfers
+    encode_varint(3, &mut plain); // has_transfers
     encode_varint(offset, &mut plain);
     encode_varint(total, &mut plain);
     encode_varint(count as u64, &mut plain);

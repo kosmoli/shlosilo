@@ -665,7 +665,7 @@ struct SynthRec {
 
 fn synth_plain(recs: &[SynthRec]) -> Vec<u8> {
     let mut p = Vec::new();
-    p.push(0x01); // has_transfers
+    p.push(0x03); // has_transfers
     push_varint(&mut p, 0); // offset
     push_varint(&mut p, recs.len() as u64); // total
     push_varint(&mut p, recs.len() as u64); // record_count (loop bound)
@@ -951,7 +951,7 @@ fn failing_case_offset_echo() {
     let mut plain_b = plain_a.clone();
     assert_eq!(
         plain_b[1], 1,
-        "wild request head: [has_transfers=1][offset=1]"
+        "wild request head: [has_transfers=3][offset=1]"
     );
     plain_b[1] = 0;
     let req_a = encrypt_request(&view_sk, &plain_a, 0xA1);

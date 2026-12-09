@@ -466,7 +466,7 @@ pub(crate) mod tests {
         use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
         use curve25519_dalek::scalar::Scalar;
         let mut plain = Vec::new();
-        plain.extend_from_slice(&[0x01]); // has_transfers
+        plain.extend_from_slice(&[0x03]); // has_transfers
         plain.extend_from_slice(&[0x00]); // offset
         plain.extend_from_slice(&[0x01]); // total
         plain.extend_from_slice(&[0x01]); // record_count (ignored)

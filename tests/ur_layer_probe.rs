@@ -390,7 +390,7 @@ fn ur_layer_xmr_output_full_chain() {
         let input_sk = Scalar::from_bytes_mod_order(s) + Scalar::from_bytes_mod_order(offset);
         let out_pub = (ED25519_BASEPOINT_TABLE * &input_sk).compress().to_bytes();
         let mut plain = Vec::new();
-        plain.extend_from_slice(&[0x01, 0x00, 0x01, 0x00]);
+        plain.extend_from_slice(&[0x03, 0x00, 0x01, 0x00]);
         plain.extend_from_slice(&[0x01]);
         plain.extend_from_slice(&out_pub);
         plain.extend_from_slice(&[0x00, 0x64]);

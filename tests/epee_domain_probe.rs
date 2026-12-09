@@ -570,9 +570,9 @@ fn epee_domain_matrix() {
         false,
     );
 
-    let f2 = build_plain(1, 0, 1, 1, &mk(1, 0, &[(0, 0)], 0x14), &view_sk, &spend_sk);
+    let f2 = build_plain(3, 0, 1, 1, &mk(1, 0, &[(0, 0)], 0x14), &view_sk, &spend_sk);
     run_variant(
-        "F2: legacy lab shape v1=1, 1 output",
+        "F2: tuple head v1=3, 1 output",
         "rc=0",
         &f2,
         &session,

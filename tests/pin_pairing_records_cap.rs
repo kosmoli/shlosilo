@@ -58,7 +58,7 @@ fn build_request(n: usize) -> (KeySession, Vec<u8>, [u8; 32]) {
     let spend_sk = *keys.spend_sk.expose();
 
     let mut plain = Vec::new();
-    plain.push(0x01); // head
+    plain.push(0x03); // head
     plain.push(0x00); // offset
     plain.extend_from_slice(&varint(n as u64)); // total (canonical varint)
     plain.extend_from_slice(&varint(n as u64)); // record_count (canonical varint)

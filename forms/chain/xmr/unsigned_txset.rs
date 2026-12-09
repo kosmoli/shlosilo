@@ -54,6 +54,7 @@ use chacha20::cipher::{KeyIvInit, StreamCipher};
 use chacha20::ChaCha20Legacy;
 
 use crate::address::xmr::{decode_checked, DecodedXmrAddress, XmrAddressKind};
+use crate::chain::xmr::output_export::{ExportedTransferDetail, ExportedTransferDetails};
 use crate::chain::xmr::transaction::TxExtra;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
@@ -623,6 +624,9 @@ pub fn validate_unsigned_tx(tx: &TxConstructionData<'_>, network: Network) -> Re
 #[derive(Debug)]
 pub struct UnsignedTx<'a> {
     pub txes: crate::types::SliceVec<'a, Option<TxConstructionData<'a>>>,
+    /// Present only when the caller supplies transfer-detail storage to the
+    /// strict parser. The lightweight review parser leaves this as `None`.
+    pub transfers: Option<ExportedTransferDetails<'a>>,
 }
 
 fn validate_txset_inner(unsigned: &UnsignedTx<'_>, network: Option<Network>) -> Result<()> {
@@ -1242,6 +1246,27 @@ pub fn deserialize_unsigned_tx<'a>(
     bytes: &[u8],
     pools: UnsignedTxPools<'a>,
 ) -> Result<UnsignedTx<'a>> {
+    deserialize_unsigned_tx_inner(bytes, pools, None)
+}
+
+/// Strict epee deserialize for the signing path, including wallet2's leg-3
+/// `new_transfers` suffix when present. The suffix is parsed into caller-owned
+/// storage, must exact-consume its remainder, and every transfer curve point
+/// must decompress. An absent suffix is accepted as `Some(empty)` because the
+/// test serializer intentionally emits only the `txes` segment.
+pub fn deserialize_unsigned_tx_with_transfers<'a>(
+    bytes: &[u8],
+    pools: UnsignedTxPools<'a>,
+    details_out: &'a mut [ExportedTransferDetail],
+) -> Result<UnsignedTx<'a>> {
+    deserialize_unsigned_tx_inner(bytes, pools, Some(details_out))
+}
+
+fn deserialize_unsigned_tx_inner<'a>(
+    bytes: &[u8],
+    pools: UnsignedTxPools<'a>,
+    details_out: Option<&'a mut [ExportedTransferDetail]>,
+) -> Result<UnsignedTx<'a>> {
     if bytes.len() > UNSIGNED_TXSET_MAX_PLAIN_LEN {
         return Err(err());
     }
@@ -1280,26 +1305,28 @@ pub fn deserialize_unsigned_tx<'a>(
         )?;
         txes.push(Some(d)).map_err(|_| err())?;
     }
-    // remainder = the `transfers` segment (ExportedTransferDetails) — not needed by the
-    // display/sign layer, which reads only the construction data.
-    //
-    // A3a-03 (external audit 2026-11-19) reported "off == len is not checked, any suffix is
-    // accepted". That is **not** a defect: the wire container really does carry a second
-    // section after the construction data. Reference behaviour, read from the source rather
-    // than inferred: keystone3-firmware `rust/apps/monero/src/transfer.rs:1080-1082`
-    //
-    //     let transfers = ExportedTransferDetails::from_bytes(reader.remaining_bytes())?;
-    //     transfers.validate_curve_points()?;
-    //     Ok(UnsignedTx { txes, transfers })
-    //
-    // — i.e. the remainder is *consumed*, not rejected. Requiring exact consumption here
-    // would refuse every real unsigned txset.
-    //
-    // Residual difference, recorded honestly: the reference parses that remainder and
-    // validates its curve points; we skip it because nothing downstream reads it. A malformed
-    // transfers section is therefore accepted here and rejected there. Tightening this needs a
-    // caller-provided detail pool in `UnsignedTxPools`, which no consumer needs today.
-    Ok(UnsignedTx { txes })
+    // The lightweight review path deliberately ignores the transfers suffix.
+    // The strict sign path parses it into caller storage and validates every
+    // curve point; `from_bytes` pins exact consumption for both the empty and
+    // non-empty wire forms.
+    let transfers = match details_out {
+        None => None,
+        Some(details_out) => {
+            let remainder = bytes.get(off..).ok_or_else(err)?;
+            let transfers = if remainder.is_empty() {
+                ExportedTransferDetails {
+                    offset: 0,
+                    size: 0,
+                    details: crate::types::SliceVec::new(details_out),
+                }
+            } else {
+                ExportedTransferDetails::from_bytes(remainder, details_out)?
+            };
+            transfers.validate_curve_points()?;
+            Some(transfers)
+        }
+    };
+    Ok(UnsignedTx { txes, transfers })
 }
 
 #[cfg(test)]
@@ -1609,7 +1636,10 @@ mod tests {
         let mut txes = [None];
         let mut tx_vec = crate::types::SliceVec::new(&mut txes);
         tx_vec.push(Some(tx)).unwrap();
-        let set = UnsignedTx { txes: tx_vec };
+        let set = UnsignedTx {
+            txes: tx_vec,
+            transfers: None,
+        };
         assert!(validate_unsigned_txset(&set, Network::MoneroMainnet).is_ok());
     }
 
@@ -1751,7 +1781,10 @@ mod tests {
         let mut tx_vec = crate::types::SliceVec::new(&mut txes);
         tx_vec.push(Some(first_tx)).unwrap();
         tx_vec.push(Some(second_tx)).unwrap();
-        let set = UnsignedTx { txes: tx_vec };
+        let set = UnsignedTx {
+            txes: tx_vec,
+            transfers: None,
+        };
         assert!(validate_txset_semantics(&set).is_err());
     }
 
@@ -1965,7 +1998,10 @@ mod tests {
                 subaddr_indices: crate::types::SliceVec::new(&mut u_sub),
             }))
             .unwrap();
-        let tx = UnsignedTx { txes: u_txd_f };
+        let tx = UnsignedTx {
+            txes: u_txd_f,
+            transfers: None,
+        };
         let bytes = serialize_unsigned_tx(&tx);
         // Z2.4d-2 twin: into-core byte-identical to the staging convenience
         let mut twin = alloc::vec![0u8; 4096];
@@ -2079,7 +2115,10 @@ mod tests {
                 subaddr_indices: crate::types::SliceVec::new(&mut u_sub),
             }))
             .unwrap();
-        let tx = UnsignedTx { txes: u_txd_f };
+        let tx = UnsignedTx {
+            txes: u_txd_f,
+            transfers: None,
+        };
         let bytes = serialize_unsigned_tx(&tx);
         let mut bp_txes: [Option<TxConstructionData<'_>>; 1] = core::array::from_fn(|_| None);
         let mut bp_src: [Option<TxSourceEntry>; 1] = core::array::from_fn(|_| None);
@@ -2122,6 +2161,7 @@ mod tests {
         let mut e_txd: [Option<TxConstructionData<'_>>; 0] = [];
         let plain = serialize_unsigned_tx(&UnsignedTx {
             txes: crate::types::SliceVec::new(&mut e_txd),
+            transfers: None,
         });
         let view = [0xABu8; 32];
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x11u8; 32]);
