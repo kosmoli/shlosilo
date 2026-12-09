@@ -1,0 +1,118 @@
+# XMR leg-3 transfers for the keyed tail — design
+
+Date: 2026-12-09
+Status: implementation approved (pool #116)
+
+## Goal
+
+Let the keyed XMR sign path consume the `new_transfers` segment already carried by
+wallet2's unsigned request, so a signer can produce the pubkey-keyed tail without
+xmr-output / xmr-keyimage pairing retention. The indexed path keeps its existing
+full-coverage policy and is not claimed as a beneficiary.
+
+## Wire facts
+
+`unsigned_tx_set` v2 serializes `txes` followed by `new_transfers`:
+`(offset, total, details)`. `dump_tx_to_str` calls `export_outputs()` with the
+default `all=false`, so the segment is a suffix: `details[i]` is wallet transfer
+`offset + i`. After one pairing round the prefix is known and the segment may be
+empty even though `total` remains the wallet's full transfer count.
+
+Real stagenet fixtures (public lab entropy `0x22×32`):
+
+| fixture | offset | total | count | sha256 |
+|---|---:|---:|---:|---|
+| `xmr_leg3_never_paired.bin` | 0 | 14 | 14 | `e7c79790…` |
+| `xmr_leg3_after_pairing.bin` | 14 | 14 | 0 | `5a14229d…` |
+| `xmr_leg3_offset8.bin` | 8 | 10 | 2 | `aa174432…` |
+
+## Decisions
+
+### D1 — optional parse, not a mandatory review cost
+
+`UnsignedTx<'a>` gains:
+
+```rust
+pub transfers: Option<ExportedTransferDetails<'a>>,
+```
+
+`deserialize_unsigned_tx(bytes, pools)` remains the lightweight review/parser
+entry and returns `transfers: None`; it keeps today's behaviour of ignoring the
+remainder. A new `deserialize_unsigned_tx_with_transfers(bytes, pools,
+details_out)` is used by the sign path. When a details pool is supplied:
+
+- an absent remainder is accepted as empty for compatibility with our existing
+  test serializer, which intentionally writes only the `txes` segment;
+- a present remainder must parse with exact consumption;
+- all output pubkeys, tx pubkeys and additional tx keys must decompress;
+- malformed or over-cap input returns `Err`, never truncation.
+
+This keeps the review workspace unchanged while making the sign path strict about
+the data it consumes.
+
+### D2 — one key-image primitive, two consumers
+
+Extract the existing per-detail key-image derivation from
+`compute_key_image_with_signature` into `compute_key_image(view_sk, spend_sk,
+detail) -> Result<[u8;32]>`. The pairing path calls it and then adds the existing
+ring signature; the sign path calls it directly. Candidate selection remains
+main-tx-key first, then the indexed additional key, with output-pubkey matching.
+
+### D3 — caller-owned transfer pool
+
+`SignWs` gains `transfers: &mut [ExportedTransferDetail]`. New cap:
+`SIGN_WS_TRANSFERS = 128`. The layout query and carve remain the single source of
+truth; no carrier-local size is introduced.
+
+### D4 — keyed fill order and de-duplication
+
+For `TxKeyImagesView::AllPlusRetained`, the tail is filled in this order:
+
+1. all new outputs (existing behaviour);
+2. leg-3 transfer details, each mapped to `output_pubkey -> key_image`;
+3. fp-matched retained records not already present.
+
+De-duplication is by output pubkey, matching wallet2's map assignment. A retained
+record that disagrees with a freshly derived value still refuses. Capacity is
+checked before every push; over-cap is `BufferTooSmall`.
+
+### D5 — positional gap policy is view-specific
+
+`KeyImagesPositionalView::WalletIndexedFull` keeps the existing poison-fill and
+`KeyImageRecordMissing` gap refusal. `KeyImagesPositionalView::Empty` does not
+require positional coverage: its safety comes from the signed transaction's own
+vin key images plus the keyed map. Selected-source mismatch checks remain active.
+Indexed behaviour and its pairing requirement are unchanged.
+
+### D6 — capacity widening lands after structure
+
+Initial structural work keeps `SIGN_WS_PLAIN` and `SIGN_WS_TKI` unchanged so the
+parser/fill can be tested independently. The follow-up capacity task sets:
+
+- `SIGN_WS_PLAIN = UR_PAYLOAD_MAX` (61,440 B on the product profiles), because the
+  decrypt scratch must hold any accepted plaintext container;
+- `SIGN_WS_TKI = SIGN_WS_SPLITS + SIGN_WS_TRANSFERS + SIGN_WS_RETAINED` (currently
+  64 + 128 + 128 = 320), the worst-case distinct keyed-map union.
+
+Measured before the change: `ExportedTransferDetail` is 368 B, 128 entries are
+47,104 B, and `SignWsLayout::compute().total` is 2,921,767 B on the host. The
+workspace is caller-owned PSRAM/heap on ForgeBox and LuckyFox; the review path
+does not allocate the new pool.
+
+## Acceptance
+
+- Parser tests consume the three real fixtures and assert offset/total/count,
+  exact consumption, curve validation, and absent-remainder compatibility.
+- Keyed signing with no retention succeeds on the never-paired fixture and on the
+  after-pairing empty-suffix fixture; indexed signing still refuses uncovered
+  positions.
+- Keyed map de-duplication and capacity refusal are pinned.
+- Existing indexed/keyed golden tests remain byte-identical.
+- Full 47-gate batch, clean ForgeBox and LuckyFox builds, and real-device
+  two-leg `xmr-txunsigned -> xmr-txsigned` acceptance with a real wallet and txid.
+
+## Non-goals
+
+- No wallet/protocol change and no request to make `export_outputs(all=true)`.
+- No persistent transfer store.
+- No new KeySource variant and no indexed pairing-saving claim.
