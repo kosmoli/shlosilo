@@ -105,7 +105,16 @@
 
 ### Task 5: Full verification and real-device acceptance
 
-**Status:** In progress — host/gate side complete; ForgeBox real-device acceptance pending.
+**Status:** ✅ Complete — host/gate and ForgeBox real-device acceptance passed.
+
+**Real-device evidence (2026-12-09):**
+- ForgeBox screen identity: `fw v1.0.0 350ae77` / `shlosilo v0.5.0-poc4+350ae77`.
+- Review page shows the full 95-character mainnet address over two rows, send
+  `0.00123302 XMR`, fee `0.00000307 XMR`, and `1/1 wire: sign`.
+- Txid `8575f9dde2b7e4698a9fe5b85237942043026745bbe36afbbf7aead18f7a9458`
+  is relayed in the local mainnet mempool; `double_spend_seen=false` and
+  `txnFee=30700000` piconero matches the screen.
+- Evidence: `~/works/shlosilo-forgebox-session-review-20261209/`.
 
 **Host-side evidence (2026-12-09):**
 - Full worktree gate batch: **47/47 exit 0** after integration fixes.
