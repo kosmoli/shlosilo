@@ -41,7 +41,7 @@
 
 ### Task 2: Extract the shared key-image primitive
 
-**Status:** In progress (Task 1 sealed at `bfaddc9`).
+**Status:** ✅ Completed in `6d6928d` (spec + quality PASS; 30 passed).
 
 **Objective:** Reuse the exact pairing derivation in signing without changing pairing bytes.
 
@@ -58,6 +58,8 @@
 **Acceptance:** pairing output remains byte-identical; no second derivation implementation exists.
 
 ### Task 3: Caller-owned transfer pool and keyed fill
+
+**Status:** In progress (Task 2 sealed at `6d6928d`).
 
 **Objective:** Parse transfers in the sign workspace and fill the keyed map from them.
 
