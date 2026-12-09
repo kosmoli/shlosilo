@@ -85,7 +85,7 @@
 
 ### Task 4: Route ForgeBox XMR review through the session ABI
 
-**Status:** ✅ Completed in `961c4da` (spec + quality PASS; 18 route pins green, mutation-verified).
+**Status:** ✅ Completed in `961c4da`; runtime hardening in `a0aaa6e` (spec + integration PASS; 30 route pins green, mutation-verified).
 
 **Objective:** Make ForgeBox review XMR with the live session while leaving keyless behavior unchanged.
 
@@ -105,7 +105,7 @@
 
 ### Task 5: Full verification and real-device acceptance
 
-**Status:** In progress (Task 4 sealed at `961c4da`).
+**Status:** In progress (Task 4 sealed at `961c4da`; integration fixes `a0aaa6e`).
 
 **Objective:** Prove the shared API across host, C ABI, LuckyFox, and ForgeBox hardware.
 

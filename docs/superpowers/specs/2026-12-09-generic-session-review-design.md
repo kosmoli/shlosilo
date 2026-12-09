@@ -127,4 +127,7 @@ The old `shlosilo_review_ffi` remains unchanged. The new exports require C-ABI m
 - No change to indexed/keyed wire policy.
 - No new KeySource variant. #110 is already satisfied by the existing QR/SE
   `KeySource` implementations and C-ABI entries; `ShellKeys` gains no unused SE arm.
-- No change to review pagination or carrier UI geometry.
+- No change to forms review pagination. ForgeBox extends only its physical row
+  geometry (56-column hard wrap, 24 rows/page) so 104-character semantic lines
+  such as XMR addresses are never truncated; semantic page boundaries still come
+  from forms.
