@@ -109,8 +109,7 @@ impl BudgetReport {
              \"budgets\":{{\"psram\":{},\"stack\":{},\"headroom\":{},\"fits\":{}}},\
              \"limits\":{{\"bt_tx_inputs_max\":{},\"bt_tx_outputs_max\":{},\"psbt_maps_max\":{},\
              \"ur_ws_decoded_slots\":{},\"ur_payload_max\":{},\"pairing_records_max\":{},\
-             \"sign_ws_bp_chunk_max\":{},\"sign_bp_chunk_terms\":{}}},\
-             \"eip712\":{{\"types_max\":{},\"type_fields_max\":{},\"name_bytes\":{},\"depth_max\":{},\
+             \"sign_ws_bp_chunk_max\":{},\"sign_bp_chunk_terms\":{},\"review_lines_max\":{},\n             \"xmr_review_dests_max\":{}}},\n             \"eip712\":{{\"types_max\":{},\"type_fields_max\":{},\"name_bytes\":{},\"depth_max\":{},\
              \"nodes_max\":{},\"encode_type_bytes\":{},\"arena_bytes\":{},\"display_bytes\":{},\
              \"json_bytes_max\":{}}}}}",
             self.profile,
@@ -136,6 +135,8 @@ impl BudgetReport {
             limits::PAIRING_RECORDS_MAX,
             limits::SIGN_WS_BP_CHUNK_MAX,
             limits::SIGN_BP_CHUNK_TERMS,
+            limits::REVIEW_LINES_MAX,
+            limits::XMR_REVIEW_DESTS_MAX,
             limits::EIP712_TYPES_MAX,
             limits::EIP712_TYPE_FIELDS_MAX,
             limits::EIP712_NAME_BYTES,

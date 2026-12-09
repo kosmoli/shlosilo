@@ -66,7 +66,7 @@ use crate::chain::btc::psbt::{self, KvRec, Psbt};
 #[cfg(feature = "chain-eth")]
 use crate::chain::eth::eip712_pool::{self, Eip712Node, Eip712Pool, KIND_ARRAY, KIND_STRUCT};
 #[cfg(feature = "chain-xmr")]
-use crate::chain::xmr::review_facts::XmrReviewFacts;
+use crate::chain::xmr::review_facts::{XmrReviewFacts, XMR_REVIEW_DESTS_MAX};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
 use crate::types::key_session::KeySession;
@@ -2182,6 +2182,9 @@ pub fn build_xmr_request(
 /// operator's job is to compare the whole string with what their wallet displayed.
 #[cfg(feature = "chain-xmr")]
 pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
+    if usize::from(facts.dests_listed) > XMR_REVIEW_DESTS_MAX {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
+    }
     let mut view = ReviewView::new();
     view.input_count = u8::try_from(facts.in_count).unwrap_or(u8::MAX);
     view.output_count = u8::try_from(facts.out_count).unwrap_or(u8::MAX);

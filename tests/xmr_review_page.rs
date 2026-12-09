@@ -291,6 +291,7 @@ fn change_and_fee_rows_are_absent_when_they_cannot_be_shown() {
 /// with their count — never silently dropped.
 #[test]
 fn subaddresses_are_marked_and_the_tail_is_counted() {
+    const MAX: usize = review_facts::XMR_REVIEW_DESTS_MAX;
     let mut facts = XmrReviewFacts {
         tx_count: 1,
         in_count: 1,
@@ -304,12 +305,25 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
             amount: 1_000,
             text_len: 4,
             is_subaddress: false,
-        }; review_facts::XMR_REVIEW_DESTS_MAX],
-        dests_listed: review_facts::XMR_REVIEW_DESTS_MAX as u16,
+        }; MAX],
+        dests_listed: MAX as u16,
     };
-    facts.dests[0].is_subaddress = true;
-    let addr = b"addr".repeat(review_facts::XMR_REVIEW_DESTS_MAX);
+    let addr = b"addr".repeat(MAX);
+    if MAX > 0 {
+        facts.dests[0].is_subaddress = true;
+    }
     let shown = lines(&review::build_xmr(&facts, &addr).expect("page"));
+    if MAX == 0 {
+        assert!(
+            shown.iter().any(|line| line == "AND 10 MORE"),
+            "a zero-capacity profile must fold every destination with its count ({shown:#?})"
+        );
+        assert_eq!(
+            shown.iter().filter(|line| line.starts_with("TO: ")).count(),
+            0
+        );
+        return;
+    }
     assert!(shown
         .iter()
         .any(|line| line == "AMOUNT 0.000000001 XMR SUB"));
@@ -319,8 +333,65 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
     );
     assert_eq!(
         shown.iter().filter(|line| line.starts_with("TO: ")).count(),
-        review_facts::XMR_REVIEW_DESTS_MAX
+        MAX
     );
+}
+
+/// The profile's itemization capacity must fit the review view it is compiled into.
+///
+/// This is the runtime half of the build-time relation: the worst-case XMR page carries six
+/// summary rows, two rows per listed destination, and one fold row. `tiny-test` deliberately
+/// has only eight review rows, so its destination capacity must derive down to zero rather
+/// than letting a valid facts object overflow the view.
+#[test]
+fn configured_destination_capacity_fits_the_profile_review_budget() {
+    const SUMMARY_LINES_MAX: usize = 6;
+    const DEST_LINES: usize = 2;
+    const FOLD_LINES_MAX: usize = 1;
+    const MAX: usize = review_facts::XMR_REVIEW_DESTS_MAX;
+    const { assert!(MAX * DEST_LINES + SUMMARY_LINES_MAX < review::REVIEW_LINES_MAX) };
+
+    let facts = XmrReviewFacts {
+        tx_count: 1,
+        in_count: 1,
+        in_total: 3_000_000,
+        out_count: (MAX + 1) as u16,
+        send_total: 3_000_000,
+        change: 1_000_000,
+        fee: Some(1_000_000),
+        unlock_time: 1,
+        dests: [XmrDestFact {
+            amount: 1_000,
+            text_len: 4,
+            is_subaddress: false,
+        }; MAX],
+        dests_listed: MAX as u16,
+    };
+    let addr = b"addr".repeat(MAX);
+    let view = review::build_xmr(&facts, &addr).expect("the configured worst-case page fits");
+    assert_eq!(
+        view.lines().len(),
+        SUMMARY_LINES_MAX + MAX * DEST_LINES + FOLD_LINES_MAX,
+        "the worst-case page must use exactly the budget the profile derives",
+    );
+    assert_eq!(
+        view.lines().last().map(|line| line.as_str()),
+        Some("AND 1 MORE")
+    );
+}
+
+/// A facts object that claims more listed destinations than the profile can hold is an
+/// internal invariant violation, not a slice panic and not a silently shortened page.
+#[test]
+fn listed_destinations_beyond_the_profile_capacity_are_refused() {
+    let facts = XmrReviewFacts {
+        dests_listed: (review_facts::XMR_REVIEW_DESTS_MAX as u16).saturating_add(1),
+        ..XmrReviewFacts::default()
+    };
+    let error = review::build_xmr(&facts, &[])
+        .err()
+        .expect("over-capacity facts must be refused");
+    assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
 }
 
 /// Design §9's memory question, answered by measurement rather than by the note.

@@ -51,6 +51,8 @@ jobs:
       - name: resource budget report (host profile)
         run: bash scripts/limits_report.sh host
       - uses: Swatinem/rust-cache@v2
+      - name: XMR review destination capacity (all limits profiles)
+        run: bash scripts/check_xmr_review_profiles.sh
       - name: Format
         run: cargo fmt --all -- --check
       # Audit #15 P1-01/P1-02: the previous gate only built the default feature

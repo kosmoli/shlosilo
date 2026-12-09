@@ -49,6 +49,8 @@ fn host_profile_is_the_zero_diff_baseline() {
     // migration is only "zero behaviour change" while it stays at the pre-4a value.
     // Raising it (24) is a separate, separately verified change.
     assert_eq!(limits::XMR_INPUTS_MAX, 16);
+    assert_eq!(limits::REVIEW_LINES_MAX, 48);
+    assert_eq!(limits::XMR_REVIEW_DESTS_MAX, 8);
     // E-3 container budgets, as shipped (measured peaks in parentheses).
     assert_eq!(limits::EIP712_TYPES_MAX, 8); // 4
     assert_eq!(limits::EIP712_TYPE_FIELDS_MAX, 16); // 11

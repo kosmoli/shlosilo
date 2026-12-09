@@ -49,7 +49,10 @@ use crate::types::caps;
 
 /// Destinations the page itemizes. Beyond this it prints `and N more` — a fold, not a
 /// truncation: the count of what is hidden is always printed.
-pub const XMR_REVIEW_DESTS_MAX: usize = 8;
+pub const XMR_REVIEW_DESTS_MAX: usize = crate::limits::XMR_REVIEW_DESTS_MAX;
+
+// The renderer has six summary rows, two rows per listed destination, and one fold row.
+const _: () = assert!(6 + 2 * XMR_REVIEW_DESTS_MAX < crate::limits::REVIEW_LINES_MAX);
 
 /// Longest address text one destination keeps for display (the parser's own leaf cap,
 /// `caps::DEST_ORIGINAL_MAX`) — the buffer region one destination owns.

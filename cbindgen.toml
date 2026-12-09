@@ -159,4 +159,6 @@ exclude = [
   # Internal layout breakdown; C carriers query shlosilo_sign_ws_len().
   "SIGN_WS_PLAIN",
   "SIGN_WS_TKI",
+  # Profile-derived/internal; C does not itemize XMR review destinations.
+  "XMR_REVIEW_DESTS_MAX",
 ]
