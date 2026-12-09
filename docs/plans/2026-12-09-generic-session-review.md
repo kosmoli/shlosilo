@@ -56,7 +56,7 @@
 
 ### Task 3: C-ABI session review exports and generated surfaces
 
-**Status:** In progress (Task 2 sealed at `0556513`).
+**Status:** ✅ Completed in `9193459` (spec + quality PASS; 44 targeted + 5 version tests green).
 
 **Objective:** Expose the generic review API to C with exact workspace sizing and preserve the old keyless ABI.
 
@@ -84,6 +84,8 @@
 **Acceptance:** header and keep table are byte-current; old `shlosilo_review_ffi` signature is unchanged; new exports are present and reachable.
 
 ### Task 4: Route ForgeBox XMR review through the session ABI
+
+**Status:** In progress (Task 3 sealed at `9193459`).
 
 **Objective:** Make ForgeBox review XMR with the live session while leaving keyless behavior unchanged.
 
