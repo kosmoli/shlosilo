@@ -1240,10 +1240,16 @@ mod tests {
         assert!(parse_frame_t("not-a-ur").is_err());
     }
 
-    /// Payload over budget rejected (16 KiB + 1)
+    /// Payloads above the inbound cap may still be framed, but anything above the
+    /// signed-artifact budget is rejected.
     #[test]
-    fn payload_over_budget_rejected() {
-        let big: Vec<u8> = (0..MULTIPART_PAYLOAD_MAX_LEN + 1).map(|_| 0u8).collect();
+    fn payload_over_outbound_budget_rejected() {
+        let above_inbound: Vec<u8> = (0..MULTIPART_PAYLOAD_MAX_LEN + 1).map(|_| 0u8).collect();
+        assert!(UrMultipartEncoder::new("bytes", &above_inbound, DEFAULT_FRAGMENT_LEN).is_ok());
+
+        let big: Vec<u8> = (0..crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN + 1)
+            .map(|_| 0u8)
+            .collect();
         assert!(UrMultipartEncoder::new("bytes", &big, DEFAULT_FRAGMENT_LEN).is_err());
     }
 

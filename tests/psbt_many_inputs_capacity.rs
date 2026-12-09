@@ -17,20 +17,19 @@
 //! wore the "request data not recognized" wording - the operator was told the
 //! wallet's request was malformed when the limit was ours.
 //!
-//! The caps now allow 64 inputs / 64 KiB / 1024 slots and capacity failures are
-//! `BufferTooSmall` (`request too large`). This file pins both, using the wallet's
-//! own bytes as the fixture rather than a synthesised stand-in, so the numbers
-//! cannot drift away from reality.
+//! The caps now allow 64 inputs, a profile-derived inbound payload cap, and 1,024
+//! source fragments; capacity failures are `BufferTooSmall` (`request too large`).
+//! This file pins both, using the wallet's own bytes as the fixture rather than a
+//! synthesised stand-in, so the numbers cannot drift away from reality.
 //!
 //! ## The ceiling that is still there (documented, not hidden)
 //!
-//! `forms/encoding/fountain.rs: MAX_SEQUENCE_COUNT = 256` caps a fountain message at
-//! 256 parts, because the part index lives in the **u8** domain. The inbound ceiling
-//! is therefore `256 x (sender's fragment size)`, not our payload budget: ~16.6 KiB
-//! at the 65 B parts 130-character frames carry, 51.2 KiB at 200 B parts, 61.4 KiB
-//! at 240 B parts. This request only fits with >= 239-byte parts. Widening the index
-//! domain (u8 -> u16) in the fountain core is a separate change; the last two tests
-//! below pin the boundary so the gap cannot go quiet.
+//! `forms/encoding/fountain.rs: MAX_SEQUENCE_COUNT` is the profile's
+//! `ur_source_fragments_max`. The inbound ceiling is therefore that count times
+//! the sender's fragment size, not our payload budget: ~16.6 KiB at 65 B parts,
+//! 51.2 KiB at 200 B parts, and 61.4 KiB at 240 B parts. This request only fits
+//! with >= 239-byte parts. The last two tests below pin the boundary so the gap
+//! cannot go quiet.
 // Chain axis: this file drives the btc surface; without that switch the
 // API it uses does not exist.
 #![cfg(feature = "chain-btc")]
@@ -92,18 +91,19 @@ fn the_real_request_round_trips_when_the_sender_keeps_parts_within_the_domain() 
 fn the_fragment_ceiling_covers_the_largest_payload_the_profile_accepts() {
     // Phase 6 raised the source-fragment ceiling to 1,024, so the 200-byte-part stream for
     // this 61 KB request (306 parts) is now inside the domain - the old pin here asserted
-    // it was refused, which was pinning a ceiling that also made our own 64 KiB outbound
-    // unencodable. The invariant that must hold instead: whatever payload the profile
-    // accepts, the fragment count it implies fits the ceiling. build.rs enforces the same
-    // inequality, so a profile cannot be internally inconsistent.
+    // it was refused, which was pinning a ceiling that also made our own signed-artifact
+    // budget unencodable. The invariant that must hold instead: whatever inbound payload the
+    // profile accepts, the fragment count it implies fits the ceiling. build.rs enforces
+    // the same inequality, so a profile cannot be internally inconsistent.
     let needed = shlosilo::limits::UR_PAYLOAD_MAX.div_ceil(200);
     assert!(
         needed <= shlosilo::limits::UR_SOURCE_FRAGMENTS_MAX,
         "{needed} parts at 200 B exceeds the ceiling {}",
         shlosilo::limits::UR_SOURCE_FRAGMENTS_MAX
     );
-    // ...and a payload past the profile's own cap is still refused.
-    let oversized = std::vec![0u8; shlosilo::limits::UR_PAYLOAD_MAX + 1];
+    // ...and the outbound encoder still refuses a payload past the signed-artifact
+    // budget, even though that budget is larger than the inbound cap.
+    let oversized = std::vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN + 1];
     assert!(UrMultipartEncoder::new("crypto-psbt", &oversized, 200).is_err());
 }
 

@@ -1,11 +1,12 @@
-//! P1-02 remediation landing tests (2026-09-01 Audit #4) — multipart decoder resource budgets
+//! P1-02 remediation landing tests (2026-09-01 Audit #4) — multipart resource budgets
 //!
 //! Audit findings:
 //! - wire message_length cast directly as usize; the decoder side had no MULTIPART_PAYLOAD_MAX_LEN check
 //! - silent u64 → usize/u32 narrowing (dangerous on 32-bit Thumb)
 //! - missing fragment/count/message consistency validation
 //!
-//! Covers: decoder-side budget constant locking + a legal-path smoke test + the FFI exit budget.
+//! Covers: decoder-side inbound budget locking + a legal-path smoke test + the FFI
+//! exit budget. The outbound encoder uses the separate signed-artifact budget.
 //! part_from_cbor's item-by-item validation (wire_len fallible / message_length budget /
 //! fragment-count-message consistency) is covered at the ur_multipart::tests unit level.
 #![cfg(feature = "alloc-fallback")]
@@ -29,19 +30,26 @@ fn p102_valid_multipart_roundtrip() {
     assert_eq!(out, payload);
 }
 
-/// Budget constant declarations unchanged (locked audit alignment: 16 KiB payload / 40 KiB frame)
+/// Budget constant declarations unchanged (inbound payload / frame wire ceiling)
 #[test]
 fn p102_budget_constants() {
     assert_eq!(MULTIPART_PAYLOAD_MAX_LEN, 256 * 240);
     assert_eq!(shlosilo::ur::ur_multipart::MULTIPART_FRAME_MAX_LEN, 40960);
 }
 
-/// The encoder rejects over-budget payload (regression lock on existing behavior)
+/// The encoder rejects payloads above the signed-artifact budget while accepting
+/// payloads above the smaller inbound decoder cap.
 #[test]
 fn p102_encoder_over_budget_rejected() {
-    let big = std::vec![0u8; MULTIPART_PAYLOAD_MAX_LEN + 1];
+    let above_inbound = std::vec![0u8; MULTIPART_PAYLOAD_MAX_LEN + 1];
+    assert!(
+        shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", &above_inbound, 200).is_ok(),
+        "the outbound encoder must accept payloads above the inbound decoder cap"
+    );
+
+    let big = std::vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN + 1];
     let r = shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", &big, 200);
-    assert!(r.is_err(), "encoder payload > 16 KiB must be rejected");
+    assert!(r.is_err(), "encoder payload above the signed-artifact budget must be rejected");
 }
 
 /// FFI typed sign payload budget (the FFI exit of the same decoder-side budget)
