@@ -257,7 +257,7 @@ def dynamic_checks() -> None:
         ["gcc", "-O2", "-Wall", "-Wextra",
          "-DSHLOSILO_CHAIN_BTC", "-DSHLOSILO_CHAIN_ETH", "-DSHLOSILO_CHAIN_XMR",
          "-o", str(harness_bin), str(harness_c),
-         "-I", str(REPO / "flux/forgebox/shlosilo"),
+         "-I", str(REPO),
          "-L", str(REPO / "target/release"), "-lshlosilo",
          "-lpthread", "-ldl", "-lm"],
         check=True)

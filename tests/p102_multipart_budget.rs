@@ -49,7 +49,10 @@ fn p102_encoder_over_budget_rejected() {
 
     let big = std::vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN + 1];
     let r = shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", &big, 200);
-    assert!(r.is_err(), "encoder payload above the signed-artifact budget must be rejected");
+    assert!(
+        r.is_err(),
+        "encoder payload above the signed-artifact budget must be rejected"
+    );
 }
 
 /// FFI typed sign payload budget (the FFI exit of the same decoder-side budget)
