@@ -84,6 +84,8 @@
 
 ### Task 4: Capacity widening and budget proof
 
+**Status:** ✅ Completed in `2a90cab` (spec + quality PASS; 15 targeted tests, header/keep checks green). Host-pointer `SignWsLayout::total = 3,018,023 B` for host/luckyfox/forgebox/pico2; all four `fits=true`. Device-target reports remain Task 5 evidence.
+
 **Objective:** Size the sign workspace for the full accepted plaintext and keyed-map union after the structure is green.
 
 **Files:**
