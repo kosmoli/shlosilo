@@ -9,8 +9,8 @@
 //!
 //! This module gives the invariant a shape that can be checked: the review step hands back a
 //! [`ReviewedDigest`] of the exact bytes it rendered, and [`sign_reviewed`] refuses to sign unless
-//! the payload it was given hashes to that digest. A mismatch is `InvariantViolation` — the
-//! pre-existing kind for "the library's own contract was broken", not a new error code.
+//! the payload it was given hashes to that digest. A mismatch is `ReviewedPayloadMismatch` — the
+//! dedicated kind for a request changing between review and signing.
 //!
 //! # What this deliberately does NOT do (Kosmo's ruling, 2026-11-26)
 //!
@@ -81,7 +81,7 @@ impl core::fmt::Debug for ReviewedDigest {
 /// workspace or touches the key material — and so the check itself is testable without a signer.
 ///
 /// # Errors
-/// `InvariantViolation` when the digests differ.
+/// `ReviewedPayloadMismatch` when the digests differ.
 pub fn verify_reviewed(payload: &[u8], reviewed: ReviewedDigest) -> Result<()> {
     let actual = ReviewedDigest::of(payload)?;
     if actual != reviewed {
@@ -169,6 +169,44 @@ mod tests {
             err.kind,
             ShlosiloErrorKind::ReviewedPayloadMismatch,
             "the refusal must be the binding, not a downstream key/buffer error"
+        );
+    }
+
+    #[test]
+    fn sign_reviewed_ws_views_refuses_before_touching_the_signer() {
+        use crate::business::sign::{sign_reviewed_ws_views, SignInput};
+        use crate::canonical::TailView;
+        use crate::entropy::mnemonic::{Mnemonic, WordCount};
+        use crate::ur::ur_encode::UrTypeTag;
+
+        let reviewed = ReviewedDigest::of(REQUEST).unwrap();
+        let mut other = REQUEST.to_vec();
+        other[0] ^= 0xFF;
+
+        // This mnemonic has an invalid checksum: if signing ran first, seed
+        // resolution would refuse it before the zero-length output was used.
+        let mnemonic = Mnemonic::from_indices(&[0; 12], WordCount::Words12).unwrap();
+        let mut out = [0u8; 0];
+        let err = sign_reviewed_ws_views(
+            TailView::KEYED,
+            SignInput::Mnemonic {
+                mnemonic,
+                passphrase: &[],
+            },
+            UrTypeTag::CryptoPsbt,
+            &other,
+            reviewed,
+            &[],
+            &[],
+            None,
+            None,
+            &mut out,
+        )
+        .expect_err("signing bytes that were not reviewed must be refused");
+        assert_eq!(
+            err.kind,
+            ShlosiloErrorKind::ReviewedPayloadMismatch,
+            "the refusal must be the binding, not a downstream seed/buffer error"
         );
     }
 

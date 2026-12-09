@@ -5,9 +5,10 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+use shlosilo::business::review_binding::ReviewedDigest;
 use shlosilo::business::sign::{
-    carve_sign_ws, sign_with_entropy_ws_views, wallet_fingerprint, SignInput, SignWsLayout,
-    WalletKiRecord,
+    carve_sign_ws, sign_reviewed_ws_views, sign_with_entropy_ws_views, wallet_fingerprint,
+    SignInput, SignWsLayout, WalletKiRecord,
 };
 use shlosilo::canonical::{KeyImagesPositionalView, TailView, TxKeyImagesView};
 use shlosilo::chain::xmr::output_export::ExportedTransferDetail;
@@ -268,6 +269,37 @@ fn keyed_never_paired_emits_every_transfer_pubkey_without_retention() {
             "transfer pubkey must appear exactly once"
         );
     }
+}
+
+#[test]
+fn keyed_reviewed_never_paired_emits_sixteen_entries_without_retention() {
+    let lab = Lab::new();
+    let reviewed = ReviewedDigest::of(NEVER_PAIRED).expect("digest never-paired fixture");
+    let mut backing = vec![0u8; SignWsLayout::compute().total];
+    let mut ws = carve_sign_ws(&mut backing).expect("carve sign workspace");
+    let mut output = vec![0u8; 65536];
+    let n = sign_reviewed_ws_views(
+        TailView::KEYED,
+        SignInput::Seed {
+            seed: lab.session.seed().expose(),
+        },
+        UrTypeTag::XmrTxUnsigned,
+        NEVER_PAIRED,
+        reviewed,
+        &[],
+        &[0x22; 32],
+        Some(&mut ws),
+        None,
+        &mut output,
+    )
+    .expect("reviewed keyed sign must not require positional retention");
+    let plain = decrypt_signed_txset(&output[..n], lab.view_sk()).expect("decrypt signed fixture");
+    let (map, positional, _) = signed_tail(&plain);
+    assert!(
+        positional.is_empty(),
+        "reviewed keyed view keeps the positional array empty"
+    );
+    assert_eq!(map.len(), 16, "reviewed keyed map has all sixteen entries");
 }
 
 #[test]

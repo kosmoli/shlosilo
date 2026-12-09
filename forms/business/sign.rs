@@ -11,6 +11,7 @@
 
 // Both coin sides parse derivation paths out of their requests (PSBT BIP32 records for
 // BTC, `derivation_path` on an eth-sign-request for ETH).
+use crate::canonical::TailView;
 #[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
 use crate::derivation::path::DerivationPath;
 use crate::entropy::mnemonic::Mnemonic;
@@ -141,7 +142,7 @@ pub fn sign(
 /// static buffer in C) are the ones this exists for.
 ///
 /// # Errors
-/// `InvariantViolation` when the payload is not the reviewed one. Every other error comes from
+/// `ReviewedPayloadMismatch` when the payload is not the reviewed one. Every other error comes from
 /// the underlying signing path, unchanged.
 pub fn sign_reviewed(
     sign_input: SignInput<'_>,
@@ -153,6 +154,29 @@ pub fn sign_reviewed(
 ) -> Result<usize> {
     crate::business::review_binding::verify_reviewed(ur_payload, reviewed)?;
     sign_with_entropy(sign_input, type_tag, ur_payload, entropy, output_buf)
+}
+
+/// [`sign_reviewed_ws`] with an explicit canonical wire-tail view.
+///
+/// The reviewed digest is verified before the view signer performs seed, workspace or output
+/// work, preserving the same binding order as the compatibility entry.
+#[allow(clippy::too_many_arguments)] // frozen view + the legacy arg list
+pub fn sign_reviewed_ws_views(
+    tail: TailView,
+    sign_input: SignInput<'_>,
+    type_tag: crate::ur::ur_encode::UrTypeTag,
+    ur_payload: &[u8],
+    reviewed: crate::business::review_binding::ReviewedDigest,
+    ki_records: &[WalletKiRecord],
+    entropy: &[u8],
+    ws: Option<&mut SignWs<'_>>,
+    scratch: Option<&mut [u8]>,
+    output_buf: &mut [u8],
+) -> Result<usize> {
+    crate::business::review_binding::verify_reviewed(ur_payload, reviewed)?;
+    sign_with_entropy_ws_views(
+        tail, sign_input, type_tag, ur_payload, ki_records, entropy, ws, scratch, output_buf,
+    )
 }
 
 /// [`sign_reviewed`] for callers that provision their own workspace (the zero-heap path).
@@ -171,9 +195,17 @@ pub fn sign_reviewed_ws(
     scratch: Option<&mut [u8]>,
     output_buf: &mut [u8],
 ) -> Result<usize> {
-    crate::business::review_binding::verify_reviewed(ur_payload, reviewed)?;
-    sign_with_entropy_ws(
-        sign_input, type_tag, ur_payload, ki_records, entropy, ws, scratch, output_buf,
+    sign_reviewed_ws_views(
+        TailView::CAKE,
+        sign_input,
+        type_tag,
+        ur_payload,
+        reviewed,
+        ki_records,
+        entropy,
+        ws,
+        scratch,
+        output_buf,
     )
 }
 
