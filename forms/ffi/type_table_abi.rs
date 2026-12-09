@@ -7,12 +7,12 @@
 //! practice but not by contract, and length-passing keeps the FFI boundary honest
 //! about who owns bounds.
 //!
-//! The first five are the classify questions: *is it a sign request*, *does it go
-//! through the review gate*, *is it a type we know and deliberately do not support*
-//! (E-6 — the request is understood and refused by policy, so the screen must say so
-//! instead of `unknown code`), *which fixed phrase do we show*, and *which name do we
-//! answer under*. The sixth, [`shlosilo_ur_type_goes_to_qr_ffi`], answers where a
-//! *reply* payload goes.
+//! The first questions classify an inbound type: *is it a sign request*, *does it
+//! go through the keyless review gate*, *does its review need the wallet's view
+//! key*, *is it a type we know and deliberately do not support* (E-6 — the request
+//! is understood and refused by policy, so the screen must say so instead of
+//! `unknown code`), *which fixed phrase do we show*, and *which name do we answer
+//! under*. [`shlosilo_ur_type_goes_to_qr_ffi`] answers where a *reply* payload goes.
 //!
 //! **NULL / empty means "no type recorded yet"**: every entry answers the
 //! fall-through classification (phrase `unknown code`, not a sign request, not
@@ -34,7 +34,7 @@ const TYPE_NAME_MAX: usize = 64;
 /// When `ptr` is non-NULL it must point to `len` readable bytes for the duration of
 /// the call. `len` above [`TYPE_NAME_MAX`] is not read at all (it answers "unknown
 /// type"), so the caller only has to keep the documented name-length window valid.
-unsafe fn type_str<'a>(ptr: *const u8, len: c_uint) -> Option<&'a str> {
+pub(crate) unsafe fn type_str<'a>(ptr: *const u8, len: c_uint) -> Option<&'a str> {
     if ptr.is_null() || len == 0 {
         return None;
     }
@@ -68,6 +68,22 @@ pub unsafe extern "C" fn shlosilo_ur_type_is_sign_ffi(ptr: *const u8, len: c_uin
 pub unsafe extern "C" fn shlosilo_ur_type_review_gated_ffi(ptr: *const u8, len: c_uint) -> c_int {
     match unsafe { type_str(ptr, len) } {
         Some(t) => crate::ur::type_table::review_gated(t) as c_int,
+        None => 0,
+    }
+}
+
+/// Non-zero when `type` reaches the review gate only when the carrier holds the
+/// wallet's Monero view key (the XMR unsigned containers).
+///
+/// # Safety
+/// See [`type_str`].
+#[no_mangle]
+pub unsafe extern "C" fn shlosilo_ur_type_review_needs_key_ffi(
+    ptr: *const u8,
+    len: c_uint,
+) -> c_int {
+    match unsafe { type_str(ptr, len) } {
+        Some(t) => crate::ur::type_table::review_needs_key(t) as c_int,
         None => 0,
     }
 }

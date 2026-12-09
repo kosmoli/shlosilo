@@ -649,8 +649,13 @@
  * gained a trailing in-param (`reviewed_digest`, 32 readable bytes or NULL). A host
  * built against the 0.6.0 header would call both with the old argument list, so under
  * strict equality the minor must move.
+ *
+ * 2026-12-09 (generic session review): 7 -> 8. Three additive exports —
+ * `shlosilo_ur_type_review_needs_key_ffi`, `shlosilo_review_session_ws_len`, and
+ * `shlosilo_review_session_ffi` — extend the exported function set. The old
+ * `shlosilo_review_ffi` signature and behavior stay unchanged.
  */
-#define SHLOSILO_CABI_VERSION_MINOR 7
+#define SHLOSILO_CABI_VERSION_MINOR 8
 
 #define SHLOSILO_CABI_VERSION_PATCH 0
 
@@ -1458,6 +1463,18 @@ int shlosilo_key_session_fingerprint(const struct KeySession *session,
 unsigned int shlosilo_review_ws_len(void);
 
 /**
+ * Required workspace for the session-bound review entry.
+ *
+ * XMR unsigned containers borrow the live session's view key and use the sign
+ * workspace; BTC/ETH pages remain keyless and use the review workspace. Unknown
+ * types take the keyless budget and are refused by the review builder.
+ *
+ * # Safety
+ * See [`crate::ffi::type_table_abi::type_str`].
+ */
+unsigned int shlosilo_review_session_ws_len(const uint8_t *type_ptr, unsigned int type_len);
+
+/**
  * Build the review view for a sign request (the data half of the confirm gate).
  *
  * The platform layer renders `out_lines` and MUST NOT reach a sign entry until
@@ -1504,6 +1521,52 @@ int shlosilo_review_ffi(const char *type_name,
                         unsigned int *out_in_out,
                         uint64_t *out_break_mask,
                         uint8_t *out_reviewed_digest);
+
+/**
+ * Build a review view through a live key session (the data half of the confirm
+ * gate for carriers that hold the wallet's Monero view key).
+ *
+ * BTC/ETH delegate to the same keyless builder as [`shlosilo_review_ffi`] and
+ * ignore the session's key material. XMR unsigned containers borrow the
+ * session's stored view key and use the sign workspace. The old keyless entry
+ * keeps its signature and XMR-refusal behavior unchanged.
+ *
+ * Out-params and the reviewed digest have the same contract as
+ * [`shlosilo_review_ffi`]. `out_used` is also the workspace probe channel:
+ * `ws == NULL` returns the required [`shlosilo_review_session_ws_len`] budget
+ * before validating the session, payload, or output buffer.
+ *
+ * # Safety
+ *
+ * - `session` must be a live handle this library constructed in caller memory, valid for the whole call and not used concurrently.
+ * - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
+ * - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
+ * - `master_fingerprint` must be either `NULL` or a pointer to 4 readable bytes.
+ * - `ws` must be either `NULL` (pure probe) or point to `ws_len` writable bytes
+ *   sufficient for [`shlosilo_review_session_ws_len`] queried with the same
+ *   type-name bytes in `(pointer, length)` form. This entry instead receives
+ *   `type_name` as a NUL-terminated string. The workspace must stay live and
+ *   unaliased for the call.
+ * - `out_lines` must point to `out_lines_len` writable bytes.
+ * - `out_used`, `out_line_count`, `out_flags`, `out_in_out` and `out_break_mask` must each be writable (`out_break_mask` may be `NULL`) and must not overlap each other, `out_lines`, `ws`, or any input buffer.
+ * - `out_reviewed_digest` must be either `NULL` or a pointer to 32 writable bytes that do not overlap any other argument. It is written only on success.
+ */
+int shlosilo_review_session_ffi(const struct KeySession *session,
+                                const char *type_name,
+                                const uint8_t *payload,
+                                unsigned int payload_len,
+                                unsigned int network,
+                                const uint8_t *master_fingerprint,
+                                uint8_t *ws,
+                                unsigned int ws_len,
+                                uint8_t *out_lines,
+                                unsigned int out_lines_len,
+                                unsigned int *out_used,
+                                unsigned int *out_line_count,
+                                unsigned int *out_flags,
+                                unsigned int *out_in_out,
+                                uint64_t *out_break_mask,
+                                uint8_t *out_reviewed_digest);
 
 /**
  * How many pages the operator will page through for a rendered review.
@@ -2297,6 +2360,15 @@ int shlosilo_ur_type_is_sign_ffi(const uint8_t *ptr, unsigned int len);
  * See [`type_str`].
  */
 int shlosilo_ur_type_review_gated_ffi(const uint8_t *ptr, unsigned int len);
+
+/**
+ * Non-zero when `type` reaches the review gate only when the carrier holds the
+ * wallet's Monero view key (the XMR unsigned containers).
+ *
+ * # Safety
+ * See [`type_str`].
+ */
+int shlosilo_ur_type_review_needs_key_ffi(const uint8_t *ptr, unsigned int len);
 
 /**
  * Non-zero when `type` is **known and deliberately unsupported** by this device

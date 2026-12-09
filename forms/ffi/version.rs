@@ -51,7 +51,12 @@ pub const SHLOSILO_CABI_VERSION_MAJOR: u16 = 0;
 /// gained a trailing in-param (`reviewed_digest`, 32 readable bytes or NULL). A host
 /// built against the 0.6.0 header would call both with the old argument list, so under
 /// strict equality the minor must move.
-pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 7;
+///
+/// 2026-12-09 (generic session review): 7 -> 8. Three additive exports —
+/// `shlosilo_ur_type_review_needs_key_ffi`, `shlosilo_review_session_ws_len`, and
+/// `shlosilo_review_session_ffi` — extend the exported function set. The old
+/// `shlosilo_review_ffi` signature and behavior stay unchanged.
+pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 8;
 pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 
 /// C ABI version string (NUL-terminated)
@@ -74,7 +79,10 @@ pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 /// **S11a binding through the C ABI (2026-11-28)**: 0.6.0 → 0.7.0 — `shlosilo_review_ffi`
 /// gained `out_reviewed_digest` and `shlosilo_sign_session_view_ffi` gained
 /// `reviewed_digest` (the review/sign byte binding crosses the C ABI).
-pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.7.0\0";
+///
+/// **Generic session review (2026-12-09)**: 0.7.0 → 0.8.0 — three additive review
+/// exports (`review_needs_key`, `review_session_ws_len`, `review_session_ffi`).
+pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.8.0\0";
 
 /// extern "C" returning the version string (C side strdups it before use)
 #[no_mangle]
@@ -127,9 +135,11 @@ mod tests {
         // Memory contract (2026-11-23): 0.4.0 → 0.5.0 (three sign entries gained scratch/scratch_len)
         // Chain axis batch 2 (2026-11-27): 0.5.0 → 0.6.0 (build fingerprint + chain mask exports)
         // S11a binding (2026-11-28): 0.6.0 → 0.7.0 (review out_reviewed_digest + sign reviewed_digest)
+        // Generic session review (2026-12-09): 0.7.0 → 0.8.0 (three additive review exports)
         assert_eq!(SHLOSILO_CABI_VERSION_MAJOR, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 7);
+        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 8);
         assert_eq!(SHLOSILO_CABI_VERSION_PATCH, 0);
+        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.8.0\0");
     }
 
     #[test]

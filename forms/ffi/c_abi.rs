@@ -3389,6 +3389,162 @@ pub extern "C" fn shlosilo_review_ws_len() -> c_uint {
     review_ws_len() as c_uint
 }
 
+/// Required workspace for the session-bound review entry.
+///
+/// XMR unsigned containers borrow the live session's view key and use the sign
+/// workspace; BTC/ETH pages remain keyless and use the review workspace. Unknown
+/// types take the keyless budget and are refused by the review builder.
+///
+/// # Safety
+/// See [`crate::ffi::type_table_abi::type_str`].
+#[no_mangle]
+pub unsafe extern "C" fn shlosilo_review_session_ws_len(
+    type_ptr: *const u8,
+    type_len: c_uint,
+) -> c_uint {
+    let need = match unsafe { crate::ffi::type_table_abi::type_str(type_ptr, type_len) } {
+        Some(type_name) => review_session_ws_len_for(type_name),
+        None => review_ws_len(),
+    };
+    need as c_uint
+}
+
+fn review_session_ws_len_for(type_name: &str) -> usize {
+    if crate::ur::type_table::review_needs_key(type_name) {
+        shlosilo_sign_ws_len() as usize
+    } else {
+        review_ws_len()
+    }
+}
+
+/// Bounded C type-name parser shared by the keyless and session review entries.
+///
+/// # Safety
+/// `type_name` must point to a NUL-terminated string with the NUL inside 65
+/// readable bytes.
+unsafe fn review_type_str<'a>(
+    type_name: *const c_char,
+) -> core::result::Result<&'a str, ShlosiloError> {
+    let mut tlen = 0usize;
+    unsafe {
+        while *type_name.add(tlen) != 0 {
+            tlen += 1;
+            if tlen > 64 {
+                return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
+            }
+        }
+    }
+    let t_slice = unsafe { checked_slice(type_name.cast::<u8>(), tlen, 64, false) }
+        .ok_or_else(|| err(ShlosiloErrorKind::EncodingInvalidFormat))?;
+    core::str::from_utf8(t_slice).map_err(|_| err(ShlosiloErrorKind::EncodingInvalidFormat))
+}
+
+/// Carve the keyless review workspace. The caller must already have checked
+/// `ws_len >= review_ws_len()`.
+///
+/// # Safety
+/// `ws` must point to at least [`review_ws_len`] writable bytes that stay live and
+/// unaliased for the returned borrow.
+unsafe fn carve_review_workspace<'a>(
+    ws: *mut u8,
+) -> core::result::Result<business::review::ReviewWorkspace<'a>, ShlosiloError> {
+    // The records span needs `align_of::<KvRec>()` alignment, and the caller's
+    // buffer may start at any address, so the base is aligned up at runtime (the
+    // `+8` slack in `review_ws_len()` is exactly this shift allowance).
+    #[cfg(feature = "chain-btc")]
+    let rec_align = core::mem::align_of::<crate::chain::btc::psbt::KvRec>();
+    #[cfg(not(feature = "chain-btc"))]
+    let rec_align = core::mem::align_of::<u8>();
+    let raw_base = ws as usize;
+    let aligned_base = (raw_base + rec_align - 1) & !(rec_align - 1);
+    let shift = aligned_base - raw_base;
+    if shift > 8 {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
+    }
+    let base = aligned_base as *mut u8;
+    #[cfg(feature = "chain-btc")]
+    let (arena, recs, tail_ptr) = unsafe {
+        let arena: &mut [u8] = core::slice::from_raw_parts_mut(base, REVIEW_WS_ARENA);
+        let recs_ptr = base.add(REVIEW_WS_ARENA);
+        debug_assert!((recs_ptr as usize).is_multiple_of(rec_align));
+        let recs: &mut [crate::chain::btc::psbt::KvRec] =
+            core::slice::from_raw_parts_mut(recs_ptr.cast(), REVIEW_WS_RECS);
+        let tail_ptr =
+            recs_ptr.add(REVIEW_WS_RECS * core::mem::size_of::<crate::chain::btc::psbt::KvRec>());
+        (arena, recs, tail_ptr)
+    };
+    #[cfg(not(feature = "chain-btc"))]
+    let (arena, recs, tail_ptr): (&mut [u8], business::review::PsbtRecs<'_>, *mut u8) =
+        (&mut [], &mut [], base);
+    let _ = tail_ptr;
+    #[cfg(feature = "chain-eth")]
+    let typed_data: &mut [u8] = unsafe {
+        core::slice::from_raw_parts_mut(tail_ptr, REVIEW_WS_EIP712 + REVIEW_WS_EIP712_DISPLAY)
+    };
+    #[cfg(not(feature = "chain-eth"))]
+    let typed_data: &mut [u8] = &mut [];
+    Ok(business::review::ReviewWorkspace {
+        arena,
+        recs,
+        typed_data,
+        sign_ws: &mut [],
+    })
+}
+
+struct PackedReview {
+    used: usize,
+    count: usize,
+    flags: u16,
+    ins: u8,
+    outs: u8,
+    break_mask: u64,
+}
+
+/// Pack a rendered review into the C line blob and publish its payload digest.
+/// Both review entries use this helper so line/meta/digest semantics cannot drift.
+///
+/// # Safety
+/// `out_lines` must point to `out_lines_len` writable bytes. A non-NULL
+/// `out_reviewed_digest` must point to 32 writable bytes. Neither may alias any
+/// other live borrow for the call.
+unsafe fn pack_review_view(
+    view: &business::review::ReviewView,
+    out_lines: *mut u8,
+    out_lines_len: c_uint,
+    payload: &[u8],
+    out_reviewed_digest: *mut u8,
+) -> Result<PackedReview, ShlosiloError> {
+    let out = unsafe { checked_slice_mut(out_lines, out_lines_len as usize, REVIEW_LINES_BUF) }
+        .ok_or_else(|| err(ShlosiloErrorKind::BufferTooSmall))?;
+    let mut used = 0usize;
+    let mut count = 0usize;
+    for line in view.lines() {
+        let bytes = line.as_str().as_bytes();
+        if used + bytes.len() + 1 > out.len() {
+            return Err(err(ShlosiloErrorKind::BufferTooSmall));
+        }
+        out[used..used + bytes.len()].copy_from_slice(bytes);
+        used += bytes.len();
+        out[used] = 0;
+        used += 1;
+        count += 1;
+    }
+    if !out_reviewed_digest.is_null() {
+        let reviewed = crate::business::review_binding::ReviewedDigest::of(payload)?.to_bytes();
+        unsafe {
+            core::ptr::copy_nonoverlapping(reviewed.as_ptr(), out_reviewed_digest, reviewed.len())
+        };
+    }
+    Ok(PackedReview {
+        used,
+        count,
+        flags: view.flags,
+        ins: view.input_count,
+        outs: view.output_count,
+        break_mask: view.break_mask(),
+    })
+}
+
 /// Build the review view for a sign request (the data half of the confirm gate).
 ///
 /// The platform layer renders `out_lines` and MUST NOT reach a sign entry until
@@ -3464,161 +3620,239 @@ pub unsafe extern "C" fn shlosilo_review_ffi(
         ));
     }
 
-    let result = ffi_catch_unwind!(
-        || -> Result<(usize, usize, u16, u8, u8, u64), ShlosiloError> {
-            // type name (NUL-terminated, bounded)
-            let mut tlen = 0usize;
+    let result = ffi_catch_unwind!(|| -> Result<PackedReview, ShlosiloError> {
+        let t_str = unsafe { review_type_str(type_name) }?;
+        let tag = crate::ur::ur_encode::UrTypeTag::from_name(t_str);
+
+        let payload_slice = unsafe {
+            checked_slice(
+                payload,
+                payload_len as usize,
+                crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
+                false,
+            )
+        }
+        .ok_or_else(|| err(ShlosiloErrorKind::UrPayloadTooLarge))?;
+
+        // optional 4-byte master fingerprint (NULL → no change marking)
+        let mfp: Option<[u8; 4]> = if master_fingerprint.is_null() {
+            None
+        } else {
+            let s = unsafe { checked_slice(master_fingerprint, 4, 4, false) }
+                .ok_or_else(|| err(ShlosiloErrorKind::BufferKindMismatch))?;
+            Some([s[0], s[1], s[2], s[3]])
+        };
+
+        let net = Network::from_u8(u8::try_from(network).unwrap_or(0xff))
+            .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
+
+        let review_ws = unsafe { carve_review_workspace(ws) }?;
+        let view = business::review::build(
+            tag,
+            payload_slice,
+            net,
+            mfp.as_ref(),
+            review_ws.arena,
+            review_ws.recs,
+            review_ws.typed_data,
+        )?;
+        unsafe {
+            pack_review_view(
+                &view,
+                out_lines,
+                out_lines_len,
+                payload_slice,
+                out_reviewed_digest,
+            )
+        }
+    });
+
+    match result {
+        Ok(Ok(packed)) => {
+            unsafe { write_actual_len(out_used, packed.used) };
+            unsafe { write_actual_len(out_line_count, packed.count) };
+            unsafe { write_actual_len(out_flags, packed.flags as usize) };
             unsafe {
-                while *type_name.add(tlen) != 0 {
-                    tlen += 1;
-                    if tlen > 64 {
-                        return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
-                    }
-                }
-            }
-            let t_slice = unsafe { checked_slice(type_name.cast::<u8>(), tlen, 64, false) }
-                .ok_or_else(|| err(ShlosiloErrorKind::EncodingInvalidFormat))?;
-            let t_str = core::str::from_utf8(t_slice)
-                .map_err(|_| err(ShlosiloErrorKind::EncodingInvalidFormat))?;
-            let tag = crate::ur::ur_encode::UrTypeTag::from_name(t_str);
-
-            let payload_slice = unsafe {
-                checked_slice(
-                    payload,
-                    payload_len as usize,
-                    crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-                    false,
-                )
-            }
-            .ok_or_else(|| err(ShlosiloErrorKind::UrPayloadTooLarge))?;
-
-            // optional 4-byte master fingerprint (NULL → no change marking)
-            let mfp: Option<[u8; 4]> = if master_fingerprint.is_null() {
-                None
-            } else {
-                let s = unsafe { checked_slice(master_fingerprint, 4, 4, false) }
-                    .ok_or_else(|| err(ShlosiloErrorKind::BufferKindMismatch))?;
-                Some([s[0], s[1], s[2], s[3]])
-            };
-
-            let net = Network::from_u8(u8::try_from(network).unwrap_or(0xff))
-                .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-
-            // Carve the workspace: arena then records. F-2: the records span needs
-            // `align_of::<KvRec>()` alignment, and the caller's buffer may start at any
-            // address, so the base is aligned up at runtime (the `+8` slack in
-            // `review_ws_len()` is exactly this shift allowance). A debug-only check was
-            // not enough: it is compiled out in release, where a misaligned `&mut [KvRec]`
-            // would simply be UB.
-            //
-            // Chain axis: the PSBT slabs exist only with `chain-btc`. Without it the page
-            // parses nothing into this workspace, so the spans degrade to empty and every
-            // byte after the base belongs to the typed-data tail.
-            #[cfg(feature = "chain-btc")]
-            let rec_align = core::mem::align_of::<crate::chain::btc::psbt::KvRec>();
-            #[cfg(not(feature = "chain-btc"))]
-            let rec_align = core::mem::align_of::<u8>();
-            let raw_base = ws as usize;
-            let aligned_base = (raw_base + rec_align - 1) & !(rec_align - 1);
-            let shift = aligned_base - raw_base;
-            if shift > 8 {
-                return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
-            }
-            let base = aligned_base as *mut u8;
-            #[cfg(feature = "chain-btc")]
-            let (arena, recs, tail_ptr) = unsafe {
-                let arena: &mut [u8] = core::slice::from_raw_parts_mut(base, REVIEW_WS_ARENA);
-                let recs_ptr = base.add(REVIEW_WS_ARENA);
-                debug_assert!((recs_ptr as usize).is_multiple_of(rec_align));
-                let recs: &mut [crate::chain::btc::psbt::KvRec] =
-                    core::slice::from_raw_parts_mut(recs_ptr.cast(), REVIEW_WS_RECS);
-                // E-3: the typed-data tail follows the records.
-                let tail_ptr = recs_ptr
-                    .add(REVIEW_WS_RECS * core::mem::size_of::<crate::chain::btc::psbt::KvRec>());
-                (arena, recs, tail_ptr)
-            };
-            #[cfg(not(feature = "chain-btc"))]
-            let (arena, recs, tail_ptr): (
-                &mut [u8],
-                business::review::PsbtRecs<'_>,
-                *mut u8,
-            ) = (&mut [], &mut [], base);
-            let _ = tail_ptr;
-            // E-3: the typed-data container region and the scratch its page formats values
-            // into are the tail. Plain bytes, so it needs no alignment of its own (the pool
-            // aligns its base out of its region, and `WS_BYTES` already carries that shift).
-            #[cfg(feature = "chain-eth")]
-            let typed_data: &mut [u8] = unsafe {
-                core::slice::from_raw_parts_mut(
-                    tail_ptr,
-                    REVIEW_WS_EIP712 + REVIEW_WS_EIP712_DISPLAY,
+                write_actual_len(
+                    out_in_out,
+                    ((packed.ins as usize) << 16) | packed.outs as usize,
                 )
             };
-            #[cfg(not(feature = "chain-eth"))]
-            let typed_data: &mut [u8] = &mut [];
+            if !out_break_mask.is_null() {
+                unsafe { core::ptr::write(out_break_mask, packed.break_mask) };
+            }
+            OK
+        }
+        Ok(Err(e)) => to_ffi_code(&e),
+        Err(_) => ERR_PANIC,
+    }
+}
 
-            let view = business::review::build(
+/// Build a review view through a live key session (the data half of the confirm
+/// gate for carriers that hold the wallet's Monero view key).
+///
+/// BTC/ETH delegate to the same keyless builder as [`shlosilo_review_ffi`] and
+/// ignore the session's key material. XMR unsigned containers borrow the
+/// session's stored view key and use the sign workspace. The old keyless entry
+/// keeps its signature and XMR-refusal behavior unchanged.
+///
+/// Out-params and the reviewed digest have the same contract as
+/// [`shlosilo_review_ffi`]. `out_used` is also the workspace probe channel:
+/// `ws == NULL` returns the required [`shlosilo_review_session_ws_len`] budget
+/// before validating the session, payload, or output buffer.
+///
+/// # Safety
+///
+/// - `session` must be a live handle this library constructed in caller memory, valid for the whole call and not used concurrently.
+/// - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
+/// - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
+/// - `master_fingerprint` must be either `NULL` or a pointer to 4 readable bytes.
+/// - `ws` must be either `NULL` (pure probe) or point to `ws_len` writable bytes
+///   sufficient for [`shlosilo_review_session_ws_len`] queried with the same
+///   type-name bytes in `(pointer, length)` form. This entry instead receives
+///   `type_name` as a NUL-terminated string. The workspace must stay live and
+///   unaliased for the call.
+/// - `out_lines` must point to `out_lines_len` writable bytes.
+/// - `out_used`, `out_line_count`, `out_flags`, `out_in_out` and `out_break_mask` must each be writable (`out_break_mask` may be `NULL`) and must not overlap each other, `out_lines`, `ws`, or any input buffer.
+/// - `out_reviewed_digest` must be either `NULL` or a pointer to 32 writable bytes that do not overlap any other argument. It is written only on success.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)] // frozen C-ABI projection of ReviewWorkspace
+pub unsafe extern "C" fn shlosilo_review_session_ffi(
+    session: *const crate::types::key_session::KeySession,
+    type_name: *const c_char,
+    payload: *const u8,
+    payload_len: c_uint,
+    network: c_uint,
+    master_fingerprint: *const u8,
+    ws: *mut u8,
+    ws_len: c_uint,
+    out_lines: *mut u8,
+    out_lines_len: c_uint,
+    out_used: *mut c_uint,
+    out_line_count: *mut c_uint,
+    out_flags: *mut c_uint,
+    out_in_out: *mut c_uint,
+    out_break_mask: *mut u64,
+    out_reviewed_digest: *mut u8,
+) -> c_int {
+    unsafe { write_actual_len(out_used, 0) };
+    unsafe { write_actual_len(out_line_count, 0) };
+    unsafe { write_actual_len(out_flags, 0) };
+    unsafe { write_actual_len(out_in_out, 0) };
+    if !out_break_mask.is_null() {
+        unsafe { core::ptr::write(out_break_mask, 0) };
+    }
+    if type_name.is_null() {
+        return ERR_NULL_POINTER;
+    }
+
+    // The type is the only input the capacity probe needs. Invalid type text
+    // falls back to the keyless budget here; a real call reports the parse error
+    // after the probe/capacity gates.
+    let type_result = unsafe { review_type_str(type_name) };
+    let ws_need = match &type_result {
+        Ok(type_name) => review_session_ws_len_for(type_name),
+        Err(_) => review_ws_len(),
+    };
+    if ws.is_null() {
+        unsafe { write_actual_len(out_used, ws_need) };
+        return OK;
+    }
+    // The session is the new required handle: validate it immediately after
+    // the pure probe so every real NULL-session call reports ERR_NULL_POINTER.
+    if session.is_null() {
+        return ERR_NULL_POINTER;
+    }
+    if (ws_len as usize) < ws_need {
+        unsafe { write_actual_len(out_used, ws_need) };
+        return to_ffi_code(&ShlosiloError::with_context(
+            ShlosiloErrorKind::BufferTooSmall,
+            crate::error::ErrorContext::RequiredLength(ws_need),
+        ));
+    }
+    if payload.is_null() || out_lines.is_null() {
+        return ERR_NULL_POINTER;
+    }
+
+    let result = ffi_catch_unwind!(|| -> Result<PackedReview, ShlosiloError> {
+        let t_str = type_result?;
+        let tag = crate::ur::ur_encode::UrTypeTag::from_name(t_str);
+        let needs_key = crate::ur::type_table::review_needs_key(t_str);
+        let payload_slice = unsafe {
+            checked_slice(
+                payload,
+                payload_len as usize,
+                crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
+                false,
+            )
+        }
+        .ok_or_else(|| err(ShlosiloErrorKind::UrPayloadTooLarge))?;
+        let mfp: Option<[u8; 4]> = if master_fingerprint.is_null() {
+            None
+        } else {
+            let s = unsafe { checked_slice(master_fingerprint, 4, 4, false) }
+                .ok_or_else(|| err(ShlosiloErrorKind::BufferKindMismatch))?;
+            Some([s[0], s[1], s[2], s[3]])
+        };
+        let net = Network::from_u8(u8::try_from(network).unwrap_or(0xff))
+            .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
+        // SAFETY: the prologue only excluded NULL. The caller's public Safety
+        // contract supplies the session handle's liveness and exclusivity; this
+        // dereference relies on that contract.
+        let session_ref = unsafe { &*session };
+        let view = if needs_key {
+            let sign_ws = unsafe { core::slice::from_raw_parts_mut(ws, ws_len as usize) };
+            let mut arena = [];
+            let mut recs = [];
+            let mut typed_data = [];
+            business::review::build_request(
+                business::review::ReviewKeys::Session(session_ref),
                 tag,
                 payload_slice,
                 net,
-                mfp.as_ref(),
-                arena,
-                recs,
-                typed_data,
-            )?;
-
-            // pack the lines NUL-separated into the caller buffer
-            let out =
-                unsafe { checked_slice_mut(out_lines, out_lines_len as usize, REVIEW_LINES_BUF) }
-                    .ok_or_else(|| err(ShlosiloErrorKind::BufferTooSmall))?;
-            let mut used = 0usize;
-            let mut count = 0usize;
-            for line in view.lines() {
-                let bytes = line.as_str().as_bytes();
-                if used + bytes.len() + 1 > out.len() {
-                    return Err(err(ShlosiloErrorKind::BufferTooSmall));
-                }
-                out[used..used + bytes.len()].copy_from_slice(bytes);
-                used += bytes.len();
-                out[used] = 0;
-                used += 1;
-                count += 1;
-            }
-            // S11a: the digest is written HERE, at the end of the successful path — a
-            // refusal returns long before this line, so it cannot hand out a digest for bytes
-            // it never showed. It covers `payload_slice`, the same slice `review::build`
-            // rendered, so it cannot drift from the page. Written through the raw pointer: a
-            // `&mut [u8]` captured by this closure is not `UnwindSafe` and would not compile.
-            if !out_reviewed_digest.is_null() {
-                let reviewed =
-                    crate::business::review_binding::ReviewedDigest::of(payload_slice)?.to_bytes();
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        reviewed.as_ptr(),
-                        out_reviewed_digest,
-                        reviewed.len(),
-                    )
-                };
-            }
-            Ok((
-                used,
-                count,
-                view.flags,
-                view.input_count,
-                view.output_count,
-                view.break_mask(),
-            ))
+                mfp,
+                business::review::ReviewWorkspace {
+                    arena: &mut arena,
+                    recs: &mut recs,
+                    typed_data: &mut typed_data,
+                    sign_ws,
+                },
+            )?
+        } else {
+            let review_ws = unsafe { carve_review_workspace(ws) }?;
+            business::review::build_request(
+                business::review::ReviewKeys::Session(session_ref),
+                tag,
+                payload_slice,
+                net,
+                mfp,
+                review_ws,
+            )?
+        };
+        unsafe {
+            pack_review_view(
+                &view,
+                out_lines,
+                out_lines_len,
+                payload_slice,
+                out_reviewed_digest,
+            )
         }
-    );
+    });
 
     match result {
-        Ok(Ok((used, count, flags, ins, outs, break_mask))) => {
-            unsafe { write_actual_len(out_used, used) };
-            unsafe { write_actual_len(out_line_count, count) };
-            unsafe { write_actual_len(out_flags, flags as usize) };
-            unsafe { write_actual_len(out_in_out, ((ins as usize) << 16) | outs as usize) };
+        Ok(Ok(packed)) => {
+            unsafe { write_actual_len(out_used, packed.used) };
+            unsafe { write_actual_len(out_line_count, packed.count) };
+            unsafe { write_actual_len(out_flags, packed.flags as usize) };
+            unsafe {
+                write_actual_len(
+                    out_in_out,
+                    ((packed.ins as usize) << 16) | packed.outs as usize,
+                )
+            };
             if !out_break_mask.is_null() {
-                unsafe { core::ptr::write(out_break_mask, break_mask) };
+                unsafe { core::ptr::write(out_break_mask, packed.break_mask) };
             }
             OK
         }
