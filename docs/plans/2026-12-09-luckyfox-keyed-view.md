@@ -32,7 +32,7 @@
 
 ### Task 2: Shell `WireView` seam
 
-**Status:** pending
+**Status:** ✅ Completed in `6d51210` (spec + quality PASS; shell feature-on 17, default 14, desktop 12, LuckyFox 336+15 tests; shell `thumbv7em` no_std check, clippy/fmt/diff check green). Refusal-order tests are mutation-verified.
 
 **Objective:** Thread a neutral wire-view selector through the shell without changing indexed defaults or pairing semantics.
 
