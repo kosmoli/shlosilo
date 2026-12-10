@@ -40,11 +40,21 @@ impl ExportPayload {
 }
 
 /// Build the selected shape with neutral LuckyFox product metadata.
+///
+/// Each export format fixes its own chain: Bitcoin shapes use Bitcoin mainnet
+/// and Monero JSON shapes use Monero mainnet.
 pub fn build_export(
     session: &KeySession,
     format: ExportFormat,
-    network: Network,
 ) -> Result<ExportPayload, ShlosiloError> {
+    let network = match format {
+        ExportFormat::UrCryptoAccount
+        | ExportFormat::BitcoinXpubUri
+        | ExportFormat::UrCryptoHdKey => Network::BitcoinMainnet,
+        ExportFormat::MoneroViewOnlyJsonUnlabelled | ExportFormat::MoneroViewOnlyJsonLabelled => {
+            Network::MoneroMainnet
+        }
+    };
     let labels = ExportLabels {
         label: Some("shlosilo"),
         key_name: Some("shlosilo"),
@@ -142,13 +152,20 @@ mod tests {
     fn every_format_matches_the_direct_payload_oracle() {
         let session = session();
         for format in ExportFormat::ALL {
-            let built = build_export(&session, format, Network::BitcoinMainnet)
+            let network = match format {
+                ExportFormat::UrCryptoAccount
+                | ExportFormat::BitcoinXpubUri
+                | ExportFormat::UrCryptoHdKey => Network::BitcoinMainnet,
+                ExportFormat::MoneroViewOnlyJsonUnlabelled
+                | ExportFormat::MoneroViewOnlyJsonLabelled => Network::MoneroMainnet,
+            };
+            let built = build_export(&session, format)
                 .unwrap_or_else(|error| panic!("{format:?} failed: {error:?}"));
             let mut oracle = vec![0u8; export_format::max_len()];
             let len = export_format::payload(
                 format,
                 session.seed().expose(),
-                Network::BitcoinMainnet,
+                network,
                 &labels(),
                 &mut oracle,
             )
@@ -201,6 +218,23 @@ mod tests {
     }
 
     #[test]
+    fn btc_export_formats_do_not_inherit_the_monero_product_network() {
+        let session = session();
+        for format in [
+            ExportFormat::UrCryptoAccount,
+            ExportFormat::BitcoinXpubUri,
+            ExportFormat::UrCryptoHdKey,
+        ] {
+            let built = build_export(&session, format)
+                .unwrap_or_else(|error| panic!("{format:?} failed: {error:?}"));
+            assert!(
+                !built.bytes().is_empty(),
+                "{format:?} produced an empty export"
+            );
+        }
+    }
+
+    #[test]
     fn ur_type_mapping_and_text_helpers_match_the_shapes() {
         let session = session();
         let expected = [
@@ -211,7 +245,7 @@ mod tests {
             None,
         ];
         for (format, type_name) in ExportFormat::ALL.into_iter().zip(expected) {
-            let built = build_export(&session, format, Network::BitcoinMainnet)
+            let built = build_export(&session, format)
                 .unwrap_or_else(|error| panic!("{format:?} failed: {error:?}"));
             assert_eq!(built.ur_type_name(), type_name, "{format:?} UR type name");
             match type_name {
@@ -247,18 +281,10 @@ mod tests {
     #[test]
     fn monero_label_changes_only_the_envelope_not_the_account_material() {
         let session = session();
-        let unlabelled = build_export(
-            &session,
-            ExportFormat::MoneroViewOnlyJsonUnlabelled,
-            Network::MoneroMainnet,
-        )
-        .expect("unlabelled Monero export");
-        let labelled = build_export(
-            &session,
-            ExportFormat::MoneroViewOnlyJsonLabelled,
-            Network::MoneroMainnet,
-        )
-        .expect("labelled Monero export");
+        let unlabelled = build_export(&session, ExportFormat::MoneroViewOnlyJsonUnlabelled)
+            .expect("unlabelled Monero export");
+        let labelled = build_export(&session, ExportFormat::MoneroViewOnlyJsonLabelled)
+            .expect("labelled Monero export");
         let unlabelled_text = unlabelled.text().expect("unlabelled JSON");
         let labelled_text = labelled.text().expect("labelled JSON");
         for field in ["primaryAddress", "privateViewKey"] {

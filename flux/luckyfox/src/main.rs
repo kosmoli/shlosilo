@@ -1400,22 +1400,21 @@ fn run_product_loop(
                                 enter_product_error(&mut carrier, &mut state, true);
                                 continue;
                             };
-                            let payload =
-                                match export::build_export(key_session, format, options.network) {
-                                    Ok(payload) => payload,
-                                    Err(error) => {
-                                        eprintln!("export: {:?}", error.kind);
-                                        teardown_product(
-                                            &mut session,
-                                            &mut memory,
-                                            &mut ki_count,
-                                            &mut history,
-                                            &mut carrier,
-                                        );
-                                        enter_product_error(&mut carrier, &mut state, true);
-                                        continue;
-                                    }
-                                };
+                            let payload = match export::build_export(key_session, format) {
+                                Ok(payload) => payload,
+                                Err(error) => {
+                                    eprintln!("export: {:?}", error.kind);
+                                    teardown_product(
+                                        &mut session,
+                                        &mut memory,
+                                        &mut ki_count,
+                                        &mut history,
+                                        &mut carrier,
+                                    );
+                                    enter_product_error(&mut carrier, &mut state, true);
+                                    continue;
+                                }
+                            };
 
                             // The payload is now self-contained. Drop the seed and all retained
                             // pairing state before any export bytes reach the carrier.

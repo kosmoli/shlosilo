@@ -133,6 +133,40 @@ fn scan_receipts(stdout: &str) -> Vec<&str> {
 }
 
 #[test]
+fn export_success_clears_the_session_before_the_next_export() {
+    let script = format!(
+        "input export\nscan plate {ABANDON_PLATE}\ninput select\ninput export\nscan cancel\n"
+    );
+    let output = run_dry_run_with_options(&script, None, "monero-mainnet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "export dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("ur:crypto-account") && stdout.contains("frames: 1"),
+        "the first export must produce its UR artifact:\n{stdout}"
+    );
+    let scans = scan_receipts(&stdout);
+    assert_eq!(
+        scans.len(),
+        2,
+        "plate import and the second export entry:\n{stdout}"
+    );
+    assert!(
+        scans[0].contains("004|KEY SESSION ALIVE"),
+        "the plate import must create a session:\n{}",
+        scans[0]
+    );
+    assert!(
+        !scans[1].contains("KEY SESSION ALIVE"),
+        "the second export entry must observe no session:\n{}",
+        scans[1]
+    );
+}
+
+#[test]
 fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
     let request = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/sparrow_frames.txt")
