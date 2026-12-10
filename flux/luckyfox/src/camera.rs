@@ -306,6 +306,15 @@ const MAP_SHARED: c_int = 0x01;
 /// `MAP_FAILED`, the one pointer value `mmap` returns on failure (`(void *)-1`).
 const MAP_FAILED: isize = -1;
 
+// ---- include/uapi/asm-generic/fcntl.h -------------------------------------------
+
+/// `O_NONBLOCK`: a `DQBUF` with no ready frame returns `EAGAIN` instead of waiting.
+const O_NONBLOCK: c_int = 0x0000_0800;
+/// `F_GETFL`: read the file status flags, including `O_NONBLOCK`.
+const F_GETFL: c_int = 3;
+/// `F_SETFL`: replace the mutable file status flags.
+const F_SETFL: c_int = 4;
+
 // ---- `off_t` ---------------------------------------------------------------------
 //
 // The one type in this file whose width depends on the C library rather than on the kernel,
@@ -329,6 +338,9 @@ type OffT = i64;
 type OffT = i32;
 
 extern "C" {
+    /// `int fcntl(int fd, int cmd, ...)`.
+    fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+
     /// `int ioctl(int fd, unsigned long request, ...)`.
     ///
     /// Declared rather than pulled from a crate, for the same reason as in [`crate::panel`]:
@@ -694,6 +706,25 @@ impl Camera {
         self.height
     }
 
+    /// Discard every frame already waiting in the driver without reading its pixels.
+    ///
+    /// The camera keeps streaming while product pages are shown, so a new scan can otherwise
+    /// dequeue a frame captured before the page transition. Collect at most [`BUFFER_COUNT`]
+    /// frames without requeueing, then return every buffer to the driver. The fixed bound keeps
+    /// a continuously streaming driver from making the drain run forever.
+    pub fn drain_queued(&mut self) -> io::Result<()> {
+        let fd = self.file.as_raw_fd();
+        with_nonblocking(fd, &self.device, || {
+            drain_buffers(
+                || dequeue(fd, &self.device).map(|(index, _bytesused)| index),
+                |index| {
+                    let length = self.plane_length(index)?;
+                    queue_buffer(fd, &self.device, index, length)
+                },
+            )
+        })
+    }
+
     /// Dequeue one frame, copy its Y plane into `out`, and hand the buffer straight back to
     /// the driver.
     ///
@@ -992,6 +1023,101 @@ fn ioctl_rw<T>(
     Ok(())
 }
 
+/// Add Linux's nonblocking status bit without disturbing the fd's other flags.
+const fn nonblocking_flags(flags: c_int) -> c_int {
+    flags | O_NONBLOCK
+}
+
+/// `F_GETFL`: the fd's current file status flags.
+fn file_flags(fd: c_int, device: &str) -> io::Result<c_int> {
+    // SAFETY: `F_GETFL` takes no optional argument; `fcntl` only reads the descriptor's
+    // status and returns it (or -1 with errno), so there is no pointer for the kernel to
+    // dereference.
+    let flags = unsafe { fcntl(fd, F_GETFL) };
+    if flags < 0 {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("{device}: fcntl F_GETFL failed: {error}"),
+        ));
+    }
+    Ok(flags)
+}
+
+/// `F_SETFL`: replace the fd's mutable file status flags.
+fn set_file_flags(fd: c_int, flags: c_int, device: &str) -> io::Result<()> {
+    // SAFETY: `F_SETFL` consumes exactly one `int` variadic argument. `flags` has that C
+    // type and is passed by value; there is no pointer or borrowed memory involved.
+    let rc = unsafe { fcntl(fd, F_SETFL, flags) };
+    if rc < 0 {
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("{device}: fcntl F_SETFL failed: {error}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Run one operation with `O_NONBLOCK` set, restoring the original flags on every path.
+fn with_nonblocking<T>(
+    fd: c_int,
+    device: &str,
+    operation: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let original = file_flags(fd, device)?;
+    let result = (|| {
+        set_file_flags(fd, nonblocking_flags(original), device)?;
+        operation()
+    })();
+    // Restore even when enabling nonblocking mode or the operation failed. If both the
+    // operation and restoration fail, retain the operation's error as the primary cause.
+    let restored = set_file_flags(fd, original, device);
+    match result {
+        Ok(value) => restored.map(|()| value),
+        Err(error) => Err(error),
+    }
+}
+
+/// Collect at most [`BUFFER_COUNT`] buffer indices, then requeue every collected buffer.
+///
+/// Requeueing is deliberately separate from dequeueing: a streaming driver could otherwise
+/// refill a just-requeued buffer forever. Cleanup is best-effort after the first error, which
+/// remains the returned error.
+fn drain_buffers(
+    mut dequeue: impl FnMut() -> io::Result<u32>,
+    mut requeue: impl FnMut(u32) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut indices = [None; BUFFER_COUNT as usize];
+    let mut count = 0;
+    let mut first_error = None;
+
+    for slot in &mut indices {
+        match dequeue() {
+            Ok(index) => {
+                *slot = Some(index);
+                count += 1;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => {
+                first_error = Some(error);
+                break;
+            }
+        }
+    }
+
+    for index in indices[..count].iter().flatten() {
+        if let Err(error) = requeue(*index) {
+            first_error.get_or_insert(error);
+        }
+    }
+
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
 /// Why `caps` is not a multiplanar streaming capture node, or `None` if it is.
 ///
 /// Pure, and separate from the ioctl, so a host test can pin the decision for the shapes that
@@ -1258,6 +1384,143 @@ fn c_string(bytes: &[u8]) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonblocking_mode_only_adds_the_nonblocking_status_bit() {
+        assert_eq!(O_NONBLOCK, 0x0000_0800);
+        assert_eq!(nonblocking_flags(0), O_NONBLOCK);
+        assert_eq!(nonblocking_flags(O_NONBLOCK), O_NONBLOCK);
+        let flags = 0x0000_0042 | 0x0000_0400;
+        assert_eq!(nonblocking_flags(flags), flags | O_NONBLOCK);
+    }
+
+    #[test]
+    fn with_nonblocking_restores_original_flags_after_success() {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/null")
+            .expect("/dev/null");
+        let fd = file.as_raw_fd();
+        let original = file_flags(fd, "/dev/null").expect("read original flags");
+        let original = original & !O_NONBLOCK;
+        set_file_flags(fd, original, "/dev/null").expect("clear nonblocking");
+
+        with_nonblocking(fd, "/dev/null", || {
+            assert_eq!(
+                file_flags(fd, "/dev/null").expect("read active flags"),
+                nonblocking_flags(original)
+            );
+            Ok(())
+        })
+        .expect("successful operation");
+
+        assert_eq!(
+            file_flags(fd, "/dev/null").expect("read restored flags"),
+            original
+        );
+    }
+
+    #[test]
+    fn with_nonblocking_restores_original_flags_after_an_error() {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/null")
+            .expect("/dev/null");
+        let fd = file.as_raw_fd();
+        let original = file_flags(fd, "/dev/null").expect("read original flags");
+        let original = original & !O_NONBLOCK;
+        set_file_flags(fd, original, "/dev/null").expect("clear nonblocking");
+
+        let error = with_nonblocking(fd, "/dev/null", || {
+            Err::<(), _>(io::Error::other("sentinel drain failure"))
+        })
+        .expect_err("the operation error must survive restoration");
+
+        assert!(error.to_string().contains("sentinel drain failure"));
+        assert_eq!(
+            file_flags(fd, "/dev/null").expect("read restored flags"),
+            original
+        );
+    }
+
+    #[test]
+    fn bounded_drain_stops_at_buffer_count_and_requeues_in_order() {
+        let mut dequeue_calls = 0;
+        let mut requeued = Vec::new();
+        drain_buffers(
+            || {
+                if dequeue_calls == BUFFER_COUNT {
+                    return Err(io::Error::from(io::ErrorKind::WouldBlock));
+                }
+                let index = dequeue_calls;
+                dequeue_calls += 1;
+                Ok(index)
+            },
+            |index| {
+                requeued.push(index);
+                Ok(())
+            },
+        )
+        .expect("bounded drain succeeds");
+
+        assert_eq!(dequeue_calls, BUFFER_COUNT);
+        assert_eq!(requeued, (0..BUFFER_COUNT).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn drain_requeues_collected_buffers_after_a_dequeue_error() {
+        let mut dequeue_calls = 0;
+        let mut requeued = Vec::new();
+        let error = drain_buffers(
+            || {
+                dequeue_calls += 1;
+                if dequeue_calls == 1 {
+                    Ok(3)
+                } else {
+                    Err(io::Error::other("first dequeue failure"))
+                }
+            },
+            |index| {
+                requeued.push(index);
+                Err(io::Error::other("later requeue failure"))
+            },
+        )
+        .expect_err("the dequeue failure must survive cleanup");
+
+        assert!(error.to_string().contains("first dequeue failure"));
+        assert_eq!(requeued, [3]);
+    }
+
+    #[test]
+    fn drain_requeues_every_buffer_and_keeps_the_first_requeue_error() {
+        let mut next = 0;
+        let mut requeued = Vec::new();
+        let error = drain_buffers(
+            || {
+                if next == BUFFER_COUNT {
+                    Err(io::Error::from(io::ErrorKind::WouldBlock))
+                } else {
+                    let index = next;
+                    next += 1;
+                    Ok(index)
+                }
+            },
+            |index| {
+                requeued.push(index);
+                Err(io::Error::other(if index == 0 {
+                    "first requeue failure"
+                } else {
+                    "later requeue failure"
+                }))
+            },
+        )
+        .expect_err("the first requeue failure must survive later cleanup");
+
+        assert!(error.to_string().contains("first requeue failure"));
+        assert_eq!(requeued, (0..BUFFER_COUNT).collect::<Vec<_>>());
+    }
 
     /// The design and implementation constants this module claims, restated where a host test
     /// can see them: the `const _` assertions above already fail the build, but these names

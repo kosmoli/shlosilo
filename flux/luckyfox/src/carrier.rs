@@ -961,6 +961,7 @@ impl<'a> BoardScan<'a> {
             product,
             decode_every,
         } = args;
+        camera.drain_queued()?;
         let decode = DecodeWorker::new(camera.width(), camera.height())?;
         Ok(BoardScan {
             camera,
