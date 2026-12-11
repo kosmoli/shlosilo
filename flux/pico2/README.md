@@ -296,13 +296,15 @@ exists to confirm the backlight polarity on hardware.
 
 ## On-device signing smoke
 
-At boot the firmware runs the three-step fixture flow once and stores the
-report; `console_report_task` re-serves it on the 20 s cycle:
+At boot the firmware runs the fixture flow once and stores the report;
+`console_report_task` re-serves it on the 20 s cycle:
 
 1. `create_account` — 64 x d6 dice fixture → mnemonic indices (word0 = 1565);
 2. `export_readonly` — m/44'/0'/0'/0/0 crypto-hdkey UR;
-3. `sign` — the eth-sign-request fixture UR → 89-byte `ur:eth-signature`
-   container (`r ‖ s ‖ v`, no origin).
+3. `sign` — only when the image declares `chain-eth`: the eth-sign-request
+   fixture UR → 89-byte `ur:eth-signature` container (`r ‖ s ‖ v`, no origin).
+   BTC-only images skip this leg, so boot does not print a spurious
+   `ChainKindUnsupported` failure.
 
 The fixtures and expected outputs are shared with `flux/host-sim/sim_l3.c`
 (the C-ABI oracle) and pinned on the host by `tests/pico2_smoke_parity.rs`
@@ -393,13 +395,11 @@ checking and conditioning bypassed, whereas this reader keeps the three
 health checks enabled and conditions accepted blocks (a different
 instantiation of the same rationale).
 
-**No entropy-accounting claim**: 256 output bits is a bit count, not a
-min-entropy statement — a vetted conditioner redistributes entropy and
-cannot create it. A conservative min-entropy bound for the output requires
-an SP 800-90B non-IID assessment of the raw noise source; that (together
-with multi-board / temperature / voltage / restart coverage and the
-current operating point being characterised on this board only) is an open
-item for the entropy-assurance milestone.
+**Entropy-assurance scope**: `docs/entropy-assurance.md` records the final
+v1.0 single-board, fixed-USB engineering assessment of the raw source and
+conditioned consumer path. It is not a CAVP-style certification. Multi-board,
+voltage, temperature, sustained-load, exact `ea_restart`-shape coverage and
+formal validation remain deferred by decision.
 
 Verified on hardware (2026-09-14, same session A/B, 512 units each):
 conditioned outputs pass the full quality suite (runs z **+1.30**, chi2
@@ -435,10 +435,10 @@ python3 flux/pico2/bench/trng_test.py --stress   # failure-prone config, expect 
 ```
 
 These are single-run sanity checks, not a certification — the hardware
-checks are the primary defense. The signing-path consumer (XMR randomness
-injection, §B.5 entropy parameter) will use `read_conditioned32`; wiring
-that path (and the entropy-assurance work above) is the next milestone —
-it is not connected yet.
+checks are the primary defense. The XMR signing path consumes
+`read_conditioned32` through the §B.5 entropy parameter; the bench-only
+`xmrseed` override replaces the TRNG read for byte-exact A/B. See
+`docs/entropy-assurance.md` for the assessed scope and deferred gaps.
 
 All TRNG access is serialized through a single owner (`trng::instance()`,
 an async mutex over one `Trng`): the "two consecutive accepted blocks
@@ -449,15 +449,17 @@ caller convention.
 
 Flashed and verified on hardware (2026-09-13/14, RP2350 board): BOOTSEL
 drag-and-drop works, the LED heartbeat runs, the USB console is live, the
-three-step signing flow runs on-device with byte-identical output to the
+fixture signing flow runs on-device with byte-identical output to the
 host oracle, and the serial bench channel signs host-fed fixtures — the
 ETH fixture (full hex match) and the 12.4 KiB Sparrow signet PSBT as 32
 multipart fragments (12544-byte signed output after the F-14 global-map fix, sha256 match).
 
 The hardware TRNG is characterised: checked operating point chain 4 /
 sample 200, conditioned consumer path verified, single-owner access (see
-above). Entropy accounting (SP 800-90B assessment of the raw source) and
-multi-board/environment validation are open items.
+above). The SP 800-90B raw-source assessment is complete for this RP2350
+board and fixed USB supply (see `docs/entropy-assurance.md`); multi-board,
+voltage, temperature, and sustained-load validation remain deferred by
+decision.
 
 XMR signing runs end-to-end on-device: the console accepts an
 `xmr-txunsigned` UR, fetches conditioned TRNG entropy (the §B.5
@@ -508,5 +510,5 @@ Next steps: P4 — the full interaction flow (scan -> UR parse -> detail ->
 O/X -> sign with TRNG -> result QR, phone wallet to pico2 with no PC in
 the loop) — and further XMR tuning from the phase tables (bp6 folding and
 CN are at their measured floors; bp5's remaining gap is the open one).
-Entropy assurance is complete — see
-`docs/entropy-assurance.md`.
+Entropy assurance v1.0 is complete for the assessed single-board, fixed-USB
+scope — see `docs/entropy-assurance.md`.
