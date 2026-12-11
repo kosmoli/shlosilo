@@ -1352,6 +1352,7 @@ fn deserialize_unsigned_tx_inner<'a>(
                 ExportedTransferDetails {
                     offset: 0,
                     size: 0,
+                    tuple_form: false,
                     details: crate::types::SliceVec::new(details_out),
                 }
             } else {

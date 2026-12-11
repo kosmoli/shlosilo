@@ -245,6 +245,7 @@ fn validate_curve_points_checks_pubkey_tx_pubkey_and_every_additional_key() {
         let transfers = ExportedTransferDetails {
             offset: 0,
             size: 1,
+            tuple_form: true,
             details,
         };
         assert_eq!(

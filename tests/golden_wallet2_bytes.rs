@@ -65,8 +65,8 @@ use shlosilo::chain::xmr::key_image_export::{
     decrypt_export_payload, generate_key_image_export, KEY_IMAGE_EXPORT_MAGIC, OUTPUT_EXPORT_MAGIC,
 };
 use shlosilo::chain::xmr::output_export::{
-    deserialize_key_images_into, serialize_key_images_into, ExportedTransferDetail,
-    ExportedTransferDetails, KEY_IMAGE_RECORD_LEN,
+    deserialize_key_images_into, serialize_key_images_into, serialize_output_export_into,
+    ExportedTransferDetail, ExportedTransferDetails, KEY_IMAGE_RECORD_LEN,
 };
 use shlosilo::chain::xmr::signed_txset::decrypt_signed_txset;
 use shlosilo::chain::xmr::unsigned_txset::{
@@ -512,6 +512,30 @@ fn golden_output_export_parses() {
     assert!(
         d0.additional_tx_keys.is_empty(),
         "golden output carries no additional tx keys"
+    );
+}
+
+/// The output-export writer must reproduce wallet2's decrypted plaintext
+/// byte-for-byte, not merely parse the same field values. The envelope is
+/// randomized and intentionally excluded; `plain` is the deterministic wire.
+#[test]
+fn golden_output_export_reserializes_byte_identically() {
+    let container: &[u8] = include_bytes!("fixtures/test0830_outputs_all.bin");
+    let view_sk = hex_to_32(TEST0830_VIEW_SK_HEX);
+    let (_pk1, _pk2, plain) = decrypt_export_payload(container, OUTPUT_EXPORT_MAGIC, &view_sk)
+        .expect("decrypt output export");
+    let mut pool: [ExportedTransferDetail; 8] =
+        core::array::from_fn(|_| ExportedTransferDetail::default());
+    let details =
+        ExportedTransferDetails::from_bytes(&plain, &mut pool).expect("parse golden export");
+
+    let mut out = vec![0u8; plain.len()];
+    let written =
+        serialize_output_export_into(&details, &mut out).expect("serialize output export");
+    assert_eq!(
+        &out[..written],
+        &plain[..],
+        "output export parse→write must reproduce wallet2 plaintext byte-for-byte"
     );
 }
 

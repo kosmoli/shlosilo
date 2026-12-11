@@ -41,6 +41,9 @@ use crate::types::SliceVec;
 /// A single transfer detail (aligned with keystone `ExportedTransferDetail`).
 #[derive(Clone, Default)]
 pub struct ExportedTransferDetail {
+    /// Wire `version` field. Parsing ignores it semantically, but the writer
+    /// preserves it so parse→write can reproduce the original bytes.
+    pub version: u64,
     pub pubkey: [u8; 32],
     pub internal_output_index: u64,
     pub global_output_index: u64,
@@ -62,6 +65,7 @@ pub struct ExportedTransferDetail {
 impl core::fmt::Debug for ExportedTransferDetail {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ExportedTransferDetail")
+            .field("version", &self.version)
             .field("pubkey", &self.pubkey)
             .field("internal_output_index", &self.internal_output_index)
             .field("global_output_index", &self.global_output_index)
@@ -103,6 +107,9 @@ impl ExportedTransferDetail {
 pub struct ExportedTransferDetails<'a> {
     pub offset: u64,
     pub size: u64,
+    /// True for the full `3 / offset / size / count` tuple, false for the
+    /// one-byte empty short form. Preserved for byte-identical re-serialization.
+    pub tuple_form: bool,
     pub details: SliceVec<'a, ExportedTransferDetail>,
 }
 
@@ -197,6 +204,7 @@ impl ExportedTransferDetails<'_> {
             return Ok(ExportedTransferDetails {
                 offset: 0,
                 size: 0,
+                tuple_form: false,
                 details: SliceVec::new(details_out),
             });
         }
@@ -212,8 +220,8 @@ impl ExportedTransferDetails<'_> {
 
         let mut details = SliceVec::new(details_out);
         for _ in 0.._value_size {
-            // version field ignored
-            let _version = read_varint(bytes, &mut off)?;
+            // version field ignored semantically, preserved for byte-identical writing
+            let version = read_varint(bytes, &mut off)?;
             let pubkey = read_u8_32(bytes, &mut off)?;
             let internal_output_index = read_varint(bytes, &mut off)?;
             let global_output_index = read_varint(bytes, &mut off)?;
@@ -248,6 +256,7 @@ impl ExportedTransferDetails<'_> {
             };
 
             details.push(ExportedTransferDetail {
+                version,
                 pubkey,
                 internal_output_index,
                 global_output_index,
@@ -270,9 +279,74 @@ impl ExportedTransferDetails<'_> {
         Ok(ExportedTransferDetails {
             offset,
             size: _value_offset,
+            tuple_form: true,
             details,
         })
     }
+}
+
+fn write_varint<S: crate::types::push::Sink>(mut value: u64, out: &mut S) -> Result<()> {
+    loop {
+        let mut byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out.put_u8(byte)?;
+        if value == 0 {
+            return Ok(());
+        }
+    }
+}
+
+/// Serialize an output export in the wallet2 / keystone wire shape.
+///
+/// This is the write-side companion of [`ExportedTransferDetails::from_bytes`].
+/// It preserves the tuple-vs-short-empty form and every record field, including
+/// the otherwise semantically ignored `version`, so a real wallet2 plaintext can
+/// be parsed and written back byte-for-byte.
+pub fn write_output_export<S: crate::types::push::Sink>(
+    export: &ExportedTransferDetails<'_>,
+    out: &mut S,
+) -> Result<()> {
+    if !export.tuple_form {
+        if export.offset != 0 || export.size != 0 || !export.details.is_empty() {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
+        return out.put_u8(0);
+    }
+
+    write_varint(3, out)?;
+    write_varint(export.offset, out)?;
+    write_varint(export.size, out)?;
+    write_varint(export.details.len() as u64, out)?;
+    for detail in export.details.iter() {
+        write_varint(detail.version, out)?;
+        out.put(&detail.pubkey)?;
+        write_varint(detail.internal_output_index, out)?;
+        write_varint(detail.global_output_index, out)?;
+        out.put(&detail.tx_pubkey)?;
+        out.put_u8(detail.flags)?;
+        write_varint(detail.amount, out)?;
+        write_varint(detail.additional_tx_keys.len() as u64, out)?;
+        for key in detail.additional_tx_keys.iter() {
+            out.put(&**key)?;
+        }
+        write_varint(u64::from(detail.major), out)?;
+        write_varint(u64::from(detail.minor), out)?;
+    }
+    Ok(())
+}
+
+/// Serialize into a caller buffer; returns bytes written.
+pub fn serialize_output_export_into(
+    export: &ExportedTransferDetails<'_>,
+    out: &mut [u8],
+) -> Result<usize> {
+    use crate::types::push::SinkCursor;
+    let mut writer = SinkCursor::new(out);
+    write_output_export(export, &mut writer)?;
+    Ok(writer.pos())
 }
 
 /// The wire of key-image-with-signature: a continuous stream of `[32B image][64B signature]` records,
@@ -406,6 +480,135 @@ mod tests {
         assert_eq!(
             read_varint(&overflow, &mut off).unwrap_err().kind,
             ShlosiloErrorKind::EncodingInvalidFormat
+        );
+    }
+
+    #[test]
+    fn writer_preserves_empty_forms_and_varint_boundaries() {
+        let mut pool: [ExportedTransferDetail; 1] =
+            core::array::from_fn(|_| ExportedTransferDetail::default());
+        for wire in [&[0u8][..], &[3u8, 0, 0, 0][..]] {
+            let parsed =
+                ExportedTransferDetails::from_bytes(wire, &mut pool).expect("parse empty export");
+            let mut out = [0u8; 8];
+            let n = serialize_output_export_into(&parsed, &mut out).expect("write empty export");
+            assert_eq!(&out[..n], wire, "empty form must keep its original shape");
+        }
+
+        let details = SliceVec::new(&mut pool);
+        let export = ExportedTransferDetails {
+            offset: 128,
+            size: u64::MAX,
+            tuple_form: true,
+            details,
+        };
+        let mut out = [0u8; 16];
+        let n = serialize_output_export_into(&export, &mut out).expect("write varints");
+        assert_eq!(
+            &out[..n],
+            &[3, 0x80, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0],
+            "writer must emit canonical LEB128 at the 7-bit and u64 boundaries"
+        );
+    }
+
+    #[test]
+    fn writer_rejects_inconsistent_short_form() {
+        let mut pool: [ExportedTransferDetail; 1] =
+            core::array::from_fn(|_| ExportedTransferDetail::default());
+        let mut details = SliceVec::new(&mut pool);
+        details
+            .push(ExportedTransferDetail::default())
+            .expect("one detail");
+        let export = ExportedTransferDetails {
+            offset: 0,
+            size: 1,
+            tuple_form: false,
+            details,
+        };
+        let mut out = [0u8; 8];
+        assert_eq!(
+            serialize_output_export_into(&export, &mut out)
+                .unwrap_err()
+                .kind,
+            ShlosiloErrorKind::EncodingInvalidFormat
+        );
+    }
+
+    #[test]
+    fn writer_pins_multiple_records_and_additional_keys() {
+        use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
+        use curve25519_dalek::scalar::Scalar;
+
+        let point = |n: u64| {
+            (ED25519_BASEPOINT_TABLE * &Scalar::from(n))
+                .compress()
+                .to_bytes()
+        };
+        let (pk1, pk2, tx_pubkey, additional_key) = (point(1), point(2), point(3), point(4));
+
+        let mut pool: [ExportedTransferDetail; 2] =
+            core::array::from_fn(|_| ExportedTransferDetail::default());
+        let mut details = SliceVec::new(&mut pool);
+        details
+            .push(ExportedTransferDetail {
+                version: 1,
+                pubkey: pk1,
+                internal_output_index: 1,
+                global_output_index: 2,
+                tx_pubkey,
+                flags: 0x0c,
+                amount: 100,
+                additional_tx_keys: heapless::Vec::from_slice(&[zeroize::Zeroizing::new(
+                    additional_key,
+                )])
+                .unwrap(),
+                major: 0,
+                minor: 0,
+            })
+            .expect("first detail");
+        details
+            .push(ExportedTransferDetail {
+                version: 2,
+                pubkey: pk2,
+                internal_output_index: 3,
+                global_output_index: 4,
+                tx_pubkey,
+                flags: 0x01,
+                amount: 200,
+                additional_tx_keys: heapless::Vec::new(),
+                major: 1,
+                minor: 2,
+            })
+            .expect("second detail");
+
+        let export = ExportedTransferDetails {
+            offset: 7,
+            size: 9,
+            tuple_form: true,
+            details,
+        };
+        let mut out = [0u8; 256];
+        let written = serialize_output_export_into(&export, &mut out).expect("write export");
+
+        // Independent expected byte layout: header, then two records. The first
+        // record carries one additional tx key; the second carries none.
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&[3, 7, 9, 2, 1]);
+        expected.extend_from_slice(&pk1);
+        expected.extend_from_slice(&[1, 2]);
+        expected.extend_from_slice(&tx_pubkey);
+        expected.extend_from_slice(&[0x0c, 100, 1]);
+        expected.extend_from_slice(&additional_key);
+        expected.extend_from_slice(&[0, 0]);
+        expected.extend_from_slice(&[2]);
+        expected.extend_from_slice(&pk2);
+        expected.extend_from_slice(&[3, 4]);
+        expected.extend_from_slice(&tx_pubkey);
+        expected.extend_from_slice(&[0x01, 0xc8, 0x01, 0, 1, 2]);
+        assert_eq!(
+            &out[..written],
+            expected.as_slice(),
+            "writer must preserve record order and additional-key bytes"
         );
     }
 
