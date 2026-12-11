@@ -3,7 +3,7 @@
 # `true` means "the product path uses it", never "the library contains it". The vocabulary
 # (capabilities/_primitives.toml) is the only place a name is defined; a name that is not in it
 # is a hard error, and a name whose scope is shared/library cannot be declared here at all.
-schema_version = 1
+schema_version = 2
 
 [chain]
 name = "btc"
@@ -23,7 +23,8 @@ bip32 = true
 
 [address_encodings]
 base58check = true   # P2PKH / P2SH
-bech32 = true        # segwit v0 (v1..v16 rule split lands with C2)
+bech32 = true        # segwit v0 (BIP-173)
+bech32m = true       # segwit v1..v16 (BIP-350; taproot v1)
 
 [containers]
 psbt = true

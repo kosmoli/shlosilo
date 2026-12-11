@@ -5,7 +5,7 @@
 #     actually uses is monero_reduce_scalar (business/export_format.rs::monero_material).
 #   * fcmp — not wired into the signing flow.
 # Declaring either would be the exact confusion this table exists to prevent.
-schema_version = 1
+schema_version = 2
 
 [chain]
 name = "xmr"

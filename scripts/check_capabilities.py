@@ -13,10 +13,18 @@ What this checks (C1 scope — deliberately narrow, see "Scope" below):
                     the product does not use is how a capability table turns into
                     marketing).
 
-Scope (stated on every run, and deliberately asserted): primitives are NOT cargo
-features yet, so nothing here proves a dependency closure. The closure check
-(`CARGO_FEATURE_PRIM_*` == closure(declared)) arrives with C3, when `prim-*` exist.
-This gate is an ARCHITECTURE TRIPWIRE, not a dependency proof.
+Schema v2 adds optional `functions` matchers: when present, `sources` is the
+module that must exist and `functions` are exact `module::function` names that
+must have a public non-test definition there. Matching accepts the canonical
+`crate::` / `shlosilo::` path or the bare module identifier. This lets variants
+sharing one module (bech32 vs bech32m) be attributed independently instead of
+over-declaring both.
+
+Scope (stated on every run, and deliberately asserted): this gate checks source
+attribution and the `chain-* -> prim-*` root sets declared by Cargo. It does
+not prove the full dependency closure of every primitive; that remains a
+separate build-graph question. This gate is an ARCHITECTURE TRIPWIRE, not a
+dependency proof.
 
 Fail-closed rules: an unknown key, an unknown section, an unparsable file, a
 capability with no source mapping, or an empty scan is an ERROR (exit != 0), never a
@@ -49,7 +57,7 @@ SECTIONS = (
     "ur_codecs",
 )
 # Fields a capability may carry in the vocabulary table.
-VOCAB_FIELDS = {"sources", "crates", "scope", "note", "feature"}
+VOCAB_FIELDS = {"sources", "crates", "functions", "scope", "note", "feature"}
 # scope=chain   the capability belongs to a chain; that chain declares it
 # scope=shared  product-wide machinery (export/derivation plumbing); no chain owns it
 # scope=library implemented for a chain this product does not sign for yet; NO chain may
@@ -64,9 +72,9 @@ EXIT_ORPHAN = 12
 EXIT_BLIND = 14
 
 BANNER = (
-    "CAPSCOPE scope: source-level attribution ONLY. Primitives are not cargo features\n"
-    "  yet, so this run does NOT prove a dependency closure; the closure check\n"
-    "  (CARGO_FEATURE_PRIM_* == closure(declared)) is enforced from C3."
+    "CAPSCOPE scope: source-level attribution + cargo chain/primitive root sets.\n"
+    "  This run does NOT prove the full dependency closure of every primitive;\n"
+    "  that remains a separate build-graph question."
 )
 
 
@@ -87,13 +95,114 @@ def load(path):
         raise Fail(EXIT_SHAPE, f"{path}: cannot parse ({exc})")
 
 
+def strip_rust_comments_and_strings(text):
+    """Blank comments and string literals while preserving offsets/newlines."""
+    out = []
+    i = 0
+    state = "code"
+    block_depth = 0
+    while i < len(text):
+        if state == "code":
+            if text.startswith("//", i):
+                out.extend("  ")
+                i += 2
+                state = "line_comment"
+            elif text.startswith("/*", i):
+                out.extend("  ")
+                i += 2
+                block_depth = 1
+                state = "block_comment"
+            elif text[i] == '"':
+                out.append(" ")
+                i += 1
+                state = "string"
+            else:
+                out.append(text[i])
+                i += 1
+        elif state == "line_comment":
+            if text[i] == "\n":
+                out.append("\n")
+                state = "code"
+            else:
+                out.append(" ")
+            i += 1
+        elif state == "block_comment":
+            if text.startswith("/*", i):
+                out.extend("  ")
+                i += 2
+                block_depth += 1
+            elif text.startswith("*/", i):
+                out.extend("  ")
+                i += 2
+                block_depth -= 1
+                if block_depth == 0:
+                    state = "code"
+            else:
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+        else:  # string literal
+            if text[i] == "\\":
+                out.append(" ")
+                i += 1
+                if i < len(text):
+                    out.append("\n" if text[i] == "\n" else " ")
+                    i += 1
+            elif text[i] == '"':
+                out.append(" ")
+                i += 1
+                state = "code"
+            else:
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+    return "".join(out)
+
+
+def strip_cfg_test_items(text):
+    """Remove `#[cfg(...test...)]` items, including their bodies/signatures."""
+    pattern = re.compile(r"#\s*\[\s*cfg\s*\([^\]]*\btest\b[^\]]*\)\s*\]")
+    chars = list(text)
+    for match in pattern.finditer(text):
+        start = match.start()
+        brace = text.find("{", match.end())
+        if brace < 0:
+            continue
+        depth = 0
+        end = None
+        for i in range(brace, len(text)):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    break
+        if end is None:
+            continue
+        for i in range(start, end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
+def public_fn_exists(source, function):
+    """True only for a public, non-test, top-level function definition."""
+    cleaned = strip_rust_comments_and_strings(source)
+    cleaned = strip_cfg_test_items(cleaned)
+    rx = re.compile(r"\bpub(?:\([^)]*\))?\s+(?:async\s+)?fn\s+" + re.escape(function) + r"\b")
+    for match in rx.finditer(cleaned):
+        depth = cleaned.count("{", 0, match.start()) - cleaned.count("}", 0, match.start())
+        if depth == 0:
+            return True
+    return False
+
+
 def load_vocab(caps):
     doc = load(caps / "_primitives.toml")
     unknown = set(doc) - {"schema_version"} - set(SECTIONS)
     if unknown:
         raise Fail(EXIT_SHAPE, f"_primitives.toml: unknown top-level keys {sorted(unknown)}")
-    if doc.get("schema_version") != 1:
-        raise Fail(EXIT_SHAPE, "_primitives.toml: schema_version must be 1")
+    if doc.get("schema_version") != 2:
+        raise Fail(EXIT_SHAPE, "_primitives.toml: schema_version must be 2")
 
     vocab = {}
     for section in SECTIONS:
@@ -131,6 +240,39 @@ def load_vocab(caps):
                         f"_primitives.toml: {section}.{name} source '{src}' does not exist "
                         f"(looked for {mod_path} and {mod_dir})",
                     )
+            functions = entry.get("functions", [])
+            if not isinstance(functions, list) or any(not isinstance(fn, str) for fn in functions):
+                raise Fail(
+                    EXIT_SHAPE,
+                    f"_primitives.toml: {section}.{name}.functions must be a list of strings",
+                )
+            for fn in functions:
+                if "::" not in fn:
+                    raise Fail(
+                        EXIT_SHAPE,
+                        f"_primitives.toml: {section}.{name}.function '{fn}' must be module::function",
+                    )
+                module, function = fn.rsplit("::", 1)
+                if not module or not function.isidentifier():
+                    raise Fail(
+                        EXIT_SHAPE,
+                        f"_primitives.toml: {section}.{name}.function '{fn}' is not a Rust path",
+                    )
+                if module not in sources:
+                    raise Fail(
+                        EXIT_SHAPE,
+                        f"_primitives.toml: {section}.{name}.function '{fn}' module '{module}' "
+                        f"is not listed in sources {sources}",
+                    )
+                source_path = FORMS.joinpath(*module.replace("::", "/").split("/")).with_suffix(".rs")
+                if not source_path.is_file():
+                    source_path = FORMS.joinpath(*module.replace("::", "/").split("/"), "mod.rs")
+                if not public_fn_exists(source_path.read_text(encoding="utf-8"), function):
+                    raise Fail(
+                        EXIT_SHAPE,
+                        f"_primitives.toml: {section}.{name}.function '{fn}' has no public "
+                        f"non-test definition in {source_path}",
+                    )
             scope = entry.get("scope", "chain")
             if scope not in SCOPES:
                 raise Fail(EXIT_SHAPE, f"_primitives.toml: {section}.{name}.scope must be one of "
@@ -139,6 +281,7 @@ def load_vocab(caps):
                 "section": section,
                 "sources": list(sources),
                 "crates": list(crates),
+                "functions": list(functions),
                 "scope": scope,
                 "feature": entry.get("feature"),
             }
@@ -156,8 +299,8 @@ def load_chains(caps, vocab):
         unknown = set(doc) - CHAIN_KEYS
         if unknown:
             raise Fail(EXIT_SHAPE, f"{path.name}: unknown top-level keys {sorted(unknown)}")
-        if doc.get("schema_version") != 1:
-            raise Fail(EXIT_SHAPE, f"{path.name}: schema_version must be 1")
+        if doc.get("schema_version") != 2:
+            raise Fail(EXIT_SHAPE, f"{path.name}: schema_version must be 2")
         meta = doc.get("chain")
         if not isinstance(meta, dict):
             raise Fail(EXIT_SHAPE, f"{path.name}: missing [chain] table")
@@ -212,14 +355,33 @@ def load_chains(caps, vocab):
 
 
 def build_matchers(vocab):
-    """Longest module path wins, so `ur::codec::crypto_psbt` is not read as `ur`."""
+    """Longest path wins; `functions` narrows a shared module to exact calls."""
     items = []
     for name, meta in vocab.items():
-        for src in meta["sources"]:
-            items.append((len(src), name, src))
-    items.sort(reverse=True)
-    matchers = [(name, re.compile(r"\b(?:crate|shlosilo)::" + re.escape(src) + r"\b"))
-                for _, name, src in items]
+        if meta.get("functions"):
+            for fn in meta["functions"]:
+                module, function = fn.rsplit("::", 1)
+                module_ident = module.rsplit("::", 1)[-1]
+                qualified = (
+                    r"(?<![\w:])(?:crate|shlosilo)::"
+                    + re.escape(module)
+                    + r"\s*::\s*"
+                    + re.escape(function)
+                )
+                bare = (
+                    r"(?<![\w:])"
+                    + re.escape(module_ident)
+                    + r"\s*::\s*"
+                    + re.escape(function)
+                )
+                pattern = r"(?:" + qualified + r"|" + bare + r")\b"
+                items.append((len(fn), name, pattern))
+        else:
+            for src in meta["sources"]:
+                pattern = r"\b(?:crate|shlosilo)::" + re.escape(src) + r"\b"
+                items.append((len(src), name, pattern))
+    items.sort(key=lambda item: item[0], reverse=True)
+    matchers = [(name, re.compile(pattern)) for _, name, pattern in items]
     crate_matchers = []
     for name, meta in vocab.items():
         for crate in meta["crates"]:
@@ -401,51 +563,167 @@ def self_test():
 
     cases = []
 
-    def fixture(label, code, mutate=None, delete=()):
+    def run_caps(caps):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = run(caps=caps)
+        except Fail as exc:
+            return exc.code, stdout.getvalue() + stderr.getvalue(), f"{exc.code}: {exc}"
+        return rc, stdout.getvalue() + stderr.getvalue(), f"returned {rc}"
+
+    # A negative fixture is meaningless if the unmutated tree is already red.
+    baseline_rc, _, baseline_detail = run_caps(CAPS)
+    cases.append(("baseline real tree is green", baseline_rc == 0, baseline_detail))
+
+    def fixture(label, code, mutate=None, delete=(), mutate_vocab=None, expect_text=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = Path(tmp)
             for src in CAPS.glob("*.toml"):
                 if src.name in delete:
                     continue
                 (tmpdir / src.name).write_bytes(src.read_bytes())
+            applied = bool(delete)
             for name in ("btc.toml", "eth.toml", "xmr.toml"):
                 tgt = tmpdir / name
                 if not tgt.is_file():
                     continue
-                text = tgt.read_text(encoding="utf-8")
-                tgt.write_text(mutate(text) if mutate else text, encoding="utf-8")
-            # Two ways to go red: a Fail (shape problems, raised while loading) and a non-zero
-            # RETURN CODE (attribution / orphan problems, collected then reported). A
-            # fixture that only watched exceptions reported four live checks as "no red".
-            try:
-                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                    rc = run(caps=tmpdir)
-            except Fail as exc:
-                cases.append((label, exc.code == code, f"{exc.code}: {exc}"))
-            else:
-                cases.append((label, rc == code,
-                              f"returned {rc}" if rc != code else "red as expected"))
-            finally:
-                pass
+                original = tgt.read_text(encoding="utf-8")
+                changed = mutate(original) if mutate else original
+                applied |= changed != original
+                tgt.write_text(changed, encoding="utf-8")
+            if mutate_vocab:
+                vocab_path = tmpdir / "_primitives.toml"
+                original = vocab_path.read_text(encoding="utf-8")
+                changed = mutate_vocab(original)
+                applied |= changed != original
+                vocab_path.write_text(changed, encoding="utf-8")
+            rc, output, detail = run_caps(tmpdir)
+            text_ok = expect_text is None or expect_text in (output + detail)
+            ok = applied and rc == code and text_ok
+            cases.append((label, ok, f"applied={applied}; {detail}; {output[-400:]}"))
 
     fixture("declaring a library-only primitive is refused", EXIT_SHAPE,
             lambda d: d.replace("[signatures]\n", "[signatures]\nfcmp = true\n")
-                      if "[signatures]" in d else d)
+                      if "[signatures]" in d else d,
+            expect_text="scope is library")
     fixture("a false entry is refused", EXIT_SHAPE,
             lambda d: d.replace("[signatures]\n", "[signatures]\nclsag = false\n")
-                      if "[signatures]" in d else d)
+                      if "[signatures]" in d else d,
+            expect_text="only `true`")
     fixture("an unknown capability name is refused", EXIT_SHAPE,
             lambda d: d.replace("[signatures]\n", "[signatures]\nnot_a_thing = true\n")
-                      if "[signatures]" in d else d)
-    # These two run against the REAL forms tree, so they prove the scan direction is live:
+                      if "[signatures]" in d else d,
+            expect_text="not in the vocabulary")
+    # These run against the REAL forms tree, so they prove the scan direction is live.
     fixture("removing a declared capability makes attribution fail", EXIT_ATTRIBUTION,
-            lambda d: d.replace("ecdsa = true", "# removed"))
+            lambda d: d.replace("ecdsa = true", "# removed"),
+            expect_text="references 'ecdsa'")
+    fixture("removing bech32m makes taproot attribution fail", EXIT_ATTRIBUTION,
+            lambda d: d.replace("bech32m = true", "# removed"),
+            expect_text="references 'bech32m'")
     fixture("a chain directory without a declaration is refused", EXIT_ATTRIBUTION,
-            delete=("btc.toml",))
+            delete=("btc.toml",), expect_text="does not")
+
+    # Schema v2 shape failures: the function must belong to a declared source,
+    # the module must exist, and a public non-test definition must be present.
+    fixture("function module missing from sources is refused", EXIT_SHAPE,
+            mutate_vocab=lambda d: d.replace(
+                'functions = ["encoding::bech32::encode"]',
+                'functions = ["encoding::base64::encode_std"]'),
+            expect_text="not listed in sources")
+    fixture("function source module file missing is refused", EXIT_SHAPE,
+            mutate_vocab=lambda d: d.replace(
+                'sources = ["encoding::bech32"], functions = ["encoding::bech32::encode"]',
+                'sources = ["encoding::bech32", "encoding::missing"], '
+                'functions = ["encoding::missing::encode"]'),
+            expect_text="source 'encoding::missing' does not exist")
+    fixture("function definition missing is refused", EXIT_SHAPE,
+            mutate_vocab=lambda d: d.replace(
+                'functions = ["encoding::bech32::encode"]',
+                'functions = ["encoding::bech32::not_a_function"]'),
+            expect_text="no public non-test definition")
+
+    # Function-level matchers must separate variants that share one module. A
+    # module-path-only matcher lights both entries on either call and is exactly
+    # the over-declaration this schema v2 field exists to prevent.
+    variant_vocab = {
+        "bech32": {
+            "sources": ["encoding::bech32"],
+            "functions": ["encoding::bech32::encode"],
+            "crates": [],
+        },
+        "bech32m": {
+            "sources": ["encoding::bech32"],
+            "functions": ["encoding::bech32::encode_m"],
+            "crates": [],
+        },
+    }
+    variant_matchers, _ = build_matchers(variant_vocab)
+    for label, text, want in [
+        ("bech32 matcher ignores encode_m", "bech32::encode(hrp, &data)", {"bech32"}),
+        ("bech32m matcher ignores encode", "bech32::encode_m(hrp, &data)", {"bech32m"}),
+        (
+            "qualified bech32m matcher is exact",
+            "crate::encoding::bech32::encode_m(hrp, &data)",
+            {"bech32m"},
+        ),
+        (
+            "foreign module prefix is not bech32m",
+            "other::bech32::encode_m(hrp, &data)",
+            set(),
+        ),
+        (
+            "foreign crate suffix is not bech32m",
+            "mycrate::encoding::bech32::encode_m(hrp, &data)",
+            set(),
+        ),
+        (
+            "foreign shlosilo suffix is not bech32m",
+            "fooshlosilo::encoding::bech32::encode_m(hrp, &data)",
+            set(),
+        ),
+    ]:
+        got = {name for name, rx in variant_matchers if rx.search(text)}
+        cases.append((label, got == want, f"got {sorted(got)}, want {sorted(want)}"))
+
+    for label, source, function, want in [
+        ("public fn definition is accepted", "pub fn encode() {}", "encode", True),
+        ("pub(crate) fn definition is accepted", "pub(crate) fn encode() {}", "encode", True),
+        ("commented fn is not a definition", "// pub fn encode() {}", "encode", False),
+        (
+            "test-only fn is not a production definition",
+            "#[cfg(test)] mod tests { pub fn encode() {} }",
+            "encode",
+            False,
+        ),
+        (
+            "test-only fn item is not a production definition",
+            "#[cfg(test)] pub fn encode() {}",
+            "encode",
+            False,
+        ),
+        (
+            "string text is not a definition",
+            'const TEXT: &str = "pub fn encode() {}";',
+            "encode",
+            False,
+        ),
+        (
+            "nested production module is not the module path",
+            "mod nested { pub fn encode() {} }",
+            "encode",
+            False,
+        ),
+        ("encode_m does not satisfy encode", "pub fn encode_m() {}", "encode", False),
+    ]:
+        got = public_fn_exists(source, function)
+        cases.append((label, got == want, f"got {got}, want {want}"))
 
     failed = [c for c in cases if not c[1]]
     for label, ok, detail in cases:
-        print(("ok   " if ok else "FAIL ") + label + ("" if ok else f" :: {detail}"))
+        print((("ok   " if ok else "FAIL ") + label + ("" if ok else f" :: {detail}")))
     print("CAPSCOPE self-test: " + ("all negative fixtures went red" if not failed
                                     else f"{len(failed)} fixture(s) did not go red"))
     return 0 if not failed else EXIT_SHAPE

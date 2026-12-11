@@ -5,10 +5,13 @@
 #   * `cargo` `chain-*` / `prim-*` — the MECHANISM (additive features; `chain-*` implies `prim-*`).
 #   * `limits/<profile>.toml`     — resource ceilings only (never a chain set).
 #
-# `sources` names the module that implements the primitive TODAY. The names on the left are the
-# target vocabulary from the chain-axis design; where the source has not been split yet (the
-# address layer is re-cut in C2), the note says so and C2 updates this table. A capability whose
-# `sources` are empty would make the scanner blind rather than green, so that is a hard error.
+# `sources` names the module that implements the primitive TODAY. `functions`
+# optionally narrows a shared module to exact Rust calls (schema v2), so two
+# variants in one module do not light each other up. The names on the left are
+# the target vocabulary from the chain-axis design; where the source has not
+# been split yet (the address layer is re-cut in C2), the note says so and C2
+# updates this table. A capability with both `sources` and `crates` empty would
+# make the scanner blind rather than green, so that is a hard error.
 #
 # scope decides who may declare it:
 #   chain    — belongs to a chain; that chain declares it, and declaring it means "the product
@@ -18,7 +21,7 @@
 #   library  — implemented for a chain this product does not sign for yet. Referencing it is
 #              allowed (and reported); declaring it in a chain file is a hard error.
 
-schema_version = 1
+schema_version = 2
 
 [curves]
 secp256k1     = { sources = ["curve_primitive::secp256k1"], feature = "prim-secp256k1" }
@@ -53,12 +56,12 @@ icarus_ed25519       = { sources = ["derivation::icarus_ed25519"], scope = "libr
 # `address::*` chain modules, several of which are stubs. Point each name at the code that
 # actually implements it.
 #
-# The variant split (plain vs check base58, bech32 vs bech32m, hex vs EIP-55) is NOT expressed as
-# separate entries yet: this scanner matches module paths, so two entries sharing one module would
-# both light up on every reference and force chains to over-declare. The split lands with the
-# function-level matcher (follow-up), and the notes below record which API call is which variant.
+# The variant split is expressed with function-level matchers: `bech32` and
+# `bech32m` share `encoding::bech32` but call different encoders, so a chain
+# that only uses one variant must not be forced to declare the other.
 base58check   = { sources = ["encoding::base58"], note = "base58::encode_check_into (double-SHA256). The payload — version byte + HASH160 / script hash / account id — is chain assembly; the same module also carries plain base58::encode_into, which no wired chain uses today", feature = "prim-base58check" }
-bech32        = { sources = ["encoding::bech32"], note = "bech32::encode (BIP-173) and bech32::encode_m (BIP-350, segwit v1..v16). The witness-program rules (v0 20/32 B, v1 taproot) stay in chain assembly", feature = "prim-bech32" }
+bech32        = { sources = ["encoding::bech32"], functions = ["encoding::bech32::encode"], note = "bech32::encode (BIP-173), segwit v0. The witness-program rules (v0 20/32 B) stay in chain assembly", feature = "prim-bech32" }
+bech32m       = { sources = ["encoding::bech32"], functions = ["encoding::bech32::encode_m"], note = "bech32::encode_m (BIP-350), segwit v1..v16; the v1 taproot rule stays in chain assembly", feature = "prim-bech32" }
 eip55_hex     = { sources = ["address::eth"], note = "address::eth::encode_bytes: hex rendering WITH the EIP-55 case checksum — still in the chain file, extraction is cosmetic and deferred" }
 base58_monero = { crates = ["base58-monero"], note = "block-wise encoding through the vendored audited crate, called from address::xmr (zero-heap wrapper over base58_monero::base58::encode_block)", feature = "prim-base58-monero" }
 base64        = { sources = ["encoding::base64"], scope = "shared", note = "base64::encode_std / encode_url_safe. Transport/display machinery (BIP-137 message signatures render as base64 text), not a chain capability — the encoder also carries the url-safe variant Arweave would use" }
