@@ -18,6 +18,9 @@
 //! path, which is trustworthy, and makes the console dependable for a reader
 //! that attaches at any time.
 
+#[cfg(test)]
+extern crate std;
+
 use core::cell::UnsafeCell;
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -60,9 +63,6 @@ pub(crate) fn fixture_mnemonic() -> Result<Mnemonic, ShlosiloError> {
     mnemonic_buf.fill(0);
     Mnemonic::from_indices(&indices, WordCount::Words12)
 }
-
-/// ETH sign-request fixture UR (matches flux/host-sim/sim_l3.c).
-const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
 
 const REPORT_CAP: usize = 1024;
 
@@ -187,9 +187,10 @@ impl Drop for SeedScrub {
     }
 }
 
-/// Run the three-step fixture flow once and store the report. `heap_probe`
-/// reports (used, free, peak) from the caller's allocator so the report can
-/// carry heap figures without this module knowing the allocator.
+/// Run the fixture flow once and store the report (three steps when ETH is
+/// enabled, two otherwise). `heap_probe` reports (used, free, peak) from the
+/// caller's allocator so the report can carry heap figures without this module
+/// knowing the allocator.
 #[cfg(feature = "bench")]
 pub fn run(heap_probe: fn() -> (usize, usize, usize)) -> Result<(), ShlosiloError> {
     let mut scratch = [0u8; REPORT_CAP];
@@ -206,6 +207,15 @@ pub fn run(heap_probe: fn() -> (usize, usize, usize)) -> Result<(), ShlosiloErro
 fn run_inner(
     w: &mut BufWriter<'_>,
     heap_probe: fn() -> (usize, usize, usize),
+) -> Result<(), ShlosiloError> {
+    run_inner_with_chain_set(w, heap_probe, shlosilo::limits::CHAIN_ETH)
+}
+
+#[cfg(feature = "bench")]
+fn run_inner_with_chain_set(
+    w: &mut BufWriter<'_>,
+    heap_probe: fn() -> (usize, usize, usize),
+    chain_eth: bool,
 ) -> Result<(), ShlosiloError> {
     let (used_before, free_before, peak_before) = heap_probe();
 
@@ -247,32 +257,37 @@ fn run_inner(
     let uri = core::str::from_utf8(&export_out[..export_len]).unwrap_or("<non-utf8>");
     let _ = writeln!(w, "[smoke] export_readonly ok: {uri}");
 
-    // ── Step 3: sign — eth-sign-request UR fixture → ur:eth-signature container ──
-    let decoded = ur_decode::decode(ETH_SIGN_REQUEST_URI)?;
-    // Note: the C-side FFI entry additionally runs its network check
-    // (check_network) before signing - that check lives at the host boundary
-    // (the FFI layer owns the network parameter) and is a no-op for this ETH
-    // fixture under the host-sim's network argument; the direct Rust path
-    // goes straight to the business layer the same way.
-    let signing_mnemonic = Mnemonic::from_indices(&indices, WordCount::Words12)?;
-    let input = business::sign::SignInput::Mnemonic {
-        mnemonic: signing_mnemonic,
-        passphrase: b"",
-    };
-    let mut sign_out = [0u8; 512];
-    // BTC/ETH do not consume injected entropy (RFC-6979); empty slice per the
-    // §B.5 contract.
-    let sign_len = business::sign::sign_with_entropy(
-        input,
-        decoded.type_tag(),
-        decoded.as_ref(),
-        &[],
-        &mut sign_out,
-    )?;
-    let mut hex_buf = [0u8; 1024];
-    let hex = to_hex(&sign_out[..sign_len], &mut hex_buf);
-    let _ = writeln!(w, "[smoke] sign ok: {sign_len} bytes");
-    let _ = writeln!(w, "[smoke] signed: {hex}");
+    // ── Step 3: sign — ETH-only fixture leg ──
+    if chain_eth {
+        // Kept inside the runtime chain branch so BTC-only images do not carry it.
+        const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
+
+        let decoded = ur_decode::decode(ETH_SIGN_REQUEST_URI)?;
+        // Note: the C-side FFI entry additionally runs its network check
+        // (check_network) before signing - that check lives at the host boundary
+        // (the FFI layer owns the network parameter) and is a no-op for this ETH
+        // fixture under the host-sim's network argument; the direct Rust path
+        // goes straight to the business layer the same way.
+        let signing_mnemonic = Mnemonic::from_indices(&indices, WordCount::Words12)?;
+        let input = business::sign::SignInput::Mnemonic {
+            mnemonic: signing_mnemonic,
+            passphrase: b"",
+        };
+        let mut sign_out = [0u8; 512];
+        // BTC/ETH do not consume injected entropy (RFC-6979); empty slice per the
+        // §B.5 contract.
+        let sign_len = business::sign::sign_with_entropy(
+            input,
+            decoded.type_tag(),
+            decoded.as_ref(),
+            &[],
+            &mut sign_out,
+        )?;
+        let mut hex_buf = [0u8; 1024];
+        let hex = to_hex(&sign_out[..sign_len], &mut hex_buf);
+        let _ = writeln!(w, "[smoke] sign ok: {sign_len} bytes");
+        let _ = writeln!(w, "[smoke] signed: {hex}");
+    }
 
     // Sensitive stack material dies here: `seed` is a SeedScrub, whose Drop walks the
     // buffer with volatile writes - the single wipe point for the success path AND
@@ -286,4 +301,44 @@ fn run_inner(
     );
 
     Ok(())
+}
+
+#[cfg(all(test, feature = "bench"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_smoke_skips_eth_when_chain_disabled() {
+        let mut scratch = [0u8; REPORT_CAP];
+        let mut w = BufWriter::new(&mut scratch);
+        let result = run_inner_with_chain_set(&mut w, || (0, 0, 0), false);
+        std::println!("{}", w.as_str());
+        result.expect("boot smoke with ETH disabled failed");
+
+        let output = w.as_str();
+        assert!(output.contains("[smoke] create_account ok"));
+        assert!(output.contains("[smoke] export_readonly ok"));
+        assert!(output.contains("[smoke] heap used/free/peak"));
+        assert!(!output.contains("[smoke] FAILED"));
+        assert!(!output.contains("[smoke] sign ok"));
+    }
+
+    #[test]
+    fn boot_smoke_wrapper_matches_compiled_chain_set() {
+        let mut scratch = [0u8; REPORT_CAP];
+        let mut w = BufWriter::new(&mut scratch);
+        let result = run_inner(&mut w, || (0, 0, 0));
+        std::println!("{}", w.as_str());
+        result.expect("boot smoke wrapper failed");
+
+        let output = w.as_str();
+        assert!(output.contains("[smoke] create_account ok"));
+        assert!(output.contains("[smoke] export_readonly ok"));
+        assert!(output.contains("[smoke] heap used/free/peak"));
+        assert!(!output.contains("[smoke] FAILED"));
+        assert_eq!(
+            output.contains("[smoke] sign ok"),
+            shlosilo::limits::CHAIN_ETH
+        );
+    }
 }
