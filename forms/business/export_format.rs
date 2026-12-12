@@ -455,7 +455,7 @@ mod tests {
     fn five_labels_in_listing_order() {
         assert_eq!(format_count(), 5);
         assert_eq!(format_label(0), Some("UR:CRYPTO-ACCOUNT"));
-        assert_eq!(format_label(1), Some("BITCOIN:?XPUB=&LABEL="));
+        assert_eq!(format_label(1), Some("BITCOIN XPUB (CAKE)"));
         assert_eq!(format_label(4), Some("JSON: MONERO (CAKE)"));
         assert_eq!(format_label(5), None);
     }

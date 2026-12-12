@@ -213,16 +213,13 @@ impl ExportFormat {
     /// Mostly the **format itself**: the operator picks the wire shape their wallet asks
     /// for, and brand names rot while shapes do not.
     ///
-    /// The exception is the two Monero view-key JSONs: their wire difference (whether the
-    /// payload carries a `label`, and whether `restoreHeight` is the wallet's real height or
-    /// a fixed 0) is invisible to a person holding a phone, so the menu names **the wallet
-    /// that reads each shape** — `feather` and `cake`. That is UI text, not a code name:
-    /// the enum variants below are named after the shape (`...JsonLabelled` /
-    /// `...JsonUnlabelled`) precisely so no protocol code carries a brand.
+    /// The Bitcoin xpub URI and the two Monero view-key JSONs name the wallet consumer
+    /// because their wire distinction is not obvious to the operator. That is UI text,
+    /// not a code name: enum variants remain shape-named so protocol code carries no brand.
     pub fn screen_label(self) -> &'static str {
         match self {
             Self::UrCryptoAccount => "UR:CRYPTO-ACCOUNT",
-            Self::BitcoinXpubUri => "BITCOIN:?XPUB=&LABEL=",
+            Self::BitcoinXpubUri => "BITCOIN XPUB (CAKE)",
             Self::UrCryptoHdKey => "UR:CRYPTO-HDKEY",
             Self::MoneroViewOnlyJsonUnlabelled => "JSON: MONERO (FEATHER)",
             Self::MoneroViewOnlyJsonLabelled => "JSON: MONERO (CAKE)",
@@ -238,7 +235,7 @@ impl ExportFormat {
     pub fn screen_label_cstr(self) -> &'static core::ffi::CStr {
         match self {
             Self::UrCryptoAccount => c"UR:CRYPTO-ACCOUNT",
-            Self::BitcoinXpubUri => c"BITCOIN:?XPUB=&LABEL=",
+            Self::BitcoinXpubUri => c"BITCOIN XPUB (CAKE)",
             Self::UrCryptoHdKey => c"UR:CRYPTO-HDKEY",
             Self::MoneroViewOnlyJsonUnlabelled => c"JSON: MONERO (FEATHER)",
             Self::MoneroViewOnlyJsonLabelled => c"JSON: MONERO (CAKE)",
@@ -249,6 +246,18 @@ impl ExportFormat {
 #[cfg(test)]
 mod label_tests {
     use super::ExportFormat;
+
+    #[test]
+    fn bitcoin_xpub_label_names_the_cake_restore_shape() {
+        assert_eq!(
+            ExportFormat::BitcoinXpubUri.screen_label(),
+            "BITCOIN XPUB (CAKE)"
+        );
+        assert_eq!(
+            ExportFormat::BitcoinXpubUri.screen_label_cstr(),
+            c"BITCOIN XPUB (CAKE)"
+        );
+    }
 
     /// The C-string labels and the display labels are one source: every variant
     /// must agree, or the device menu and the wire format drift apart.
@@ -299,7 +308,7 @@ mod tests {
         let labels: heapless::Vec<&str, 5> =
             ExportFormat::ALL.iter().map(|f| f.screen_label()).collect();
         assert_eq!(labels[0], "UR:CRYPTO-ACCOUNT");
-        assert_eq!(labels[1], "BITCOIN:?XPUB=&LABEL=");
+        assert_eq!(labels[1], "BITCOIN XPUB (CAKE)");
         assert_eq!(labels[4], "JSON: MONERO (CAKE)");
         for l in &labels {
             assert!(!l.contains("MULTI-ACCOUNTS"), "dropped shape still listed");

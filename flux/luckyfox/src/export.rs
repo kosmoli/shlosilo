@@ -132,7 +132,7 @@ mod tests {
     fn export_list_matches_forms_labels_and_count() {
         let expected = [
             "UR:CRYPTO-ACCOUNT",
-            "BITCOIN:?XPUB=&LABEL=",
+            "BITCOIN XPUB (CAKE)",
             "UR:CRYPTO-HDKEY",
             "JSON: MONERO (FEATHER)",
             "JSON: MONERO (CAKE)",
