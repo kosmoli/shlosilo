@@ -2414,8 +2414,10 @@ impl LuckyFoxCarrier {
         // Wrapping first: the guard below must see the rows this page actually needs, not the
         // lines the shell paginated.
         let mut composed = layout::compose_with_selection(page, selected_line);
-        if let Some(status) =
-            contextual_status(self.product_mode, page.page, page.pages, page.status)
+        // `--dump-pages` is the host mirror of product review, so it must print the same
+        // contextual actions as the board even though it is not the product lifecycle.
+        let product_review = self.product_mode || matches!(&self.platform, Platform::Dump { .. });
+        if let Some(status) = contextual_status(product_review, page.page, page.pages, page.status)
         {
             composed.footer[0] = status.to_owned();
         }

@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::SPARROW_MFP;
+use common::{SPARROW_FOREIGN_ADDRESS, SPARROW_MFP};
 use shlosilo::business::review::{self, ReviewKeys, ReviewStyle, ReviewWorkspace};
 use shlosilo::business::sign::SignWsLayout;
 use shlosilo::chain::btc::psbt::{self, KvRec};
@@ -16,7 +16,6 @@ const SPARROW_PSBT: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
 const ARENA: usize = 16 * 1024;
 const RECS: usize = 128;
 const BASELINE_LEGACY_FLAGS: u16 = 520;
-const BASELINE_FOREIGN_ADDRESS: &str = "tb1qsqft0jlvgzskc06xazx7cmkngc2gtpuwlhmmyt";
 const BASELINE_CHANGE_ADDRESS: &str = "tb1q3sumufg45npqhjzs5mjlrknzx8fcw7xhysd52m";
 
 fn typed_data_ws() -> Vec<u8> {
@@ -673,7 +672,7 @@ fn legacy_build_with_style_matches_the_wrapper() {
             "LOCKTIME 319336 HEIGHT",
             "REPLACEABLE YES",
             "SEND 1000 SATS",
-            BASELINE_FOREIGN_ADDRESS,
+            SPARROW_FOREIGN_ADDRESS,
             "CHANGE 650087 SATS",
             BASELINE_CHANGE_ADDRESS,
         ],

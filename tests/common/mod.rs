@@ -14,3 +14,7 @@ pub const USDC: &str = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
 
 /// Master fingerprint for the Sparrow signet fixtures.
 pub const SPARROW_MFP: [u8; 4] = [0xf3u8, 0xb9, 0x96, 0x0b];
+
+/// Foreign destination in the real Sparrow signet PSBT, established as an independent
+/// Legacy baseline before Unified rendering.
+pub const SPARROW_FOREIGN_ADDRESS: &str = "tb1qsqft0jlvgzskc06xazx7cmkngc2gtpuwlhmmyt";

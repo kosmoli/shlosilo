@@ -310,37 +310,52 @@ supersedes an incomplete multipart set; a shape change alone is not container da
 
 ### `--dump-pages` output format
 
-One block per page, in draw order, `NNN|` = the wrapped row's exact text, `FOOT1|` = the
-contextual footer row (status and the right-aligned `n/m` indicator), and `FOOT2|` = the home
-hint. Leading spaces are real:
+One block per page, in draw order. `PAGE n/m (rows=6)` carries the page number, `NNN|` is
+the wrapped row's exact text, `FOOT1|` is the contextual action row, and `FOOT2|` is the home
+hint. Multi-page review footers do not repeat the page number: pages before the last show
+`K1 BACK K2 NEXT`, and the final page shows `K1 BACK BOTH SIGN`.
+
+The example below is real `--dump-pages` output for `tests/fixtures/sparrow_signet_12k.psbt`.
+The 12,437-byte fixture was encoded as 63 `crypto-psbt` multipart frames with
+`UrMultipartEncoder` (200 B fragment cap), then reviewed with `--rows 6 --network testnet
+--mfp f3b9960b --seed-hex 07` repeated 64 times:
 
 ```text
-PAGE 1/2 (rows=6)
-000|IN 1 / OUT 2
-001|FEE >= 70 SATS
-002|FEE RATE ~0.50 SAT/VB
-003|LOCKTIME 329315
-004|HEIGHT
-005|REPLACEABLE YES
-006|SEND 500 SATS
-FOOT1|                  1/2
+PAGE 1/3 (rows=6)
+000|BITCOIN
+001|IN 1 / OUT 2
+002|SEND 1000 SATS
+003|FEE >= 70 SATS
+004|TO:
+005|tb1qsqft0jlvgzskc06xa
+006|zx7cmkngc2gtpuwlhmmyt
+FOOT1|K1 BACK K2 NEXT
 FOOT2|HOLD K1 HOME
 
-PAGE 2/2 (rows=6)
-000|tb1qmtkx2x9h9aujew23n
-001|ck578g83z7cpuk06rwktc
-002|SEND 649017 SATS
-003|tb1qn6g3u4cp7zsxf22cd
-004|z3f8fmrtxgf4xuuanaped
-FOOT1|                  2/2
+PAGE 2/3 (rows=6)
+000|CHANGE 650087 SATS
+001|DETAILS FOLLOW
+002|FEE RATE ~0.50 SAT/VB
+003|LOCKTIME 319336
+004|HEIGHT
+005|REPLACEABLE YES
+006|SEND 1000 SATS
+FOOT1|K1 BACK K2 NEXT
+FOOT2|HOLD K1 HOME
+
+PAGE 3/3 (rows=6)
+000|tb1qsqft0jlvgzskc06xa
+001|zx7cmkngc2gtpuwlhmmyt
+002|CHANGE 650087 SATS
+003|tb1q3sumufg45npqhjzs5
+004|mjlrknzx8fcw7xhysd52m
+FOOT1|K1 BACK BOTH SIGN
 FOOT2|HOLD K1 HOME
 ```
 
 Those rows are what the panel paints: both go through `layout::compose`, so a dump cannot
-drift from the glass. On `tests/fixtures/sparrow_frames.txt` the concatenation of the dump's
-rows for each page is character-for-character what `flux/desktop` prints for the same page at
-the same `--rows` (6 lines on page 1, 3 on page 2; wrapping adds rows, it never drops or
-invents a character).
+drift from the glass. The page number belongs to the `PAGE n/m` header; the footer rows carry
+only the contextual action and the home hint.
 
 ### The wrapping rule
 
@@ -359,7 +374,7 @@ start at column 128, i.e. past the glass.
 row   2   optional title slot, 2x                              16 px
 row  22   1x row slots begin                                  (BODY_TOP)
 ...       11 total wrapped row slots; 10 after a 2x title     (ROWS_MAX)
-row 110   footer row 1, 1x: status and `n/m`                    8 px
+row 110   footer row 1, 1x: contextual actions                  8 px
 row 118   footer row 2, 1x: home hint                          8 px
 row 126   last lit pixel row; row 127 stays dark
 ```
