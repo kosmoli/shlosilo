@@ -106,12 +106,19 @@ fn dump_pages_overflow_cancels_without_printing_review_rows() {
 
     assert_fixed_diagnostic(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("PAGE 1/2"),
-        "non-overflow pages must keep normal paging; stdout={stdout:?}"
+    let page_one_total = stdout
+        .lines()
+        .find_map(|line| {
+            let rest = line.strip_prefix("PAGE 1/")?;
+            rest.split_whitespace().next()?.parse::<usize>().ok()
+        })
+        .unwrap_or_else(|| panic!("missing parseable PAGE 1/N header; stdout={stdout:?}"));
+    assert_eq!(
+        page_one_total, 2,
+        "the Unified ETH fixture must use exactly two pages with the final layout; stdout={stdout:?}"
     );
     assert!(
-        !stdout.contains("PAGE 2/2"),
+        !stdout.contains("PAGE 2/"),
         "an overflowing page must not be printed; stdout={stdout:?}"
     );
     assert!(

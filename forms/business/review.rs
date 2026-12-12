@@ -568,8 +568,8 @@ pub fn build(
 
 /// Build the review view for a decoded sign request with an explicit style.
 ///
-/// `style` selects the BTC presentation here. ETH remains on its Legacy renderer;
-/// XMR needs key material and is styled by [`build_request_with_style`] instead.
+/// `style` selects the BTC and ETH presentations here. XMR needs key material
+/// and is styled by [`build_request_with_style`] instead.
 ///
 /// `master_fingerprint` (optional) is used to mark outputs that come back to
 /// this wallet (change). Without it every output renders as a payment.
@@ -592,9 +592,9 @@ pub fn build_with_style(
     recs: PsbtRecs<'_>,
     typed_data: &mut [u8],
 ) -> Result<ReviewView> {
-    // ETH and keyless XMR keep their Legacy refusals/renderers; BTC consumes
-    // style here and keyed XMR consumes it in `build_request_with_style`.
-    #[cfg(not(feature = "chain-btc"))]
+    // BTC and ETH consume style here; keyed XMR consumes it in
+    // `build_request_with_style`.
+    #[cfg(not(any(feature = "chain-btc", feature = "chain-eth")))]
     let _ = style;
     match type_tag {
         #[cfg(feature = "chain-btc")]
@@ -605,7 +605,7 @@ pub fn build_with_style(
         // uses, so what the page can show and what the signer can sign are decided by one
         // container.
         #[cfg(feature = "chain-eth")]
-        UrTypeTag::EthSignRequest => build_eth(payload, typed_data),
+        UrTypeTag::EthSignRequest => build_eth_with_style(payload, typed_data, style),
         _ => {
             // A chain-less build still has to name what it was handed.
             let _ = (
@@ -940,10 +940,7 @@ fn collect_btc_facts(
 
 #[cfg(feature = "chain-btc")]
 fn push_btc_warnings(view: &mut ReviewView, flags: u16) -> Result<()> {
-    for warning in warn_lines(flags).into_iter().flatten() {
-        view.push_str(warning)?;
-    }
-    Ok(())
+    push_warnings(view, flags)
 }
 
 #[cfg(feature = "chain-btc")]
@@ -1048,12 +1045,12 @@ fn render_btc_legacy(facts: &BtcReviewFacts) -> Result<ReviewView> {
 /// LuckyFox's physical review budget: eleven wrapped rows total, including the
 /// optional 2x title, at twenty-one body columns. Forms cannot import the
 /// carrier, so these values deliberately mirror `flux/luckyfox/src/layout.rs`.
-#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 const UNIFIED_SUMMARY_ROWS_MAX: usize = 11;
 /// LuckyFox's current product pagination: six body rows per page.
-#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 const UNIFIED_SUMMARY_LINES_MAX: usize = 6;
-#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 const UNIFIED_SUMMARY_COLS: usize = 21;
 
 /// Upper bound on the rows LuckyFox needs for one ASCII review line. This
@@ -1062,7 +1059,7 @@ const UNIFIED_SUMMARY_COLS: usize = 21;
 ///
 /// Accepted Minor: this bound, the test-local mirror and LuckyFox's layout stay
 /// separate; parity is pinned by tests rather than a shared geometry module.
-#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 fn unified_wrapped_rows_upper_bound(line: &str) -> usize {
     if line.is_empty() {
         return 1;
@@ -1108,7 +1105,7 @@ fn unified_wrapped_rows_upper_bound(line: &str) -> usize {
     }
 }
 
-#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 fn unified_summary_rows_upper_bound(view: &ReviewView) -> usize {
     view.lines()
         .iter()
@@ -1120,7 +1117,7 @@ fn unified_summary_rows_upper_bound(view: &ReviewView) -> usize {
         .saturating_add(1)
 }
 
-#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 fn unified_summary_fits(page_two: &ReviewView, follow: &ReviewView) -> bool {
     page_two.lines().len() == UNIFIED_SUMMARY_LINES_MAX
         && follow.lines().len() == UNIFIED_SUMMARY_LINES_MAX
@@ -1128,7 +1125,10 @@ fn unified_summary_fits(page_two: &ReviewView, follow: &ReviewView) -> bool {
         && unified_summary_rows_upper_bound(follow) <= UNIFIED_SUMMARY_ROWS_MAX
 }
 
-#[cfg(all(test, any(feature = "chain-btc", feature = "chain-xmr")))]
+#[cfg(all(
+    test,
+    any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr")
+))]
 mod unified_summary_fit_pins {
     use super::*;
 
@@ -1462,7 +1462,7 @@ pub fn locktime_domain(lock_time: u32) -> LocktimeDomain {
 /// a closed vocabulary (ASCII, no payload content): the operator reads "what
 /// kind of risk", not a rendered payload field. Ordering is fixed so the eye
 /// finds the same warning in the same place on every transaction.
-#[cfg(feature = "chain-btc")]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
 fn warn_lines(flags: u16) -> [Option<&'static str>; 5] {
     [
         if flags & flag::SIGHASH_UNSAFE != 0 {
@@ -1491,6 +1491,14 @@ fn warn_lines(flags: u16) -> [Option<&'static str>; 5] {
             None
         },
     ]
+}
+
+#[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
+fn push_warnings(view: &mut ReviewView, flags: u16) -> Result<()> {
+    for warning in warn_lines(flags).into_iter().flatten() {
+        view.push_str(warning)?;
+    }
+    Ok(())
 }
 
 /// An output belongs to us when its output-map BIP32_DERIVATION carries our
@@ -1599,10 +1607,22 @@ fn ownership_from_elements(elements: &[u32]) -> Ownership {
 /// payment from a different payment. Amounts are printed as RAW integers (hex, or the
 /// words "UNLIMITED" for 2^256-1); token decimals are not guessed, because a wrong decimal
 /// point is worse than no decimal point.
+#[cfg(test)]
 #[cfg(feature = "chain-eth")]
 fn push_decoded_calldata(
     view: &mut ReviewView,
     decoded: &crate::chain::eth::calldata::DecodedCalldata,
+) -> Result<()> {
+    push_decoded_calldata_style(view, decoded, false)
+}
+
+/// Render decoded calldata with the style's selector casing. Legacy keeps the
+/// historical lowercase hex digits; Unified uses the fixed uppercase vocabulary.
+#[cfg(feature = "chain-eth")]
+fn push_decoded_calldata_style(
+    view: &mut ReviewView,
+    decoded: &crate::chain::eth::calldata::DecodedCalldata,
+    uppercase_selector: bool,
 ) -> Result<()> {
     use crate::chain::eth::calldata::DecodedCalldata as D;
 
@@ -1620,7 +1640,11 @@ fn push_decoded_calldata(
     /// selector, known name with an unexpected shape, or a name whose arguments were
     /// not split. It is the one fact that lets an operator diff our screen against the
     /// dApp's confirmation page without trusting either side.
-    fn push_selector(view: &mut ReviewView, selector: &[u8; 4]) -> Result<()> {
+    fn push_selector(
+        view: &mut ReviewView,
+        selector: &[u8; 4],
+        uppercase_selector: bool,
+    ) -> Result<()> {
         let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
         use core::fmt::Write as _;
         text.push_str("SELECTOR 0X")
@@ -1628,6 +1652,9 @@ fn push_decoded_calldata(
         for b in selector {
             write!(&mut text, "{b:02x}")
                 .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        }
+        if uppercase_selector {
+            text.make_ascii_uppercase();
         }
         view.push_str_preserve_case(text.as_str())
     }
@@ -1728,20 +1755,20 @@ fn push_decoded_calldata(
         D::KnownSelector { name, selector } => {
             view.push_str_preserve_case(name)?;
             view.push_str("args not decoded")?;
-            push_selector(view, selector)
+            push_selector(view, selector, uppercase_selector)
         }
         // A3c-F12 (2026-11-20): the calldata has a known selector but NOT that call's canonical
         // length. The extra bytes are signed too, so this must not read like a clean transfer.
         D::ShapeMismatch { selector, name } => {
             view.push_str_preserve_case(name)?;
             view.push_str("shape does not match")?;
-            push_selector(view, selector)
+            push_selector(view, selector, uppercase_selector)
         }
         // Unknown selector: the operator's only cross-check is comparing the four bytes
         // with what the dApp showed them, so print them instead of a bare verdict.
         D::Unknown { selector } => {
             view.push_str("call: unknown contract")?;
-            push_selector(view, selector)
+            push_selector(view, selector, uppercase_selector)
         }
     }
 }
@@ -1757,6 +1784,16 @@ fn push_decoded_calldata(
 fn push_chain(view: &mut ReviewView, chain_id: u64) -> Result<()> {
     match crate::chain::eth::chain_names::chain_name(chain_id) {
         Some(name) => view.push_fmt_preserve_case(format_args!("CHAIN {} {}", chain_id, name)),
+        None => view.push_fmt(format_args!("CHAIN {}", chain_id)),
+    }
+}
+
+/// Unified's fixed vocabulary is uppercase; an unknown chain id remains the
+/// exact decimal value because no name is guessed.
+#[cfg(feature = "chain-eth")]
+fn push_chain_unified(view: &mut ReviewView, chain_id: u64) -> Result<()> {
+    match crate::chain::eth::chain_names::chain_name(chain_id) {
+        Some(name) => view.push_fmt(format_args!("CHAIN {} {}", chain_id, name)),
         None => view.push_fmt(format_args!("CHAIN {}", chain_id)),
     }
 }
@@ -1793,12 +1830,29 @@ fn push_calldata(
     calldata: &[u8],
     destination: Option<[u8; 20]>,
 ) -> Result<()> {
+    push_calldata_style(view, calldata, destination, ReviewStyle::Legacy)
+}
+
+/// Shared calldata decode with style-only wording/casing differences. Legacy
+/// sets the unknown-call flag on the main view; Unified sets it on the details
+/// view so the summary can render the risk warning exactly once.
+#[cfg(feature = "chain-eth")]
+fn push_calldata_style(
+    view: &mut ReviewView,
+    calldata: &[u8],
+    destination: Option<[u8; 20]>,
+    style: ReviewStyle,
+) -> Result<()> {
+    let (deploy_label, uppercase_selector) = match style {
+        ReviewStyle::Legacy => ("call: contract deploy", false),
+        ReviewStyle::Unified => ("contract deploy", true),
+    };
     if calldata.is_empty() {
         return view.push_str("data: none");
     }
     view.push_fmt(format_args!("data {} bytes", calldata.len()))?;
     if destination.is_none() {
-        return view.push_str("call: contract deploy");
+        return view.push_str(deploy_label);
     }
     match crate::chain::eth::calldata::decode_calldata(calldata) {
         Ok(decoded) => {
@@ -1809,7 +1863,7 @@ fn push_calldata(
             ) {
                 view.flags |= flag::UNKNOWN_CALLDATA;
             }
-            push_decoded_calldata(view, &decoded)?;
+            push_decoded_calldata_style(view, &decoded, uppercase_selector)?;
         }
         Err(_) => {
             view.flags |= flag::UNKNOWN_CALLDATA;
@@ -2076,47 +2130,57 @@ fn walk_typed_data(
     td_str(view, "ETH TYPED DATA")?;
     td_labeled(view, "SIGN", primary)?;
     walk_domain(pool, view, display)?;
-    let root = pool.message()?;
-    let root_idx = pool
-        .message_root()
-        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?
-        as usize;
-    if root.kind != KIND_STRUCT {
-        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
-    }
+    let root_idx = typed_data_message_root(pool)?;
     walk_struct_fields(pool, primary, root_idx, "", 1, view, display)
 }
 
-/// The domain block: name, version, chain, verifying contract, salt — whichever the
-/// document filled, always in the canonical slot order so the same domain always reads
-/// the same way.
+/// Validate and return the message root shared by both presentations.
 #[cfg(feature = "chain-eth")]
-fn walk_domain(
-    pool: &Eip712Pool<'_>,
-    view: &mut Option<&mut ReviewView>,
-    display: &mut [u8],
-) -> Result<()> {
-    use crate::chain::eth::eip712_pool::{domain_slot_field, DOMAIN_SLOTS};
-    if view.is_none() {
-        // The gate reads the message tree only: the domain has no rule of its own (the
-        // digest layer already refuses a domain whose declared fields have no values).
-        return Ok(());
-    }
-    let root_idx = match pool.domain_root() {
-        Some(idx) => idx as usize,
-        None => return Ok(()),
-    };
-    let root = *pool.node(root_idx).ok_or_else(invalid_doc)?;
+fn typed_data_message_root(pool: &Eip712Pool<'_>) -> Result<usize> {
+    let root = pool.message()?;
+    let root_idx = pool.message_root().ok_or_else(invalid_doc)? as usize;
     if root.kind != KIND_STRUCT {
         return Err(invalid_doc());
     }
-    td_str(view, "DOMAIN")?;
+    Ok(root_idx)
+}
+
+/// One filled domain slot, already paired with its value node. Both styles use
+/// this single mask/children walk; only the labels and ordering diverge.
+#[cfg(feature = "chain-eth")]
+#[derive(Clone, Copy)]
+struct DomainNodeFact {
+    name: &'static str,
+    node: Eip712Node,
+}
+
+#[cfg(feature = "chain-eth")]
+struct DomainFacts {
+    present: bool,
+    nodes: heapless::Vec<DomainNodeFact, 5>,
+}
+
+#[cfg(feature = "chain-eth")]
+fn collect_domain_facts(pool: &Eip712Pool<'_>) -> Result<DomainFacts> {
+    use crate::chain::eth::eip712_pool::{domain_slot_field, DOMAIN_SLOTS};
+
+    let mut facts = DomainFacts {
+        present: false,
+        nodes: heapless::Vec::new(),
+    };
+    let Some(root_idx) = pool.domain_root() else {
+        return Ok(facts);
+    };
+    facts.present = true;
+    let root = *pool.node(root_idx as usize).ok_or_else(invalid_doc)?;
+    if root.kind != KIND_STRUCT {
+        return Err(invalid_doc());
+    }
     let mask = pool.domain_mask();
-    let children = pool.children_of(root_idx)?;
+    let children = pool.children_of(root_idx as usize)?;
     // The children hold only the filled slots, in canonical order, so the nth set bit
     // owns the nth child.
     let mut child = 0usize;
-    let mut contract_shown = false;
     for slot in 0..DOMAIN_SLOTS {
         let present = u32::try_from(slot)
             .ok()
@@ -2130,9 +2194,38 @@ fn walk_domain(
         let Some((name, _declared)) = domain_slot_field(slot) else {
             continue;
         };
-        let n = td_atom_text(pool, &node, display)?;
+        facts
+            .nodes
+            .push(DomainNodeFact { name, node })
+            .map_err(|_| overflow())?;
+    }
+    Ok(facts)
+}
+
+/// The domain block: name, version, chain, verifying contract, salt — whichever the
+/// document filled, always in the canonical slot order so the same domain always reads
+/// the same way.
+#[cfg(feature = "chain-eth")]
+fn walk_domain(
+    pool: &Eip712Pool<'_>,
+    view: &mut Option<&mut ReviewView>,
+    display: &mut [u8],
+) -> Result<()> {
+    if view.is_none() {
+        // The gate reads the message tree only: the domain has no rule of its own (the
+        // digest layer already refuses a domain whose declared fields have no values).
+        return Ok(());
+    }
+    let facts = collect_domain_facts(pool)?;
+    if !facts.present {
+        return Ok(());
+    }
+    td_str(view, "DOMAIN")?;
+    let mut contract_shown = false;
+    for fact in &facts.nodes {
+        let n = td_atom_text(pool, &fact.node, display)?;
         let text = core::str::from_utf8(&display[..n]).map_err(|_| invalid_doc())?;
-        match name {
+        match fact.name {
             "chainId" => match parse_decimal(text) {
                 // The shared chain renderer, so an id reads the same on every page.
                 Some(id) => td_chain(view, id)?,
@@ -2154,6 +2247,142 @@ fn walk_domain(
         td_str(view, "VERIFYING CONTRACT NONE")?;
     }
     Ok(())
+}
+
+#[cfg(feature = "chain-eth")]
+fn domain_has_details(domain: &DomainFacts) -> bool {
+    domain
+        .nodes
+        .iter()
+        .any(|fact| matches!(fact.name, "name" | "version" | "salt"))
+}
+
+/// Unified typed-data summary: identity, chain, verifying contract, primary type,
+/// then the complete top-level field walk. Domain name/version/salt are details.
+#[cfg(feature = "chain-eth")]
+fn render_typed_data_summary(
+    pool: &Eip712Pool<'_>,
+    domain: &DomainFacts,
+    display: &mut [u8],
+) -> Result<ReviewView> {
+    let primary = pool.primary_type()?;
+    let mut summary = ReviewView::new();
+    summary.push_str("ETHEREUM")?;
+    summary.push_str("SIGN TYPED DATA")?;
+
+    for fact in domain.nodes.iter().filter(|fact| fact.name == "chainId") {
+        let n = td_atom_text(pool, &fact.node, display)?;
+        let text = core::str::from_utf8(&display[..n]).map_err(|_| invalid_doc())?;
+        match parse_decimal(text) {
+            Some(id) => push_chain_unified(&mut summary, id)?,
+            None => summary.push_fmt_preserve_case(format_args!("CHAIN {}", text))?,
+        }
+    }
+
+    let mut contract_shown = false;
+    for fact in domain
+        .nodes
+        .iter()
+        .filter(|fact| fact.name == "verifyingContract")
+    {
+        let n = td_atom_text(pool, &fact.node, display)?;
+        let text = core::str::from_utf8(&display[..n]).map_err(|_| invalid_doc())?;
+        summary.push_fmt_preserve_case(format_args!("VERIFYING CONTRACT {}", text))?;
+        contract_shown = true;
+    }
+    if !contract_shown {
+        summary.push_str("VERIFYING CONTRACT NONE")?;
+    }
+
+    {
+        let mut header_sink = Some(&mut summary);
+        td_labeled(&mut header_sink, "PRIMARY TYPE", primary)?;
+    }
+
+    let root_idx = typed_data_message_root(pool)?;
+    let mut fields = ReviewView::new();
+    {
+        let mut field_sink = Some(&mut fields);
+        walk_struct_fields(pool, primary, root_idx, "", 1, &mut field_sink, display)?;
+    }
+    append_review_view(&mut summary, &fields)?;
+
+    if domain_has_details(domain) && summary.lines.len() < UNIFIED_SUMMARY_LINES_MAX {
+        // exact-six includes the pointer: five field lines use ON PAGE 2,
+        // shorter summaries use FOLLOW, and a full six-line summary gets none.
+        let pointer = if summary.lines.len() + 1 == UNIFIED_SUMMARY_LINES_MAX {
+            "DETAILS ON PAGE 2"
+        } else {
+            "DETAILS FOLLOW"
+        };
+        let mut candidate = ReviewView::new();
+        append_review_view(&mut candidate, &summary)?;
+        candidate.push_str(pointer)?;
+        if unified_summary_rows_upper_bound(&candidate) <= UNIFIED_SUMMARY_ROWS_MAX {
+            summary = candidate;
+        }
+    }
+    Ok(summary)
+}
+
+/// Domain values that do not fit the summary's identity-first contract.
+#[cfg(feature = "chain-eth")]
+fn render_typed_data_details(
+    pool: &Eip712Pool<'_>,
+    domain: &DomainFacts,
+    display: &mut [u8],
+) -> Result<ReviewView> {
+    let mut details = ReviewView::new();
+    if !domain_has_details(domain) {
+        return Ok(details);
+    }
+    let mut sink = Some(&mut details);
+    for fact in &domain.nodes {
+        let label = match fact.name {
+            "name" => "NAME",
+            "version" => "VERSION",
+            "salt" => "SALT",
+            _ => continue,
+        };
+        let n = td_atom_text(pool, &fact.node, display)?;
+        let text = core::str::from_utf8(&display[..n]).map_err(|_| invalid_doc())?;
+        td_labeled(&mut sink, label, text)?;
+    }
+    Ok(details)
+}
+
+/// Append already-rendered lines without losing their label/value glue bits.
+#[cfg(feature = "chain-eth")]
+fn append_review_view(to: &mut ReviewView, from: &ReviewView) -> Result<()> {
+    for line in from.lines.iter() {
+        if line.no_break_before {
+            to.glue_next_line();
+        }
+        to.push_str_preserve_case(line.as_str())?;
+    }
+    to.flags |= from.flags;
+    Ok(())
+}
+
+/// Unified EIP-712: itemized fields, domain details without a section header,
+/// and a pointer only when the field summary itself fits on one page.
+#[cfg(feature = "chain-eth")]
+fn render_typed_data_unified(pool: &Eip712Pool<'_>, display: &mut [u8]) -> Result<ReviewView> {
+    // Preserve refusal parity: the historical walk validates the same labels,
+    // values, and line widths before the Unified presentation is rendered.
+    let mut legacy_probe = ReviewView::new();
+    {
+        let mut legacy_sink = Some(&mut legacy_probe);
+        walk_typed_data(pool, &mut legacy_sink, display)?;
+    }
+
+    let domain = collect_domain_facts(pool)?;
+    let summary = render_typed_data_summary(pool, &domain, display)?;
+    let details = render_typed_data_details(pool, &domain, display)?;
+    let mut view = ReviewView::new();
+    append_review_view(&mut view, &summary)?;
+    append_review_view(&mut view, &details)?;
+    Ok(view)
 }
 
 /// The page labels a value with the pool's own domain slot names, so the two lists cannot
@@ -2256,6 +2485,7 @@ fn walk_field(
 /// A struct-element array longer than that is refused by
 /// [`typed_data_fold_gate`] before this runs, so the only fold that can happen here is
 /// the atom one.
+#[allow(clippy::too_many_arguments)] // pool + label parts + node + two sinks
 #[cfg(feature = "chain-eth")]
 fn walk_array(
     pool: &Eip712Pool<'_>,
@@ -2308,6 +2538,7 @@ fn walk_array(
 
 /// One struct value: its type name, then either its fields or — past [`TD_EXPAND_MAX`] —
 /// its field count.
+#[allow(clippy::too_many_arguments)] // pool + label parts + node + two sinks
 #[cfg(feature = "chain-eth")]
 fn walk_struct_value(
     pool: &Eip712Pool<'_>,
@@ -2327,15 +2558,20 @@ fn walk_struct_value(
         // Depth truncation, NOT a refusal: the type is named and the number of values
         // hidden behind it is printed (see `typed_data_fold_gate` for why this is
         // allowed where a folded struct array is not).
-        let type_idx = pool.type_index(ty_name).ok_or_else(invalid_doc)?;
-        let declared = *pool.type_at(type_idx as usize).ok_or_else(invalid_doc)?;
-        let n_fields = pool.fields_of(&declared)?.len();
+        let n_fields = typed_data_field_count(pool, ty_name)?;
         return td_fmt(
             view,
             format_args!("{} {} FIELDS NOT SHOWN", label, n_fields),
         );
     }
     walk_struct_fields(pool, ty_name, node_idx, label, depth + 1, view, display)
+}
+
+#[cfg(feature = "chain-eth")]
+fn typed_data_field_count(pool: &Eip712Pool<'_>, ty_name: &str) -> Result<usize> {
+    let type_idx = pool.type_index(ty_name).ok_or_else(invalid_doc)?;
+    let declared = *pool.type_at(type_idx as usize).ok_or_else(invalid_doc)?;
+    Ok(pool.fields_of(&declared)?.len())
 }
 
 /// `prefix` + `.` + `name`, or just `name` at the message root.
@@ -2400,7 +2636,7 @@ fn build_eth_ws(payload: &[u8]) -> Result<ReviewView> {
     build_eth(payload, &mut ws)
 }
 
-/// ETH request review.
+/// ETH request review — the Legacy wrapper around [`build_eth_with_style`].
 ///
 /// Typed data (`data_type` 2) renders the EIP-712 page out of `ws`: the first
 /// [`TYPED_DATA_WS_BYTES`] minus the display scratch is the container region, the rest is
@@ -2409,62 +2645,103 @@ fn build_eth_ws(payload: &[u8]) -> Result<ReviewView> {
 /// `BufferTooSmall` with the size needed, not a page drawn from leftover bytes.
 #[cfg(feature = "chain-eth")]
 pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
-    use crate::chain::eth::from_rlp;
-    use crate::ur::codec::eth_sign_request::parse_eth_sign_request;
+    build_eth_with_style(payload, ws, ReviewStyle::Legacy)
+}
 
-    let req = parse_eth_sign_request(payload)?;
-    let mut view = ReviewView::new();
-    // `data_type` selects the scheme before the payload is read (same dispatch as
-    // `sign_eth`). The review gate is fail-closed: a request this signer cannot
-    // sign must never render as a send.
-    // Same mapping the signing face uses (`chain::eth::scheme`): the scheme decides which
-    // preimage gets signed, so a `data_type` added to one face and not the other would show the
-    // operator one shape and sign another. One enum, two exhaustive matches.
-    // `ok_or` and not a default arm: an unmapped `data_type` must be REFUSED by the review face
-    // exactly as the signing face refuses it (`EncodingInvalidFormat`), never rendered as some
-    // other scheme. A default here would be the very divergence this module removes.
-    let eth_scheme = crate::chain::eth::scheme::EthScheme::for_data_type(req.data_type)
-        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-    match eth_scheme {
-        // data_type 1 = legacy, EIP-155 protected (bare RLP preimage, no type byte).
-        //
-        // E-1 (2026-11-25): this used to be refused as unimplemented. The page is the
-        // same skeleton as the typed send with ONE fee — legacy has no base fee and no
-        // priority tip, only `GAS PRICE`, so calling it "MAX FEE" would describe a
-        // scheme the operator is not signing.
-        crate::chain::eth::scheme::EthScheme::Legacy => {
-            let tx = from_rlp::parse_eip155_signing_request(req.sign_data)?;
-            // Fail closed before rendering: a request whose own chain_id disagrees with
-            // the transaction is one this device refuses to sign (same rule, same code
-            // as the sign path), so it must not reach the screen as a send.
-            if let Some(req_chain) = req.chain_id {
-                if req_chain != tx.chain_id as i128 {
-                    return Err(ShlosiloError::new(ShlosiloErrorKind::NetworkUnrecognized));
-                }
-            }
-            view.push_str("ETH SEND REQUEST")?;
-            push_chain(&mut view, tx.chain_id)?;
-            push_destination(&mut view, tx.destination)?;
-            push_wei(&mut view, "VALUE", tx.amount)?;
-            view.push_fmt(format_args!("GAS LIMIT {}", tx.gas_limit))?;
-            // The single fee this scheme pays, in the units the wire carries.
-            push_wei(&mut view, "GAS PRICE", tx.gas_price)?;
-            // Worst case the operator is authorizing: gas_limit × GAS PRICE + value.
-            let fee_ceiling = tx
-                .gas_price
-                .checked_mul(u128::from(tx.gas_limit))
-                .and_then(|ceiling| ceiling.checked_add(tx.amount));
-            match fee_ceiling {
-                Some(total) => push_wei(&mut view, "MAX COST", total)?,
-                // Same rule as the typed page: a number nobody can print is a
-                // transaction nobody may confirm.
-                None => return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
-            }
-            let calldata = crate::types::wire_bytes::wire_slice(&tx.data);
-            push_calldata(&mut view, calldata, tx.destination)?;
-            return Ok(view);
+/// One parsed transaction fact set for both ETH presentations. Parsing,
+/// envelope/transaction chain validation, and the fee ceiling live here once.
+#[cfg(feature = "chain-eth")]
+struct EthTxFacts<'a> {
+    scheme: crate::chain::eth::scheme::EthScheme,
+    chain_id: u64,
+    destination: Option<[u8; 20]>,
+    amount: u128,
+    gas_limit: u64,
+    fee: EthTxFee,
+    max_cost: u128,
+    calldata: crate::types::wire_bytes::WireBytes<'a>,
+}
+
+#[cfg(feature = "chain-eth")]
+enum EthTxFee {
+    Legacy(u128),
+    FeeMarket { max_fee: u128, priority_fee: u128 },
+}
+
+/// Keep the calldata handle borrowed on both the alloc and no-alloc faces.
+#[cfg(feature = "chain-eth")]
+#[cfg(any(feature = "alloc-fallback", test))]
+fn eth_calldata_handle<'a>(
+    bytes: &crate::types::wire_bytes::WireBytes<'a>,
+) -> crate::types::wire_bytes::WireBytes<'a> {
+    bytes.clone()
+}
+
+/// Keep the calldata handle borrowed on both the alloc and no-alloc faces.
+#[cfg(feature = "chain-eth")]
+#[cfg(not(any(feature = "alloc-fallback", test)))]
+fn eth_calldata_handle<'a>(
+    bytes: &crate::types::wire_bytes::WireBytes<'a>,
+) -> crate::types::wire_bytes::WireBytes<'a> {
+    *bytes
+}
+
+/// The signer refuses a request whose envelope chain disagrees with the
+/// transaction it carries; review must use the same rule and error code so it
+/// never confirms a network the device will not sign for.
+#[cfg(feature = "chain-eth")]
+fn check_eth_request_chain(req_chain: Option<i128>, tx_chain: u64) -> Result<()> {
+    if let Some(req_chain) = req_chain {
+        if req_chain != tx_chain as i128 {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::NetworkUnrecognized));
         }
-        crate::chain::eth::scheme::EthScheme::FeeMarket => {
+    }
+    Ok(())
+}
+
+/// The worst case is gas limit times fee per gas plus value. An overflowing
+/// u128 cannot be shown exactly, so the request is refused rather than confirming
+/// an amount the operator cannot read.
+#[cfg(feature = "chain-eth")]
+fn eth_fee_ceiling(fee_per_gas: u128, gas_limit: u64, amount: u128) -> Result<u128> {
+    fee_per_gas
+        .checked_mul(u128::from(gas_limit))
+        .and_then(|ceiling| ceiling.checked_add(amount))
+        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))
+}
+
+/// Parse and validate a send exactly once before either renderer sees it. Keep
+/// each scheme's historical refusal order: Legacy parses, checks the chain, then
+/// computes the fee ceiling; FeeMarket rejects unsupported type bytes, parses,
+/// computes the fee ceiling, then checks the chain. A style choice must not
+/// change which malformed request error the operator receives.
+#[cfg(feature = "chain-eth")]
+fn collect_eth_tx_facts<'a>(
+    req: &crate::ur::codec::eth_sign_request::EthSignRequest<'a>,
+    scheme: crate::chain::eth::scheme::EthScheme,
+) -> Result<EthTxFacts<'a>> {
+    use crate::chain::eth::from_rlp;
+    use crate::chain::eth::scheme::EthScheme;
+
+    match scheme {
+        EthScheme::Legacy => {
+            let tx = from_rlp::parse_eip155_signing_request(req.sign_data)?;
+            check_eth_request_chain(req.chain_id, tx.chain_id)?;
+            let max_cost = eth_fee_ceiling(tx.gas_price, tx.gas_limit, tx.amount)?;
+            // Legacy has no base fee or priority tip; GAS PRICE is the only fee
+            // the operator is authorizing, so it must not be relabeled MAX FEE.
+            Ok(EthTxFacts {
+                scheme,
+                chain_id: tx.chain_id,
+                destination: tx.destination,
+                amount: tx.amount,
+                gas_limit: tx.gas_limit,
+                fee: EthTxFee::Legacy(tx.gas_price),
+                max_cost,
+                calldata: eth_calldata_handle(&tx.data),
+            })
+        }
+        EthScheme::FeeMarket => {
             // data_type 4: only EIP-1559 (first byte 0x02) is rendered or signed;
             // EIP-2930 / 4844 / 7702 and unknown/empty payloads stay refused.
             match req.sign_data.first() {
@@ -2474,79 +2751,194 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
                 }
                 _ => return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
             }
+            // Review mirrors the sign path's policy: a pre-signed payload is not a request.
+            let tx = from_rlp::parse_eip1559_signing_request(req.sign_data)?;
+            let max_cost = eth_fee_ceiling(tx.max_fee_per_gas, tx.gas_limit, tx.amount)?;
+            check_eth_request_chain(req.chain_id, tx.chain_id)?;
+            Ok(EthTxFacts {
+                scheme,
+                chain_id: tx.chain_id,
+                destination: tx.destination,
+                amount: tx.amount,
+                gas_limit: tx.gas_limit,
+                fee: EthTxFee::FeeMarket {
+                    max_fee: tx.max_fee_per_gas,
+                    priority_fee: tx.max_priority_fee_per_gas,
+                },
+                max_cost,
+                calldata: eth_calldata_handle(&tx.data),
+            })
         }
-        crate::chain::eth::scheme::EthScheme::TypedData => {
+        EthScheme::TypedData | EthScheme::Personal => {
+            Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))
+        }
+    }
+}
+
+#[cfg(feature = "chain-eth")]
+fn push_eth_fee_details(view: &mut ReviewView, fee: &EthTxFee) -> Result<()> {
+    match fee {
+        EthTxFee::Legacy(gas_price) => push_wei(view, "GAS PRICE", *gas_price),
+        EthTxFee::FeeMarket {
+            max_fee,
+            priority_fee,
+        } => {
+            push_wei(view, "MAX FEE", *max_fee)?;
+            push_wei(view, "PRIORITY FEE", *priority_fee)
+        }
+    }
+}
+
+/// Historical ETH send layout, unchanged for existing carriers.
+#[cfg(feature = "chain-eth")]
+fn render_eth_tx_legacy(facts: &EthTxFacts<'_>) -> Result<ReviewView> {
+    let mut view = ReviewView::new();
+    view.push_str("ETH SEND REQUEST")?;
+    push_chain(&mut view, facts.chain_id)?;
+    push_destination(&mut view, facts.destination)?;
+    push_wei(&mut view, "VALUE", facts.amount)?;
+    view.push_fmt(format_args!("GAS LIMIT {}", facts.gas_limit))?;
+    push_eth_fee_details(&mut view, &facts.fee)?;
+    push_wei(&mut view, "MAX COST", facts.max_cost)?;
+    push_calldata(
+        &mut view,
+        crate::types::wire_bytes::wire_slice(&facts.calldata),
+        facts.destination,
+    )?;
+    Ok(view)
+}
+
+#[cfg(feature = "chain-eth")]
+fn render_eth_tx_summary(facts: &EthTxFacts<'_>, flags: u16, page_two: bool) -> Result<ReviewView> {
+    let mut summary = ReviewView::new();
+    summary.push_str("ETHEREUM")?;
+    push_chain_unified(&mut summary, facts.chain_id)?;
+    summary.push_str(match facts.scheme {
+        crate::chain::eth::scheme::EthScheme::Legacy
+        | crate::chain::eth::scheme::EthScheme::FeeMarket => {
+            if facts.destination.is_some() {
+                "CALL 1"
+            } else {
+                "DEPLOY 1"
+            }
+        }
+        crate::chain::eth::scheme::EthScheme::TypedData
+        | crate::chain::eth::scheme::EthScheme::Personal => {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
+    })?;
+    push_warnings(&mut summary, flags)?;
+    push_wei(&mut summary, "VALUE", facts.amount)?;
+    push_wei(&mut summary, "MAX COST", facts.max_cost)?;
+    push_destination(&mut summary, facts.destination)?;
+    summary.push_str(if page_two {
+        "DETAILS ON PAGE 2"
+    } else {
+        "DETAILS FOLLOW"
+    })?;
+    Ok(summary)
+}
+
+/// Unified ETH send: identity/risk/value/destination first, then the same gas,
+/// fee, and calldata facts Legacy renders. The details view owns the final flags.
+#[cfg(feature = "chain-eth")]
+fn render_eth_tx_unified(facts: &EthTxFacts<'_>) -> Result<ReviewView> {
+    let mut details = ReviewView::new();
+    details.push_fmt(format_args!("GAS LIMIT {}", facts.gas_limit))?;
+    push_eth_fee_details(&mut details, &facts.fee)?;
+    push_calldata_style(
+        &mut details,
+        crate::types::wire_bytes::wire_slice(&facts.calldata),
+        facts.destination,
+        ReviewStyle::Unified,
+    )?;
+    if facts.destination.is_none() && facts.calldata.is_empty() {
+        // Empty calldata still carries the contract-creation verdict in Unified;
+        // Legacy intentionally keeps its historical `DATA: NONE`-only output.
+        details.push_str("contract deploy")?;
+    }
+
+    let page_two = render_eth_tx_summary(facts, details.flags, true)?;
+    let follow = render_eth_tx_summary(facts, details.flags, false)?;
+    let summary = if unified_summary_fits(&page_two, &follow) {
+        page_two
+    } else {
+        follow
+    };
+
+    let mut view = ReviewView::new();
+    for line in summary.lines().iter().chain(details.lines()) {
+        view.lines.push(line.clone()).map_err(|_| overflow())?;
+    }
+    view.flags = details.flags;
+    Ok(view)
+}
+
+/// Build an ETH review with an explicit presentation style. The Legacy wrapper
+/// above and the style-dispatching generic entry both land here. Style is applied
+/// only after the shared parse and validation gates, so it cannot change which
+/// requests are refused or which transaction facts are signed.
+#[cfg(feature = "chain-eth")]
+pub fn build_eth_with_style(
+    payload: &[u8],
+    ws: &mut [u8],
+    style: ReviewStyle,
+) -> Result<ReviewView> {
+    use crate::chain::eth::scheme::EthScheme;
+    use crate::ur::codec::eth_sign_request::parse_eth_sign_request;
+
+    let req = parse_eth_sign_request(payload)?;
+    // `data_type` selects the scheme before the payload is read (same dispatch as
+    // `sign_eth`). The scheme decides which preimage gets signed, so both faces
+    // must use the same exhaustive mapping or the operator could see one shape
+    // while the device signs another. `ok_or` and not a default arm: an unmapped
+    // `data_type` must be refused exactly as the signer refuses it, never rendered
+    // as some other scheme.
+    let eth_scheme = EthScheme::for_data_type(req.data_type)
+        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+    match eth_scheme {
+        EthScheme::Legacy | EthScheme::FeeMarket => {
+            let facts = collect_eth_tx_facts(&req, eth_scheme)?;
+            match style {
+                ReviewStyle::Legacy => render_eth_tx_legacy(&facts),
+                ReviewStyle::Unified => render_eth_tx_unified(&facts),
+            }
+        }
+        EthScheme::TypedData => {
             // E-3 P3: the real typed-data page. The request is re-parsed into the same
             // zero-heap container the signer uses, and the digest is recomputed before a
             // single line is rendered: a document this device cannot hash is a document
-            // it will not sign, so it must not render as a confirmable request either
-            // (fail closed — the review gate exists to stop exactly that).
-            // Same envelope-vs-document consistency rule the signer applies (the two
-            // faces must refuse the same requests): the page must not render a document
-            // the signer would refuse for naming a different chain than the request.
+            // it will not sign, so it must not render as a confirmable request either.
             typed_data_request_chain_gate(req.chain_id, req.sign_data)?;
             let (region, display) = split_typed_data_ws(ws)?;
             let pool = eip712_pool::parse_in(req.sign_data, region)?;
             typed_data_fold_gate(&pool)?;
             let _digest = eip712_pool::signing_hash_pool(&pool)?;
-            {
-                let mut sink = Some(&mut view);
-                walk_typed_data(&pool, &mut sink, display)?;
+            match style {
+                ReviewStyle::Legacy => {
+                    let mut view = ReviewView::new();
+                    let mut sink = Some(&mut view);
+                    walk_typed_data(&pool, &mut sink, display)?;
+                    Ok(view)
+                }
+                ReviewStyle::Unified => render_typed_data_unified(&pool, display),
             }
-            return Ok(view);
         }
-        crate::chain::eth::scheme::EthScheme::Personal => {
-            // This scheme IS signed (EIP-191, the exit returns r||s||v with v=27/28),
-            // so the operator has to see what they are putting their key behind: a
-            // message the screen cannot show is a message nobody can judge. The bytes
-            // are rendered as printable ASCII with everything else escaped, wrapped
-            // across lines, and capped so a huge payload cannot crowd out the rest.
-            view.push_str("ETH MESSAGE SIGN")?;
+        EthScheme::Personal => {
+            // This scheme IS signed (EIP-191), so the operator has to see the message.
+            let mut view = ReviewView::new();
+            match style {
+                ReviewStyle::Legacy => view.push_str("ETH MESSAGE SIGN")?,
+                ReviewStyle::Unified => {
+                    view.push_str("ETHEREUM")?;
+                    view.push_str("SIGN MESSAGE")?;
+                }
+            }
             view.push_fmt(format_args!("MESSAGE {} BYTES", req.sign_data.len()))?;
             push_sanitized_message(&mut view, req.sign_data)?;
-            return Ok(view);
+            Ok(view)
         }
     }
-
-    // Review mirrors the sign path's policy: a pre-signed payload is not a request.
-    let tx = from_rlp::parse_eip1559_signing_request(req.sign_data)?;
-    view.push_str("ETH SEND REQUEST")?;
-    // Name the chain when we know it (shared with the legacy page).
-    push_chain(&mut view, tx.chain_id)?;
-    push_destination(&mut view, tx.destination)?;
-    push_wei(&mut view, "VALUE", tx.amount)?;
-    view.push_fmt(format_args!("GAS LIMIT {}", tx.gas_limit))?;
-    // EIP-1559 pays two fees, and the one that decides what a send actually costs is
-    // the MAX FEE. Both are printed in wei as the wire carries them: no unit
-    // conversion, because a rounded gwei figure would be a guess where the operator
-    // needs the exact number they are authorizing.
-    push_wei(&mut view, "MAX FEE", tx.max_fee_per_gas)?;
-    push_wei(&mut view, "PRIORITY FEE", tx.max_priority_fee_per_gas)?;
-    // The worst case is what the operator is actually authorizing: the fee ceiling
-    // multiplied by the GAS LIMIT, plus the value. Shown whenever it is representable;
-    // an amount that would overflow u128 is refused below rather than guessed.
-    let gas_limit_u128 = u128::from(tx.gas_limit);
-    let fee_ceiling = tx
-        .max_fee_per_gas
-        .checked_mul(gas_limit_u128)
-        .and_then(|ceiling| ceiling.checked_add(tx.amount));
-    match fee_ceiling {
-        Some(total) => push_wei(&mut view, "MAX COST", total)?,
-        // A value the model cannot represent is not a transaction this device may
-        // review: the operator would be confirming a number nobody can show them.
-        None => return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
-    }
-    // The signer refuses a request whose own chain_id disagrees with the transaction
-    // it carries; the review must refuse it too, or the operator would confirm a
-    // network this device will not sign for.
-    if let Some(req_chain) = req.chain_id {
-        if req_chain != tx.chain_id as i128 {
-            return Err(ShlosiloError::new(ShlosiloErrorKind::NetworkUnrecognized));
-        }
-    }
-    let calldata = crate::types::wire_bytes::wire_slice(&tx.data);
-    push_calldata(&mut view, calldata, tx.destination)?;
-    Ok(view)
 }
 
 // ─── XMR unsigned txset (design 2026-11-30 §9) ──────────────────────────────

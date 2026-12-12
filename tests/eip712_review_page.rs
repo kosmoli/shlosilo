@@ -28,6 +28,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use common::eth_lab::{doc, permit, review_ws, typed_data_request, typed_data_request_with_chain};
 use common::USDC;
 use shlosilo::business::review;
 use shlosilo::business::sign::{
@@ -42,29 +43,6 @@ const SEED: [u8; 64] = [7u8; 64];
 
 // ─── request plumbing ───────────────────────────────────────────────────────
 
-/// An `eth-sign-request` payload carrying `json` as EIP-712 typed data (`data_type` 2).
-fn typed_data_request(json: &str) -> Vec<u8> {
-    typed_data_request_with_chain(json, None)
-}
-
-/// The same request with key 4 (`chain_id`) — the field the transaction schemes carry to state
-/// the chain they believe they are signing for.
-fn typed_data_request_with_chain(json: &str, chain_id: Option<u64>) -> Vec<u8> {
-    use shlosilo::encoding::cbor;
-    let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = vec![
-        (
-            cbor::encode_uint(1),
-            cbor::encode_tag(37, &cbor::encode_bytes(&[0x9bu8; 16])),
-        ),
-        (cbor::encode_uint(2), cbor::encode_bytes(json.as_bytes())),
-        (cbor::encode_uint(3), cbor::encode_uint(2)),
-    ];
-    if let Some(id) = chain_id {
-        pairs.push((cbor::encode_uint(4), cbor::encode_uint(id)));
-    }
-    cbor::encode_map(&pairs)
-}
-
 /// Move the document's own `domain.chainId` to another chain (the rest of the document is
 /// unchanged, so only the chain identity differs).
 fn domain_chain(json: &str, id: u64) -> String {
@@ -75,12 +53,6 @@ fn domain_chain(json: &str, id: u64) -> String {
         "one domain chainId to move"
     );
     json.replace(needle, &format!("\"chainId\":{id},"))
-}
-
-/// The review workspace the C-ABI carves (`review_ws_len()` bytes; the page only uses the
-/// typed-data tail of it).
-fn review_ws() -> Vec<u8> {
-    vec![0u8; shlosilo::ffi::c_abi::review_ws_len()]
 }
 
 /// Render the page and flatten it to the text the operator would read.
@@ -117,23 +89,6 @@ fn device_sign(payload: &[u8]) -> Result<Vec<u8>, ShlosiloError> {
 }
 
 // ─── documents ──────────────────────────────────────────────────────────────
-
-/// A typed-data document with the standard four-field domain (bound to USDC on chain 1),
-/// `extra` appended to the type table (leading comma), and the given root.
-fn doc(extra: &str, primary: &str, message: &str) -> String {
-    format!(
-        r#"{{"types":{{"EIP712Domain":[{{"name":"name","type":"string"}},{{"name":"version","type":"string"}},{{"name":"chainId","type":"uint256"}},{{"name":"verifyingContract","type":"address"}}]{extra}}},"primaryType":"{primary}","domain":{{"name":"USD Coin","version":"2","chainId":1,"verifyingContract":"{USDC}"}},"message":{message}}}"#
-    )
-}
-
-/// One real ERC-2612 permit.
-fn permit() -> String {
-    doc(
-        r#","Permit":[{"name":"owner","type":"address"},{"name":"spender","type":"address"},{"name":"value","type":"uint256"},{"name":"nonce","type":"uint256"},{"name":"deadline","type":"uint256"}]"#,
-        "Permit",
-        r#"{"owner":"0x1111111111111111111111111111111111111111","spender":"0x2222222222222222222222222222222222222222","value":"1000000","nonce":0,"deadline":1700000000}"#,
-    )
-}
 
 /// `uint256[] ids` with eight elements: an array the page can fold (every element is a
 /// scalar whose type and count are printed).
