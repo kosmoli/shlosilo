@@ -599,11 +599,13 @@ git commit -m "feat(review): add the unified Monero summary"
 
 ## Task 8: Implement the Unified Ethereum review
 
-**Objective:** Give ETH sends, contract calls, contract creation, and EIP-712 the same title, case, summary, details, and footer rules.
+**Objective:** Give ETH sends, contract calls, contract creation, personal messages, and EIP-712 the same chain title, case, summary, details, and footer rules.
 
 **Files:**
-- Modify: `forms/business/review.rs:1955-2130`
-- Test: `tests/review_style.rs`
+- Modify: `forms/business/review.rs` ETH request builder and shared warning helpers
+- Test: `tests/eth_review_style.rs` (new)
+- Test fixture: `tests/common/eth_lab.rs` (new) and `tests/common/mod.rs`
+- Test: `tests/eip712_review_page.rs` (shared-fixture import only; fold/sign pins unchanged)
 - Test: existing ETH review tests discovered by `cargo test -p shlosilo eth`
 
 **Step 1: Write the failing tests**
@@ -619,36 +621,39 @@ MAX COST
 42000000000999 WEI
 TO:
 <wrapped address>
-DETAILS ON PAGE 2
+DETAILS FOLLOW
 ```
 
-For contract creation, assert `DEPLOY 1`. For EIP-712, assert the first page starts with `ETHEREUM`, `SIGN TYPED DATA`, `CHAIN`, `VERIFYING CONTRACT`, `PRIMARY TYPE`. Assert an unknown chain id stays numeric. Assert Legacy remains byte-identical.
+For contract creation, assert `DEPLOY 1` and a details-level `CONTRACT DEPLOY`. For a personal message, assert `ETHEREUM`, `SIGN MESSAGE`, the true byte length, and the unchanged sanitized message. For EIP-712, assert the first page starts with `ETHEREUM`, `SIGN TYPED DATA`, `CHAIN`, `VERIFYING CONTRACT`, `PRIMARY TYPE`, followed by the top-level fields; domain name/version/salt move to details. Assert an unknown chain id stays numeric, unknown calldata emits `WARN: UNKNOWN CALL` before amounts, short summaries use `DETAILS FOLLOW`, and Legacy remains byte-identical. Move shared typed-data request/workspace/permit helpers into `tests/common/eth_lab.rs`; do not copy another test's private constants.
 
 **Step 2: Run the tests and verify failure**
 
 ```bash
-cargo test --offline --release -p shlosilo --test review_style eth_unified
+cargo test --offline --release -p shlosilo --test eth_review_style eth_unified
 ```
 
 Expected: FAIL on old `ETH SEND` title, lowercase chain name, or old field order.
 
 **Step 3: Implement the minimal change**
 
-Add `build_eth_with_style(payload, ws, style)`; keep `build_eth` as the Legacy wrapper. Uppercase fixed labels and known chain names only. Preserve address bytes and EIP-712 domain/type semantics. Move gas/calldata/typed-data detail fields after the summary page.
+Add `build_eth_with_style(payload, ws, style)`; keep `build_eth` as the Legacy wrapper. Parse and validate each request once into shared transaction/typed-data facts, then render Legacy or Unified. Legacy keeps its exact title, order, labels, chain-name case, calldata wording, and refusals. Unified uses `ETHEREUM`, uppercase fixed labels and known chain names, `CALL 1`/`DEPLOY 1`, `VALUE`, `MAX COST`, destination, then a truthful pointer; gas and calldata move to details. Render `WARN: UNKNOWN CALL` before amount/destination when set. For EIP-712, keep the existing fold gate and digest computation; split domain summary (chain, verifying contract) from domain details (name/version/salt), then render `PRIMARY TYPE` and top-level fields. Personal messages use `ETHEREUM`/`SIGN MESSAGE` with unchanged bytes. Reuse the shared exact-six/wrapped-row pointer predicate. Update `build_with_style` so `style` is unused only when neither BTC nor ETH is compiled.
 
 **Step 4: Run ETH and review tests**
 
 ```bash
-cargo test --offline --release -p shlosilo --test review_style
+cargo test --offline --release -p shlosilo --test eth_review_style
+cargo test --offline --release -p shlosilo --test eip712_review_page
+cargo test --offline --release -p shlosilo --test review_view
 cargo test --offline --release -p shlosilo eth
 ```
 
-Expected: PASS; no EIP-712 hashing or signing test changes.
+Expected: PASS; no EIP-712 hashing, fold-gate, or signing test changes. Also run BTC-only, ETH-only, and no-chain `cargo check` faces to prove the shared warning/style cfg gates.
 
 **Step 5: Commit**
 
 ```bash
-git add forms/business/review.rs tests/review_style.rs
+git add forms/business/review.rs tests/eth_review_style.rs \
+  tests/common/mod.rs tests/common/eth_lab.rs tests/eip712_review_page.rs
 git commit -m "feat(review): add the unified Ethereum summary"
 ```
 
