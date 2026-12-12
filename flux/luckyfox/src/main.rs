@@ -5,6 +5,10 @@
 //! notes and `README.md` (this directory) for the carrier contract, the wiring, the review
 //! layout and the current limitations.
 //!
+//! The review layout provides `ROWS_MAX = 11` total wrapped row slots above the two footer
+//! rows. The optional 2x title consumes one slot, so a page with a title has room for at most
+//! 10 further 1x rows.
+//!
 //! # Modes
 //!
 //! ```text
@@ -646,7 +650,8 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
                 if count == 0 || count > ROWS_MAX {
                     return Err(ParseError::Message(format!(
                         "--rows: {count} is outside 1..={ROWS_MAX}; the 128 px glass holds \
-                         {ROWS_MAX} review rows under the 2x title row and above the footer row"
+                         {ROWS_MAX} total wrapped row slots, including an optional 2x title, \
+                         above the two footer rows"
                     )));
                 }
                 rows = count;
@@ -2444,14 +2449,14 @@ mod tests {
 
     #[test]
     fn rows_above_the_glass_is_rejected_by_name() {
-        let error = parse_args(&["--dump-pages", "--in", "x.ur", "--rows", "13"])
-            .expect_err("13 rows do not fit");
+        let error = parse_args(&["--dump-pages", "--in", "x.ur", "--rows", "12"])
+            .expect_err("12 rows do not fit");
         let ParseError::Message(message) = error else {
             panic!("a bad --rows is a message, not a help request")
         };
         assert!(message.contains("--rows"), "{message}");
-        assert!(message.contains("13"), "{message}");
-        assert!(message.contains("1..=12"), "{message}");
+        assert!(message.contains("12"), "{message}");
+        assert!(message.contains("1..=11"), "{message}");
         // The default still parses, and zero is refused too (the shell refuses it as well;
         // this carrier refuses it earlier and by name).
         assert_eq!(
@@ -2460,10 +2465,10 @@ mod tests {
         );
         assert!(parse_args(&["--dump-pages", "--in", "x.ur", "--rows", "0"]).is_err());
         assert_eq!(
-            parse_args(&["--dump-pages", "--in", "x.ur", "--rows", "12"])
+            parse_args(&["--dump-pages", "--in", "x.ur", "--rows", "11"])
                 .unwrap()
                 .rows,
-            12
+            11
         );
     }
 
@@ -3203,8 +3208,9 @@ mod main {
                     .collect::<Vec<_>>()
                     .join(" ");
                 assert_eq!(rendered, expected.join(" "));
-                assert!(composed.footer.starts_with("K1/K2 MOVE  BOTH"));
-                assert!(composed.footer.ends_with("1/1"));
+                assert!(composed.footer[0].starts_with("K1/K2 MOVE  BOTH"));
+                assert!(composed.footer[0].ends_with("1/1"));
+                assert_eq!(composed.footer[1], "HOLD K1 HOME");
             }
             assert!(export_list_page(5).is_none());
         }

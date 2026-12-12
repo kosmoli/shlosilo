@@ -301,8 +301,9 @@ const SCAN_VIEW_TOP: usize = 0;
 const SCAN_VIEW_HEIGHT: usize = preview::VIEW_HEIGHT;
 /// Pixel row the scan text block starts at when the view is up (one blank row under the picture).
 const SCAN_STATUS_TOP: i32 = (SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT) as i32 + 2;
-/// Rows the scan text block may use with the view up — everything between it and the footer.
-const SCAN_STATUS_ROWS: usize = ((layout::FOOTER_TOP - SCAN_STATUS_TOP) / CELL_H) as usize;
+/// Status rows after the prompt: the scan text block reserves one row for the prompt, then
+/// uses everything below it down to the bottom footer.
+const SCAN_STATUS_ROWS: usize = ((layout::FOOTER2_TOP - SCAN_STATUS_TOP) / CELL_H) as usize - 1;
 /// Rows a *failure* may use: the whole body, because a failure page drops the view.
 ///
 /// A failure's words are 2-5 rows of ASCII, and the one thing the block must never do is reach
@@ -368,11 +369,12 @@ fn scan_repaint_due(elapsed: Duration, force: bool) -> bool {
 // Compile-time receipts for the page above: the fixed product status has four rows under its
 // prompt, and neither the running block nor the failure words can reach the footer row.
 const _: () = assert!(SCAN_STATUS_ROWS >= 4);
-const _: () = assert!(SCAN_STATUS_TOP + SCAN_STATUS_ROWS as i32 * CELL_H <= layout::FOOTER_TOP);
+const _: () =
+    assert!(SCAN_STATUS_TOP + (1 + SCAN_STATUS_ROWS) as i32 * CELL_H <= layout::FOOTER2_TOP);
 const _: () = assert!(SCAN_VIEW_TOP + SCAN_VIEW_HEIGHT <= SCAN_STATUS_TOP as usize);
 // The prompt row and the count row both fit under the picture, and a failure page has strictly
 // more rows than a scanning one (the view is what the difference buys).
-const _: () = assert!(SCAN_STATUS_TOP + 2 * CELL_H <= layout::FOOTER_TOP);
+const _: () = assert!(SCAN_STATUS_TOP + 2 * CELL_H <= layout::FOOTER2_TOP);
 const _: () = assert!(SCAN_WORDS_ROWS > SCAN_STATUS_ROWS);
 
 /// What one capture turn's worker poll answered — three states, because the log distinguishes a
@@ -819,7 +821,7 @@ fn draw_scan_product(
     }
     panel.draw_text(
         TEXT_MARGIN,
-        layout::FOOTER_TOP,
+        layout::FOOTER2_TOP,
         scan_footer(page),
         BODY_SCALE,
     );
@@ -2061,7 +2063,13 @@ impl LuckyFoxCarrier {
         panel.draw_text(
             TEXT_MARGIN,
             layout::FOOTER_TOP,
-            &composed.footer,
+            &composed.footer[0],
+            BODY_SCALE,
+        );
+        panel.draw_text(
+            TEXT_MARGIN,
+            layout::FOOTER2_TOP,
+            &composed.footer[1],
             BODY_SCALE,
         );
         panel
@@ -2073,10 +2081,20 @@ impl LuckyFoxCarrier {
     ///
     /// The format is the one `--dump-pages` documents: a header naming the page and the
     /// pagination that produced it, then one `NNN|`-prefixed line per unselected wrapped row
-    /// (`SEL|` for rows of the selected input line) in draw order, then the footer row as
-    /// `FOOT|`. Nothing here reformats text — the strings are the strings [`crate::layout`]
-    /// handed the panel.
+    /// (`SEL|` for rows of the selected input line) in draw order, then the two footer rows as
+    /// `FOOT1|` and `FOOT2|`. Nothing here reformats text — the strings are the strings
+    /// [`crate::layout`] handed the panel.
     fn print(rows_per_page: usize, composed: &Composed<'_>, page: &Page<'_>) -> io::Result<()> {
+        Self::print_with_footer(rows_per_page, composed, page, false)
+    }
+
+    /// Print a page, keeping the scan receipt's historical single `FOOT|` row.
+    fn print_with_footer(
+        rows_per_page: usize,
+        composed: &Composed<'_>,
+        page: &Page<'_>,
+        scan_receipt: bool,
+    ) -> io::Result<()> {
         let stdout = io::stdout();
         let mut out = stdout.lock();
         writeln!(
@@ -2091,7 +2109,12 @@ impl LuckyFoxCarrier {
                 writeln!(out, "{index:03}|{}", row.text)?;
             }
         }
-        writeln!(out, "FOOT|{}", composed.footer)?;
+        if scan_receipt {
+            writeln!(out, "FOOT|{}", composed.footer[0])?;
+        } else {
+            writeln!(out, "FOOT1|{}", composed.footer[0])?;
+            writeln!(out, "FOOT2|{}", composed.footer[1])?;
+        }
         writeln!(out)?;
         out.flush()
     }
@@ -2107,7 +2130,7 @@ impl LuckyFoxCarrier {
             status: Some(scan_footer(scan_page)),
         };
         let composed = layout::compose(&page);
-        if let Err(error) = Self::print(rows_per_page, &composed, &page) {
+        if let Err(error) = Self::print_with_footer(rows_per_page, &composed, &page, true) {
             eprintln!("product-dry-run: {error}");
         }
     }
@@ -2394,7 +2417,7 @@ impl LuckyFoxCarrier {
         if let Some(status) =
             contextual_status(self.product_mode, page.page, page.pages, page.status)
         {
-            composed.footer = status.to_owned();
+            composed.footer[0] = status.to_owned();
         }
         report_overflow(&composed);
         self.last_page = Some((page.page, page.pages));
@@ -4361,7 +4384,7 @@ mod tests {
             let words = scan::words(kind);
             let lines = scan_status_lines(Some(words), 0, SCAN_WORDS_ROWS);
             assert!(
-                lines.len() <= SCAN_STATUS_ROWS,
+                lines.len() <= SCAN_WORDS_ROWS,
                 "{} rows of {words:?}",
                 lines.len()
             );
@@ -4434,7 +4457,7 @@ mod tests {
         let words = scan::words(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);
         let rows = scan_status_lines(Some(words), 0, SCAN_WORDS_ROWS);
         assert!(!rows.iter().any(|row| row.contains("FRAMES")));
-        assert!(layout::BODY_TOP + rows.len() as i32 * CELL_H <= layout::FOOTER_TOP);
+        assert!(layout::BODY_TOP + rows.len() as i32 * CELL_H <= layout::FOOTER2_TOP);
     }
 
     /// The scan page shows the same picture and measured aim frame as `--preview`.
@@ -4591,6 +4614,27 @@ mod tests {
     /// The three rows the scan page is: prompt, status, footer — each on the glass, each inside
     /// the ring, and the failure's words never reaching the footer's row.
     #[test]
+    fn product_scan_status_fits_above_bottom_footer() {
+        let page = ScanPage {
+            product: true,
+            session_live: true,
+            ..ScanPage::default()
+        };
+        let status = scan_status_lines_for_page(&page, 0);
+        assert_eq!(status.len(), 4);
+        assert_eq!(SCAN_STATUS_ROWS, 4);
+        assert!(
+            SCAN_STATUS_TOP + CELL_H + (status.len() as i32 - 1) * CELL_H + CELL_H
+                <= layout::FOOTER2_TOP,
+            "product scan status reaches the bottom footer: {status:?}"
+        );
+        assert!(
+            SCAN_STATUS_TOP + (1 + 5) * CELL_H > layout::FOOTER2_TOP,
+            "five status rows plus the prompt must not fit above the bottom footer"
+        );
+    }
+
+    #[test]
     fn the_scan_page_keeps_the_outer_ring_dark_and_the_footer_clear() {
         let mut panel = Panel::detached();
         // The drawing half, not the paint: a detached panel has no DC pin to drive, which is
@@ -4607,9 +4651,9 @@ mod tests {
         let words = scan::words(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);
         let rows = scan_status_lines(Some(words), 0, SCAN_WORDS_ROWS);
         assert!(rows.len() > 1, "these words wrap: {rows:?}");
-        let last_top = SCAN_STATUS_TOP + (rows.len() as i32 - 1) * CELL_H;
+        let last_top = layout::BODY_TOP + (rows.len() as i32 - 1) * CELL_H;
         assert!(
-            last_top + CELL_H <= layout::FOOTER_TOP,
+            last_top + CELL_H <= layout::FOOTER2_TOP,
             "status block reaches the footer"
         );
         draw_scan(&mut panel, None, Some(words), 0);

@@ -8,16 +8,19 @@
 //! # The vertical budget
 //!
 //! ```text
-//! row   2      title row, 2x (16 px)                    TITLE_TOP
-//! row  22      body row 0, 1x (8 px)  ┐
-//! ...                                  ├ 12 rows        ROWS_MAX
-//! row 110      body row 11, 1x         ┘
-//! row 118      footer row, 1x: the `n/m` page indicator FOOTER_TOP
+//! row   2      optional title slot, 2x (16 px)               TITLE_TOP
+//! row  22      1x row slots begin                            BODY_TOP
+//! ...          11 total wrapped row slots; 10 after a title  ROWS_MAX
+//! row 110      footer row 1: status and `n/m`                FOOTER_TOP
+//! row 118      footer row 2: home hint                       FOOTER2_TOP
 //! row 126      last lit pixel row; row 127 stays dark (the ring invariant)
 //! ```
 //!
+//! `ROWS_MAX` counts the optional 2x title as one of the 11 total wrapped row slots. Without
+//! a title all 11 slots are 1x rows; with a title at most 10 further 1x rows fit.
+//!
 //! `--rows` is the shell's `rows_per_page`, i.e. how many *review lines* one page holds.
-//! Wrapping multiplies rows, so a page can need more rows than the 12 above; [`compose`]
+//! Wrapping multiplies rows, so a page can need more rows than the 11 slots above; [`compose`]
 //! reports that as [`Composed::overflow`] instead of silently clipping, and the caller
 //! prints one stderr line naming the page.
 //!
@@ -44,11 +47,14 @@ pub const TITLE_GAP: i32 = 4;
 pub const TITLE_TOP: i32 = TEXT_MARGIN;
 /// Pixel row the first body row starts at.
 pub const BODY_TOP: i32 = TITLE_TOP + CELL_H * TITLE_SCALE as i32 + TITLE_GAP;
-/// Pixel row of the footer (the `n/m` row).
-pub const FOOTER_TOP: i32 = HEIGHT as i32 - CELL_H - TEXT_MARGIN;
-/// Rows of wrapped review text the glass holds between the title and the footer.
+/// Pixel row of the lower footer row.
+pub const FOOTER2_TOP: i32 = HEIGHT as i32 - CELL_H - TEXT_MARGIN;
+/// Pixel row of the upper footer row (the contextual status and `n/m` row).
+pub const FOOTER_TOP: i32 = FOOTER2_TOP - CELL_H;
+/// Total wrapped row slots the glass holds above the two footer rows.
 ///
-/// The number a page-overflow report is measured against, and the ceiling `--rows` is
+/// The optional 2x title consumes one slot, leaving at most ten 1x rows after it. This is
+/// the number a page-overflow report is measured against, and the ceiling `--rows` is
 /// checked against (a page asks for at most one row per review line, and a line wraps to at
 /// least one row, so more lines than this could not be shown at all).
 pub const ROWS_MAX: usize = ((FOOTER_TOP - BODY_TOP) / CELL_H) as usize;
@@ -88,13 +94,14 @@ pub struct Overflow {
 
 /// A page as the glass will show it.
 ///
-/// Field order is draw order: `rows` top to bottom, then `footer` on its own row.
+/// Field order is draw order: `rows` top to bottom, then `footer[0]` and `footer[1]` on
+/// their own rows.
 #[derive(Debug)]
 pub struct Composed<'a> {
     /// Wrapped rows in draw order; empty when the page overflows.
     pub rows: Vec<Row<'a>>,
-    /// The footer row's exact text, right-aligned on the cell grid.
-    pub footer: String,
+    /// The contextual footer row and the home-hint footer row, in draw order.
+    pub footer: [String; 2],
     /// `Some` when the page needs more rows than the glass holds and is rejected.
     pub overflow: Option<Overflow>,
 }
@@ -198,6 +205,14 @@ pub fn footer_text(page: &Page<'_>) -> String {
     text
 }
 
+/// The home-hint footer row: long-press K1 returns home unless the page already says how.
+pub fn home_footer_text(page: &Page<'_>) -> &'static str {
+    match page.status {
+        Some("ANY=HOME" | "K1 EXPORT K2 CAMERA") => "",
+        _ => "HOLD K1 HOME",
+    }
+}
+
 /// Turn one shell page into rows, wrapping each line and rejecting the page if it does not fit.
 ///
 /// The first row keeps the 2x title treatment **when it fits there** (at most
@@ -240,7 +255,7 @@ pub fn compose_with_selection<'a>(page: &Page<'a>, selected_line: Option<usize>)
 
     Composed {
         rows,
-        footer: footer_text(page),
+        footer: [footer_text(page), home_footer_text(page).to_owned()],
         overflow,
     }
 }
@@ -433,12 +448,12 @@ mod tests {
 
     #[test]
     fn a_page_of_long_lines_reports_its_overflow_instead_of_clipping_silently() {
-        // Six lines of 200 characters: 60 wrapped rows against a 12-row glass.
+        // Six lines of 200 characters: 60 wrapped rows against an 11-row glass.
         let long = "y".repeat(200);
         let lines = vec![long.as_str(); DEFAULT_ROWS];
         let composed = compose(&page(&lines, 2, 3));
 
-        let overflow = composed.overflow.expect("60 rows cannot fit 12");
+        let overflow = composed.overflow.expect("60 rows cannot fit 11");
         assert_eq!(overflow.page, 2);
         assert_eq!(overflow.pages, 3);
         assert_eq!(overflow.wrapped, 60);
@@ -452,7 +467,7 @@ mod tests {
         let message = overflow_message(&overflow);
         eprintln!("overflow report: {message}");
         assert_eq!(message, "page overflow: cancelled");
-        assert_eq!(composed.footer, footer_text(&page(&lines, 2, 3)));
+        assert_eq!(composed.footer[0], footer_text(&page(&lines, 2, 3)));
     }
 
     #[test]
@@ -483,8 +498,22 @@ mod tests {
     }
 
     #[test]
+    fn twelve_body_rows_overflow_with_eleven_row_capacity() {
+        let owned = vec!["z".repeat(BODY_COLS); 12];
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let composed = compose(&page(&lines, 1, 1));
+
+        let overflow = composed
+            .overflow
+            .expect("twelve body rows cannot fit eleven");
+        assert_eq!(overflow.wrapped, 12);
+        assert_eq!(overflow.capacity, 11);
+        assert!(composed.rows.is_empty());
+    }
+
+    #[test]
     fn a_page_that_fits_reports_no_overflow() {
-        // 12 rows exactly: the glass is full, and full is not overflowing.
+        // ROWS_MAX rows exactly: the glass is full, and full is not overflowing.
         let owned = vec!["z".repeat(BODY_COLS); ROWS_MAX];
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
         let composed = compose(&page(&lines, 1, 1));
@@ -497,19 +526,53 @@ mod tests {
     }
 
     #[test]
+    fn footer_has_context_and_home_rows() {
+        let page = Page {
+            lines: &["BITCOIN"],
+            page: 1,
+            pages: 2,
+            status: Some("K1 BACK K2 NEXT"),
+        };
+        let composed = compose(&page);
+        assert_eq!(composed.footer[0], footer_text(&page));
+        assert_eq!(composed.footer[1], "HOLD K1 HOME");
+        assert_eq!(ROWS_MAX, 11);
+    }
+
+    #[test]
+    fn home_footer_text_maps_status_to_home_hint() {
+        let lines = ["a"];
+        for (status, expected) in [
+            (None, "HOLD K1 HOME"),
+            (Some("ANY=HOME"), ""),
+            (Some("K1 EXPORT K2 CAMERA"), ""),
+            (Some("K1 BACK K2 NEXT"), "HOLD K1 HOME"),
+            (Some(""), "HOLD K1 HOME"),
+        ] {
+            let page = Page {
+                lines: &lines,
+                page: 1,
+                pages: 1,
+                status,
+            };
+            assert_eq!(home_footer_text(&page), expected, "status={status:?}");
+        }
+    }
+
+    #[test]
     fn the_footer_is_right_aligned_n_of_m() {
         let lines = ["a"];
         let first = compose(&page(&lines, 1, 3));
-        assert_eq!(first.footer.chars().count(), BODY_COLS);
-        assert!(first.footer.ends_with("1/3"), "{:?}", first.footer);
+        assert_eq!(first.footer[0].chars().count(), BODY_COLS);
+        assert!(first.footer[0].ends_with("1/3"), "{:?}", first.footer[0]);
 
         let last = compose(&page(&lines, 3, 3));
-        assert_eq!(last.footer.chars().count(), BODY_COLS);
-        assert!(last.footer.ends_with("3/3"), "{:?}", last.footer);
+        assert_eq!(last.footer[0].chars().count(), BODY_COLS);
+        assert!(last.footer[0].ends_with("3/3"), "{:?}", last.footer[0]);
         // Right-aligned on the cell grid: exactly the characters the indicator does not
         // use are spaces, so the whole row is the padded string.
-        assert_eq!(first.footer, format!("{}1/3", " ".repeat(BODY_COLS - 3)));
-        assert_eq!(last.footer, format!("{}3/3", " ".repeat(BODY_COLS - 3)));
+        assert_eq!(first.footer[0], format!("{}1/3", " ".repeat(BODY_COLS - 3)));
+        assert_eq!(last.footer[0], format!("{}3/3", " ".repeat(BODY_COLS - 3)));
     }
 
     #[test]
@@ -522,13 +585,17 @@ mod tests {
             status: Some("K2=next"),
         };
         let composed = compose(&page_with_status);
-        assert_eq!(composed.footer.chars().count(), BODY_COLS);
+        assert_eq!(composed.footer[0].chars().count(), BODY_COLS);
         assert!(
-            composed.footer.starts_with("K2=next"),
+            composed.footer[0].starts_with("K2=next"),
             "{:?}",
-            composed.footer
+            composed.footer[0]
         );
-        assert!(composed.footer.ends_with("2/4"), "{:?}", composed.footer);
+        assert!(
+            composed.footer[0].ends_with("2/4"),
+            "{:?}",
+            composed.footer[0]
+        );
 
         // A status that would collide with the indicator is cut, and the indicator stays.
         let long = Page {
@@ -538,8 +605,12 @@ mod tests {
             status: Some("status text that is far too long for one row"),
         };
         let composed = compose(&long);
-        assert_eq!(composed.footer.chars().count(), BODY_COLS);
-        assert!(composed.footer.ends_with("12/34"), "{:?}", composed.footer);
+        assert_eq!(composed.footer[0].chars().count(), BODY_COLS);
+        assert!(
+            composed.footer[0].ends_with("12/34"),
+            "{:?}",
+            composed.footer[0]
+        );
     }
 
     #[test]
@@ -565,11 +636,12 @@ mod tests {
     fn the_layout_numbers_add_up_to_the_glass() {
         assert_eq!(TITLE_TOP, 2);
         assert_eq!(BODY_TOP, 22);
-        assert_eq!(FOOTER_TOP, 118);
-        assert_eq!(ROWS_MAX, 12);
+        assert_eq!(FOOTER_TOP, 110);
+        assert_eq!(FOOTER2_TOP, 118);
+        assert_eq!(ROWS_MAX, 11);
         assert_eq!(BODY_COLS, 21);
         assert_eq!(TITLE_COLS, 10);
         assert!(BODY_TOP + ROWS_MAX as i32 * CELL_H <= FOOTER_TOP);
-        assert!(FOOTER_TOP + CELL_H < HEIGHT as i32);
+        assert!(FOOTER2_TOP + CELL_H < HEIGHT as i32);
     }
 }

@@ -204,7 +204,8 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
     );
     for wanted in [
         "PAGE ",
-        "FOOT|",
+        "FOOT1|",
+        "FOOT2|",
         "SHLOSILI",
         "001|READY",
         "K1 EXPORT K2 CAMERA",
@@ -217,6 +218,26 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
             "stdout is missing {wanted:?}\nstderr:\n{stderr}"
         );
     }
+    let main_blocks: Vec<&str> = stdout
+        .split("PAGE ")
+        .filter(|block| block.contains("000|SHLOSILI"))
+        .collect();
+    assert!(
+        !main_blocks.is_empty(),
+        "the product loop must print MAIN pages:\n{stdout}"
+    );
+    for block in &main_blocks {
+        assert!(
+            block.contains("FOOT1|K1 EXPORT K2 CAMERA\n"),
+            "MAIN must keep its contextual action row:\n{block}"
+        );
+        let main_footer2 = block
+            .lines()
+            .find_map(|line| line.strip_prefix("FOOT2|"))
+            .expect("MAIN has a second footer row");
+        assert_eq!(main_footer2, "", "MAIN must not repeat a home hint");
+    }
+
     let export_blocks: Vec<&str> = stdout
         .split("PAGE ")
         .filter(|block| block.contains("000|EXPORT"))
@@ -259,11 +280,16 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
         export_block.contains("SEL|UR:CRYPTO-ACCOUNT"),
         "the default export selection must be visible:\n{export_block}"
     );
-    let export_footer = export_block
+    let export_footer1 = export_block
         .lines()
-        .find_map(|line| line.strip_prefix("FOOT|"))
-        .expect("the export list has a footer");
-    assert_eq!(export_footer, "K1/K2 MOVE  BOTH OK");
+        .find_map(|line| line.strip_prefix("FOOT1|"))
+        .expect("the export list has a contextual footer");
+    assert_eq!(export_footer1, "K1/K2 MOVE  BOTH OK");
+    let export_footer2 = export_block
+        .lines()
+        .find_map(|line| line.strip_prefix("FOOT2|"))
+        .expect("the export list has a home footer");
+    assert_eq!(export_footer2, "HOLD K1 HOME");
     let scan_blocks: Vec<&str> = stdout
         .split("PAGE ")
         .filter(|block| block.contains("000|SCAN QR"))
@@ -280,9 +306,25 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
                 "scan receipt is missing fixed row {row}:\n{block}"
             );
         }
+        let scan_footers = block
+            .lines()
+            .filter(|line| line.starts_with("FOOT|"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            scan_footers.len(),
+            1,
+            "scan receipt must have exactly one FOOT| row:\n{block}"
+        );
         assert!(
-            block.contains("FOOT|HOLD K1=HOME"),
-            "scan receipt lost its footer:\n{block}"
+            matches!(
+                scan_footers[0],
+                "FOOT|HOLD K1=HOME      1/1" | "FOOT|ANY KEY=HOME      1/1"
+            ),
+            "scan receipt has an unexpected footer row:\n{block}"
+        );
+        assert!(
+            !block.contains("FOOT1|") && !block.contains("FOOT2|"),
+            "scan receipts must keep their historical single-footer format:\n{block}"
         );
     }
     for index in [0, 1, 3] {

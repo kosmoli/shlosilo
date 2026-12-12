@@ -19,8 +19,9 @@ The carrier seam is four calls (`flux/shell/src/surface.rs`): `next_request`, `d
 | **shell** (`flux/shell`) | *order*: take a request, ask forms for the review, hand pages to the carrier, take an action, ask forms to sign, hand the artifact back | parse a request, paginate geometry, decide a security rule |
 | **this carrier** | *its own I/O*: the SPI panel, the two keys, the frame buffer, the text rendering, the request transport (`--in`, `--scan`, or a scanned product plate), the QR carousel (dwell, order, module blitting) | review text, page breaks, signing, UR framing |
 
-Concretely, `layout.rs` chooses the *vertical geometry* (one 2x title row, up to twelve 1x
-body rows, `n/m` on the footer row) because the glass is its hardware; which review *lines*
+Concretely, `layout.rs` chooses the *vertical geometry*: `ROWS_MAX = 11` total wrapped row
+slots above two 1x footer rows (contextual status/`n/m` and the home hint). The optional 2x
+title consumes one of those 11 slots, leaving at most 10 further 1x rows. Which review *lines*
 appear on which page is forms' `review::page_count` / `page_span`, driven by the
 `rows_per_page` this carrier reports through `ShellConfig`. What this carrier adds on top is
 *row* wrapping — one review line may need several rows — which `layout.rs` owns precisely
@@ -168,15 +169,17 @@ scan plate <the same phrase>
 input select
 ```
 
-Stdout is the host receipt stream: every drawn page uses the same `PAGE n/m (rows=N)`,
-`NNN|row`, and `FOOT|footer` blocks as `--dump-pages`; artifacts add an `emit:` receipt; UR
-artifacts print their real `ur:` frames followed by `frames: N`; static text prints its real QR
-payload followed by `frames: 1`. Each consumed plate prints one fixed `DRY-SCAN plate` marker
-(no plate text, index, or other data), which lets a receipt prove that a post-sign export
-plate was actually requested. Scripted scan receipts use the board's fixed six-row composer:
-`SCAN QR`, context status, frames, decoded/duplicates, actual-session liveness, and the footer.
-The fixed words include `KEY SESSION ALIVE` and `COMPUTING`, never plate text. Diagnostics and
-errors go to stderr.
+Stdout is the host receipt stream: every drawn composed page uses the same `PAGE n/m (rows=N)`,
+`NNN|row`, `FOOT1|context`, and `FOOT2|home` blocks as `--dump-pages`; artifacts add an `emit:`
+receipt; UR artifacts print their real `ur:` frames followed by `frames: N`; static text prints
+its real QR payload followed by `frames: 1`. Each consumed plate prints one fixed
+`DRY-SCAN plate` marker (no plate text, index, or other data), which lets a receipt prove that a
+post-sign export plate was actually requested. Scripted scan receipts keep their historical
+single `FOOT|` row and use the board's fixed six-row composer: `SCAN QR`, context status, frames,
+decoded/duplicates, actual-session liveness, and the footer. On the panel that single scan footer
+stays at the bottom `FOOTER2_TOP` (118); the composed page's two-row footer does not change scan
+geometry. The fixed words include `KEY SESSION ALIVE` and `COMPUTING`, never plate text.
+Diagnostics and errors go to stderr.
 
 This exercises the real product state machine, signing and rendering code without hardware. It
 is not a claim of real-wallet acceptance, radio/camera behaviour, or on-device timing.
@@ -187,7 +190,7 @@ is not a claim of real-wallet acceptance, radio/camera behaviour, or on-device t
 --in (one ur: frame per line)  ->  forms' fountain decoder over this carrier's pools
   or --scan (QR frames off the camera)                                    ->  Request { type_name, payload }
    shell: forms review::build  ->  page_count / page_span (rows_per_page)
-   carrier: layout::compose    ->  wrapped rows + footer, fitted to the 12-row glass
+   carrier: layout::compose    ->  wrapped rows + two footer rows, fitted to the 11-row body
    draw (panel) or --dump-pages (stdout)      K2 = next, K1 = prev, both = confirm, K1 held = cancel
    confirm -> forms sign_reviewed_ws -> carrier emit: receipt line
                                     -> carousel: forms' UR frames -> QR at 1 px/module, n times
@@ -307,8 +310,9 @@ supersedes an incomplete multipart set; a shape change alone is not container da
 
 ### `--dump-pages` output format
 
-One block per page, in draw order, `NNN|` = the wrapped row's exact text, `FOOT|` = the footer
-row (the `n/m` indicator right-aligned on the cell grid, so the leading spaces are real):
+One block per page, in draw order, `NNN|` = the wrapped row's exact text, `FOOT1|` = the
+contextual footer row (status and the right-aligned `n/m` indicator), and `FOOT2|` = the home
+hint. Leading spaces are real:
 
 ```text
 PAGE 1/2 (rows=6)
@@ -319,7 +323,8 @@ PAGE 1/2 (rows=6)
 004|HEIGHT
 005|REPLACEABLE YES
 006|SEND 500 SATS
-FOOT|                  1/2
+FOOT1|                  1/2
+FOOT2|HOLD K1 HOME
 
 PAGE 2/2 (rows=6)
 000|tb1qmtkx2x9h9aujew23n
@@ -327,7 +332,8 @@ PAGE 2/2 (rows=6)
 002|SEND 649017 SATS
 003|tb1qn6g3u4cp7zsxf22cd
 004|z3f8fmrtxgf4xuuanaped
-FOOT|                  2/2
+FOOT1|                  2/2
+FOOT2|HOLD K1 HOME
 ```
 
 Those rows are what the panel paints: both go through `layout::compose`, so a dump cannot
@@ -350,20 +356,23 @@ start at column 128, i.e. past the glass.
 ### Vertical budget and the `--rows` ceiling
 
 ```text
-row   2   title row, 2x                                       16 px
-row  22   body rows, 1x, up to 12 (ROWS_MAX)                  96 px
-row 118   footer row, 1x: `n/m` (and the status slot)          8 px
+row   2   optional title slot, 2x                              16 px
+row  22   1x row slots begin                                  (BODY_TOP)
+...       11 total wrapped row slots; 10 after a 2x title     (ROWS_MAX)
+row 110   footer row 1, 1x: status and `n/m`                    8 px
+row 118   footer row 2, 1x: home hint                          8 px
 row 126   last lit pixel row; row 127 stays dark
 ```
 
 `--rows` is the shell's `rows_per_page` — review *lines* per page, default **6**, maximum
-**12**; `--rows 13` is refused by name (`--rows: 13 is outside 1..=12; the 128 px glass holds
-12 review rows under the 2x title row and above the footer row`). Because `--rows` counts
-lines and wrapping multiplies rows, a page can still need more rows than the glass holds: the
-carrier then prints one ASCII line to stderr and draws only the rows that fit —
+**11**; `--rows 12` is refused by name (`--rows: 12 is outside 1..=11; the 128 px glass holds
+11 total wrapped row slots, including an optional 2x title, above the two footer rows`).
+Because `--rows` counts lines and wrapping multiplies rows, a page can still need more rows
+than the glass holds: the carrier then prints one fixed ASCII line to stderr and draws no
+truncated review —
 
 ```text
-page 2/3: 60 wrapped rows exceed the 12 the glass holds; drawing the first 12
+page overflow: cancelled
 ```
 
 — which is the *only* permitted degradation. Nothing is silently clipped.
