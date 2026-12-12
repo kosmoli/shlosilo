@@ -110,8 +110,9 @@ Rules:
 - ETH value uses `VALUE`; the authorized ceiling uses `MAX COST`.
 - EIP-712 keeps its specialized semantic fields. Its first page is `ETHEREUM`,
   `SIGN TYPED DATA`, `CHAIN`, `VERIFYING CONTRACT`, `PRIMARY TYPE`, followed by the
-  top-level fields; remaining fields move to details pages. It uses the same uppercase
-  fixed labels and shared footer.
+  top-level fields; remaining fields move to details pages. Domain name/version/salt move to
+  details under uppercase slot labels `NAME`/`VERSION`/`SALT`, matching Legacy's byte lengths
+  so line-width refusals stay identical. It uses the same uppercase fixed labels and shared footer.
 - Addresses are rendered canonically and preserve their case.
 - Canonical single-page summaries use `DETAILS ON PAGE 2` only when the pointer-free summary has five semantic lines and the pointer fits the eleven-row physical budget. Shorter pointer-free summaries use `DETAILS FOLLOW`. A six-line pointer-free summary already fills the page and needs no pointer; longer EIP-712 field summaries also omit it because pagination itself continues. The UI must not print a false page number.
 
