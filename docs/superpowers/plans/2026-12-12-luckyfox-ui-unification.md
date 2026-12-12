@@ -547,8 +547,8 @@ Use the published XMR fixture and assert the Unified first page order:
 ```text
 MONERO
 IN 1 / OUT 1
-SEND 0.0012023 XMR
-FEE 0.0000003072 XMR
+SEND 0.001 XMR
+FEE 0.00003042 XMR
 TO:
 <95-character address wrapped in place>
 ```

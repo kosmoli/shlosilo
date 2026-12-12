@@ -78,8 +78,8 @@ LuckyFox currently paginates at six review lines per page. `DETAILS ON PAGE 2` i
 ```text
 MONERO
 IN 1 / OUT 1
-SEND 0.0012023 XMR
-FEE 0.0000003072 XMR
+SEND 0.001 XMR
+FEE 0.00003042 XMR
 TO:
 86C7b6M59hbWd5HAd
 rSXidGFnJFi4ECq55z
