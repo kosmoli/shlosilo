@@ -217,10 +217,11 @@ git commit -m "feat(luckyfox): list every export format on one page"
 **Files:**
 - Modify: `flux/luckyfox/src/layout.rs:62-98,208-236`
 - Modify: `flux/luckyfox/src/panel.rs:519-556`
-- Modify: `flux/luckyfox/src/carrier.rs:2030-2081`
+- Modify: `flux/luckyfox/src/carrier.rs:2030-2081,2447-2455`
 - Modify: `flux/luckyfox/src/main.rs:1740-1762`
 - Test: `flux/luckyfox/src/layout.rs`
 - Test: `flux/luckyfox/src/panel.rs`
+- Test: `flux/luckyfox/tests/product_dry_run.rs`
 
 **Step 1: Write the failing geometry test**
 
@@ -246,7 +247,7 @@ Add a panel test that an inverse row has a lit background and dark glyph pixels,
 **Step 2: Run the test and verify failure**
 
 ```bash
-cargo test --offline --release -p shlosilo-flux-luckyfox compose_can_mark_one_body_row_as_selected
+cargo test --offline --release -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox compose_can_mark_one_body_row_as_selected
 ```
 
 Expected: FAIL because `Row` has no `selected` field and `compose_with_selection` does not exist.
@@ -275,15 +276,15 @@ pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, on: bool);
 pub fn draw_text_inverse(&mut self, x: i32, y: i32, text: &str, scale: usize);
 ```
 
-`draw_text_inverse` fills the text bounding box first, then clears only glyph pixels. Add `LuckyFoxCarrier::draw_export_list(&ExportListPage)`; it calls `compose_with_selection(..., Some(index + 1))` because row 0 is the title. `draw_product_page` uses this method for `ExportList`.
+Implement both through a shared private `draw_text_polarity`; normal `draw_text` keeps `on = true`, inverse keeps `on = false`. Add `LuckyFoxCarrier::draw_with_selection(&Page<'_>, Option<usize>)`; `draw` delegates with `None`. For a selected row, fill the full body-width bar from `TEXT_MARGIN` to `WIDTH - TEXT_MARGIN`, then draw the text in inverse. `draw_product_page` calls `draw_with_selection(&selection.page(), Some(export_index + 1))` for `ExportList` because row 0 is the title.
 
-Update `--dump-pages` printing so selected rows remain auditable, for example `SEL|` instead of `NNN|`; update the documented format in the same commit.
+Update `--dump-pages` printing so selected rows use `SEL|` and other rows keep `NNN|`; update the documented format and the product dry-run parser/assertions in the same commit. The default export selection must print `SEL|UR:CRYPTO-ACCOUNT`.
 
 **Step 4: Run the carrier tests**
 
 ```bash
-cargo test --offline --release -p shlosilo-flux-luckyfox layout::
-cargo test --offline --release -p shlosilo-flux-luckyfox panel::
+cargo test --offline --release -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox layout::
+cargo test --offline --release -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox panel::
 cargo test --offline --release -p shlosilo-flux-luckyfox --test product_dry_run
 ```
 
