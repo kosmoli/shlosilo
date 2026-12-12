@@ -234,7 +234,7 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
     let export_rows = export_block
         .lines()
         .filter_map(|line| line.split_once('|'))
-        .filter(|(prefix, _)| prefix.parse::<usize>().is_ok())
+        .filter(|(prefix, _)| *prefix == "SEL" || prefix.parse::<usize>().is_ok())
         .map(|(_, text)| text)
         .collect::<Vec<_>>()
         .join(" ");
@@ -249,6 +249,15 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
             "JSON: MONERO (CAKE)",
         ]
         .join(" ")
+    );
+    assert_eq!(
+        export_block.matches("SEL|").count(),
+        1,
+        "the default export selection must be marked exactly once:\n{export_block}"
+    );
+    assert!(
+        export_block.contains("SEL|UR:CRYPTO-ACCOUNT"),
+        "the default export selection must be visible:\n{export_block}"
     );
     let export_footer = export_block
         .lines()
@@ -329,6 +338,72 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
     assert!(
         stderr.contains("/dev/urandom"),
         "dry-run must name its host entropy source\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn product_dry_run_marks_the_next_export_selection_before_select() {
+    let script = format!("input export\nscan plate {ABANDON_PLATE}\ninput next\ninput select\n");
+    let output = run_dry_run_with_options(&script, None, "monero-mainnet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "export selection dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let selected = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("SEL|"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        selected,
+        ["UR:CRYPTO-ACCOUNT", "BITCOIN XPUB (CAKE)"],
+        "the default and Next selections must be printed in order:\n{stdout}"
+    );
+}
+
+fn selected_rows_after_export_nexts(next_count: usize) -> Vec<String> {
+    let script = format!(
+        "input export\nscan plate {ABANDON_PLATE}\n{}input select\n",
+        "input next\n".repeat(next_count)
+    );
+    let output = run_dry_run_with_options(&script, None, "monero-mainnet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "export selection dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let export_blocks = stdout
+        .split("PAGE ")
+        .filter(|block| block.contains("000|EXPORT"))
+        .collect::<Vec<_>>();
+    let export_block = export_blocks
+        .last()
+        .copied()
+        .expect("the final export selection page is printed");
+    export_block
+        .lines()
+        .filter_map(|line| line.strip_prefix("SEL|"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn product_dry_run_marks_both_wrapped_feather_rows_as_selected() {
+    assert_eq!(
+        selected_rows_after_export_nexts(3),
+        ["JSON: MONERO", "(FEATHER)"],
+        "selecting Feather must mark every wrapped row of its input line"
+    );
+}
+
+#[test]
+fn product_dry_run_marks_cake_after_a_wrapped_export_row() {
+    assert_eq!(
+        selected_rows_after_export_nexts(4),
+        ["JSON: MONERO (CAKE)"],
+        "selecting Cake after wrapped Feather must not highlight Feather's continuation"
     );
 }
 

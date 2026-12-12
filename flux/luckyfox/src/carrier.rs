@@ -109,7 +109,7 @@ use crate::decode_worker::{DecodeWorker, WorkerStopped};
 use crate::dry_run::ScriptedScan;
 use crate::keys::{Input, KeyEdge, KeyId, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
-use crate::panel::{Panel, CELL_H, TEXT_MARGIN};
+use crate::panel::{Panel, CELL_H, TEXT_MARGIN, WIDTH};
 use crate::preview::{self, ExposureControl, Preview};
 use crate::product::{
     handle_text, request_type_allowed, ProductInput, ProductPage, ProductUiState,
@@ -2045,7 +2045,18 @@ impl LuckyFoxCarrier {
         panel.clear();
         let origins = layout::origins(&composed.rows);
         for (row, y) in composed.rows.iter().zip(origins) {
-            panel.draw_text(TEXT_MARGIN, y, row.text, row.scale);
+            if row.selected {
+                panel.fill_rect(
+                    TEXT_MARGIN,
+                    y,
+                    WIDTH as i32 - 2 * TEXT_MARGIN,
+                    CELL_H * row.scale as i32,
+                    true,
+                );
+                panel.draw_text_inverse(TEXT_MARGIN, y, row.text, row.scale);
+            } else {
+                panel.draw_text(TEXT_MARGIN, y, row.text, row.scale);
+            }
         }
         panel.draw_text(
             TEXT_MARGIN,
@@ -2061,9 +2072,10 @@ impl LuckyFoxCarrier {
     /// Print a composed page exactly as the glass would show it.
     ///
     /// The format is the one `--dump-pages` documents: a header naming the page and the
-    /// pagination that produced it, then one `NNN|`-prefixed line per wrapped row in draw
-    /// order, then the footer row as `FOOT|`. Nothing here reformats text — the strings are
-    /// the strings [`crate::layout`] handed the panel.
+    /// pagination that produced it, then one `NNN|`-prefixed line per unselected wrapped row
+    /// (`SEL|` for rows of the selected input line) in draw order, then the footer row as
+    /// `FOOT|`. Nothing here reformats text — the strings are the strings [`crate::layout`]
+    /// handed the panel.
     fn print(rows_per_page: usize, composed: &Composed<'_>, page: &Page<'_>) -> io::Result<()> {
         let stdout = io::stdout();
         let mut out = stdout.lock();
@@ -2073,7 +2085,11 @@ impl LuckyFoxCarrier {
             page.page, page.pages
         )?;
         for (index, row) in composed.rows.iter().enumerate() {
-            writeln!(out, "{index:03}|{}", row.text)?;
+            if row.selected {
+                writeln!(out, "SEL|{}", row.text)?;
+            } else {
+                writeln!(out, "{index:03}|{}", row.text)?;
+            }
         }
         writeln!(out, "FOOT|{}", composed.footer)?;
         writeln!(out)?;
@@ -2367,6 +2383,73 @@ impl LuckyFoxCarrier {
             _ => then,
         }
     }
+
+    /// Draw one page, optionally marking an input line as the current selection.
+    ///
+    /// Every wrapped row belonging to `selected_line` is rendered as selected.
+    pub fn draw_with_selection(&mut self, page: &Page<'_>, selected_line: Option<usize>) {
+        // Wrapping first: the guard below must see the rows this page actually needs, not the
+        // lines the shell paginated.
+        let mut composed = layout::compose_with_selection(page, selected_line);
+        if let Some(status) =
+            contextual_status(self.product_mode, page.page, page.pages, page.status)
+        {
+            composed.footer = status.to_owned();
+        }
+        report_overflow(&composed);
+        self.last_page = Some((page.page, page.pages));
+        self.page_overflow = composed.overflow.is_some();
+
+        if self.page_overflow {
+            match &mut self.platform {
+                Platform::Board { panel, .. } => {
+                    panel.clear();
+                    panel.draw_block_centred(&OVERFLOW_SCREEN, BODY_SCALE);
+                    if let Err(error) = panel.show() {
+                        eprintln!("panel: {error}");
+                    }
+                }
+                // Headless stdout is either the page dump or the artifact frame stream. Neither
+                // may receive a truncated review; the fixed stderr diagnostic above is enough.
+                Platform::Dump { .. } | Platform::DumpFrames | Platform::DryRun { .. } => {}
+            }
+            return;
+        }
+
+        match &mut self.platform {
+            Platform::Dump { rows_per_page } | Platform::DryRun { rows_per_page } => {
+                if let Err(error) = Self::print(*rows_per_page, &composed, page) {
+                    eprintln!("dump: {error}");
+                }
+            }
+            Platform::DumpFrames => {
+                // stdout belongs to the frame stream in this platform, so the pages a signing
+                // operator would have seen are walked but not printed: `--dump-frames` is
+                // about the artifact, `--dump-pages` is about the rows.
+            }
+            Platform::Board { panel, .. } => {
+                if let Err(error) = Self::paint(panel, &composed) {
+                    // One ASCII line on stderr: what failed, and (for a layout overflow)
+                    // which edge proved it. The screen is then given a plain failure line — a
+                    // page that overflowed the glass or a bus that refused the frame is not
+                    // something the operator may mistake for a review.
+                    let report = match &error {
+                        RenderError::Edge(edge) => format!(
+                            "panel: text page lit the panel's {edge} (outer ring must stay dark)"
+                        ),
+                        RenderError::Io(error) => format!("panel: {error}"),
+                    };
+                    let screen = render_failure_screen(&error);
+                    eprintln!("{report}");
+                    panel.clear();
+                    panel.draw_block_centred(&[screen], BODY_SCALE);
+                    if let Err(error) = panel.show() {
+                        eprintln!("panel: {error}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Encode one static text export and blit its whole 128x128 frame.
@@ -2445,67 +2528,7 @@ impl Carrier for LuckyFoxCarrier {
     }
 
     fn draw(&mut self, page: &Page<'_>) {
-        // Wrapping first: the guard below must see the rows this page actually needs, not the
-        // lines the shell paginated.
-        let mut composed = layout::compose(page);
-        if let Some(status) =
-            contextual_status(self.product_mode, page.page, page.pages, page.status)
-        {
-            composed.footer = status.to_owned();
-        }
-        report_overflow(&composed);
-        self.last_page = Some((page.page, page.pages));
-        self.page_overflow = composed.overflow.is_some();
-
-        if self.page_overflow {
-            match &mut self.platform {
-                Platform::Board { panel, .. } => {
-                    panel.clear();
-                    panel.draw_block_centred(&OVERFLOW_SCREEN, BODY_SCALE);
-                    if let Err(error) = panel.show() {
-                        eprintln!("panel: {error}");
-                    }
-                }
-                // Headless stdout is either the page dump or the artifact frame stream. Neither
-                // may receive a truncated review; the fixed stderr diagnostic above is enough.
-                Platform::Dump { .. } | Platform::DumpFrames | Platform::DryRun { .. } => {}
-            }
-            return;
-        }
-
-        match &mut self.platform {
-            Platform::Dump { rows_per_page } | Platform::DryRun { rows_per_page } => {
-                if let Err(error) = Self::print(*rows_per_page, &composed, page) {
-                    eprintln!("dump: {error}");
-                }
-            }
-            Platform::DumpFrames => {
-                // stdout belongs to the frame stream in this platform, so the pages a signing
-                // operator would have seen are walked but not printed: `--dump-frames` is
-                // about the artifact, `--dump-pages` is about the rows.
-            }
-            Platform::Board { panel, .. } => {
-                if let Err(error) = Self::paint(panel, &composed) {
-                    // One ASCII line on stderr: what failed, and (for a layout overflow)
-                    // which edge proved it. The screen is then given a plain failure line — a
-                    // page that overflowed the glass or a bus that refused the frame is not
-                    // something the operator may mistake for a review.
-                    let report = match &error {
-                        RenderError::Edge(edge) => format!(
-                            "panel: text page lit the panel's {edge} (outer ring must stay dark)"
-                        ),
-                        RenderError::Io(error) => format!("panel: {error}"),
-                    };
-                    let screen = render_failure_screen(&error);
-                    eprintln!("{report}");
-                    panel.clear();
-                    panel.draw_block_centred(&[screen], BODY_SCALE);
-                    if let Err(error) = panel.show() {
-                        eprintln!("panel: {error}");
-                    }
-                }
-            }
-        }
+        self.draw_with_selection(page, None);
     }
 
     /// Read the next semantic action.
@@ -3275,6 +3298,32 @@ mod tests {
                 "a cancel hold wins over every other observation"
             );
         }
+    }
+
+    #[test]
+    fn a_selected_body_row_is_filled_without_touching_the_outer_ring() {
+        let lines = ["EXPORT", "UR:CRYPTO-ACCOUNT"];
+        let page = Page {
+            lines: &lines,
+            page: 1,
+            pages: 1,
+            status: Some("K1/K2 MOVE  BOTH OK"),
+        };
+        let composed = layout::compose_with_selection(&page, Some(1));
+        let mut carrier = detached();
+        let Platform::Board { panel, .. } = &mut carrier.platform else {
+            unreachable!("detached() is a board carrier")
+        };
+        LuckyFoxCarrier::compose_into(panel, &composed).expect("the selected page fits");
+
+        let right = crate::panel::WIDTH as i32 - TEXT_MARGIN - 1;
+        assert!(
+            panel.pixel(right, layout::BODY_TOP),
+            "the selected row's background reaches the right text margin"
+        );
+        assert!(!panel.pixel(TEXT_MARGIN - 1, layout::BODY_TOP));
+        assert!(!panel.pixel(crate::panel::WIDTH as i32 - TEXT_MARGIN, layout::BODY_TOP));
+        assert_eq!(panel.edge_touch(), None);
     }
 
     #[test]

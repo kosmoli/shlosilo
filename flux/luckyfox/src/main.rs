@@ -1750,7 +1750,7 @@ fn draw_product_page(
 ) {
     if page == ProductPage::ExportList {
         if let Some(selection) = export_list_page(export_index) {
-            carrier.draw(&selection.page());
+            carrier.draw_with_selection(&selection.page(), Some(export_index + 1));
         }
         return;
     }

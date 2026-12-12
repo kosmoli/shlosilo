@@ -66,6 +66,8 @@ pub struct Row<'a> {
     pub text: &'a str,
     /// [`TITLE_SCALE`] for the title row, [`BODY_SCALE`] for everything else.
     pub scale: usize,
+    /// Whether the carrier should paint this wrapped row as the current selection.
+    pub selected: bool,
 }
 
 /// A page that needed more rows than the glass holds.
@@ -206,6 +208,13 @@ pub fn footer_text(page: &Page<'_>) -> String {
 /// Overflow is fail-closed: [`Composed::rows`] is empty whenever [`Composed::overflow`] is
 /// present, so no caller can accidentally paint or print a truncated review.
 pub fn compose<'a>(page: &Page<'a>) -> Composed<'a> {
+    compose_with_selection(page, None)
+}
+
+/// Turn one shell page into rows, optionally marking one input line as selected.
+///
+/// `selected_line` indexes `page.lines`; every wrapped row produced by that line is selected.
+pub fn compose_with_selection<'a>(page: &Page<'a>, selected_line: Option<usize>) -> Composed<'a> {
     let mut rows: Vec<Row<'_>> = Vec::new();
     for (index, line) in page.lines.iter().enumerate() {
         let title = index == 0 && line.chars().count() <= TITLE_COLS;
@@ -213,6 +222,7 @@ pub fn compose<'a>(page: &Page<'a>) -> Composed<'a> {
             rows.push(Row {
                 text: wrapped,
                 scale: if title { TITLE_SCALE } else { BODY_SCALE },
+                selected: selected_line == Some(index),
             });
         }
     }
@@ -275,6 +285,40 @@ mod tests {
             pages,
             status: None,
         }
+    }
+
+    #[test]
+    fn compose_can_mark_one_body_row_as_selected() {
+        let page = Page {
+            lines: &["EXPORT", "UR:CRYPTO-ACCOUNT", "JSON: MONERO (CAKE)"],
+            page: 1,
+            pages: 1,
+            status: Some("K1/K2 MOVE  BOTH OK"),
+        };
+        let composed = compose_with_selection(&page, Some(1));
+        assert_eq!(composed.rows.len(), 3);
+        assert!(!composed.rows[0].selected);
+        assert!(composed.rows[1].selected);
+        assert!(!composed.rows[2].selected);
+    }
+
+    #[test]
+    fn compose_marks_every_wrapped_row_of_the_selected_line() {
+        let page = Page {
+            lines: &["EXPORT", "JSON: MONERO (FEATHER)", "JSON: MONERO (CAKE)"],
+            page: 1,
+            pages: 1,
+            status: Some("K1/K2 MOVE  BOTH OK"),
+        };
+        let composed = compose_with_selection(&page, Some(1));
+        assert_eq!(composed.rows.len(), 4);
+        assert_eq!(composed.rows[1].text, "JSON: MONERO");
+        assert_eq!(composed.rows[2].text, "(FEATHER)");
+        assert_eq!(composed.rows[3].text, "JSON: MONERO (CAKE)");
+        assert!(!composed.rows[0].selected);
+        assert!(composed.rows[1].selected);
+        assert!(composed.rows[2].selected);
+        assert!(!composed.rows[3].selected);
     }
 
     #[test]

@@ -19,8 +19,8 @@
 //!   2 pixels per byte.
 //! * GDDRAM nibble order: **even column = low nibble, odd column = high nibble**.
 //! * The panel is drawn light-on-dark ("positive polarity"): a lit pixel is a *high*
-//!   nibble. An inverted frame is a QR no standard scanner reads, so nothing here
-//!   inverts.
+//!   nibble. QR and image frames stay positive-polarity; a selected text row inverts only
+//!   its glyphs over a filled bar.
 //! * Column address is in byte units (`0x15`), row address in rows (`0x75`).
 //! * 4-wire SPI, mode 0, 8 bits per word, CS is the controller's hardware CS0 — nothing in
 //!   this file touches CS, DC and RST are the only pins the CPU drives.
@@ -516,6 +516,22 @@ impl Panel {
         None
     }
 
+    /// Fill a rectangle in the frame buffer, clipping it to the glass.
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, on: bool) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = x.saturating_add(w).min(WIDTH as i32);
+        let y1 = y.saturating_add(h).min(HEIGHT as i32);
+        for py in y0..y1 {
+            for px in x0..x1 {
+                self.set_pixel(px, py, on);
+            }
+        }
+    }
+
     /// Draw one string at `(x, y)` (top-left of the first cell) at `scale`.
     ///
     /// ASCII only, 1x or 2x: a character outside `0x20..=0x7E` is *blank* — it still
@@ -524,6 +540,16 @@ impl Panel {
     ///
     /// `scale` is clamped to at least 1 (0 would draw nothing and silently lose text).
     pub fn draw_text(&mut self, x: i32, y: i32, text: &str, scale: usize) {
+        self.draw_text_polarity(x, y, text, scale, true);
+    }
+
+    /// Draw text with the opposite polarity, for a selected row's filled background.
+    pub fn draw_text_inverse(&mut self, x: i32, y: i32, text: &str, scale: usize) {
+        self.draw_text_polarity(x, y, text, scale, false);
+    }
+
+    /// Shared glyph rasterizer; `on` selects normal or inverse text polarity.
+    fn draw_text_polarity(&mut self, x: i32, y: i32, text: &str, scale: usize, on: bool) {
         let scale = scale.max(1) as i32;
         let mut pen = x;
         for ch in text.chars() {
@@ -543,7 +569,7 @@ impl Panel {
                                 self.set_pixel(
                                     pen + col as i32 * scale + dx,
                                     y + row as i32 * scale + dy,
-                                    true,
+                                    on,
                                 );
                             }
                         }
@@ -754,6 +780,29 @@ mod tests {
             TEXT_MARGIN,
             &["SHLOSILO", "luckyfox", "128x128 ssd1327"],
             1,
+        );
+        assert_eq!(panel.edge_touch(), None);
+    }
+
+    #[test]
+    fn inverse_row_fills_the_background_and_keeps_glyphs_dark() {
+        let mut panel = dark();
+        panel.fill_rect(
+            TEXT_MARGIN,
+            TEXT_MARGIN,
+            WIDTH as i32 - 2 * TEXT_MARGIN,
+            CELL_H,
+            true,
+        );
+        panel.draw_text_inverse(TEXT_MARGIN, TEXT_MARGIN, "!", 1);
+
+        assert!(
+            panel.pixel(TEXT_MARGIN + CELL_W - 1, TEXT_MARGIN),
+            "the spacing cell inside the row is background"
+        );
+        assert!(
+            !panel.pixel(TEXT_MARGIN, TEXT_MARGIN + 1),
+            "the glyph's leftmost pixel is dark"
         );
         assert_eq!(panel.edge_touch(), None);
     }
