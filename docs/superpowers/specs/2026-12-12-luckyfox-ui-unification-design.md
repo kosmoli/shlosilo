@@ -152,7 +152,10 @@ style selector with two variants:
 
 LuckyFox calls `Unified`; ForgeBox and existing C ABI callers keep `Legacy`. No C ABI signature
 changes are required. The style selector may choose labels/order only; it may not change parsed
-values, flags, glue relationships, or refusal behavior.
+values, flags, glue relationships, or refusal behavior. In particular, Unified EIP-712 must
+remain renderable for every document Legacy can render within the same review-line budget:
+near that budget it uses a compact field presentation (and omits the redundant `DOMAIN`
+details header) rather than refusing earlier. Normal-size documents keep the itemized layout.
 
 ### 4.2 Export label is shared
 
