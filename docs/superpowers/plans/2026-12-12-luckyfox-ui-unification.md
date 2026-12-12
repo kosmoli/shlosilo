@@ -544,6 +544,7 @@ git commit -m "feat(review): add the unified Bitcoin summary"
 - Test: `flux/luckyfox/tests/xmr_review_pages.rs`
 - Test fixture: `tests/common/xmr_lab.rs` (new) and `tests/common/mod.rs`
 - Gate: `scripts/check_xmr_review_profiles.sh` (run both XMR review test targets)
+- Gate doc: `scripts/gates_run.sh` (comment only)
 
 **Step 1: Write the failing test**
 
@@ -590,7 +591,7 @@ Expected: PASS; no transfer or key-image assertion changes.
 git add build.rs forms/business/review.rs forms/chain/xmr/review_facts.rs \
   tests/xmr_review_style.rs tests/xmr_review_page.rs tests/xmr_leg3_transfers.rs \
   tests/common/mod.rs tests/common/xmr_lab.rs flux/luckyfox/tests/xmr_review_pages.rs \
-  scripts/check_xmr_review_profiles.sh
+  scripts/check_xmr_review_profiles.sh scripts/gates_run.sh
 git commit -m "feat(review): add the unified Monero summary"
 ```
 
