@@ -73,7 +73,7 @@ CHANGE 650087 SATS
 DETAILS FOLLOW
 ```
 
-LuckyFox currently paginates at six review lines per page. The eight-line canonical summary therefore uses the non-numeric fallback; `DETAILS ON PAGE 2` is reserved for summaries of at most six semantic lines that also fit the eleven physical rows.
+LuckyFox currently paginates at six review lines per page. `DETAILS ON PAGE 2` is reserved for summaries of exactly six semantic lines that also fit the eleven physical rows, under the supported LuckyFox Unified contract `rows_per_page == 6`; the shell rejects Unified with any other row budget. Shorter summaries use `DETAILS FOLLOW` because details would otherwise begin on page one.
 
 ```text
 MONERO

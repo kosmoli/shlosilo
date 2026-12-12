@@ -477,6 +477,7 @@ git commit -m "feat(review): add a presentation style selector"
 - Test: `tests/review_style.rs`
 - Test: `tests/review_view.rs`
 - Test: `flux/luckyfox/tests/product_dry_run.rs` (BTC self-payment receipt)
+- Test: `flux/shell/tests/review_gate.rs` (Unified row-budget contract)
 
 **Step 1: Write the failing test**
 
@@ -493,7 +494,7 @@ CHANGE 650087 SATS
 DETAILS FOLLOW
 ```
 
-LuckyFox currently paginates at six review lines per page. The eight-line canonical summary therefore uses the non-numeric fallback; `DETAILS ON PAGE 2` is reserved for summaries of at most six semantic lines that also fit the eleven physical rows.
+LuckyFox currently paginates at six review lines per page. `DETAILS ON PAGE 2` is reserved for summaries of exactly six semantic lines that also fit the eleven physical rows, under the supported LuckyFox Unified contract `rows_per_page == 6`; the shell rejects Unified with any other row budget. Shorter summaries use `DETAILS FOLLOW` because details would otherwise begin on page one.
 
 Assert the detail lines (`FEE RATE`, `LOCKTIME`, `REPLACEABLE`, per-output amounts/addresses) appear after the pointer, and that Legacy still matches the old golden byte-for-byte.
 
@@ -507,7 +508,7 @@ Expected: FAIL because `Unified` currently falls back to Legacy ordering.
 
 **Step 3: Implement the minimal change**
 
-Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. The summary aggregates foreign outputs as `SEND`, shows the first foreign address after `TO:`, points additional destinations to details, and aggregates change; own-receive/unclassified outputs stay explicit. Omit `SEND` entirely when there are no foreign outputs. Unified details itemize up to four outputs; Legacy keeps its historical two-output/four-line window, and outputs beyond four remain covered by `WARN: OUTPUTS NOT LISTED`. The `+N MORE IN DETAILS` count includes only additional foreign outputs actually itemized in that four-output window. Use `DETAILS ON PAGE 2` only when the summary has at most six semantic lines (LuckyFox's current `rows_per_page`) and at most eleven wrapped rows; otherwise emit `DETAILS FOLLOW` rather than a false page number and cover both cases with regression tests. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values or flags.
+Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. The summary aggregates foreign outputs as `SEND`, shows the first foreign address after `TO:`, points additional destinations to details, and aggregates change; own-receive/unclassified outputs stay explicit. Omit `SEND` entirely when there are no foreign outputs. Unified details itemize up to four outputs; Legacy keeps its historical two-output/four-line window, and outputs beyond four remain covered by `WARN: OUTPUTS NOT LISTED`. The `+N MORE IN DETAILS` count includes only additional foreign outputs actually itemized in that four-output window. Use `DETAILS ON PAGE 2` only when the summary has exactly six semantic lines (LuckyFox's supported `rows_per_page == 6` Unified contract) and at most eleven wrapped rows; otherwise emit `DETAILS FOLLOW` rather than a false page number and cover both cases with regression tests. The shell must reject `ReviewStyle::Unified` with any other row budget before review/sign. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values or flags.
 
 **Step 4: Run the review tests**
 
@@ -515,6 +516,7 @@ Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. 
 cargo test --offline --release -p shlosilo --test review_style
 cargo test --offline --release -p shlosilo --test review_view
 cargo test --offline --release -p shlosilo-flux-luckyfox --test product_dry_run
+cargo test --offline --release -p shlosilo-flux-shell --test review_gate
 ```
 
 Expected: PASS; Legacy golden unchanged; Unified summary order exact; the self-payment receipt contains no `SEND` row and keeps the same signed-artifact hash.
@@ -522,7 +524,7 @@ Expected: PASS; Legacy golden unchanged; Unified summary order exact; the self-p
 **Step 5: Commit**
 
 ```bash
-git add forms/business/review.rs tests/review_style.rs tests/review_view.rs flux/luckyfox/tests/product_dry_run.rs
+git add forms/business/review.rs tests/review_style.rs tests/review_view.rs flux/luckyfox/tests/product_dry_run.rs flux/shell/tests/review_gate.rs
 git commit -m "feat(review): add the unified Bitcoin summary"
 ```
 
