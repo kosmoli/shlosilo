@@ -537,6 +537,7 @@ git commit -m "feat(review): add the unified Bitcoin summary"
 **Files:**
 - Modify: `forms/business/review.rs` XMR request builder
 - Modify: `forms/chain/xmr/review_facts.rs` Unified line-budget assert
+- Modify: `build.rs` XMR destination-cap derivation (preserve existing profile values)
 - Test: `tests/xmr_review_style.rs` (new)
 - Test: `tests/xmr_leg3_transfers.rs`
 - Test: `tests/xmr_review_page.rs` (shared-fixture import only; Legacy pins unchanged)
@@ -568,7 +569,7 @@ Expected: FAIL on old ordering/title.
 
 **Step 3: Implement the minimal change**
 
-Add `build_xmr_request_with_style(..., style)` and `build_xmr_with_style(facts, addr_text, style)`; keep the existing functions as Legacy wrappers. For `Unified`, emit `MONERO`, scale, send, fee, first destination, then a truthful details pointer; details carry change, unlock, every listed destination address/amount, subaddress markers, and `AND N MORE`. Reuse the shared wrapped-row/six-line summary predicate introduced for BTC. Keep the existing address wrapping behavior, all refusal paths, and Legacy bytes. Update the XMR line-budget assert to cover the Unified worst case and verify it on the smallest profile.
+Add `build_xmr_request_with_style(..., style)` and `build_xmr_with_style(facts, addr_text, style)`; keep the existing functions as Legacy wrappers. For `Unified`, emit `MONERO`, scale, send, fee, first destination, then a truthful details pointer; details carry change, unlock, every listed destination address/amount, subaddress markers, and `AND N MORE`. Reuse the shared wrapped-row/six-line summary predicate introduced for BTC. Keep the existing address wrapping behavior, all refusal paths, and Legacy bytes. Update the XMR line-budget assert to cover the Unified worst case, derive `XMR_REVIEW_DESTS_MAX` in `build.rs` from the nine-row Unified fixed cost while preserving zero-capacity `tiny-test`, and verify all existing profile values plus `scripts/check_xmr_review_profiles.sh`.
 
 **Step 4: Run the XMR review tests**
 
@@ -577,6 +578,7 @@ cargo test --offline --release -p shlosilo --test xmr_review_style
 cargo test --offline --release -p shlosilo --test xmr_review_page
 cargo test --offline --release -p shlosilo --test xmr_leg3_transfers
 cargo test --offline --release -p shlosilo-flux-luckyfox --test xmr_review_pages
+scripts/check_xmr_review_profiles.sh
 ```
 
 Expected: PASS; no transfer or key-image assertion changes.
@@ -584,7 +586,7 @@ Expected: PASS; no transfer or key-image assertion changes.
 **Step 5: Commit**
 
 ```bash
-git add forms/business/review.rs forms/chain/xmr/review_facts.rs \
+git add build.rs forms/business/review.rs forms/chain/xmr/review_facts.rs \
   tests/xmr_review_style.rs tests/xmr_review_page.rs tests/xmr_leg3_transfers.rs \
   tests/common/mod.rs tests/common/xmr_lab.rs flux/luckyfox/tests/xmr_review_pages.rs
 git commit -m "feat(review): add the unified Monero summary"
