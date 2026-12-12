@@ -1,0 +1,776 @@
+# LuckyFox UI unification implementation plan (#117)
+
+> **For Hermes:** Use subagent-driven-development skill to implement this plan task-by-task.
+
+**Goal:** Implement the approved LuckyFox product UI: one-page EXPORT selection, summary-first BTC/XMR/ETH review pages, chain-name titles, uppercase fixed text, and a shared two-row footer, without changing signing or QR payload bytes.
+
+**Architecture:** Keep review semantics in `forms`; add a `Legacy`/`Unified` presentation style and have LuckyFox select `Unified` through `ShellConfig`. Keep the export catalogue in forms, add a LuckyFox-only selection renderer, and reserve two footer rows in LuckyFox layout. ForgeBox and the C ABI stay on `Legacy`.
+
+**Tech Stack:** Rust `no_std`, heapless buffers, existing `flux/shell` page model, LuckyFox SSD1327 panel driver, cargo tests, product dry-run, full gate batch, CI, and manual LuckyFox visual regression.
+
+**Design source:** `docs/superpowers/specs/2026-12-12-luckyfox-ui-unification-design.md`
+
+---
+
+## Task 0: Create an isolated implementation worktree
+
+**Objective:** Start from the approved design commit without inheriting the noisy main tree.
+
+**Files:** none in the repository; worktree metadata only.
+
+**Step 1: Create the worktree**
+
+```bash
+cd ~/works/shlosilo-poc4
+git fetch origin main
+git worktree add -b feat/luckyfox-ui-unification-117 \
+  ~/works/shlosilo-poc4-ui-117-20261212 1e029ad
+```
+
+**Step 2: Verify the base**
+
+```bash
+cd ~/works/shlosilo-poc4-ui-117-20261212
+git rev-parse HEAD
+git status --short
+```
+
+Expected: HEAD is `1e029adc6758e9bd6a2a4ed6f7e084deb4467e4b`; status is empty.
+
+**Step 3: Copy the approved spec into the worktree plan set**
+
+The plan is committed on `main`; no copy is needed. Record the worktree path in the active vault plan.
+
+---
+
+## Task 1: Rename the Cake Bitcoin export label
+
+**Objective:** Replace the raw URI label with the approved readable label while leaving payload bytes unchanged.
+
+**Files:**
+- Modify: `forms/ur/codec/account_text.rs:222-245`
+- Test: `forms/ur/codec/account_text.rs:249-310`
+
+**Step 1: Write the failing test**
+
+Add to `label_tests`:
+
+```rust
+#[test]
+fn bitcoin_xpub_label_names_the_cake_restore_shape() {
+    assert_eq!(
+        ExportFormat::BitcoinXpubUri.screen_label(),
+        "BITCOIN XPUB (CAKE)"
+    );
+    assert_eq!(
+        ExportFormat::BitcoinXpubUri
+            .screen_label_cstr()
+            .to_str()
+            .expect("ascii"),
+        "BITCOIN XPUB (CAKE)"
+    );
+}
+```
+
+Change the existing listing assertion from `BITCOIN:?XPUB=&LABEL=` to `BITCOIN XPUB (CAKE)`.
+
+**Step 2: Run the test and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo ur::codec::account_text::label_tests
+```
+
+Expected: FAIL on the old label.
+
+**Step 3: Implement the minimal change**
+
+Change both `screen_label` and `screen_label_cstr` for `BitcoinXpubUri` to `BITCOIN XPUB (CAKE)`. Do not touch `btc_xpub_uri`.
+
+**Step 4: Run the label and payload tests**
+
+```bash
+cargo test --offline --release -p shlosilo ur::codec::account_text
+```
+
+Expected: PASS, including `uppercase_screen_labels_do_not_change_export_payload_bytes`.
+
+**Step 5: Commit**
+
+```bash
+git add forms/ur/codec/account_text.rs
+git commit -m "fix(export): name the Cake Bitcoin restore row"
+```
+
+---
+
+## Task 2: Put every export format on one page
+
+**Objective:** Build the EXPORT body from the full five-entry catalogue and keep the cursor as selection state, not pagination.
+
+**Files:**
+- Modify: `flux/luckyfox/src/main.rs:1674-1703`
+- Test: `flux/luckyfox/src/main.rs` UI unit tests
+- Test: `flux/luckyfox/tests/product_dry_run.rs`
+
+**Step 1: Write the failing test**
+
+Add a unit test near the existing export tests:
+
+```rust
+#[test]
+fn export_list_shows_all_five_formats_on_one_page() {
+    let page = export_list_page(0).expect("valid export selection");
+    assert_eq!(page.page().page, 1);
+    assert_eq!(page.page().pages, 1);
+    assert_eq!(
+        page.page().lines,
+        &[
+            "EXPORT",
+            "UR:CRYPTO-ACCOUNT",
+            "BITCOIN XPUB (CAKE)",
+            "UR:CRYPTO-HDKEY",
+            "JSON: MONERO (FEATHER)",
+            "JSON: MONERO (CAKE)",
+        ]
+    );
+}
+```
+
+Add a product dry-run assertion that the EXPORT receipt contains one `PAGE 1/1` block and all five labels.
+
+**Step 2: Run the test and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo-flux-luckyfox export_list_shows_all_five_formats_on_one_page
+```
+
+Expected: FAIL because the current page has four lines and five pages.
+
+**Step 3: Implement the minimal change**
+
+Replace the four-line array with a six-line page:
+
+```rust
+struct ExportListPage {
+    lines: [&'static str; 6],
+    index: usize,
+}
+
+impl ExportListPage {
+    /// Borrow the full catalogue as one shell page; `index` is selection only.
+    fn page(&self) -> Page<'_> {
+        Page {
+            lines: &self.lines,
+            page: 1,
+            pages: 1,
+            status: Some("K1/K2 MOVE  BOTH OK"),
+        }
+    }
+}
+
+fn export_list_page(index: usize) -> Option<ExportListPage> {
+    Some(ExportListPage {
+        lines: [
+            "EXPORT",
+            export_format::format_label(0)?,
+            export_format::format_label(1)?,
+            export_format::format_label(2)?,
+            export_format::format_label(3)?,
+            export_format::format_label(4)?,
+        ],
+        index,
+    })
+}
+```
+
+Keep `move_export_selection` unchanged: it already clamps and updates only `export_index`.
+
+**Step 4: Run the export tests**
+
+```bash
+cargo test --offline --release -p shlosilo-flux-luckyfox export
+cargo test --offline --release -p shlosilo-flux-luckyfox --test product_dry_run
+```
+
+Expected: PASS. The dry-run golden changes only where the old one-format-per-page receipt is asserted.
+
+**Step 5: Commit**
+
+```bash
+git add flux/luckyfox/src/main.rs flux/luckyfox/tests/product_dry_run.rs
+git commit -m "feat(luckyfox): list every export format on one page"
+```
+
+---
+
+## Task 3: Render the selected export row in inverse video
+
+**Objective:** Add a carrier-only selection style without changing the shell `Page` contract.
+
+**Files:**
+- Modify: `flux/luckyfox/src/layout.rs:62-98,208-236`
+- Modify: `flux/luckyfox/src/panel.rs:519-556`
+- Modify: `flux/luckyfox/src/carrier.rs:2030-2081`
+- Modify: `flux/luckyfox/src/main.rs:1740-1762`
+- Test: `flux/luckyfox/src/layout.rs`
+- Test: `flux/luckyfox/src/panel.rs`
+
+**Step 1: Write the failing geometry test**
+
+```rust
+#[test]
+fn compose_can_mark_one_body_row_as_selected() {
+    let page = Page {
+        lines: &["EXPORT", "UR:CRYPTO-ACCOUNT", "JSON: MONERO (CAKE)"],
+        page: 1,
+        pages: 1,
+        status: Some("K1/K2 MOVE  BOTH OK"),
+    };
+    let composed = compose_with_selection(&page, Some(1));
+    assert_eq!(composed.rows.len(), 3);
+    assert_eq!(composed.rows[0].selected, false);
+    assert_eq!(composed.rows[1].selected, true);
+    assert_eq!(composed.rows[2].selected, false);
+}
+```
+
+Add a panel test that an inverse row has a lit background and dark glyph pixels, while the outer ring stays dark.
+
+**Step 2: Run the test and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo-flux-luckyfox compose_can_mark_one_body_row_as_selected
+```
+
+Expected: FAIL because `Row` has no `selected` field and `compose_with_selection` does not exist.
+
+**Step 3: Implement the minimal change**
+
+Add `pub selected: bool` to `layout::Row`. Add:
+
+```rust
+pub fn compose(page: &Page<'_>) -> Composed<'_> {
+    compose_with_selection(page, None)
+}
+
+pub fn compose_with_selection(
+    page: &Page<'_>,
+    selected_row: Option<usize>,
+) -> Composed<'_> {
+    // Existing wrapping, with `selected = selected_row == Some(row_index)`.
+}
+```
+
+In `panel.rs`, add a rectangular fill helper and an inverse text helper:
+
+```rust
+pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, on: bool);
+pub fn draw_text_inverse(&mut self, x: i32, y: i32, text: &str, scale: usize);
+```
+
+`draw_text_inverse` fills the text bounding box first, then clears only glyph pixels. Add `LuckyFoxCarrier::draw_export_list(&ExportListPage)`; it calls `compose_with_selection(..., Some(index + 1))` because row 0 is the title. `draw_product_page` uses this method for `ExportList`.
+
+Update `--dump-pages` printing so selected rows remain auditable, for example `SEL|` instead of `NNN|`; update the documented format in the same commit.
+
+**Step 4: Run the carrier tests**
+
+```bash
+cargo test --offline --release -p shlosilo-flux-luckyfox layout::
+cargo test --offline --release -p shlosilo-flux-luckyfox panel::
+cargo test --offline --release -p shlosilo-flux-luckyfox --test product_dry_run
+```
+
+Expected: PASS; selected row is visible in dry-run output and inverse rendering preserves the outer-ring invariant.
+
+**Step 5: Commit**
+
+```bash
+git add flux/luckyfox/src/{layout.rs,panel.rs,carrier.rs,main.rs} \
+  flux/luckyfox/tests/product_dry_run.rs
+git commit -m "feat(luckyfox): highlight the selected export row"
+```
+
+---
+
+## Task 4: Reserve a shared two-row footer
+
+**Objective:** Move contextual actions and the home hint into a fixed two-row footer and reduce the LuckyFox body budget to 11 rows.
+
+**Files:**
+- Modify: `flux/luckyfox/src/layout.rs:1-60,87-98,179-236`
+- Modify: `flux/luckyfox/src/carrier.rs:2030-2081`
+- Modify: `flux/luckyfox/src/main.rs:1717-1762`
+- Test: `flux/luckyfox/src/layout.rs`
+- Test: `flux/luckyfox/tests/review_overflow.rs`
+- Test: `flux/luckyfox/tests/product_dry_run.rs`
+
+**Step 1: Write the failing tests**
+
+```rust
+#[test]
+fn footer_has_context_and_home_rows() {
+    let page = Page {
+        lines: &["BITCOIN"],
+        page: 1,
+        pages: 2,
+        status: Some("K1 BACK K2 NEXT"),
+    };
+    let composed = compose(&page);
+    assert_eq!(composed.footer[0], "K1 BACK K2 NEXT      1/2");
+    assert_eq!(composed.footer[1], "HOLD K1 HOME");
+    assert_eq!(ROWS_MAX, 11);
+}
+```
+
+Add an overflow test with twelve body rows: it must fail closed with `capacity: 11`.
+
+**Step 2: Run the tests and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo-flux-luckyfox footer_has_context_and_home_rows
+```
+
+Expected: FAIL because `Composed` has one footer and `ROWS_MAX` is 12.
+
+**Step 3: Implement the minimal change**
+
+- Change `Composed.footer` from `String` to `[String; 2]`.
+- Keep `footer_text(page)` as row 0. Add `home_footer_text(page) -> &'static str`: `HOLD K1 HOME` except for `ANY=HOME` and `K1 EXPORT K2 CAMERA`, which return an empty string. Pin this mapping with a table test.
+- Add `FOOTER2_TOP = HEIGHT as i32 - CELL_H - TEXT_MARGIN` and set `FOOTER_TOP = FOOTER2_TOP - CELL_H`; `ROWS_MAX` then computes to 11 without changing `DEFAULT_ROWS` (the shell's review-lines-per-page setting).
+- Draw both footer rows.
+- Print `FOOT1|` and `FOOT2|` in dump output.
+- Remove `HOLD K1 HOME` from `ExportListPage.lines`; it now lives only in footer row 2.
+- Keep Error's `ANY KEY HOME` body text; its second footer row is empty.
+
+**Step 4: Run layout and dry-run tests**
+
+```bash
+cargo test --offline --release -p shlosilo-flux-luckyfox layout::
+cargo test --offline --release -p shlosilo-flux-luckyfox --test review_overflow
+cargo test --offline --release -p shlosilo-flux-luckyfox --test product_dry_run
+```
+
+Expected: PASS. Update dry-run goldens for `FOOT1|`/`FOOT2|` and any repagination caused by 11 rows.
+
+**Step 5: Commit**
+
+```bash
+git add flux/luckyfox/src/{layout.rs,carrier.rs,main.rs} \
+  flux/luckyfox/tests/{review_overflow.rs,product_dry_run.rs}
+git commit -m "feat(luckyfox): use a shared two-row product footer"
+```
+
+---
+
+## Task 5: Add `ReviewStyle` and thread it through the shell
+
+**Objective:** Introduce a presentation-only style selector while preserving every existing caller's legacy output.
+
+**Files:**
+- Modify: `forms/business/review.rs:441-537`
+- Modify: `flux/shell/src/flow.rs:145-195,510-535`
+- Modify: all `ShellConfig { ... }` constructors under `flux/`
+- Test: `tests/review_style.rs` (new)
+- Test: `flux/shell/tests/review_gate.rs`
+
+**Step 1: Write the failing API test**
+
+Create `tests/review_style.rs`. Duplicate the existing BTC fixture setup from `tests/review_view.rs`, then call the existing `build` API and `build_with_style(..., ReviewStyle::Legacy, ...)` on the same fixture. Assert equal `lines` and `break_mask`. Add a shell test that constructs `ShellConfig` with `review_style: ReviewStyle::Legacy` and proves the scripted carrier receives the same lines as before.
+
+**Step 2: Run the test and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo --test review_style
+```
+
+Expected: FAIL to compile because `ReviewStyle` and `build_request_with_style` do not exist.
+
+**Step 3: Implement the minimal API**
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewStyle {
+    Legacy,
+    Unified,
+}
+```
+
+Keep the existing public signatures as legacy wrappers:
+
+```rust
+pub fn build_request(
+    keys: ReviewKeys<'_>,
+    type_tag: UrTypeTag,
+    payload: &[u8],
+    network: Network,
+    master_fingerprint: Option<[u8; 4]>,
+    ws: ReviewWorkspace<'_>,
+) -> Result<ReviewView> {
+    build_request_with_style(
+        keys,
+        type_tag,
+        payload,
+        network,
+        ReviewStyle::Legacy,
+        master_fingerprint,
+        ws,
+    )
+}
+```
+
+Add `build_request_with_style` with the same body plus a `style` argument. Add `ShellConfig::review_style` and pass it to `build_request_with_style`. Update every `ShellConfig` constructor in the same task: LuckyFox will use `Unified`; desktop and shell tests use `Legacy`.
+
+**Step 4: Run the shell and forms tests**
+
+```bash
+cargo test --offline --release -p shlosilo --test review_style
+cargo test --offline --release -p shlosilo-flux-shell --test review_gate
+cargo test --offline --release -p shlosilo-flux-luckyfox --no-run
+```
+
+Expected: PASS. `cargo check` must find zero missed `ShellConfig` constructors.
+
+**Step 5: Commit**
+
+```bash
+git status --short
+git add -u
+git commit -m "feat(review): add a presentation style selector"
+```
+
+---
+
+## Task 6: Implement the Unified Bitcoin review
+
+**Objective:** Make Bitcoin the reference summary-first review while preserving Legacy output.
+
+**Files:**
+- Modify: `forms/business/review.rs` BTC builder
+- Test: `tests/review_style.rs`
+- Test: `tests/review_view.rs`
+
+**Step 1: Write the failing test**
+
+Use the existing BTC fixture and assert the first Unified page contains, in order:
+
+```text
+BITCOIN
+IN 1 / OUT 2
+SEND 2100 SATS
+FEE >= 70 SATS
+TO:
+<wrapped destination>
+CHANGE 542228 SATS
+DETAILS ON PAGE 2
+```
+
+Also assert the second page contains `FEE RATE`, `LOCKTIME`, and `REPLACEABLE`, and that Legacy still matches the old golden byte-for-byte.
+
+**Step 2: Run the test and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo --test review_style bitcoin_unified
+```
+
+Expected: FAIL because `Unified` currently falls back to Legacy ordering.
+
+**Step 3: Implement the minimal change**
+
+Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. Canonical fixtures must fit the summary in one page and use `DETAILS ON PAGE 2`; if a request cannot fit, emit `DETAILS FOLLOW` rather than a false page number and cover that case with a regression test. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values or flags.
+
+**Step 4: Run the review tests**
+
+```bash
+cargo test --offline --release -p shlosilo --test review_style
+cargo test --offline --release -p shlosilo --test review_view
+```
+
+Expected: PASS; Legacy golden unchanged; Unified summary order exact.
+
+**Step 5: Commit**
+
+```bash
+git add forms/business/review.rs tests/review_style.rs tests/review_view.rs
+git commit -m "feat(review): add the unified Bitcoin summary"
+```
+
+---
+
+## Task 7: Implement the Unified Monero review
+
+**Objective:** Apply the same summary-first architecture to XMR without changing transfer facts, risk lines, or key-image semantics.
+
+**Files:**
+- Modify: `forms/business/review.rs` XMR request builder
+- Test: `tests/review_style.rs`
+- Test: `tests/xmr_leg3_transfers.rs`
+- Test: `flux/luckyfox/tests/xmr_review_pages.rs`
+
+**Step 1: Write the failing test**
+
+Use the published XMR fixture and assert the Unified first page order:
+
+```text
+MONERO
+IN 1 / OUT 1
+SEND 0.0012023 XMR
+FEE 0.0000003072 XMR
+TO:
+<95-character address wrapped in place>
+```
+
+Assert every existing risk line and transfer fact still appears somewhere in the Unified view, and Legacy remains byte-identical.
+
+**Step 2: Run the test and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo --test review_style monero_unified
+```
+
+Expected: FAIL on old ordering/title.
+
+**Step 3: Implement the minimal change**
+
+Add `build_xmr_request_with_style(..., style)`; keep the existing function as a Legacy wrapper. For `Unified`, emit `MONERO`, scale, send, fee, destination, then details. Keep the existing address wrapping behavior and all refusal paths.
+
+**Step 4: Run the XMR review tests**
+
+```bash
+cargo test --offline --release -p shlosilo --test review_style
+cargo test --offline --release -p shlosilo --test xmr_leg3_transfers
+cargo test --offline --release -p shlosilo-flux-luckyfox --test xmr_review_pages
+```
+
+Expected: PASS; no transfer or key-image assertion changes.
+
+**Step 5: Commit**
+
+```bash
+git add forms/business/review.rs tests/review_style.rs \
+  tests/xmr_leg3_transfers.rs flux/luckyfox/tests/xmr_review_pages.rs
+git commit -m "feat(review): add the unified Monero summary"
+```
+
+---
+
+## Task 8: Implement the Unified Ethereum review
+
+**Objective:** Give ETH sends, contract calls, contract creation, and EIP-712 the same title, case, summary, details, and footer rules.
+
+**Files:**
+- Modify: `forms/business/review.rs:1955-2130`
+- Test: `tests/review_style.rs`
+- Test: existing ETH review tests discovered by `cargo test -p shlosilo eth`
+
+**Step 1: Write the failing tests**
+
+For a value transfer, assert:
+
+```text
+ETHEREUM
+CHAIN 1 ETHEREUM MAINNET
+CALL 1
+VALUE 999 WEI
+MAX COST
+42000000000999 WEI
+TO:
+<wrapped address>
+DETAILS ON PAGE 2
+```
+
+For contract creation, assert `DEPLOY 1`. For EIP-712, assert the first page starts with `ETHEREUM`, `SIGN TYPED DATA`, `CHAIN`, `VERIFYING CONTRACT`, `PRIMARY TYPE`. Assert an unknown chain id stays numeric. Assert Legacy remains byte-identical.
+
+**Step 2: Run the tests and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo --test review_style eth_unified
+```
+
+Expected: FAIL on old `ETH SEND` title, lowercase chain name, or old field order.
+
+**Step 3: Implement the minimal change**
+
+Add `build_eth_with_style(payload, ws, style)`; keep `build_eth` as the Legacy wrapper. Uppercase fixed labels and known chain names only. Preserve address bytes and EIP-712 domain/type semantics. Move gas/calldata/typed-data detail fields after the summary page.
+
+**Step 4: Run ETH and review tests**
+
+```bash
+cargo test --offline --release -p shlosilo --test review_style
+cargo test --offline --release -p shlosilo eth
+```
+
+Expected: PASS; no EIP-712 hashing or signing test changes.
+
+**Step 5: Commit**
+
+```bash
+git add forms/business/review.rs tests/review_style.rs
+git commit -m "feat(review): add the unified Ethereum summary"
+```
+
+---
+
+## Task 9: Wire LuckyFox to Unified and refresh dry-run receipts
+
+**Objective:** Make the real LuckyFox product path use the new review style and prove the rendered pages match the approved design.
+
+**Files:**
+- Modify: `flux/luckyfox/src/main.rs` all `ShellConfig` constructors
+- Modify: `flux/luckyfox/tests/product_dry_run.rs`
+- Modify: `flux/luckyfox/tests/ui_unification.rs` (new)
+- Modify: `flux/luckyfox/README.md` layout/footer documentation
+
+**Step 1: Write the failing integration tests**
+
+Add `ui_unification.rs`:
+
+```rust
+#[test]
+fn luckyfox_product_dump_uses_unified_review_and_two_footers() {
+    // Run the existing BTC fixture through --dump-pages with the default rows=6.
+    // Assert PAGE 1 starts with BITCOIN and contains DETAILS ON PAGE 2.
+    // Assert the composed body uses at most 11 wrapped rows.
+    // Assert FOOT1|K1 BACK K2 NEXT and FOOT2|HOLD K1 HOME are present.
+}
+```
+
+Add an EXPORT dry-run test asserting all five labels, one page, and a `SEL|` marker on the selected row.
+
+**Step 2: Run the tests and verify failure**
+
+```bash
+cargo test --offline --release -p shlosilo-flux-luckyfox --test ui_unification
+```
+
+Expected: FAIL because LuckyFox still selects Legacy or prints the old footer shape.
+
+**Step 3: Implement the minimal change**
+
+Set `review_style: ReviewStyle::Unified` in every LuckyFox `ShellConfig` constructor, including `--dump-pages`, `--dump-frames`, product, and retained-session paths. Keep desktop and ForgeBox on Legacy. Update README's layout description from twelve body rows/one footer to eleven body rows/two footer rows.
+
+**Step 4: Run all LuckyFox host tests**
+
+```bash
+cargo test --offline --release -p shlosilo-flux-luckyfox
+cargo test --offline --release -p shlosilo-flux-shell
+```
+
+Expected: PASS. Review exact dry-run text, not only exit codes.
+
+**Step 5: Commit**
+
+```bash
+git add flux/luckyfox/src/main.rs flux/luckyfox/tests \
+  flux/luckyfox/README.md
+git commit -m "feat(luckyfox): render unified product review pages"
+```
+
+---
+
+## Task 10: Full gates, CI, and real-device visual regression
+
+**Objective:** Prove the change is green beyond unit tests and visually correct on the actual LuckyFox panel.
+
+**Files:** no source changes unless a gate finds a defect.
+
+**Step 1: Run the complete gate batch in the merged main tree**
+
+After the parent reviews and merges the task commits:
+
+```bash
+cd ~/works/shlosilo-poc4
+unset SHLOSILO_LIMITS CARGO_TARGET_DIR
+scripts/gates_run.sh
+```
+
+Expected: all gates pass. Record the actual count; do not freeze the current 49 as a permanent acceptance number.
+
+**Step 2: Confirm CI**
+
+```bash
+gh run list --branch main --limit 3 \
+  --json databaseId,headSha,status,conclusion,url
+```
+
+Expected: the merge commit's CI concludes `success`.
+
+**Step 3: Build the LuckyFox product binary**
+
+```bash
+RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" SHLOSILO_LIMITS=luckyfox \
+  cargo build --offline --release -p shlosilo-flux-luckyfox \
+  --target armv7-unknown-linux-musleabihf
+```
+
+Record binary path, size, and SHA-256.
+
+**Step 4: Prepare the visual-regression pack**
+
+Include the binary, the BTC/XMR/ETH review fixtures, and the export-list dry-run receipt. Kosmo operates the board; Kleo does not flash or restart the gateway from Telegram.
+
+**Step 5: Visual acceptance**
+
+Kosmo verifies on the real panel:
+
+1. EXPORT shows all five labels on one page, selected row inverse, footer does not overlap.
+2. BTC summary/details match the approved order and uppercase fixed text.
+3. XMR long address wraps in place and remains complete.
+4. ETH title is `ETHEREUM`, `CHAIN 1 ETHEREUM MAINNET`, address case preserved.
+5. K1/K2/BOTH/long-K1 behavior is unchanged except for the new footer text.
+
+Record photos and exact screen text. Any mismatch returns to the responsible task; do not patch around it in Task 10.
+
+---
+
+## Task 11: Close the documentation loop
+
+**Objective:** Leave the pool, plan, design, and project entry pointing at the implemented state.
+
+**Files:**
+- Modify: `shlosilo/todo/shlosilo-待决与待验池.md` (#117)
+- Modify: `shlosilo/todo/README.md`
+- Modify: `shlosilo/README.md`
+- Modify: `shlosilo/todo/shlosilo-设计-LuckyFox-UI统一-2026-12-12.md`
+- Modify: `shlosilo/todo/shlosilo-计划-LuckyFox-UI统一-2026-12-12.md`
+- Create: `shlosilo/实现记录/shlosilo-LuckyFox-UI统一-2026-12-12.md`
+
+**Step 1: Record evidence**
+
+Write commit range, CI run id, gate count, binary SHA-256, dry-run receipt paths, and photo paths.
+
+**Step 2: Update the live pool**
+
+Mark #117 completed with a link to the implementation record, then remove it from the live pool; the pool stores only open work.
+
+**Step 3: Update indexes**
+
+Remove the active plan/design rows from `todo/README.md` after archiving, update the project README's current state, and mark the design/plan implemented.
+
+**Step 4: Verify vault integrity**
+
+```bash
+obsidian outline path="shlosilo/实现记录/shlosilo-LuckyFox-UI统一-2026-12-12.md" format=md
+obsidian backlinks path="shlosilo/实现记录/shlosilo-LuckyFox-UI统一-2026-12-12.md"
+obsidian sync:status
+```
+
+Expected: valid YAML/outline, expected backlinks, `status: synced`.
+
+**Step 5: Commit repository docs**
+
+```bash
+git add docs/superpowers/specs/2026-12-12-luckyfox-ui-unification-design.md \
+  docs/superpowers/plans/2026-12-12-luckyfox-ui-unification.md \
+  flux/luckyfox/README.md
+git commit -m "docs(luckyfox): close the UI unification record"
+```
+
+---
+
+## Execution discipline
+
+- One task per fresh subagent; spec-compliance review first, code-quality review second.
+- No task may change signing, zeroization, QR payloads, or #122 keymap.
+- Every task must be independently green; update all shared-struct constructors in the same task.
+- Real-device visual acceptance is manual and evidence-backed; host green is not device acceptance.
+- Do not merge the diagnostic QR worktree or the noisy main-tree changes into this branch.

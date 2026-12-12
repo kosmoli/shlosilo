@@ -109,6 +109,8 @@ Rules:
   top-level fields; remaining fields move to details pages. It uses the same uppercase
   fixed labels and shared footer.
 - Addresses are rendered canonically and preserve their case.
+- Canonical summaries use `DETAILS ON PAGE 2`. If a request cannot fit its summary on one
+  page, the pointer is `DETAILS FOLLOW`; the UI must not print a false page number.
 
 ### 3.3 Details pages
 
