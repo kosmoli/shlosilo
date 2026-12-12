@@ -19,7 +19,7 @@ bash scripts/check_ffi_raw_len.sh > /tmp/g_ffilen.log 2>&1; echo "FFILEN=$?"
 # Resource budget report for the host profile: proves the report is producible from the
 # production layout functions and fits the declared heap (exit 2 = over budget).
 bash scripts/limits_report.sh host > /tmp/g_limitsreport.log 2>&1; echo "LIMITSREPORT=$?"
-# The XMR review itemization cap is profile-derived; exercise the exact capacity pin on every profile.
+# The XMR review itemization cap is profile-derived; exercise the capacity and style tests on every profile.
 bash scripts/check_xmr_review_profiles.sh > /tmp/g_xmrreviewprofiles.log 2>&1; echo "XMRREVIEWPROFILES=$?"
 # Pool #58: fp-chain coverage manifest (fingerprint binding + visible-failure
 # word chain pins) must stay intact — a renamed/removed/ignored pin is red.

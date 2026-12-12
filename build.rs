@@ -702,19 +702,25 @@ fn emit_limits(identity: &str, dirty_list: &str) {
     let eip712_json_bytes_max = payload_cap.min(16 * 1024);
     values.push(("eip712_json_bytes_max", eip712_json_bytes_max));
 
-    // XMR review itemization is bounded by the view's line budget: six summary rows,
-    // two semantic rows per listed destination, and one fold row. Saturating subtraction
-    // keeps the derivation total; a profile too small for the fixed rows is refused below.
+    // XMR review itemization is bounded by the view's line budget. Legacy needs seven
+    // fixed/detail rows; Unified needs eight when no destination is listed and nine plus
+    // two rows per listed destination otherwise. A profile below nine rows therefore keeps
+    // zero destination capacity; the fixed-row minimum is checked below.
     let review_lines_max = *values
         .iter()
         .find(|(k, _)| *k == "review_lines_max")
         .map(|(_, v)| v)
         .expect("schema check above guarantees presence");
     assert!(
-        review_lines_max >= 7,
-        "{path}: review_lines_max ({review_lines_max}) must be >= 7 for the XMR review summary and fold row"
+        review_lines_max >= 8,
+        "{path}: review_lines_max ({review_lines_max}) must be >= 8 for the XMR review summary and fold row"
     );
-    let xmr_review_dests_max = (review_lines_max.saturating_sub(7) / 2).min(8);
+    let xmr_review_dests_max = (if review_lines_max >= 9 {
+        (review_lines_max - 9) / 2
+    } else {
+        0
+    })
+    .min(8);
     values.push(("xmr_review_dests_max", xmr_review_dests_max));
 
     let get = |name: &str| -> u64 {

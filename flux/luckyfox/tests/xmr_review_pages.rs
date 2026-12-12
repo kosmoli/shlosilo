@@ -19,12 +19,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The stagenet lab wallet's BIP-39 seed — the `--seed-hex` the device would be told to use.
-const LAB_SEED_HEX: &str = "70917bed4c059d5cefa8511eb432b7a39cfb96ef6687e72e68f61abb5d038e94c3c8251a7aef75ae2e641c9d6500ab3ac0bcb9e26abfa06a2c62ef77fb1fcb5f";
-/// The same wallet's stagenet address: what the fixture pays (a self-transfer).
-const LAB_ADDRESS: &str = "59XTb28LSyCW8V1vMQZcfLFNuVUTTm8rp23NRiULyUbdQ8eWa4kNygGdCMjuTF8yHW7kySrSq7qbQLfkaPAycvEBDdVAWtX";
-const LAB_UNSIGNED: &[u8] = include_bytes!("../../../tests/fixtures/xmr_stagenet_lab_unsigned.bin");
-/// Rows per page the acceptance run uses (the glass holds 12; 6 keeps a page readable).
+#[path = "../../../tests/common/xmr_lab.rs"]
+mod xmr_lab;
+
+use xmr_lab::{LAB_ADDRESS, LAB_SEED_HEX, LAB_UNSIGNED};
+
+/// Rows per page the acceptance run uses (the glass holds 11; 6 keeps a page readable).
 const ROWS: usize = 6;
 
 /// A recorded frame set for the lab container, written where `--in` can read it.
@@ -86,6 +86,47 @@ fn row_texts(stdout: &str) -> Vec<String> {
     rows
 }
 
+/// Printed body rows grouped by the carrier's `PAGE n/m` framing.
+fn page_rows(stdout: &str) -> Vec<Vec<String>> {
+    let mut pages = Vec::new();
+    for line in stdout.lines() {
+        if line.starts_with("PAGE ") {
+            pages.push(Vec::new());
+            continue;
+        }
+        let Some((prefix, text)) = line.split_once('|') else {
+            continue;
+        };
+        if prefix.len() == 3 && prefix.bytes().all(|b| b.is_ascii_digit()) {
+            if let Some(page) = pages.last_mut() {
+                page.push(text.to_string());
+            }
+        }
+    }
+    pages
+}
+
+/// Rebuild the first `TO:` block on one printed page, stopping at the first non-address row.
+fn rebuild_first_to_block(page: &[String]) -> Option<String> {
+    let start = page.iter().position(|row| row.starts_with("TO: "))?;
+    let mut shown = page[start].strip_prefix("TO: ").unwrap_or("").to_string();
+    for row in &page[start + 1..] {
+        if shown.len() >= LAB_ADDRESS.len() {
+            break;
+        }
+        if !row.is_empty()
+            && row
+                .bytes()
+                .all(|byte| LAB_ADDRESS.as_bytes().contains(&byte))
+        {
+            shown.push_str(row);
+        } else {
+            break;
+        }
+    }
+    Some(shown)
+}
+
 /// §9 pins 1 + 2 — the page is printed, carries the wallet's figures, and leaks nothing.
 #[test]
 fn dump_pages_prints_the_lab_review_page() {
@@ -95,42 +136,48 @@ fn dump_pages_prints_the_lab_review_page() {
         ok,
         "--dump-pages failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    let rows = row_texts(&stdout);
+    let pages = page_rows(&stdout);
+    assert_eq!(
+        pages.len(),
+        2,
+        "the Unified summary fills page one and details open page two\n{stdout}"
+    );
+    let page1 = &pages[0];
+    let page2 = &pages[1];
     for wanted in [
-        "XMR SEND",
+        "MONERO",
         "IN 1 / OUT 1",
         "SEND 0.001 XMR",
-        "CHANGE 0.09896958 XMR",
         "FEE 0.00003042 XMR",
-        "AMOUNT 0.001 XMR",
+        "DETAILS ON PAGE 2",
     ] {
         assert!(
-            rows.iter().any(|row| row == wanted),
-            "the page is missing the row {wanted:?}\nrows: {rows:#?}"
+            page1.iter().any(|row| row == wanted),
+            "page one is missing the row {wanted:?}\npage1: {page1:#?}"
         );
     }
-    assert_eq!(
-        stdout
-            .lines()
-            .filter(|line| line.starts_with("PAGE "))
-            .count(),
-        2,
-        "the destination block does not fit page one, so the review is two pages\n{stdout}"
+    for wanted in ["CHANGE 0.09896958 XMR", "AMOUNT 0.001 XMR"] {
+        assert!(
+            page2.iter().any(|row| row == wanted),
+            "page two is missing the row {wanted:?}\npage2: {page2:#?}"
+        );
+    }
+    assert!(
+        !page1.iter().any(|row| row.starts_with("CHANGE ")),
+        "change belongs to Unified details, not the summary: {page1:#?}"
     );
 
-    // The address is drawn whole: the rows that hold it are the rows that have no space in
-    // them (every other row is words), and concatenated they ARE the address.
-    let mut shown = String::new();
-    for row in &rows {
-        if let Some(rest) = row.strip_prefix("TO: ") {
-            shown.push_str(rest);
-        } else if !row.contains(' ') && row.bytes().all(|b| LAB_ADDRESS.as_bytes().contains(&b)) {
-            shown.push_str(row);
-        }
-    }
+    // Unified intentionally repeats the first destination in details, so each page must
+    // reconstruct its own first TO block rather than concatenating every address-looking row.
     assert_eq!(
-        shown, LAB_ADDRESS,
-        "the printed rows must contain the whole destination address, in order"
+        rebuild_first_to_block(page1).as_deref(),
+        Some(LAB_ADDRESS),
+        "page one must contain the whole destination address, in order"
+    );
+    assert_eq!(
+        rebuild_first_to_block(page2).as_deref(),
+        Some(LAB_ADDRESS),
+        "page two must repeat the whole destination address, in order"
     );
 
     // And nothing of the container: no type name, no magic, no hex blob.
@@ -138,11 +185,12 @@ fn dump_pages_prints_the_lab_review_page() {
     let lowered = everything.to_ascii_lowercase();
     for banned in [
         "xmr-txunsigned",
+        "xmr-txsigned",
         "crypto-monero-tx",
         "monero unsigned",
-        "monero",
         "unsigned",
         "4046",
+        "rct",
         "bp_version",
     ] {
         assert!(
@@ -166,7 +214,7 @@ fn a_wrong_seed_refuses_without_printing_a_review() {
     );
     let rows = row_texts(&stdout);
     assert!(
-        !rows.iter().any(|row| row == "XMR SEND"),
+        !rows.iter().any(|row| row == "MONERO"),
         "no review page may exist for a refused request\nrows: {rows:#?}"
     );
     assert!(

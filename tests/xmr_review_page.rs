@@ -16,6 +16,9 @@
 // The fixture helpers allocate, so the no-default-features test face must not compile this file.
 #![cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
 
+mod common;
+
+use common::xmr_lab::{lab_view_sk, review_span, LAB_ADDRESS, LAB_UNSIGNED};
 use shlosilo::address::xmr::XmrAddressKind;
 use shlosilo::business::review;
 use shlosilo::business::sign::SignWsLayout;
@@ -27,38 +30,9 @@ use shlosilo::chain::xmr::unsigned_txset::{
     TxDestinationEntry,
 };
 use shlosilo::curve_primitive::ed25519::{base_mul, point_to_compressed, scalar_from_bytes};
-use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
-
-/// The stagenet lab wallet's BIP-39 seed (public test material: the fixture is encrypted under
-/// a key anybody can re-derive, and the wallet never held real funds).
-const LAB_SEED_HEX: &str = "70917bed4c059d5cefa8511eb432b7a39cfb96ef6687e72e68f61abb5d038e94c3c8251a7aef75ae2e641c9d6500ab3ac0bcb9e26abfa06a2c62ef77fb1fcb5f";
-/// The same wallet's stagenet address — the fixture pays this address (a self-transfer).
-const LAB_ADDRESS: &str = "59XTb28LSyCW8V1vMQZcfLFNuVUTTm8rp23NRiULyUbdQ8eWa4kNygGdCMjuTF8yHW7kySrSq7qbQLfkaPAycvEBDdVAWtX";
-const LAB_UNSIGNED: &[u8] = include_bytes!("fixtures/xmr_stagenet_lab_unsigned.bin");
-
-fn lab_seed() -> [u8; 64] {
-    let mut seed = [0u8; 64];
-    for (index, byte) in seed.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&LAB_SEED_HEX[index * 2..index * 2 + 2], 16).expect("hex seed");
-    }
-    seed
-}
-
-/// The wallet's Monero view key, derived exactly the way the product shell derives it
-/// (`derivation::monero_reduce_scalar` over the seed, account 0). Pinning the path here means a
-/// review that used some other key would fail rather than silently show another wallet's page.
-fn lab_view_sk() -> [u8; 32] {
-    let kp = derive(&lab_seed(), &MoneroPath::mainnet(0)).expect("monero derivation");
-    shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv())
-}
-
-/// A workspace the size of the span the session lends the review (the sign workspace).
-fn review_span() -> Vec<u8> {
-    vec![0u8; SignWsLayout::compute().total]
-}
 
 fn lab_page() -> review::ReviewView {
     let view_sk = lab_view_sk();
@@ -337,19 +311,18 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
     );
 }
 
-/// The profile's itemization capacity must fit the review view it is compiled into.
+/// The profile's itemization capacity must fit both review styles it is compiled into.
 ///
-/// This is the runtime half of the build-time relation: the worst-case XMR page carries six
-/// summary rows, two rows per listed destination, and one fold row. `tiny-test` deliberately
-/// has only eight review rows, so its destination capacity must derive down to zero rather
-/// than letting a valid facts object overflow the view.
+/// Legacy's worst case is seven fixed/detail rows plus two rows per listed destination.
+/// Unified has the same destination cost, but its six-row summary exists only when at least
+/// one destination is listed; with zero capacity there is no `TO:` row and the worst case is
+/// eight rows. `tiny-test` deliberately has only eight review rows, so its destination
+/// capacity must derive down to zero rather than letting a valid facts object overflow.
 #[test]
 fn configured_destination_capacity_fits_the_profile_review_budget() {
-    const SUMMARY_LINES_MAX: usize = 6;
+    const LEGACY_FIXED_LINES: usize = 7;
     const DEST_LINES: usize = 2;
-    const FOLD_LINES_MAX: usize = 1;
     const MAX: usize = review_facts::XMR_REVIEW_DESTS_MAX;
-    const { assert!(MAX * DEST_LINES + SUMMARY_LINES_MAX < review::REVIEW_LINES_MAX) };
 
     let facts = XmrReviewFacts {
         tx_count: 1,
@@ -368,14 +341,41 @@ fn configured_destination_capacity_fits_the_profile_review_budget() {
         dests_listed: MAX as u16,
     };
     let addr = b"addr".repeat(MAX);
-    let view = review::build_xmr(&facts, &addr).expect("the configured worst-case page fits");
+
+    let expected_cap = match shlosilo::limits::REVIEW_LINES_MAX {
+        8 => 0,
+        32 | 48 | 64 => 8,
+        other => panic!(
+            "REVIEW_LINES_MAX={other} is a new XMR review profile; deliberately update the capacity pin"
+        ),
+    };
     assert_eq!(
-        view.lines().len(),
-        SUMMARY_LINES_MAX + MAX * DEST_LINES + FOLD_LINES_MAX,
-        "the worst-case page must use exactly the budget the profile derives",
+        facts.dests.len(),
+        expected_cap,
+        "the profile's itemization capacity must not drift without a deliberate pin update",
+    );
+
+    let legacy = review::build_xmr(&facts, &addr).expect("the configured Legacy page fits");
+    assert_eq!(
+        legacy.lines().len(),
+        LEGACY_FIXED_LINES + MAX * DEST_LINES,
+        "the Legacy worst-case page must use exactly the budget the profile derives",
     );
     assert_eq!(
-        view.lines().last().map(|line| line.as_str()),
+        legacy.lines().last().map(|line| line.as_str()),
+        Some("AND 1 MORE")
+    );
+
+    let unified = review::build_xmr_with_style(&facts, &addr, review::ReviewStyle::Unified)
+        .expect("the configured Unified page fits");
+    let unified_expected = if MAX == 0 { 8 } else { 9 + MAX * DEST_LINES };
+    assert_eq!(
+        unified.lines().len(),
+        unified_expected,
+        "the Unified worst-case page must use exactly the budget the profile derives",
+    );
+    assert_eq!(
+        unified.lines().last().map(|line| line.as_str()),
         Some("AND 1 MORE")
     );
 }

@@ -1,0 +1,345 @@
+//! Unified Monero review style: real lab fixture plus synthetic fact boundaries.
+
+#![cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
+
+mod common;
+
+use common::xmr_lab::{lab_seed, lab_unsigned_for_style, lab_view_sk, review_span, LAB_ADDRESS};
+use shlosilo::business::review::{self, ReviewKeys, ReviewStyle, ReviewWorkspace};
+use shlosilo::chain::xmr::review_facts::{self, XmrDestFact, XmrReviewFacts};
+use shlosilo::error::ShlosiloError;
+use shlosilo::network::Network;
+use shlosilo::ur::ur_encode::UrTypeTag;
+
+fn lines(view: &review::ReviewView) -> Vec<&str> {
+    view.lines().iter().map(|line| line.as_str()).collect()
+}
+
+fn direct(style: ReviewStyle, payload: &[u8]) -> review::ReviewView {
+    let mut ws = review_span();
+    review::build_xmr_request_with_style(
+        &lab_view_sk(),
+        payload,
+        Network::MoneroStagenet,
+        &mut ws,
+        style,
+    )
+    .expect("the lab container reviews directly")
+}
+
+fn dispatch(
+    style: Option<ReviewStyle>,
+    seed: &[u8; 64],
+    payload: &[u8],
+) -> Result<review::ReviewView, ShlosiloError> {
+    let mut sign_ws = review_span();
+    let workspace = ReviewWorkspace {
+        arena: &mut [],
+        recs: &mut [],
+        typed_data: &mut [],
+        sign_ws: &mut sign_ws,
+    };
+    match style {
+        Some(style) => review::build_request_with_style(
+            ReviewKeys::Seed(seed),
+            UrTypeTag::XmrTxUnsigned,
+            payload,
+            Network::MoneroStagenet,
+            style,
+            None,
+            workspace,
+        ),
+        None => review::build_request(
+            ReviewKeys::Seed(seed),
+            UrTypeTag::XmrTxUnsigned,
+            payload,
+            Network::MoneroStagenet,
+            None,
+            workspace,
+        ),
+    }
+}
+
+fn assert_same_view(actual: &review::ReviewView, expected: &review::ReviewView) {
+    assert_eq!(lines(actual), lines(expected));
+    assert_eq!(actual.break_mask(), expected.break_mask());
+    assert_eq!(actual.flags, expected.flags);
+    assert_eq!(actual.input_count, expected.input_count);
+    assert_eq!(actual.output_count, expected.output_count);
+}
+
+fn error_kind(
+    result: Result<review::ReviewView, ShlosiloError>,
+) -> shlosilo::error::ShlosiloErrorKind {
+    match result {
+        Ok(view) => panic!(
+            "refused request produced {} rows: {:?}",
+            view.lines().len(),
+            lines(&view)
+        ),
+        Err(error) => error.kind,
+    }
+}
+
+fn facts_with_dests(
+    dest_count: usize,
+    out_count: u16,
+    fee: Option<u64>,
+    change: u64,
+    unlock_time: u64,
+) -> (XmrReviewFacts, Vec<u8>, Vec<String>) {
+    let dest_count = dest_count.min(review_facts::XMR_REVIEW_DESTS_MAX);
+    let mut facts = XmrReviewFacts {
+        tx_count: 1,
+        in_count: 1,
+        in_total: 0,
+        out_count,
+        send_total: 0,
+        change,
+        fee,
+        unlock_time,
+        dests: [XmrDestFact::default(); review_facts::XMR_REVIEW_DESTS_MAX],
+        dests_listed: dest_count as u16,
+    };
+    let mut addr_text = Vec::new();
+    let mut texts = Vec::new();
+    for index in 0..dest_count {
+        let text = format!("Destination-{index}-MiXeD");
+        let amount = (index as u64 + 1) * 1_000_000;
+        facts.dests[index] = XmrDestFact {
+            amount,
+            text_len: text.len() as u16,
+            is_subaddress: false,
+        };
+        facts.send_total = facts.send_total.checked_add(amount).expect("small total");
+        addr_text.extend_from_slice(text.as_bytes());
+        texts.push(text);
+    }
+    facts.in_total = facts
+        .send_total
+        .checked_add(change)
+        .and_then(|total| total.checked_add(fee.unwrap_or(0)))
+        .expect("small total");
+    (facts, addr_text, texts)
+}
+
+#[test]
+fn unified_lab_fixture_matches_through_both_entries() {
+    let payload = lab_unsigned_for_style();
+    let unified = direct(ReviewStyle::Unified, &payload);
+    let dispatched = dispatch(Some(ReviewStyle::Unified), &lab_seed(), &payload)
+        .expect("the lab container reviews through the Unified dispatcher");
+    assert_same_view(&unified, &dispatched);
+
+    let rendered = lines(&unified);
+    assert_eq!(unified.flags, 0);
+    assert_eq!(unified.input_count, 1);
+    assert_eq!(unified.output_count, 1);
+    if review_facts::XMR_REVIEW_DESTS_MAX == 0 {
+        assert_eq!(
+            rendered,
+            [
+                "MONERO",
+                "IN 1 / OUT 1",
+                "SEND 0.001 XMR",
+                "FEE 0.00003042 XMR",
+                "DETAILS FOLLOW",
+                "CHANGE 0.09896958 XMR",
+                "AND 1 MORE",
+            ],
+            "zero-capacity profiles must fold the lab destination: {rendered:?}"
+        );
+        return;
+    }
+
+    let destination = format!("TO: {LAB_ADDRESS}");
+    assert_eq!(
+        &rendered[..6],
+        [
+            "MONERO",
+            "IN 1 / OUT 1",
+            "SEND 0.001 XMR",
+            "FEE 0.00003042 XMR",
+            destination.as_str(),
+            "DETAILS ON PAGE 2",
+        ],
+        "Unified summary order: {rendered:?}"
+    );
+    assert_eq!(
+        &rendered[6..],
+        [
+            "CHANGE 0.09896958 XMR",
+            destination.as_str(),
+            "AMOUNT 0.001 XMR"
+        ],
+        "Unified details repeat the full first destination and carry change: {rendered:?}"
+    );
+    assert_ne!(
+        unified.break_mask() & (1 << 8),
+        0,
+        "the detail amount stays glued to its destination"
+    );
+}
+
+#[test]
+fn legacy_wrappers_and_explicit_style_match() {
+    let payload = lab_unsigned_for_style();
+    let mut ws = review_span();
+    let wrapped =
+        review::build_xmr_request(&lab_view_sk(), &payload, Network::MoneroStagenet, &mut ws)
+            .expect("the Legacy XMR wrapper reviews");
+    let explicit = direct(ReviewStyle::Legacy, &payload);
+    assert_same_view(&explicit, &wrapped);
+    assert_eq!(lines(&wrapped)[0], "XMR SEND");
+
+    let seed = lab_seed();
+    let dispatched_wrapper =
+        dispatch(None, &seed, &payload).expect("the Legacy dispatcher reviews");
+    let dispatched_explicit = dispatch(Some(ReviewStyle::Legacy), &seed, &payload)
+        .expect("the explicit Legacy dispatcher reviews");
+    assert_same_view(&dispatched_explicit, &dispatched_wrapper);
+}
+
+#[test]
+fn unified_refusals_match_legacy() {
+    let payload = lab_unsigned_for_style();
+    let wrong = [0x11u8; 32];
+    let mut legacy_ws = review_span();
+    let legacy_wrong =
+        review::build_xmr_request(&wrong, &payload, Network::MoneroStagenet, &mut legacy_ws);
+    let mut unified_ws = review_span();
+    let unified_wrong = review::build_xmr_request_with_style(
+        &wrong,
+        &payload,
+        Network::MoneroStagenet,
+        &mut unified_ws,
+        ReviewStyle::Unified,
+    );
+    let legacy_wrong_kind = error_kind(legacy_wrong);
+    assert_eq!(error_kind(unified_wrong), legacy_wrong_kind);
+
+    let mut tampered = payload.to_vec();
+    let last = tampered.len() - 100;
+    tampered[last] ^= 0x01;
+    let mut legacy_ws = review_span();
+    let legacy_tampered = review::build_xmr_request(
+        &lab_view_sk(),
+        &tampered,
+        Network::MoneroStagenet,
+        &mut legacy_ws,
+    );
+    let mut unified_ws = review_span();
+    let unified_tampered = review::build_xmr_request_with_style(
+        &lab_view_sk(),
+        &tampered,
+        Network::MoneroStagenet,
+        &mut unified_ws,
+        ReviewStyle::Unified,
+    );
+    assert_eq!(error_kind(unified_tampered), error_kind(legacy_tampered));
+
+    let wrong_seed = [0x11u8; 64];
+    assert_eq!(
+        error_kind(dispatch(Some(ReviewStyle::Unified), &wrong_seed, &payload)),
+        legacy_wrong_kind
+    );
+}
+
+#[test]
+fn unified_marks_subaddresses_and_preserves_address_case() {
+    if review_facts::XMR_REVIEW_DESTS_MAX < 1 {
+        // This pin needs one listed destination; zero-capacity profiles use the lab folded view.
+        return;
+    }
+    let (mut facts, addr_text, texts) = facts_with_dests(1, 1, Some(0), 0, 0);
+    facts.dests[0].is_subaddress = true;
+    let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
+        .expect("subaddress facts render");
+    let rendered = lines(&view);
+    assert!(rendered.contains(&format!("TO: {}", texts[0]).as_str()));
+    assert!(rendered.contains(&"AMOUNT 0.000001 XMR SUB"));
+    assert!(!rendered.contains(&"TO: ADDRESS UNAVAILABLE"));
+}
+
+#[test]
+fn unified_details_itemize_every_listed_destination_and_count_the_tail() {
+    if review_facts::XMR_REVIEW_DESTS_MAX < 3 {
+        // This pin needs three listed destinations; zero/small-capacity profiles are covered elsewhere.
+        return;
+    }
+    let (facts, addr_text, texts) = facts_with_dests(3, 5, Some(10), 2_000_000, 42);
+    let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
+        .expect("multi-destination facts render");
+    let rendered = lines(&view);
+    let pointer = rendered
+        .iter()
+        .position(|line| *line == "DETAILS ON PAGE 2")
+        .expect("six semantic summary lines claim page two");
+    assert!(!rendered[..pointer]
+        .iter()
+        .any(|line| line.contains(&texts[1])));
+    assert!(!rendered[..pointer]
+        .iter()
+        .any(|line| line.contains(&texts[2])));
+
+    let details = &rendered[pointer + 1..];
+    assert!(details.contains(&"CHANGE 0.000002 XMR"));
+    assert!(details.contains(&"UNLOCK 42"));
+    for (index, text) in texts.iter().enumerate() {
+        assert!(details.contains(&format!("TO: {text}").as_str()));
+        let amount = ["0.000001", "0.000002", "0.000003"][index];
+        assert!(details.contains(&format!("AMOUNT {amount} XMR").as_str()));
+    }
+    assert_eq!(
+        details
+            .iter()
+            .filter(|line| line.starts_with("TO: "))
+            .count(),
+        3,
+        "every listed destination must be itemized: {details:?}"
+    );
+    assert!(details.contains(&"AND 2 MORE"));
+}
+
+#[test]
+fn unified_without_fee_uses_follow() {
+    if review_facts::XMR_REVIEW_DESTS_MAX < 1 {
+        // This pin needs one destination to exercise the five-line fee-less summary.
+        return;
+    }
+    let (facts, addr_text, _) = facts_with_dests(1, 1, None, 0, 0);
+    let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
+        .expect("fee-less facts render");
+    let rendered = lines(&view);
+    assert!(!rendered.iter().any(|line| line.starts_with("FEE ")));
+    assert_eq!(
+        rendered.iter().position(|line| *line == "DETAILS FOLLOW"),
+        Some(4),
+        "a five-line summary must not invent page two: {rendered:?}"
+    );
+}
+
+#[test]
+fn unified_without_destination_does_not_invent_to() {
+    let facts = XmrReviewFacts::default();
+    let view = review::build_xmr_with_style(&facts, &[], ReviewStyle::Unified)
+        .expect("empty facts render");
+    assert_eq!(
+        lines(&view),
+        ["MONERO", "IN 0 / OUT 0", "SEND 0 XMR", "FEE 0 XMR",]
+    );
+}
+
+#[test]
+fn unified_worst_case_fits_the_profile_line_budget() {
+    let max = review_facts::XMR_REVIEW_DESTS_MAX;
+    let (facts, addr_text, _) = facts_with_dests(max, (max + 1) as u16, Some(0), 1, 1);
+    let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
+        .expect("worst-case Unified facts fit the profile");
+    let expected = if max == 0 { 8 } else { 9 + 2 * max };
+    assert_eq!(view.lines().len(), expected);
+    assert_eq!(
+        view.lines().last().map(|line| line.as_str()),
+        Some("AND 1 MORE")
+    );
+}

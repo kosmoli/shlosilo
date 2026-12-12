@@ -479,8 +479,9 @@ pub fn build_request(
 ///
 /// This is the chain-dispatching forms boundary shared by carriers. XMR borrows
 /// the session's stored view key, or derives it from a seed into a zeroizing
-/// owner; BTC/ETH delegate to [`build_with_style`] and ignore the key source. With
-/// no key, XMR keeps [`build`]'s existing `ChainKindUnsupported` refusal.
+/// owner, then forwards `style` to [`build_xmr_request_with_style`]. BTC/ETH
+/// delegate to [`build_with_style`] and ignore the key source. With no key, XMR
+/// keeps [`build`]'s existing `ChainKindUnsupported` refusal.
 pub fn build_request_with_style(
     keys: ReviewKeys<'_>,
     type_tag: UrTypeTag,
@@ -494,11 +495,12 @@ pub fn build_request_with_style(
     if needs_view_key(type_tag) {
         match keys {
             ReviewKeys::Session(session) => {
-                return build_xmr_request(
+                return build_xmr_request_with_style(
                     session.monero().view_sk.expose(),
                     payload,
                     network,
                     ws.sign_ws,
+                    style,
                 );
             }
             ReviewKeys::Seed(seed) => {
@@ -509,7 +511,7 @@ pub fn build_request_with_style(
                 let view_sk = zeroize::Zeroizing::new(
                     crate::curve_primitive::ed25519::scalar_to_bytes(key_pair.view_priv()),
                 );
-                return build_xmr_request(&view_sk, payload, network, ws.sign_ws);
+                return build_xmr_request_with_style(&view_sk, payload, network, ws.sign_ws, style);
             }
             ReviewKeys::None => {}
         }
@@ -566,6 +568,9 @@ pub fn build(
 
 /// Build the review view for a decoded sign request with an explicit style.
 ///
+/// `style` selects the BTC presentation here. ETH remains on its Legacy renderer;
+/// XMR needs key material and is styled by [`build_request_with_style`] instead.
+///
 /// `master_fingerprint` (optional) is used to mark outputs that come back to
 /// this wallet (change). Without it every output renders as a payment.
 ///
@@ -587,7 +592,8 @@ pub fn build_with_style(
     recs: PsbtRecs<'_>,
     typed_data: &mut [u8],
 ) -> Result<ReviewView> {
-    // XMR and ETH still use their Legacy renderers; only BTC consumes style.
+    // ETH and keyless XMR keep their Legacy refusals/renderers; BTC consumes
+    // style here and keyed XMR consumes it in `build_request_with_style`.
     #[cfg(not(feature = "chain-btc"))]
     let _ = style;
     match type_tag {
@@ -1042,13 +1048,13 @@ fn render_btc_legacy(facts: &BtcReviewFacts) -> Result<ReviewView> {
 /// LuckyFox's physical review budget: eleven wrapped rows total, including the
 /// optional 2x title, at twenty-one body columns. Forms cannot import the
 /// carrier, so these values deliberately mirror `flux/luckyfox/src/layout.rs`.
-#[cfg(feature = "chain-btc")]
-const BTC_SUMMARY_ROWS_MAX: usize = 11;
+#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+const UNIFIED_SUMMARY_ROWS_MAX: usize = 11;
 /// LuckyFox's current product pagination: six body rows per page.
-#[cfg(feature = "chain-btc")]
-const BTC_SUMMARY_LINES_MAX: usize = 6;
-#[cfg(feature = "chain-btc")]
-const BTC_SUMMARY_COLS: usize = 21;
+#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+const UNIFIED_SUMMARY_LINES_MAX: usize = 6;
+#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+const UNIFIED_SUMMARY_COLS: usize = 21;
 
 /// Upper bound on the rows LuckyFox needs for one ASCII review line. This
 /// mirrors its word-wrap rule without allocating; non-ASCII input falls back to
@@ -1056,8 +1062,8 @@ const BTC_SUMMARY_COLS: usize = 21;
 ///
 /// Accepted Minor: this bound, the test-local mirror and LuckyFox's layout stay
 /// separate; parity is pinned by tests rather than a shared geometry module.
-#[cfg(feature = "chain-btc")]
-fn btc_wrapped_rows_upper_bound(line: &str) -> usize {
+#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+fn unified_wrapped_rows_upper_bound(line: &str) -> usize {
     if line.is_empty() {
         return 1;
     }
@@ -1067,11 +1073,11 @@ fn btc_wrapped_rows_upper_bound(line: &str) -> usize {
     let mut rest = line.as_bytes();
     let mut rows = 0usize;
     loop {
-        if rest.len() <= BTC_SUMMARY_COLS {
+        if rest.len() <= UNIFIED_SUMMARY_COLS {
             return rows.saturating_add(1);
         }
         let mut break_at = None;
-        for (index, byte) in rest[..BTC_SUMMARY_COLS].iter().enumerate() {
+        for (index, byte) in rest[..UNIFIED_SUMMARY_COLS].iter().enumerate() {
             if *byte == b' ' {
                 break_at = Some(index);
             }
@@ -1087,7 +1093,7 @@ fn btc_wrapped_rows_upper_bound(line: &str) -> usize {
                     .iter()
                     .position(|byte| *byte == b' ')
                     .unwrap_or(next.len());
-                if token_len <= BTC_SUMMARY_COLS {
+                if token_len <= UNIFIED_SUMMARY_COLS {
                     rows = rows.saturating_add(1);
                     rest = next;
                     continue;
@@ -1095,35 +1101,35 @@ fn btc_wrapped_rows_upper_bound(line: &str) -> usize {
             }
         }
         rows = rows.saturating_add(1);
-        rest = &rest[BTC_SUMMARY_COLS..];
+        rest = &rest[UNIFIED_SUMMARY_COLS..];
         if rest.is_empty() {
             return rows;
         }
     }
 }
 
-#[cfg(feature = "chain-btc")]
-fn btc_summary_rows_upper_bound(view: &ReviewView) -> usize {
+#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+fn unified_summary_rows_upper_bound(view: &ReviewView) -> usize {
     view.lines()
         .iter()
         .fold(0usize, |rows, line| {
-            rows.saturating_add(btc_wrapped_rows_upper_bound(line.as_str()))
+            rows.saturating_add(unified_wrapped_rows_upper_bound(line.as_str()))
         })
         // One spare row keeps the bound conservative against future wording
         // changes without under-estating carrier row usage.
         .saturating_add(1)
 }
 
-#[cfg(feature = "chain-btc")]
-fn btc_summary_fits(page_two: &ReviewView, follow: &ReviewView) -> bool {
-    page_two.lines().len() == BTC_SUMMARY_LINES_MAX
-        && follow.lines().len() == BTC_SUMMARY_LINES_MAX
-        && btc_summary_rows_upper_bound(page_two) <= BTC_SUMMARY_ROWS_MAX
-        && btc_summary_rows_upper_bound(follow) <= BTC_SUMMARY_ROWS_MAX
+#[cfg(any(feature = "chain-btc", feature = "chain-xmr"))]
+fn unified_summary_fits(page_two: &ReviewView, follow: &ReviewView) -> bool {
+    page_two.lines().len() == UNIFIED_SUMMARY_LINES_MAX
+        && follow.lines().len() == UNIFIED_SUMMARY_LINES_MAX
+        && unified_summary_rows_upper_bound(page_two) <= UNIFIED_SUMMARY_ROWS_MAX
+        && unified_summary_rows_upper_bound(follow) <= UNIFIED_SUMMARY_ROWS_MAX
 }
 
-#[cfg(all(test, feature = "chain-btc"))]
-mod btc_summary_fit_pins {
+#[cfg(all(test, any(feature = "chain-btc", feature = "chain-xmr")))]
+mod unified_summary_fit_pins {
     use super::*;
 
     #[test]
@@ -1140,7 +1146,7 @@ mod btc_summary_fit_pins {
         }
         assert_eq!(summary.lines().len(), 5);
         assert!(
-            !btc_summary_fits(&summary, &summary),
+            !unified_summary_fits(&summary, &summary),
             "a short summary must use DETAILS FOLLOW instead of inventing page 2"
         );
     }
@@ -1158,22 +1164,22 @@ mod btc_summary_fit_pins {
         ] {
             summary.push_str(line).expect("a short review line fits");
         }
-        assert_eq!(summary.lines().len(), BTC_SUMMARY_LINES_MAX);
-        assert!(btc_summary_fits(&summary, &summary));
+        assert_eq!(summary.lines().len(), UNIFIED_SUMMARY_LINES_MAX);
+        assert!(unified_summary_fits(&summary, &summary));
     }
 
     #[test]
     fn six_semantic_lines_can_still_overflow_wrapped_rows() {
         let mut summary = ReviewView::new();
-        for _ in 0..BTC_SUMMARY_LINES_MAX {
+        for _ in 0..UNIFIED_SUMMARY_LINES_MAX {
             summary
                 .push_str("abcdefghijklmnopqrstuvwxyzabcdefghijklmnop")
                 .expect("a 42-character review line fits");
         }
-        assert_eq!(summary.lines().len(), BTC_SUMMARY_LINES_MAX);
-        assert!(btc_summary_rows_upper_bound(&summary) > BTC_SUMMARY_ROWS_MAX);
+        assert_eq!(summary.lines().len(), UNIFIED_SUMMARY_LINES_MAX);
+        assert!(unified_summary_rows_upper_bound(&summary) > UNIFIED_SUMMARY_ROWS_MAX);
         assert!(
-            !btc_summary_fits(&summary, &summary),
+            !unified_summary_fits(&summary, &summary),
             "six semantic lines must still fail when their wrapped rows exceed the glass"
         );
     }
@@ -1239,7 +1245,7 @@ fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
         };
     let page_two = render_btc_summary(facts, unified_flags, true)?;
     let follow = render_btc_summary(facts, unified_flags, false)?;
-    let summary_fits = btc_summary_fits(&page_two, &follow);
+    let summary_fits = unified_summary_fits(&page_two, &follow);
     let summary = if summary_fits { page_two } else { follow };
 
     let mut view = ReviewView::new();
@@ -2546,9 +2552,9 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
 // ─── XMR unsigned txset (design 2026-11-30 §9) ──────────────────────────────
 //
 // The page is a projection of `chain::xmr::review_facts`, which runs the SIGNING path's
-// parser over the container. [`build_request`] is the generic key-dispatching entry: it
-// passes a borrowed session view key or a zeroizing seed-derived view-key owner to
-// [`build_xmr_request`]. Only [`build_xmr`] rendering is key-free.
+// parser over the container. [`build_request_with_style`] is the generic key-dispatching
+// entry: it passes a borrowed session view key or a zeroizing seed-derived view-key owner to
+// [`build_xmr_request_with_style`]. Only the `build_xmr*` rendering functions are key-free.
 
 /// Does the review of this request need the wallet's Monero view key?
 ///
@@ -2570,14 +2576,14 @@ pub fn needs_view_key(type_tag: UrTypeTag) -> bool {
     false
 }
 
-/// Build the XMR review page from the request container itself.
+/// Build the Legacy XMR review page from the request container itself.
 ///
-/// [`build_request`] is the generic key-dispatching entry; this is its XMR
-/// unsigned-container arm. An XMR page cannot be built from ciphertext, which is why
-/// [`build`] (no key material, by design) cannot render one: `view_sk` decrypts the
-/// container through the signing path's own parser, and the page is a projection of the
-/// model that parser produced. The key is borrowed, used, and wiped inside that call — it
-/// is never stored, never a field of the facts and never a character on the page.
+/// This is the Legacy wrapper around [`build_xmr_request_with_style`]. An XMR page cannot be
+/// built from ciphertext, which is why [`build`] (no key material, by design) cannot render
+/// one: `view_sk` decrypts the container through the signing path's own parser, and the page
+/// is a projection of the model that parser produced. The key is borrowed, used, and wiped
+/// inside that call — it is never stored, never a field of the facts and never a character on
+/// the page.
 ///
 /// `ws` is the span the review carves its pools, CryptoNight scratchpad and decrypted
 /// transient from. The session lends the **sign workspace**: it already holds exactly these
@@ -2591,6 +2597,22 @@ pub fn build_xmr_request(
     payload: &[u8],
     network: Network,
     ws: &mut [u8],
+) -> Result<ReviewView> {
+    build_xmr_request_with_style(view_sk, payload, network, ws, ReviewStyle::Legacy)
+}
+
+/// Build an XMR review page from the request container with an explicit presentation style.
+///
+/// Parsing and validation happen exactly once; `style` only selects how the resulting
+/// [`XmrReviewFacts`] are rendered. Legacy preserves the historical table, while Unified
+/// puts the chain, totals, fee and first destination in a bounded summary before details.
+#[cfg(feature = "chain-xmr")]
+pub fn build_xmr_request_with_style(
+    view_sk: &[u8; 32],
+    payload: &[u8],
+    network: Network,
+    ws: &mut [u8],
+    style: ReviewStyle,
 ) -> Result<ReviewView> {
     let workspace = crate::chain::xmr::review_facts::carve(ws, payload.len()).ok_or_else(|| {
         ShlosiloError::with_context(
@@ -2608,10 +2630,10 @@ pub fn build_xmr_request(
         workspace.pools,
         &mut workspace.addr[..],
     )?;
-    build_xmr(&facts, &workspace.addr[..addr_used])
+    build_xmr_with_style(&facts, &workspace.addr[..addr_used], style)
 }
 
-/// Render the XMR page — design §9's table, in that order.
+/// Render the Legacy XMR page — design §9's table, in that order.
 ///
 /// Pure: no key, no parse, no allocation, and every line is either a fixed word or a value
 /// re-rendered from the parsed model:
@@ -2630,11 +2652,38 @@ pub fn build_xmr_request(
 /// Amounts always carry the `xmr` unit (a bare number was the topic of the 2026-11-05 review
 /// page review round), and addresses are shown in full, wrapped rather than abbreviated: the
 /// operator's job is to compare the whole string with what their wallet displayed.
+///
+/// [`build_xmr_with_style`] additionally provides the Unified summary/detail presentation;
+/// this wrapper remains the byte-for-byte Legacy entry.
 #[cfg(feature = "chain-xmr")]
 pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
+    build_xmr_with_style(facts, addr_text, ReviewStyle::Legacy)
+}
+
+/// Render XMR facts with an explicit presentation style.
+///
+/// Both styles share the same destination walk, exact amount formatter, fold count and
+/// refusal for an over-capacity [`XmrReviewFacts::dests_listed`]. Legacy keeps the table
+/// documented on [`build_xmr`]; Unified emits `MONERO`, counts, send total, optional fee,
+/// the first destination and a details pointer, followed by change, unlock, every listed
+/// destination and the fold count.
+#[cfg(feature = "chain-xmr")]
+pub fn build_xmr_with_style(
+    facts: &XmrReviewFacts,
+    addr_text: &[u8],
+    style: ReviewStyle,
+) -> Result<ReviewView> {
     if usize::from(facts.dests_listed) > XMR_REVIEW_DESTS_MAX {
         return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
     }
+    match style {
+        ReviewStyle::Legacy => render_xmr_legacy(facts, addr_text),
+        ReviewStyle::Unified => render_xmr_unified(facts, addr_text),
+    }
+}
+
+#[cfg(feature = "chain-xmr")]
+fn render_xmr_legacy(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
     let mut view = ReviewView::new();
     view.input_count = u8::try_from(facts.in_count).unwrap_or(u8::MAX);
     view.output_count = u8::try_from(facts.out_count).unwrap_or(u8::MAX);
@@ -2654,9 +2703,18 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
     if facts.unlock_time != 0 {
         view.push_fmt(format_args!("UNLOCK {}", facts.unlock_time))?;
     }
+    push_xmr_destination_details(&mut view, facts, addr_text)?;
+    Ok(view)
+}
 
-    // Destinations, in wire order. The address texts sit back to back in `addr_text` in the
-    // same order (each destination owns `text_len` bytes).
+/// Destinations in wire order, shared by Legacy and Unified details. The address texts sit
+/// back to back in `addr_text` in the same order (each destination owns `text_len` bytes).
+#[cfg(feature = "chain-xmr")]
+fn push_xmr_destination_details(
+    view: &mut ReviewView,
+    facts: &XmrReviewFacts,
+    addr_text: &[u8],
+) -> Result<()> {
     let mut at = 0usize;
     for dest in facts.dests[..usize::from(facts.dests_listed)].iter() {
         let end = at.saturating_add(usize::from(dest.text_len));
@@ -2674,7 +2732,7 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
         // The amount belongs to the destination above it: no page break may separate them.
         view.glue_next_line();
         push_xmr_amount(
-            &mut view,
+            view,
             "AMOUNT",
             dest.amount,
             if dest.is_subaddress { " sub" } else { "" },
@@ -2688,6 +2746,78 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
             facts.out_count - facts.dests_listed
         ))?;
     }
+    Ok(())
+}
+
+#[cfg(feature = "chain-xmr")]
+fn render_xmr_summary(
+    facts: &XmrReviewFacts,
+    addr_text: &[u8],
+    page_two: bool,
+) -> Result<ReviewView> {
+    let has_details = facts.change != 0
+        || facts.unlock_time != 0
+        || facts.dests_listed > 0
+        || facts.out_count > facts.dests_listed;
+    let mut summary = ReviewView::new();
+    summary.push_str("MONERO")?;
+    summary.push_fmt(format_args!(
+        "in {} / out {}",
+        facts.in_count, facts.out_count
+    ))?;
+    push_xmr_amount(&mut summary, "SEND", facts.send_total, "")?;
+    if let Some(fee) = facts.fee {
+        push_xmr_amount(&mut summary, "FEE", fee, "")?;
+    }
+    if let Some(dest) = facts.dests.first().filter(|_| facts.dests_listed > 0) {
+        let end = usize::from(dest.text_len);
+        let text = addr_text.get(..end).unwrap_or(&[]);
+        let address = core::str::from_utf8(text)
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        if address.is_empty() {
+            summary.push_str("TO: ADDRESS UNAVAILABLE")?;
+        } else {
+            summary.push_prefixed_wrapped("TO: ", address)?;
+        }
+    }
+    if has_details {
+        summary.push_str(if page_two {
+            "DETAILS ON PAGE 2"
+        } else {
+            "DETAILS FOLLOW"
+        })?;
+    }
+    Ok(summary)
+}
+
+/// Unified XMR: a wrapped-row-safe summary followed by the same complete destination facts
+/// Legacy renders. The first destination intentionally appears in both the summary and details;
+/// every additional listed destination is itemized in details.
+#[cfg(feature = "chain-xmr")]
+fn render_xmr_unified(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
+    let page_two = render_xmr_summary(facts, addr_text, true)?;
+    let follow = render_xmr_summary(facts, addr_text, false)?;
+    let summary = if unified_summary_fits(&page_two, &follow) {
+        page_two
+    } else {
+        follow
+    };
+
+    let mut view = ReviewView::new();
+    for line in summary.lines() {
+        view.lines
+            .push(line.clone())
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    }
+    if facts.change != 0 {
+        push_xmr_amount(&mut view, "CHANGE", facts.change, "")?;
+    }
+    if facts.unlock_time != 0 {
+        view.push_fmt(format_args!("UNLOCK {}", facts.unlock_time))?;
+    }
+    push_xmr_destination_details(&mut view, facts, addr_text)?;
+    view.input_count = u8::try_from(facts.in_count).unwrap_or(u8::MAX);
+    view.output_count = u8::try_from(facts.out_count).unwrap_or(u8::MAX);
     Ok(view)
 }
 

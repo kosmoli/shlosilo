@@ -51,8 +51,14 @@ use crate::types::caps;
 /// truncation: the count of what is hidden is always printed.
 pub const XMR_REVIEW_DESTS_MAX: usize = crate::limits::XMR_REVIEW_DESTS_MAX;
 
-// The renderer has six summary rows, two rows per listed destination, and one fold row.
-const _: () = assert!(6 + 2 * XMR_REVIEW_DESTS_MAX < crate::limits::REVIEW_LINES_MAX);
+// Unified's worst case is eight rows with no listed destination (no `TO:` row), or
+// nine plus two rows per listed destination. Legacy's seven fixed/detail rows fit the
+// same zero-destination bound.
+const _: () = assert!(
+    crate::limits::REVIEW_LINES_MAX >= 8
+        && (XMR_REVIEW_DESTS_MAX == 0
+            || 9 + 2 * XMR_REVIEW_DESTS_MAX <= crate::limits::REVIEW_LINES_MAX)
+);
 
 /// Longest address text one destination keeps for display (the parser's own leaf cap,
 /// `caps::DEST_ORIGINAL_MAX`) — the buffer region one destination owns.

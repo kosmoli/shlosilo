@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
+pub mod xmr_lab;
+
 /// The eth-sign-request UR already verified in the smoke task (EIP-1559 transfer).
 pub const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
 
