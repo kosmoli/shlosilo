@@ -49,7 +49,11 @@ The plan is committed on `main`; no copy is needed. Record the worktree path in 
 
 **Files:**
 - Modify: `forms/ur/codec/account_text.rs:222-245`
+- Modify: `forms/business/export_format.rs:454-461`
+- Modify: `flux/luckyfox/src/export.rs:131-149`
 - Test: `forms/ur/codec/account_text.rs:249-310`
+- Test: `forms/business/export_format.rs:454-461`
+- Test: `flux/luckyfox/src/export.rs:131-149`
 
 **Step 1: Write the failing test**
 
@@ -72,7 +76,7 @@ fn bitcoin_xpub_label_names_the_cake_restore_shape() {
 }
 ```
 
-Change the existing listing assertion from `BITCOIN:?XPUB=&LABEL=` to `BITCOIN XPUB (CAKE)`.
+Change the existing listing assertion from `BITCOIN:?XPUB=&LABEL=` to `BITCOIN XPUB (CAKE)`. Update the same old expectation in `forms/business/export_format.rs::five_labels_in_listing_order` and `flux/luckyfox/src/export.rs::export_list_matches_forms_labels_and_count`.
 
 **Step 2: Run the test and verify failure**
 
@@ -86,18 +90,21 @@ Expected: FAIL on the old label.
 
 Change both `screen_label` and `screen_label_cstr` for `BitcoinXpubUri` to `BITCOIN XPUB (CAKE)`. Do not touch `btc_xpub_uri`.
 
-**Step 4: Run the label and payload tests**
+**Step 4: Run the label, listing, and payload tests**
 
 ```bash
-cargo test --offline --release -p shlosilo ur::codec::account_text
+cargo test --offline --release -p shlosilo ur::codec::account_text --lib
+cargo test --offline --release -p shlosilo --lib five_labels_in_listing_order
+cargo test --offline --release -p shlosilo-flux-luckyfox --lib export_list_matches_forms_labels_and_count
 ```
 
-Expected: PASS, including `uppercase_screen_labels_do_not_change_export_payload_bytes`.
+Expected: PASS, including `uppercase_screen_labels_do_not_change_export_payload_bytes`. The two listing tests must be run explicitly because they pin the shared label outside `account_text.rs`.
 
 **Step 5: Commit**
 
 ```bash
-git add forms/ur/codec/account_text.rs
+git add forms/ur/codec/account_text.rs forms/business/export_format.rs \
+  flux/luckyfox/src/export.rs
 git commit -m "fix(export): name the Cake Bitcoin restore row"
 ```
 
