@@ -322,8 +322,9 @@ git commit -m "feat(luckyfox): highlight the selected export row"
 
 **Files:**
 - Modify: `flux/luckyfox/src/layout.rs:1-60,87-98,179-236`
-- Modify: `flux/luckyfox/src/carrier.rs:2030-2081`
+- Modify: `flux/luckyfox/src/carrier.rs:2030-2081,2392-2398`
 - Modify: `flux/luckyfox/src/main.rs:1717-1762`
+- Modify: `flux/luckyfox/README.md`
 - Test: `flux/luckyfox/src/layout.rs`
 - Test: `flux/luckyfox/tests/review_overflow.rs`
 - Test: `flux/luckyfox/tests/product_dry_run.rs`
@@ -340,7 +341,7 @@ fn footer_has_context_and_home_rows() {
         status: Some("K1 BACK K2 NEXT"),
     };
     let composed = compose(&page);
-    assert_eq!(composed.footer[0], "K1 BACK K2 NEXT      1/2");
+    assert_eq!(composed.footer[0], footer_text(&page));
     assert_eq!(composed.footer[1], "HOLD K1 HOME");
     assert_eq!(ROWS_MAX, 11);
 }
@@ -351,7 +352,7 @@ Add an overflow test with twelve body rows: it must fail closed with `capacity: 
 **Step 2: Run the tests and verify failure**
 
 ```bash
-cargo test --offline --release -p shlosilo-flux-luckyfox footer_has_context_and_home_rows
+cargo test --offline --release -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox footer_has_context_and_home_rows
 ```
 
 Expected: FAIL because `Composed` has one footer and `ROWS_MAX` is 12.
@@ -361,15 +362,17 @@ Expected: FAIL because `Composed` has one footer and `ROWS_MAX` is 12.
 - Change `Composed.footer` from `String` to `[String; 2]`.
 - Keep `footer_text(page)` as row 0. Add `home_footer_text(page) -> &'static str`: `HOLD K1 HOME` except for `ANY=HOME` and `K1 EXPORT K2 CAMERA`, which return an empty string. Pin this mapping with a table test.
 - Add `FOOTER2_TOP = HEIGHT as i32 - CELL_H - TEXT_MARGIN` and set `FOOTER_TOP = FOOTER2_TOP - CELL_H`; `ROWS_MAX` then computes to 11 without changing `DEFAULT_ROWS` (the shell's review-lines-per-page setting).
+- Update `contextual_status` handling to assign `composed.footer[0]`, leaving the home row intact.
 - Draw both footer rows.
-- Print `FOOT1|` and `FOOT2|` in dump output.
-- Remove `HOLD K1 HOME` from `ExportListPage.lines`; it now lives only in footer row 2.
+- Print `FOOT1|` and `FOOT2|` in composed-page dump output; scan receipts keep their existing `FOOT|` format.
+- Ensure `HOLD K1 HOME` is not duplicated in `ExportListPage.lines`; it lives only in footer row 2.
 - Keep Error's `ANY KEY HOME` body text; its second footer row is empty.
+- Update the layout module's vertical-budget diagram and `flux/luckyfox/README.md` from twelve body rows/one footer to eleven body rows/two footer rows, including the `FOOT1|`/`FOOT2|` dump format.
 
 **Step 4: Run layout and dry-run tests**
 
 ```bash
-cargo test --offline --release -p shlosilo-flux-luckyfox layout::
+cargo test --offline --release -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox layout::
 cargo test --offline --release -p shlosilo-flux-luckyfox --test review_overflow
 cargo test --offline --release -p shlosilo-flux-luckyfox --test product_dry_run
 ```
@@ -380,7 +383,8 @@ Expected: PASS. Update dry-run goldens for `FOOT1|`/`FOOT2|` and any repaginatio
 
 ```bash
 git add flux/luckyfox/src/{layout.rs,carrier.rs,main.rs} \
-  flux/luckyfox/tests/{review_overflow.rs,product_dry_run.rs}
+  flux/luckyfox/tests/{review_overflow.rs,product_dry_run.rs} \
+  flux/luckyfox/README.md
 git commit -m "feat(luckyfox): use a shared two-row product footer"
 ```
 
