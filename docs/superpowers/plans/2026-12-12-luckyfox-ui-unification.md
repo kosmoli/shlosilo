@@ -670,6 +670,7 @@ git commit -m "feat(review): add the unified Ethereum summary"
 - Verify: `flux/luckyfox/src/main.rs` all `ShellConfig` constructors already select `ReviewStyle::Unified`
 - Verify: `flux/luckyfox/tests/product_dry_run.rs` already pins the one-page EXPORT list, inverse selection, and two footers; do not duplicate those assertions
 - Test: `flux/luckyfox/tests/ui_unification.rs` (new)
+- Test fixture de-duplication: `tests/common/mod.rs` and `tests/review_style.rs` (move the Sparrow foreign-address baseline constant into the shared module; no behavior change)
 - Verify/update only if stale: `flux/luckyfox/README.md` layout/footer documentation
 
 **Step 1: Write the failing integration tests**
