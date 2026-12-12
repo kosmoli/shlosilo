@@ -157,8 +157,9 @@ remain renderable for every document Legacy can render within the same review-li
 near that budget it uses a compact field presentation (and omits the redundant `DOMAIN`
 details header) rather than refusing earlier. Compact may merge a struct/array count header
 with its first child only when the merged line fits both the semantic-line cap and the
-carrier's physical page budget; arbitrary field-line packing is not allowed. Normal-size
-documents keep the itemized layout.
+carrier's physical page budget; group identity comes from the parsed node, never from
+rendered-line text. Arbitrary field-line packing is not allowed. Normal-size documents keep
+the itemized layout.
 
 ### 4.2 Export label is shared
 
