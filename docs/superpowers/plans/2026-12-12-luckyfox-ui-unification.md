@@ -476,6 +476,7 @@ git commit -m "feat(review): add a presentation style selector"
 - Modify: `forms/business/review.rs` BTC builder
 - Test: `tests/review_style.rs`
 - Test: `tests/review_view.rs`
+- Test: `flux/luckyfox/tests/product_dry_run.rs` (BTC self-payment receipt)
 
 **Step 1: Write the failing test**
 
@@ -489,10 +490,12 @@ FEE >= 70 SATS
 TO:
 <wrapped destination>
 CHANGE 650087 SATS
-DETAILS ON PAGE 2
+DETAILS FOLLOW
 ```
 
-Also assert the second page contains `FEE RATE`, `LOCKTIME`, and `REPLACEABLE`, and that Legacy still matches the old golden byte-for-byte.
+LuckyFox currently paginates at six review lines per page. The eight-line canonical summary therefore uses the non-numeric fallback; `DETAILS ON PAGE 2` is reserved for summaries of at most six semantic lines that also fit the eleven physical rows.
+
+Assert the detail lines (`FEE RATE`, `LOCKTIME`, `REPLACEABLE`, per-output amounts/addresses) appear after the pointer, and that Legacy still matches the old golden byte-for-byte.
 
 **Step 2: Run the test and verify failure**
 
@@ -504,21 +507,22 @@ Expected: FAIL because `Unified` currently falls back to Legacy ordering.
 
 **Step 3: Implement the minimal change**
 
-Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. The summary aggregates foreign outputs as `SEND`, shows the first foreign address after `TO:`, points additional destinations to details, and aggregates change; own-receive/unclassified outputs stay explicit. Canonical fixtures must fit the summary in one page and use `DETAILS ON PAGE 2`; if a request cannot fit, emit `DETAILS FOLLOW` rather than a false page number and cover that case with a regression test. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values or flags.
+Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. The summary aggregates foreign outputs as `SEND`, shows the first foreign address after `TO:`, points additional destinations to details, and aggregates change; own-receive/unclassified outputs stay explicit. Omit `SEND` entirely when there are no foreign outputs. Use `DETAILS ON PAGE 2` only when the summary has at most six semantic lines (LuckyFox's current `rows_per_page`) and at most eleven wrapped rows; otherwise emit `DETAILS FOLLOW` rather than a false page number and cover both cases with regression tests. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values or flags.
 
 **Step 4: Run the review tests**
 
 ```bash
 cargo test --offline --release -p shlosilo --test review_style
 cargo test --offline --release -p shlosilo --test review_view
+cargo test --offline --release -p shlosilo-flux-luckyfox --test product_dry_run
 ```
 
-Expected: PASS; Legacy golden unchanged; Unified summary order exact.
+Expected: PASS; Legacy golden unchanged; Unified summary order exact; the self-payment receipt contains no `SEND` row and keeps the same signed-artifact hash.
 
 **Step 5: Commit**
 
 ```bash
-git add forms/business/review.rs tests/review_style.rs tests/review_view.rs
+git add forms/business/review.rs tests/review_style.rs tests/review_view.rs flux/luckyfox/tests/product_dry_run.rs
 git commit -m "feat(review): add the unified Bitcoin summary"
 ```
 

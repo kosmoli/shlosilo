@@ -70,8 +70,10 @@ FEE >= 70 SATS
 TO:
 tb1q0s9...v6kr9fm
 CHANGE 650087 SATS
-DETAILS ON PAGE 2
+DETAILS FOLLOW
 ```
+
+LuckyFox currently paginates at six review lines per page. The eight-line canonical summary therefore uses the non-numeric fallback; `DETAILS ON PAGE 2` is reserved for summaries of at most six semantic lines that also fit the eleven physical rows.
 
 ```text
 MONERO
