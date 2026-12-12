@@ -484,11 +484,11 @@ Use the existing BTC fixture and assert the first Unified page contains, in orde
 ```text
 BITCOIN
 IN 1 / OUT 2
-SEND 2100 SATS
+SEND 1000 SATS
 FEE >= 70 SATS
 TO:
 <wrapped destination>
-CHANGE 542228 SATS
+CHANGE 650087 SATS
 DETAILS ON PAGE 2
 ```
 
