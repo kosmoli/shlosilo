@@ -2,8 +2,11 @@
 
 use std::collections::VecDeque;
 
+use shlosilo::business::review::{self, ReviewStyle};
+use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
+use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo_flux_shell::{
     run_once, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError, ShellKeys,
     WireView, Workspaces,
@@ -102,6 +105,7 @@ fn run(actions: impl IntoIterator<Item = Action>) -> (Result<(), ShellError>, Sc
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: Network::BitcoinTestnet,
+        review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
         entropy: &[],
@@ -112,6 +116,48 @@ fn run(actions: impl IntoIterator<Item = Action>) -> (Result<(), ShellError>, Sc
     let mut workspaces = Workspaces::owned();
     let outcome = run_once(&mut carrier, &config, &mut workspaces.borrow());
     (outcome, carrier)
+}
+
+#[test]
+fn explicit_legacy_style_draws_the_original_review_lines() {
+    let seed = seed();
+    let config = ShellConfig {
+        keys: ShellKeys::Seed(&seed),
+        network: Network::BitcoinTestnet,
+        review_style: ReviewStyle::Legacy,
+        master_fingerprint: None,
+        rows_per_page: review::REVIEW_LINES_MAX,
+        entropy: &[],
+        dedupe_exchange: false,
+        wire_view: WireView::Indexed,
+    };
+    let mut carrier = ScriptedCarrier::new([Action::Cancel]);
+    let mut workspaces = Workspaces::owned();
+
+    assert_eq!(
+        run_once(&mut carrier, &config, &mut workspaces.borrow()),
+        Err(ShellError::Cancelled)
+    );
+    assert!(carrier.emitted.is_empty(), "Cancel must not sign");
+
+    let mut arena = [0u8; shlosilo::limits::PSBT_ARENA_BYTES];
+    let mut recs = [KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
+    let expected = review::build(
+        UrTypeTag::CryptoPsbt,
+        UNSIGNED_PSBT,
+        Network::BitcoinTestnet,
+        None,
+        &mut arena,
+        &mut recs,
+        &mut vec![0u8; shlosilo::ffi::c_abi::review_ws_len()],
+    )
+    .expect("the original BTC review builds");
+    let expected_lines: Vec<String> = expected
+        .lines()
+        .iter()
+        .map(|line| line.as_str().to_owned())
+        .collect();
+    assert_eq!(carrier.drawn_lines, vec![expected_lines]);
 }
 
 #[test]
@@ -167,6 +213,7 @@ fn keyed_wire_view_signs_never_paired_without_pairing_records() {
     let config = ShellConfig {
         keys: ShellKeys::Session(&session),
         network: Network::MoneroMainnet,
+        review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
         entropy: &entropy,
@@ -300,6 +347,7 @@ fn keystone_bound_session_with_indexed_view_refuses_xmr_before_review_or_sign() 
     let config = ShellConfig {
         keys: ShellKeys::Session(&session),
         network: Network::MoneroMainnet,
+        review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
         entropy: &[],
@@ -347,6 +395,7 @@ fn cake_bound_session_with_keyed_view_refuses_xmr_before_review_or_sign() {
     let config = ShellConfig {
         keys: ShellKeys::Session(&session),
         network: Network::MoneroMainnet,
+        review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
         entropy: &[],
@@ -396,6 +445,7 @@ fn keystone_bound_session_refuses_pairing_before_parse_or_derive() {
     let config = ShellConfig {
         keys: ShellKeys::Session(&session),
         network: Network::MoneroMainnet,
+        review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
         entropy: &entropy,

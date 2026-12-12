@@ -35,7 +35,7 @@
 
 use core::ffi::CStr;
 
-use shlosilo::business::review;
+use shlosilo::business::review::{self, ReviewStyle};
 use shlosilo::business::sign::{carve_sign_ws, sign_reviewed_ws_views, SignInput, WalletKiRecord};
 use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
@@ -164,6 +164,9 @@ pub struct ShellConfig<'a> {
     /// Wallet network, used by the review renderer when the request cannot tell its own
     /// network (forms prefers the request's derivation when present).
     pub network: Network,
+    /// Review presentation selected by the carrier. Legacy preserves the existing rows;
+    /// Unified currently shares them until its chain-specific presentation is implemented.
+    pub review_style: ReviewStyle,
     /// Wallet master fingerprint, for change-output marking in the review lines.
     pub master_fingerprint: Option<[u8; 4]>,
     /// Does the transport re-show whatever it is pointed at?
@@ -513,11 +516,12 @@ fn run_loop<C: Carrier>(
             };
             // Forms owns key selection and all four scratch spans. The sign workspace is
             // reused for XMR review exactly as before; `carve_sign_ws` zeroes it before signing.
-            let view = match review::build_request(
+            let view = match review::build_request_with_style(
                 keys,
                 tag,
                 payload,
                 config.network,
+                config.review_style,
                 config.master_fingerprint,
                 review::ReviewWorkspace {
                     arena: review_arena,

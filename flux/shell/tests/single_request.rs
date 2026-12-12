@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use shlosilo::business::review::ReviewStyle;
 use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_shell::{
@@ -61,6 +62,7 @@ fn config<'a>(keys: ShellKeys<'a>) -> ShellConfig<'a> {
     ShellConfig {
         keys,
         network: Network::BitcoinTestnet,
+        review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 6,
         entropy: &[],

@@ -115,6 +115,16 @@ pub mod flag {
 /// Fee (in sats) above which we always warn: 0.01 BTC.
 pub const HIGH_FEE_SATS: u64 = 1_000_000;
 
+/// Presentation style selected by a carrier for the sign-request review.
+///
+/// The existing entry points remain Legacy wrappers. Unified currently shares the
+/// Legacy output; its chain-specific presentation is implemented separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewStyle {
+    Legacy,
+    Unified,
+}
+
 /// One rendered line.
 #[derive(Clone)]
 pub struct Line {
@@ -440,15 +450,38 @@ pub struct ReviewWorkspace<'a> {
 
 /// Build a review view with an optional seed or live session.
 ///
-/// This is the chain-dispatching forms boundary shared by carriers. XMR borrows
-/// the session's stored view key, or derives it from a seed into a zeroizing
-/// owner; BTC/ETH delegate to [`build`] and ignore the key source. With no key,
-/// XMR keeps [`build`]'s existing `ChainKindUnsupported` refusal.
+/// This is the Legacy wrapper around [`build_request_with_style`].
 pub fn build_request(
     keys: ReviewKeys<'_>,
     type_tag: UrTypeTag,
     payload: &[u8],
     network: Network,
+    master_fingerprint: Option<[u8; 4]>,
+    ws: ReviewWorkspace<'_>,
+) -> Result<ReviewView> {
+    build_request_with_style(
+        keys,
+        type_tag,
+        payload,
+        network,
+        ReviewStyle::Legacy,
+        master_fingerprint,
+        ws,
+    )
+}
+
+/// Build a review view with an optional seed or live session and an explicit style.
+///
+/// This is the chain-dispatching forms boundary shared by carriers. XMR borrows
+/// the session's stored view key, or derives it from a seed into a zeroizing
+/// owner; BTC/ETH delegate to [`build_with_style`] and ignore the key source. With
+/// no key, XMR keeps [`build`]'s existing `ChainKindUnsupported` refusal.
+pub fn build_request_with_style(
+    keys: ReviewKeys<'_>,
+    type_tag: UrTypeTag,
+    payload: &[u8],
+    network: Network,
+    style: ReviewStyle,
     master_fingerprint: Option<[u8; 4]>,
     ws: ReviewWorkspace<'_>,
 ) -> Result<ReviewView> {
@@ -479,10 +512,11 @@ pub fn build_request(
     #[cfg(not(feature = "chain-xmr"))]
     let _ = keys;
 
-    build(
+    build_with_style(
         type_tag,
         payload,
         network,
+        style,
         master_fingerprint.as_ref(),
         ws.arena,
         ws.recs,
@@ -491,6 +525,8 @@ pub fn build_request(
 }
 
 /// Build the review view for a decoded sign request.
+///
+/// This is the Legacy wrapper around [`build_with_style`].
 ///
 /// `master_fingerprint` (optional) is used to mark outputs that come back to
 /// this wallet (change). Without it every output renders as a payment.
@@ -511,6 +547,44 @@ pub fn build(
     recs: PsbtRecs<'_>,
     typed_data: &mut [u8],
 ) -> Result<ReviewView> {
+    build_with_style(
+        type_tag,
+        payload,
+        network,
+        ReviewStyle::Legacy,
+        master_fingerprint,
+        arena,
+        recs,
+        typed_data,
+    )
+}
+
+/// Build the review view for a decoded sign request with an explicit style.
+///
+/// `master_fingerprint` (optional) is used to mark outputs that come back to
+/// this wallet (change). Without it every output renders as a payment.
+///
+/// `arena` / `recs` are the PSBT map pools; `typed_data` is the EIP-712 workspace (the
+/// pool region followed by the formatter scratch). Every face parses the request into
+/// caller memory, so the page adds no allocation of its own — the C-ABI carves all four
+/// spans out of one review workspace (`review_ws_len`).
+///
+/// Chain axis: the arms for chains this build does not carry do not exist, so the
+/// request answers the pre-existing `ChainKindUnsupported` instead of being rendered.
+#[allow(clippy::too_many_arguments)] // style extends the existing seven-argument review face
+pub fn build_with_style(
+    type_tag: UrTypeTag,
+    payload: &[u8],
+    network: Network,
+    style: ReviewStyle,
+    master_fingerprint: Option<&[u8; 4]>,
+    arena: &mut [u8],
+    recs: PsbtRecs<'_>,
+    typed_data: &mut [u8],
+) -> Result<ReviewView> {
+    // Task 5 keeps Unified byte-for-byte aligned with Legacy; later tasks add the
+    // chain-specific Unified presentation without changing the Legacy wrappers.
+    let _ = style;
     match type_tag {
         #[cfg(feature = "chain-btc")]
         UrTypeTag::CryptoPsbt | UrTypeTag::Psbt => {

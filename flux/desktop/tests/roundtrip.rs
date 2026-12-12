@@ -21,6 +21,7 @@
 use std::collections::VecDeque;
 use std::process::{Command, Stdio};
 
+use shlosilo::business::review::ReviewStyle;
 use shlosilo::chain::btc::psbt;
 use shlosilo::network::Network;
 use shlosilo::ur::ur_decode;
@@ -158,6 +159,7 @@ fn config() -> ShellConfig<'static> {
     ShellConfig {
         keys: ShellKeys::Seed(SEED.get_or_init(seed)),
         network: Network::BitcoinTestnet,
+        review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: ROWS,
         // This carrier's flows are BTC (RFC-6979), which never reads entropy; an XMR leg

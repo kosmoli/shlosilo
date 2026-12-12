@@ -91,6 +91,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use shlosilo::business::review::ReviewStyle;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text;
 use shlosilo::network::Network;
@@ -602,6 +603,7 @@ fn main() -> ExitCode {
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: args.network,
+        review_style: ReviewStyle::Legacy,
         master_fingerprint: args.master_fingerprint,
         rows_per_page: args.rows,
         // This carrier lends no entropy yet (it is the host TDD face, and its requests are

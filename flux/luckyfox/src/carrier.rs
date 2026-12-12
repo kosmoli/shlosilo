@@ -4548,6 +4548,7 @@ mod tests {
             let config = shlosilo_flux_shell::ShellConfig {
                 keys: shlosilo_flux_shell::ShellKeys::Seed(&seed),
                 network: shlosilo::network::Network::BitcoinTestnet,
+                review_style: shlosilo::business::review::ReviewStyle::Unified,
                 master_fingerprint: None,
                 rows_per_page: 6,
                 // BTC/ETH sign deterministically (RFC-6979) and never read entropy, so this
@@ -4628,8 +4629,9 @@ mod tests {
                 <= layout::FOOTER2_TOP,
             "product scan status reaches the bottom footer: {status:?}"
         );
+        let five_status_rows = status.len() + 1;
         assert!(
-            SCAN_STATUS_TOP + (1 + 5) * CELL_H > layout::FOOTER2_TOP,
+            SCAN_STATUS_TOP + (1 + five_status_rows as i32) * CELL_H > layout::FOOTER2_TOP,
             "five status rows plus the prompt must not fit above the bottom footer"
         );
     }
@@ -4874,6 +4876,7 @@ mod tests {
         shlosilo_flux_shell::ShellConfig {
             keys: shlosilo_flux_shell::ShellKeys::Seed(seed),
             network: shlosilo::network::Network::BitcoinTestnet,
+            review_style: shlosilo::business::review::ReviewStyle::Unified,
             master_fingerprint: None,
             rows_per_page: 6,
             entropy,

@@ -185,6 +185,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use shlosilo::business::export_format;
+use shlosilo::business::review::ReviewStyle;
 use shlosilo::derivation::bip32_secp256k1::master_fingerprint_from_seed;
 use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
@@ -1216,6 +1217,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
+        review_style: ReviewStyle::Unified,
         master_fingerprint: review_fingerprint(options, Some(&seed))
             .map_err(|error| error.to_string())?,
         rows_per_page: options.rows,
@@ -1523,6 +1525,7 @@ fn run_product_loop(
                             let config = ShellConfig {
                                 keys: ShellKeys::Session(key_session),
                                 network: options.network,
+                                review_style: ReviewStyle::Unified,
                                 master_fingerprint: review_fingerprint(
                                     options,
                                     Some(key_session.seed().expose()),
@@ -1851,6 +1854,7 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
+        review_style: ReviewStyle::Unified,
         master_fingerprint: review_fingerprint(
             options,
             options.seed.as_ref().map(|seed| &seed[..]),
@@ -1909,6 +1913,7 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
+        review_style: ReviewStyle::Unified,
         master_fingerprint: review_fingerprint(options, Some(&seed))
             .map_err(|error| error.to_string())?,
         rows_per_page: options.rows,
