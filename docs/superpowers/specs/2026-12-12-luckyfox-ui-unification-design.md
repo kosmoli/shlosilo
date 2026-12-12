@@ -113,7 +113,7 @@ Rules:
   top-level fields; remaining fields move to details pages. It uses the same uppercase
   fixed labels and shared footer.
 - Addresses are rendered canonically and preserve their case.
-- Canonical single-page summaries use `DETAILS ON PAGE 2` only when they contain exactly six semantic lines and fit the eleven-row physical budget. Shorter single-page summaries use `DETAILS FOLLOW`. An EIP-712 field summary that already spans multiple pages omits the pointer: pagination itself continues, so a separate pointer would be redundant and would consume a review line. The UI must not print a false page number.
+- Canonical single-page summaries use `DETAILS ON PAGE 2` only when the pointer-free summary has five semantic lines and the pointer fits the eleven-row physical budget. Shorter pointer-free summaries use `DETAILS FOLLOW`. A six-line pointer-free summary already fills the page and needs no pointer; longer EIP-712 field summaries also omit it because pagination itself continues. The UI must not print a false page number.
 
 ### 3.3 Details pages
 
@@ -153,9 +153,10 @@ LuckyFox calls `Unified`; ForgeBox and existing C ABI callers keep `Legacy`. No 
 changes are required. The style selector may choose labels/order only; it may not change parsed
 values, flags, glue relationships, or refusal behavior. Unified EIP-712 omits the redundant
 `DOMAIN` details header and, when the field summary already spans multiple pages, the redundant
-pointer. The removed header balances the added `PRIMARY TYPE` line, so the total semantic-line
-count is no greater than Legacy for every Legacy-renderable document. Normal-size documents
-keep the itemized layout; no compact field renderer is needed.
+pointer. For those multi-page summaries the removed header balances the added `PRIMARY TYPE`
+line, so Unified uses no more semantic lines than Legacy. Single-page summaries may add a pointer
+and still fit the page budget. Normal-size documents keep the itemized layout; no compact field
+renderer is needed.
 
 ### 4.2 Export label is shared
 
