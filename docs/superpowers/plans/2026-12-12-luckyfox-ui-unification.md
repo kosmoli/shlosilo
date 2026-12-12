@@ -725,6 +725,33 @@ git commit -m "feat(luckyfox): render unified product review pages"
 
 ---
 
+## Task 9.5: Close final integration review findings
+
+**Objective:** Fix the two Important and two Minor findings from the Task 0–9 integration review before Task 10 starts.
+
+1. **BTC exact summary totals** — `BtcReviewFacts` currently saturates `foreign` / `change` /
+   `own_receive` at `u64::MAX`, so two large foreign outputs can print a false total. Keep Legacy
+   behavior unchanged, widen the Unified aggregates to `u128`, record overflow explicitly, and
+   fail closed in Unified rather than printing a saturated amount. Add exact-sum and overflow
+   regressions.
+2. **ETH fixed selector names** — `KnownSelector` / `ShapeMismatch` names use
+   `push_str_preserve_case`, so Unified can print lowercase registry text. Pass `ReviewStyle` into
+   the decoded-calldata renderer, uppercase fixed names only in Unified, and pin both styles.
+3. **LuckyFox row-budget preflight** — Unified review requires `rows_per_page == 6`, but the CLI
+   accepts 1..=11 and the runtime error says only “at least 1”. Add an early, accurate LuckyFox
+   validation for review modes, update the README, and test `--rows 5` / `--rows 11`.
+4. **Spec flag exception** — document that Unified may add summary-only flags such as
+   `UNKNOWN_SCRIPT`; parsed values and refusal behavior remain unchanged.
+
+**Files:** `forms/business/review.rs`, `tests/review_style.rs`, `tests/eth_review_style.rs`,
+`flux/luckyfox/src/main.rs`, `flux/luckyfox/README.md`, `flux/luckyfox/tests/ui_unification.rs`,
+and the design spec/vault mirror.
+
+**Acceptance:** targeted red/green tests, four-package all-targets, host/LuckyFox Clippy with
+`-D warnings`, fmt/diff-check, then fresh spec, quality, and integration reviews.
+
+---
+
 ## Task 10: Full gates, CI, and real-device visual regression
 
 **Objective:** Prove the change is green beyond unit tests and visually correct on the actual LuckyFox panel.

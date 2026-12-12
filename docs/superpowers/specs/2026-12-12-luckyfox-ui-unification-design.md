@@ -151,8 +151,9 @@ style selector with two variants:
 - `Unified`: the summary-first LuckyFox layout.
 
 LuckyFox calls `Unified`; ForgeBox and existing C ABI callers keep `Legacy`. No C ABI signature
-changes are required. The style selector may choose labels/order only; it may not change parsed
-values, flags, glue relationships, or refusal behavior. Unified EIP-712 omits the redundant
+changes are required. The style selector may choose labels/order and may add summary-only flags
+such as `UNKNOWN_SCRIPT`; it may not change parsed values or refusal behavior. Glue relationships
+are presentation-specific but must keep each label/value pair together. Unified EIP-712 omits the redundant
 `DOMAIN` details header and, when the field summary already spans multiple pages, the redundant
 pointer. For those multi-page summaries the removed header balances the added `PRIMARY TYPE`
 line, so Unified uses no more semantic lines than Legacy. Single-page summaries may add a pointer
