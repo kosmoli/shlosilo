@@ -667,26 +667,31 @@ git commit -m "feat(review): add the unified Ethereum summary"
 **Objective:** Make the real LuckyFox product path use the new review style and prove the rendered pages match the approved design.
 
 **Files:**
-- Modify: `flux/luckyfox/src/main.rs` all `ShellConfig` constructors
-- Modify: `flux/luckyfox/tests/product_dry_run.rs`
-- Modify: `flux/luckyfox/tests/ui_unification.rs` (new)
-- Modify: `flux/luckyfox/README.md` layout/footer documentation
+- Verify: `flux/luckyfox/src/main.rs` all `ShellConfig` constructors already select `ReviewStyle::Unified`
+- Verify: `flux/luckyfox/tests/product_dry_run.rs` already pins the one-page EXPORT list, inverse selection, and two footers; do not duplicate those assertions
+- Test: `flux/luckyfox/tests/ui_unification.rs` (new)
+- Verify/update only if stale: `flux/luckyfox/README.md` layout/footer documentation
 
 **Step 1: Write the failing integration tests**
 
-Add `ui_unification.rs`:
+Add `ui_unification.rs` with real carrier-path tests:
 
 ```rust
 #[test]
-fn luckyfox_product_dump_uses_unified_review_and_two_footers() {
-    // Run the existing BTC fixture through --dump-pages with the default rows=6.
-    // Assert PAGE 1 starts with BITCOIN and contains DETAILS ON PAGE 2.
-    // Assert the composed body uses at most 11 wrapped rows.
+fn luckyfox_product_dump_uses_unified_btc_review_and_two_footers() {
+    // Encode tests/fixtures/sparrow_signet_12k.psbt as crypto-psbt multipart UR frames.
+    // Run --dump-pages --rows 6 --network testnet --mfp f3b9960b.
+    // Assert PAGE 1 starts with BITCOIN and contains IN 1 / OUT 2, SEND 1000 SATS,
+    // FEE >= 70 SATS, TO:, the real destination, CHANGE 650087 SATS, DETAILS FOLLOW.
+    // Assert every composed body uses at most 11 wrapped rows.
     // Assert FOOT1|K1 BACK K2 NEXT and FOOT2|HOLD K1 HOME are present.
 }
 ```
 
-Add an EXPORT dry-run test asserting all five labels, one page, and a `SEL|` marker on the selected row.
+Add an ETH real-URI test asserting `ETHEREUM`, `CALL 1`, `VALUE 999 WEI`, `MAX COST`,
+`TO:`, the real destination, `DETAILS FOLLOW`, and the same two footers. The existing
+`xmr_review_pages.rs` already covers `MONERO`; do not duplicate it. EXPORT selection and
+one-page coverage remain in `product_dry_run.rs`.
 
 **Step 2: Run the tests and verify failure**
 
@@ -694,11 +699,11 @@ Add an EXPORT dry-run test asserting all five labels, one page, and a `SEL|` mar
 cargo test --offline --release -p shlosilo-flux-luckyfox --test ui_unification
 ```
 
-Expected: FAIL because LuckyFox still selects Legacy or prints the old footer shape.
+Expected: the new file must execute real tests (passed count > 0). Task 5 already wired LuckyFox to Unified, so a first-run pass is valid characterization evidence; do not change production merely to manufacture a red. Report any actual mismatch.
 
 **Step 3: Implement the minimal change**
 
-Set `review_style: ReviewStyle::Unified` in every LuckyFox `ShellConfig` constructor, including `--dump-pages`, `--dump-frames`, product, and retained-session paths. Keep desktop and ForgeBox on Legacy. Update README's layout description from twelve body rows/one footer to eleven body rows/two footer rows.
+Verify every LuckyFox `ShellConfig` constructor already selects `ReviewStyle::Unified`, including `--dump-pages`, `--dump-frames`, product, and retained-session paths. Keep desktop and ForgeBox on Legacy. Update README only if its layout description still differs from the implemented eleven body rows/two footer rows.
 
 **Step 4: Run all LuckyFox host tests**
 
