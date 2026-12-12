@@ -606,6 +606,7 @@ git commit -m "feat(review): add the unified Monero summary"
 - Test: `tests/eth_review_style.rs` (new)
 - Test fixture: `tests/common/eth_lab.rs` (new) and `tests/common/mod.rs`
 - Test: `tests/eip712_review_page.rs` (shared-fixture import only; fold/sign pins unchanged)
+- Test: `flux/luckyfox/tests/review_overflow.rs` (page-count expectation only)
 - Test: existing ETH review tests discovered by `cargo test -p shlosilo eth`
 
 **Step 1: Write the failing tests**
@@ -644,6 +645,7 @@ Add `build_eth_with_style(payload, ws, style)`; keep `build_eth` as the Legacy w
 cargo test --offline --release -p shlosilo --test eth_review_style
 cargo test --offline --release -p shlosilo --test eip712_review_page
 cargo test --offline --release -p shlosilo --test review_view
+cargo test --offline --release -p shlosilo-flux-luckyfox --test review_overflow
 cargo test --offline --release -p shlosilo eth
 ```
 
@@ -653,7 +655,8 @@ Expected: PASS; no EIP-712 hashing, fold-gate, or signing test changes. Also run
 
 ```bash
 git add forms/business/review.rs tests/eth_review_style.rs \
-  tests/common/mod.rs tests/common/eth_lab.rs tests/eip712_review_page.rs
+  tests/common/mod.rs tests/common/eth_lab.rs tests/eip712_review_page.rs \
+  flux/luckyfox/tests/review_overflow.rs
 git commit -m "feat(review): add the unified Ethereum summary"
 ```
 
