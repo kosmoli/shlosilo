@@ -1671,32 +1671,36 @@ fn classify_product_result(
     }
 }
 
-/// One selected row in the shared, five-entry forms export catalogue.
+/// All five formats on one page, with the selected row kept as carrier state.
 struct ExportListPage {
-    lines: [&'static str; 4],
+    lines: [&'static str; 6],
     index: usize,
 }
 
 impl ExportListPage {
-    /// Borrow the selected row as the shell page the panel composes.
+    /// Borrow the shared list as the shell page the panel composes.
     fn page(&self) -> Page<'_> {
+        debug_assert!(self.index < export_format::format_count());
         Page {
             lines: &self.lines,
-            page: self.index + 1,
-            pages: export_format::format_count(),
-            status: Some("K1 PREV K2 NEXT"),
+            page: 1,
+            pages: 1,
+            status: Some("K1/K2 MOVE  BOTH OK"),
         }
     }
 }
 
 /// Resolve the selected export row from the shared forms catalogue.
 fn export_list_page(index: usize) -> Option<ExportListPage> {
+    export_format::format_label(index)?;
     Some(ExportListPage {
         lines: [
             "EXPORT",
-            export_format::format_label(index)?,
-            "BOTH SELECT",
-            "HOLD K1 HOME",
+            export_format::format_label(0)?,
+            export_format::format_label(1)?,
+            export_format::format_label(2)?,
+            export_format::format_label(3)?,
+            export_format::format_label(4)?,
         ],
         index,
     })
@@ -3156,40 +3160,53 @@ mod main {
         }
 
         #[test]
-        fn export_list_page_uses_the_forms_label_count_and_hints() {
-            let count = shlosilo::business::export_format::format_count();
-            for index in 0..count {
-                let label = shlosilo::business::export_format::format_label(index).unwrap();
+        fn export_list_shows_all_five_formats_on_one_page() {
+            let expected = [
+                "EXPORT",
+                "UR:CRYPTO-ACCOUNT",
+                "BITCOIN XPUB (CAKE)",
+                "UR:CRYPTO-HDKEY",
+                "JSON: MONERO (FEATHER)",
+                "JSON: MONERO (CAKE)",
+            ];
+            for index in 0..5 {
                 let selection = export_list_page(index).expect("a listed export format");
-                assert_eq!(selection.lines[1], label);
                 assert_eq!(selection.index, index);
                 let page = selection.page();
-                assert_eq!(
-                    page.lines,
-                    &["EXPORT", label, "BOTH SELECT", "HOLD K1 HOME"]
-                );
-                assert_eq!(page.page, index + 1);
-                assert_eq!(page.pages, count);
-                assert_eq!(page.status, Some("K1 PREV K2 NEXT"));
+                assert_eq!(page.lines, expected);
+                assert_eq!(page.page, 1);
+                assert_eq!(page.pages, 1);
+                assert_eq!(page.status, Some("K1/K2 MOVE  BOTH OK"));
+            }
+        }
 
-                let composed = layout::compose(&page);
-                let hints = composed
+        #[test]
+        fn export_list_page_composes_the_shared_list_for_every_selection() {
+            let expected = [
+                "EXPORT",
+                "UR:CRYPTO-ACCOUNT",
+                "BITCOIN XPUB (CAKE)",
+                "UR:CRYPTO-HDKEY",
+                "JSON: MONERO (FEATHER)",
+                "JSON: MONERO (CAKE)",
+            ];
+            for index in 0..5 {
+                let selection = export_list_page(index).expect("a listed export format");
+                assert_eq!(selection.lines, expected);
+                assert_eq!(selection.index, index);
+                let composed = layout::compose(&selection.page());
+                assert!(composed.overflow.is_none(), "{composed:?}");
+                let rendered = composed
                     .rows
-                    .iter()
-                    .position(|row| row.text == "BOTH SELECT")
-                    .expect("the export hints are composed");
-                let rendered_label = composed.rows[1..hints]
                     .iter()
                     .map(|row| row.text)
                     .collect::<Vec<_>>()
                     .join(" ");
-                assert_eq!(rendered_label, label);
-                assert!(composed.footer.starts_with("K1 PREV K2 NEXT"));
-                assert!(composed
-                    .footer
-                    .ends_with(&format!("{}/{}", index + 1, count)));
+                assert_eq!(rendered, expected.join(" "));
+                assert!(composed.footer.starts_with("K1/K2 MOVE  BOTH"));
+                assert!(composed.footer.ends_with("1/1"));
             }
-            assert!(export_list_page(count).is_none());
+            assert!(export_list_page(5).is_none());
         }
 
         #[test]

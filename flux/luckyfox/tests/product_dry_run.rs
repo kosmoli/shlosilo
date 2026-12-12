@@ -217,6 +217,44 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
             "stdout is missing {wanted:?}\nstderr:\n{stderr}"
         );
     }
+    let export_blocks: Vec<&str> = stdout
+        .split("PAGE ")
+        .filter(|block| block.contains("000|EXPORT"))
+        .collect();
+    assert_eq!(
+        export_blocks.len(),
+        1,
+        "the export list must print exactly one page:\n{stdout}"
+    );
+    let export_block = export_blocks[0];
+    assert!(
+        export_block.starts_with("1/1 (rows=6)"),
+        "the export list must be PAGE 1/1:\n{export_block}"
+    );
+    let export_rows = export_block
+        .lines()
+        .filter_map(|line| line.split_once('|'))
+        .filter(|(prefix, _)| prefix.parse::<usize>().is_ok())
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        export_rows,
+        [
+            "EXPORT",
+            "UR:CRYPTO-ACCOUNT",
+            "BITCOIN XPUB (CAKE)",
+            "UR:CRYPTO-HDKEY",
+            "JSON: MONERO (FEATHER)",
+            "JSON: MONERO (CAKE)",
+        ]
+        .join(" ")
+    );
+    let export_footer = export_block
+        .lines()
+        .find_map(|line| line.strip_prefix("FOOT|"))
+        .expect("the export list has a footer");
+    assert_eq!(export_footer, "K1/K2 MOVE  BOTH OK");
     let scan_blocks: Vec<&str> = stdout
         .split("PAGE ")
         .filter(|block| block.contains("000|SCAN QR"))
