@@ -236,9 +236,25 @@ fn compose_can_mark_one_body_row_as_selected() {
     };
     let composed = compose_with_selection(&page, Some(1));
     assert_eq!(composed.rows.len(), 3);
-    assert_eq!(composed.rows[0].selected, false);
-    assert_eq!(composed.rows[1].selected, true);
-    assert_eq!(composed.rows[2].selected, false);
+    assert!(!composed.rows[0].selected);
+    assert!(composed.rows[1].selected);
+    assert!(!composed.rows[2].selected);
+}
+
+#[test]
+fn compose_marks_every_wrapped_row_of_the_selected_line() {
+    let page = Page {
+        lines: &["EXPORT", "JSON: MONERO (FEATHER)", "JSON: MONERO (CAKE)"],
+        page: 1,
+        pages: 1,
+        status: Some("K1/K2 MOVE  BOTH OK"),
+    };
+    let composed = compose_with_selection(&page, Some(1));
+    assert!(composed.rows.len() > 3, "the Feather label must wrap");
+    assert!(!composed.rows[0].selected);
+    assert!(composed.rows[1].selected);
+    assert!(composed.rows[2].selected);
+    assert!(!composed.rows[3].selected);
 }
 ```
 
@@ -263,9 +279,9 @@ pub fn compose(page: &Page<'_>) -> Composed<'_> {
 
 pub fn compose_with_selection(
     page: &Page<'_>,
-    selected_row: Option<usize>,
+    selected_line: Option<usize>,
 ) -> Composed<'_> {
-    // Existing wrapping, with `selected = selected_row == Some(row_index)`.
+    // Existing wrapping; every row generated from the selected input line is marked.
 }
 ```
 
@@ -276,9 +292,9 @@ pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, on: bool);
 pub fn draw_text_inverse(&mut self, x: i32, y: i32, text: &str, scale: usize);
 ```
 
-Implement both through a shared private `draw_text_polarity`; normal `draw_text` keeps `on = true`, inverse keeps `on = false`. Add `LuckyFoxCarrier::draw_with_selection(&Page<'_>, Option<usize>)`; `draw` delegates with `None`. For a selected row, fill the full body-width bar from `TEXT_MARGIN` to `WIDTH - TEXT_MARGIN`, then draw the text in inverse. `draw_product_page` calls `draw_with_selection(&selection.page(), Some(export_index + 1))` for `ExportList` because row 0 is the title.
+Implement both through a shared private `draw_text_polarity`; normal `draw_text` keeps `on = true`, inverse keeps `on = false`. Add `LuckyFoxCarrier::draw_with_selection(&Page<'_>, Option<usize>)`; `draw` delegates with `None`. The option is an input-line index, not a wrapped-row index, so a label that wraps is highlighted as one selection. For each selected row, fill the full body-width bar from `TEXT_MARGIN` to `WIDTH - TEXT_MARGIN`, then draw the text in inverse. `draw_product_page` calls `draw_with_selection(&selection.page(), Some(export_index + 1))` for `ExportList` because line 0 is the title.
 
-Update `--dump-pages` printing so selected rows use `SEL|` and other rows keep `NNN|`; update the documented format and the product dry-run parser/assertions in the same commit. The default export selection must print `SEL|UR:CRYPTO-ACCOUNT`.
+Update `--dump-pages` printing so selected rows use `SEL|` and other rows keep `NNN|`; update the documented format and the product dry-run parser/assertions in the same commit. The default export selection must print `SEL|UR:CRYPTO-ACCOUNT`. Add coverage for selecting the wrapping Feather entry (both wrapped rows marked) and the following Cake entry (only Cake marked), proving the selection is line-based rather than wrapped-row-based.
 
 **Step 4: Run the carrier tests**
 
