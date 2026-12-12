@@ -504,7 +504,7 @@ Expected: FAIL because `Unified` currently falls back to Legacy ordering.
 
 **Step 3: Implement the minimal change**
 
-Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. Canonical fixtures must fit the summary in one page and use `DETAILS ON PAGE 2`; if a request cannot fit, emit `DETAILS FOLLOW` rather than a false page number and cover that case with a regression test. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values or flags.
+Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. The summary aggregates foreign outputs as `SEND`, shows the first foreign address after `TO:`, points additional destinations to details, and aggregates change; own-receive/unclassified outputs stay explicit. Canonical fixtures must fit the summary in one page and use `DETAILS ON PAGE 2`; if a request cannot fit, emit `DETAILS FOLLOW` rather than a false page number and cover that case with a regression test. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values or flags.
 
 **Step 4: Run the review tests**
 

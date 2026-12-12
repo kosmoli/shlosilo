@@ -102,6 +102,7 @@ Rules:
 - Title is exactly the chain name, never `ETH SEND`, `XMR SEND`, or `ETH SEND REQUEST`.
 - ETH chain names are uppercase. Unknown chain ids remain numeric and are not guessed.
 - BTC/XMR keep their existing `IN n / OUT n` scale line.
+- BTC summary aggregates foreign outputs into `SEND`, shows the first foreign destination after `TO:`, and points any additional destinations to the details page. Change is aggregated as `CHANGE`; own-receive and unclassified outputs remain explicit rather than being silently folded into either total.
 - ETH sends use `CALL 1` for one top-level transaction call; contract creation uses `DEPLOY 1`.
 - ETH value uses `VALUE`; the authorized ceiling uses `MAX COST`.
 - EIP-712 keeps its specialized semantic fields. Its first page is `ETHEREUM`,
