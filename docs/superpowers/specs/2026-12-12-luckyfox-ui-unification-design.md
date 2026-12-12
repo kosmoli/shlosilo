@@ -105,7 +105,7 @@ Rules:
 - ETH chain names are uppercase. Unknown chain ids remain numeric and are not guessed.
 - BTC/XMR keep their existing `IN n / OUT n` scale line.
 - BTC summary aggregates foreign outputs into `SEND`, shows the first foreign destination after `TO:`, and points any additional destinations to the details page. Change is aggregated as `CHANGE`; own-receive and unclassified outputs remain explicit rather than being silently folded into either total.
-- Unified details itemize up to four outputs. Legacy keeps its historical two-output/four-line detail window; outputs beyond four remain covered by `WARN: OUTPUTS NOT LISTED`.
+- Unified details itemize up to four outputs. Legacy keeps its historical two-output/four-line detail window; outputs beyond four remain covered by `WARN: OUTPUTS NOT LISTED`. The `+N MORE IN DETAILS` count includes only additional foreign outputs actually itemized in that four-output window.
 - ETH sends use `CALL 1` for one top-level transaction call; contract creation uses `DEPLOY 1`.
 - ETH value uses `VALUE`; the authorized ceiling uses `MAX COST`.
 - EIP-712 keeps its specialized semantic fields. Its first page is `ETHEREUM`,
