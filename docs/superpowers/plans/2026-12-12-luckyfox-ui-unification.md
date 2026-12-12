@@ -95,7 +95,7 @@ Change both `screen_label` and `screen_label_cstr` for `BitcoinXpubUri` to `BITC
 ```bash
 cargo test --offline --release -p shlosilo ur::codec::account_text --lib
 cargo test --offline --release -p shlosilo --lib five_labels_in_listing_order
-cargo test --offline --release -p shlosilo-flux-luckyfox --lib export_list_matches_forms_labels_and_count
+cargo test --offline --release -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox export_list_matches_forms_labels_and_count
 ```
 
 Expected: PASS, including `uppercase_screen_labels_do_not_change_export_payload_bytes`. The two listing tests must be run explicitly because they pin the shared label outside `account_text.rs`.
