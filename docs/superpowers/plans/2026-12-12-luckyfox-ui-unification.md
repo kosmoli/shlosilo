@@ -536,13 +536,16 @@ git commit -m "feat(review): add the unified Bitcoin summary"
 
 **Files:**
 - Modify: `forms/business/review.rs` XMR request builder
-- Test: `tests/review_style.rs`
+- Modify: `forms/chain/xmr/review_facts.rs` Unified line-budget assert
+- Test: `tests/xmr_review_style.rs` (new)
 - Test: `tests/xmr_leg3_transfers.rs`
+- Test: `tests/xmr_review_page.rs` (shared-fixture import only; Legacy pins unchanged)
 - Test: `flux/luckyfox/tests/xmr_review_pages.rs`
+- Test fixture: `tests/common/xmr_lab.rs` (new) and `tests/common/mod.rs`
 
 **Step 1: Write the failing test**
 
-Use the published XMR fixture and assert the Unified first page order:
+Use the published XMR fixture in the new `tests/xmr_review_style.rs` and assert the Unified first page order:
 
 ```text
 MONERO
@@ -553,24 +556,25 @@ TO:
 <95-character address wrapped in place>
 ```
 
-Assert every existing risk line and transfer fact still appears somewhere in the Unified view, and Legacy remains byte-identical.
+Assert every existing risk line and transfer fact still appears somewhere in the Unified view, and Legacy remains byte-identical. Also pin the real carrier page split, wrong-key/tampered refusals, subaddress suffixes, multiple destinations plus `AND N MORE`, and the short-summary `DETAILS FOLLOW` fallback. Move the lab seed/address/fixture helpers into `tests/common/xmr_lab.rs` so no test parses another test's private constants.
 
 **Step 2: Run the test and verify failure**
 
 ```bash
-cargo test --offline --release -p shlosilo --test review_style monero_unified
+cargo test --offline --release -p shlosilo --test xmr_review_style monero_unified
 ```
 
 Expected: FAIL on old ordering/title.
 
 **Step 3: Implement the minimal change**
 
-Add `build_xmr_request_with_style(..., style)`; keep the existing function as a Legacy wrapper. For `Unified`, emit `MONERO`, scale, send, fee, destination, then details. Keep the existing address wrapping behavior and all refusal paths.
+Add `build_xmr_request_with_style(..., style)` and `build_xmr_with_style(facts, addr_text, style)`; keep the existing functions as Legacy wrappers. For `Unified`, emit `MONERO`, scale, send, fee, first destination, then a truthful details pointer; details carry change, unlock, every listed destination address/amount, subaddress markers, and `AND N MORE`. Reuse the shared wrapped-row/six-line summary predicate introduced for BTC. Keep the existing address wrapping behavior, all refusal paths, and Legacy bytes. Update the XMR line-budget assert to cover the Unified worst case and verify it on the smallest profile.
 
 **Step 4: Run the XMR review tests**
 
 ```bash
-cargo test --offline --release -p shlosilo --test review_style
+cargo test --offline --release -p shlosilo --test xmr_review_style
+cargo test --offline --release -p shlosilo --test xmr_review_page
 cargo test --offline --release -p shlosilo --test xmr_leg3_transfers
 cargo test --offline --release -p shlosilo-flux-luckyfox --test xmr_review_pages
 ```
@@ -580,8 +584,9 @@ Expected: PASS; no transfer or key-image assertion changes.
 **Step 5: Commit**
 
 ```bash
-git add forms/business/review.rs tests/review_style.rs \
-  tests/xmr_leg3_transfers.rs flux/luckyfox/tests/xmr_review_pages.rs
+git add forms/business/review.rs forms/chain/xmr/review_facts.rs \
+  tests/xmr_review_style.rs tests/xmr_review_page.rs tests/xmr_leg3_transfers.rs \
+  tests/common/mod.rs tests/common/xmr_lab.rs flux/luckyfox/tests/xmr_review_pages.rs
 git commit -m "feat(review): add the unified Monero summary"
 ```
 
