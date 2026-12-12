@@ -113,8 +113,7 @@ Rules:
   top-level fields; remaining fields move to details pages. It uses the same uppercase
   fixed labels and shared footer.
 - Addresses are rendered canonically and preserve their case.
-- Canonical summaries use `DETAILS ON PAGE 2`. If a request cannot fit its summary on one
-  page, the pointer is `DETAILS FOLLOW`; the UI must not print a false page number.
+- Canonical single-page summaries use `DETAILS ON PAGE 2` only when they contain exactly six semantic lines and fit the eleven-row physical budget. Shorter single-page summaries use `DETAILS FOLLOW`. An EIP-712 field summary that already spans multiple pages omits the pointer: pagination itself continues, so a separate pointer would be redundant and would consume a review line. The UI must not print a false page number.
 
 ### 3.3 Details pages
 
@@ -152,14 +151,11 @@ style selector with two variants:
 
 LuckyFox calls `Unified`; ForgeBox and existing C ABI callers keep `Legacy`. No C ABI signature
 changes are required. The style selector may choose labels/order only; it may not change parsed
-values, flags, glue relationships, or refusal behavior. In particular, Unified EIP-712 must
-remain renderable for every document Legacy can render within the same review-line budget:
-near that budget it uses a compact field presentation (and omits the redundant `DOMAIN`
-details header) rather than refusing earlier. Compact may merge a struct/array count header
-with its first child only when the merged line fits both the semantic-line cap and the
-carrier's physical page budget; group identity comes from the parsed node, never from
-rendered-line text. Arbitrary field-line packing is not allowed. Normal-size documents keep
-the itemized layout.
+values, flags, glue relationships, or refusal behavior. Unified EIP-712 omits the redundant
+`DOMAIN` details header and, when the field summary already spans multiple pages, the redundant
+pointer. The removed header balances the added `PRIMARY TYPE` line, so the total semantic-line
+count is no greater than Legacy for every Legacy-renderable document. Normal-size documents
+keep the itemized layout; no compact field renderer is needed.
 
 ### 4.2 Export label is shared
 
