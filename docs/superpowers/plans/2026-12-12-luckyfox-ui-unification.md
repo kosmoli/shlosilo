@@ -543,6 +543,7 @@ git commit -m "feat(review): add the unified Bitcoin summary"
 - Test: `tests/xmr_review_page.rs` (shared-fixture import only; Legacy pins unchanged)
 - Test: `flux/luckyfox/tests/xmr_review_pages.rs`
 - Test fixture: `tests/common/xmr_lab.rs` (new) and `tests/common/mod.rs`
+- Gate: `scripts/check_xmr_review_profiles.sh` (run both XMR review test targets)
 
 **Step 1: Write the failing test**
 
@@ -557,7 +558,7 @@ TO:
 <95-character address wrapped in place>
 ```
 
-Assert every existing risk line and transfer fact still appears somewhere in the Unified view, and Legacy remains byte-identical. Also pin the real carrier page split, wrong-key/tampered refusals, subaddress suffixes, multiple destinations plus `AND N MORE`, and the short-summary `DETAILS FOLLOW` fallback. Move the lab seed/address/fixture helpers into `tests/common/xmr_lab.rs` so no test parses another test's private constants.
+Assert every existing risk line and transfer fact still appears somewhere in the Unified view, and Legacy remains byte-identical. Also pin the real carrier page split, wrong-key/tampered refusals, subaddress suffixes, multiple destinations plus `AND N MORE`, and the short-summary `DETAILS FOLLOW` fallback. Keep the new style tests profile-robust: the real lab test must assert the zero-capacity folded view on `tiny-test`, and destination-specific synthetic tests skip explicitly when the profile cap is too small. Omit the details pointer when no details exist. Move the lab seed/address/fixture helpers into `tests/common/xmr_lab.rs` so no test parses another test's private constants.
 
 **Step 2: Run the test and verify failure**
 
@@ -588,7 +589,8 @@ Expected: PASS; no transfer or key-image assertion changes.
 ```bash
 git add build.rs forms/business/review.rs forms/chain/xmr/review_facts.rs \
   tests/xmr_review_style.rs tests/xmr_review_page.rs tests/xmr_leg3_transfers.rs \
-  tests/common/mod.rs tests/common/xmr_lab.rs flux/luckyfox/tests/xmr_review_pages.rs
+  tests/common/mod.rs tests/common/xmr_lab.rs flux/luckyfox/tests/xmr_review_pages.rs \
+  scripts/check_xmr_review_profiles.sh
 git commit -m "feat(review): add the unified Monero summary"
 ```
 
