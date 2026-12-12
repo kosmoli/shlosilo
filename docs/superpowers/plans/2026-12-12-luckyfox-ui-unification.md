@@ -318,7 +318,7 @@ git commit -m "feat(luckyfox): highlight the selected export row"
 
 ## Task 4: Reserve a shared two-row footer
 
-**Objective:** Move contextual actions and the home hint into a fixed two-row footer and reduce the LuckyFox body budget to 11 rows.
+**Objective:** Move contextual actions and the home hint into a fixed two-row footer and reduce the LuckyFox total wrapped-row budget to 11, including the optional title row.
 
 **Files:**
 - Modify: `flux/luckyfox/src/layout.rs:1-60,87-98,179-236`
@@ -347,7 +347,7 @@ fn footer_has_context_and_home_rows() {
 }
 ```
 
-Add an overflow test with twelve body rows: it must fail closed with `capacity: 11`. Add a product-scan geometry test proving the prompt plus four status rows end at or above `FOOTER2_TOP`, where the scan footer is drawn.
+Add an overflow test with twelve body rows: it must fail closed with `capacity: 11`. Add a product-scan geometry test proving `SCAN_STATUS_ROWS == 4` after reserving the prompt row and that the prompt plus four status rows end at or above `FOOTER2_TOP`, where the scan footer is drawn. Lock the scan receipt's complete `FOOT|` line, not only its prefix.
 
 **Step 2: Run the tests and verify failure**
 
@@ -361,13 +361,13 @@ Expected: FAIL because `Composed` has one footer and `ROWS_MAX` is 12.
 
 - Change `Composed.footer` from `String` to `[String; 2]`.
 - Keep `footer_text(page)` as row 0. Add `home_footer_text(page) -> &'static str`: `HOLD K1 HOME` except for `ANY=HOME` and `K1 EXPORT K2 CAMERA`, which return an empty string. Pin this mapping with a table test.
-- Add `FOOTER2_TOP = HEIGHT as i32 - CELL_H - TEXT_MARGIN` and set `FOOTER_TOP = FOOTER2_TOP - CELL_H`; `ROWS_MAX` then computes to 11 without changing `DEFAULT_ROWS` (the shell's review-lines-per-page setting).
+- Add `FOOTER2_TOP = HEIGHT as i32 - CELL_H - TEXT_MARGIN` and set `FOOTER_TOP = FOOTER2_TOP - CELL_H`; `ROWS_MAX` then computes to 11 total wrapped rows (title included when present) without changing `DEFAULT_ROWS` (the shell's review-lines-per-page setting).
 - Update `contextual_status` handling to assign `composed.footer[0]`, leaving the home row intact.
-- Draw both composed-page footer rows. Scan pages keep their existing single footer at `FOOTER2_TOP`; compute `SCAN_STATUS_ROWS` from `FOOTER2_TOP` and draw the scan footer there so the live view plus five text rows cannot overlap it.
+- Draw both composed-page footer rows. Scan pages keep their existing single footer at `FOOTER2_TOP`; compute `SCAN_STATUS_ROWS` as `((FOOTER2_TOP - SCAN_STATUS_TOP) / CELL_H) - 1` to reserve the prompt row, and assert `SCAN_STATUS_TOP + (1 + SCAN_STATUS_ROWS) * CELL_H <= FOOTER2_TOP`.
 - Print `FOOT1|` and `FOOT2|` in composed-page dump output; scan receipts keep their existing `FOOT|` format.
 - Ensure `HOLD K1 HOME` is not duplicated in `ExportListPage.lines`; it lives only in footer row 2.
 - Keep Error's `ANY KEY HOME` body text; its second footer row is empty.
-- Update the layout module's vertical-budget diagram and `flux/luckyfox/README.md` from twelve body rows/one footer to eleven body rows/two footer rows, including the `FOOT1|`/`FOOT2|` dump format and the scan page's retained bottom-row `FOOT|`.
+- Update the layout module's vertical-budget diagram, `main.rs` module docs, and `flux/luckyfox/README.md` to describe 11 total wrapped rows (optional title included) plus two footer rows, including the `FOOT1|`/`FOOT2|` dump format and the scan page's retained bottom-row `FOOT|`.
 
 **Step 4: Run layout and dry-run tests**
 

@@ -131,8 +131,7 @@ LuckyFox product pages use a two-row footer:
   `K1 EXPORT K2 CAMERA`);
 - row 2: `HOLD K1 HOME` where long-press K1 is valid.
 
-The body row budget becomes 11. Layout and pagination tests must prove that long addresses and
-existing review fixtures still fit without overlap or clipped text.
+The total wrapped-row budget becomes 11, including the optional 2x title row. Layout and pagination tests must prove that long addresses and existing review fixtures still fit without overlap or clipped text.
 
 The current EXPORT QR dismissal behavior remains unchanged in #117: two-key chord dismisses,
 single key is ignored, long K1 cancels. #122 replaces this keymap later.
