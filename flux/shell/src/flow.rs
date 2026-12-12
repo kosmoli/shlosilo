@@ -7,7 +7,7 @@
 //!     forms type_table                  -> Exchange | Sign | Unsupported
 //!       Exchange: carve pairing ws from ws.sign_ws, forms pairing leg over
 //!                 (payload, ws.pairing_ki)   -> carrier.emit(reply)  -> continue
-//!       Sign:     forms review::build_request (review_arena / recs / typed / sign_ws)
+//!       Sign:     forms review::build_request_with_style (review_arena / recs / typed / sign_ws)
 //!                 -> lines + break mask
 //!                 forms review::page_count/span                        -> this page's rows
 //!                 carrier.draw(page) / carrier.action()
@@ -165,7 +165,7 @@ pub struct ShellConfig<'a> {
     /// network (forms prefers the request's derivation when present).
     pub network: Network,
     /// Review presentation selected by the carrier. Legacy preserves the existing rows;
-    /// Unified currently shares them until its chain-specific presentation is implemented.
+    /// Unified selects the summary-first presentation where implemented; other chains keep Legacy rendering until their tasks land.
     pub review_style: ReviewStyle,
     /// Wallet master fingerprint, for change-output marking in the review lines.
     pub master_fingerprint: Option<[u8; 4]>,
@@ -386,6 +386,11 @@ fn run_loop<C: Carrier>(
     // A page with zero rows would let `Confirm` authorise a request the operator never
     // saw, so this is refused rather than clamped.
     if config.rows_per_page == 0 {
+        return Err(ShellError::Misconfigured);
+    }
+    // Unified's page-2 pointer is valid only for LuckyFox's six-row product
+    // pagination; reject other carriers before staging, review, draw or sign.
+    if config.review_style == ReviewStyle::Unified && config.rows_per_page != 6 {
         return Err(ShellError::Misconfigured);
     }
 

@@ -40,8 +40,9 @@
 //! into a zeroizing owner, then calls its XMR arm [`build_xmr_request`]. That arm decrypts the
 //! container through the **signing path's own parser** (`business::review` never parses XMR
 //! itself — see `chain::xmr::review_facts`), and [`build_xmr`] performs key-free rendering of
-//! the resulting facts. Carriers call [`build_request`]; a keyless caller cannot review XMR
-//! and gets the same refusal it got before.
+//! the resulting facts. Carriers call [`build_request_with_style`]; the older
+//! [`build_request`] entry remains a Legacy wrapper for existing callers. A keyless
+//! caller cannot review XMR and gets the same refusal it got before.
 //!
 //! ## Chain axis (design note §9.3-2, batch 1)
 //!
@@ -85,7 +86,8 @@ pub const REVIEW_LINES_MAX: usize = crate::limits::REVIEW_LINES_MAX;
 /// that read like separate entries. A buffer smaller than one semantic line cannot keep a
 /// semantic line one line.
 pub const REVIEW_LINE_MAX: usize = 104;
-/// Outputs summarized in detail; beyond this we only say "many outputs".
+/// Maximum outputs itemized in Unified details; Legacy renders only the first
+/// two. Totals still aggregate every output, and larger transactions warn.
 pub const REVIEW_OUTPUTS_MAX: usize = 4;
 
 /// Risk flags — every one of them must be rendered as a fixed word by the
@@ -117,8 +119,11 @@ pub const HIGH_FEE_SATS: u64 = 1_000_000;
 
 /// Presentation style selected by a carrier for the sign-request review.
 ///
-/// The existing entry points remain Legacy wrappers. Unified currently shares the
-/// Legacy output; its chain-specific presentation is implemented separately.
+/// The existing entry points remain Legacy wrappers. Unified selects the
+/// summary-first chain presentation without changing parsed values. It may
+/// surface additional summary-only risk flags, such as an unknown script
+/// shown in the summary. The current Unified pointer contract requires the
+/// carrier's six-row page budget; the shell rejects other budgets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewStyle {
     Legacy,
@@ -171,8 +176,10 @@ impl ReviewView {
 
     /// The next pushed line belongs with the one above it (label → value).
     ///
-    /// Called right after a label so the paginator cannot open a page between them.
-    #[cfg(any(feature = "chain-eth", feature = "chain-xmr"))]
+    /// BTC uses this for `TO:` plus the first destination; XMR uses it for
+    /// prefixed address rows. Called right after a label so the paginator
+    /// cannot open a page between them.
+    #[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
     fn glue_next_line(&mut self) {
         self.glue_next = true;
     }
@@ -249,10 +256,8 @@ impl ReviewView {
     /// page, `next_page_end` falls back to one line per page rather than making a page empty.)
     /// Continuation rows are unindented, exactly like [`Self::push_wrapped`].
     ///
-    /// Gated with its caller: the only page that needs it is XMR's address row, and
-    /// [`Self::glue_next_line`] is itself chain-gated — leaving this compiled in a BTC-only
-    /// build asks for a helper that build does not have (`CHAINAXES` and `PICO2HEAPLESS` both
-    /// caught exactly that).
+    /// Gated to its XMR caller: BTC's `TO:`/address pairing calls
+    /// [`Self::glue_next_line`] directly, while only XMR needs prefixed wrapping.
     #[cfg(feature = "chain-xmr")]
     fn push_prefixed_wrapped(&mut self, prefix: &str, text: &str) -> Result<()> {
         if prefix.len() >= REVIEW_LINE_MAX {
@@ -582,13 +587,13 @@ pub fn build_with_style(
     recs: PsbtRecs<'_>,
     typed_data: &mut [u8],
 ) -> Result<ReviewView> {
-    // Task 5 keeps Unified byte-for-byte aligned with Legacy; later tasks add the
-    // chain-specific Unified presentation without changing the Legacy wrappers.
+    // XMR and ETH still use their Legacy renderers; only BTC consumes style.
+    #[cfg(not(feature = "chain-btc"))]
     let _ = style;
     match type_tag {
         #[cfg(feature = "chain-btc")]
         UrTypeTag::CryptoPsbt | UrTypeTag::Psbt => {
-            build_btc(payload, network, master_fingerprint, arena, recs)
+            build_btc_with_style(payload, network, master_fingerprint, arena, recs, style)
         }
         // EIP-712 re-parses the request into the same zero-heap container the sign path
         // uses, so what the page can show and what the signer can sign are decided by one
@@ -613,6 +618,8 @@ pub fn build_with_style(
 /// PSBT review. `payload` is either the CBOR byte-string shell or the bare PSBT
 /// (the UR exits strip the shell; both shapes are legal — same rule as the sign
 /// path).
+///
+/// This is the Legacy wrapper around [`build_btc_with_style`].
 #[cfg(feature = "chain-btc")]
 pub fn build_btc(
     payload: &[u8],
@@ -620,6 +627,27 @@ pub fn build_btc(
     master_fingerprint: Option<&[u8; 4]>,
     arena: &mut [u8],
     recs: &mut [KvRec],
+) -> Result<ReviewView> {
+    build_btc_with_style(
+        payload,
+        network,
+        master_fingerprint,
+        arena,
+        recs,
+        ReviewStyle::Legacy,
+    )
+}
+
+/// Build a PSBT review with an explicit presentation style.
+#[cfg(feature = "chain-btc")]
+#[allow(clippy::too_many_arguments)] // style extends the existing five-argument BTC face
+pub fn build_btc_with_style(
+    payload: &[u8],
+    network: Network,
+    master_fingerprint: Option<&[u8; 4]>,
+    arena: &mut [u8],
+    recs: &mut [KvRec],
+    style: ReviewStyle,
 ) -> Result<ReviewView> {
     use crate::encoding::cbor;
     let psbt_bytes: &[u8] = match cbor::decode(payload) {
@@ -632,253 +660,601 @@ pub fn build_btc(
     // so a signet wallet's recipients never render as `bc1…`. The caller's
     // value is only the fallback when no derivation is present.
     let network = infer_network(&psbt).unwrap_or(network);
-    summarize_psbt(&psbt, network, master_fingerprint)
+    let facts = collect_btc_facts(&psbt, network, master_fingerprint)?;
+    match style {
+        ReviewStyle::Legacy => render_btc_legacy(&facts),
+        ReviewStyle::Unified => render_btc_unified(&facts),
+    }
 }
 
 #[cfg(feature = "chain-btc")]
-fn summarize_psbt(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BtcFee {
+    Verified(u64),
+    LowerBound(u64),
+    OutputsExceedInputs,
+    Unknown,
+}
+
+#[cfg(feature = "chain-btc")]
+#[derive(Clone, Copy, Debug)]
+struct BtcLocktime {
+    value: u32,
+    domain: LocktimeDomain,
+    ignored: bool,
+}
+
+#[cfg(feature = "chain-btc")]
+#[derive(Clone, Debug)]
+struct BtcOutputFact {
+    value: u64,
+    owner: Ownership,
+    address: heapless::String<REVIEW_LINE_MAX>,
+}
+
+/// Legacy's detail budget is expressed in lines: two outputs consume four
+/// rows. The shared vector retains four outputs for Unified; Legacy renders
+/// only this prefix.
+#[cfg(feature = "chain-btc")]
+const BTC_DETAIL_OUTPUTS_MAX: usize = REVIEW_OUTPUTS_MAX / 2;
+
+/// One semantic fact set for both BTC presentations. Parsing, ownership,
+/// address rendering, fee/risk calculation and metadata live here exactly once;
+/// Legacy and Unified only choose line order and labels.
+#[cfg(feature = "chain-btc")]
+struct BtcReviewFacts {
+    in_count: usize,
+    out_count: usize,
+    flags: u16,
+    rbf: bool,
+    fee: BtcFee,
+    fee_rate_hundredths: Option<u64>,
+    locktime: Option<BtcLocktime>,
+    outputs: heapless::Vec<BtcOutputFact, REVIEW_OUTPUTS_MAX>,
+    first_foreign: heapless::String<REVIEW_LINE_MAX>,
+    first_foreign_unknown: bool,
+    details_unknown: bool,
+    foreign_details_count: usize,
+    foreign: u64,
+    foreign_count: usize,
+    change: u64,
+    change_count: usize,
+    own_receive: u64,
+    own_receive_count: usize,
+    unclassified_count: usize,
+}
+
+#[cfg(feature = "chain-btc")]
+fn collect_btc_facts(
     psbt: &Psbt<'_>,
     network: Network,
     master_fingerprint: Option<&[u8; 4]>,
-) -> Result<ReviewView> {
-    let mut view = ReviewView::new();
+) -> Result<BtcReviewFacts> {
     let in_count = psbt.unsigned_tx.inputs.len();
     let out_count = psbt.unsigned_tx.outputs.len();
-    view.input_count = in_count as u8;
-    view.output_count = out_count as u8;
+    let mut flags = 0u16;
 
-    // ── inputs: total value + RBF signalling ──
+    // Inputs: total value, declared-amount tracking, RBF and sighash safety.
     let mut total_in: Option<u64> = Some(0);
-    // BTC-1 follow-up (external audit 2026-11-19): track whether any input's amount is merely
-    // declared. The fee line must not claim exactness it does not have.
     let mut any_amount_declared = false;
     let mut rbf = false;
     for i in 0..in_count {
         let map = psbt
             .input_map_checked(i)
             .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-        // `get_utxo_any`, not `get_witness_utxo`: a legacy (P2PKH) input carries
-        // NON_WITNESS_UTXO (0x00) instead of a witness UTXO, and the operator must
-        // still see the fee total for exactly those requests.
         let prev_out = psbt.unsigned_tx.inputs[i].prev_out.clone();
+        // Covers legacy NON_WITNESS_UTXO as well as witness UTXO inputs.
         match psbt::get_utxo_any_bound(map, &prev_out) {
             Some((amount, _spk, binding)) => {
                 if binding == psbt::AmountBinding::Declared {
+                    // Declared amounts can only understate the input total, so the fee is a lower bound.
                     any_amount_declared = true;
                 }
                 total_in = total_in.and_then(|acc| acc.checked_add(amount));
             }
-            None => {
-                // A request the device already knows it cannot sign must not be
-                // presented for confirmation: refuse here, at the boundary, so the
-                // operator is never asked to authorise the impossible. The platform
-                // shows the failure page for this code ("REQUEST INPUT DATA
-                // MISSING") and the flow ends at welcome.
-                return Err(ShlosiloError::new(ShlosiloErrorKind::PrevoutMissing));
-            }
+            None => return Err(ShlosiloError::new(ShlosiloErrorKind::PrevoutMissing)),
         }
         if psbt.unsigned_tx.inputs[i].sequence < 0xffff_fffe {
             rbf = true;
         }
-        // A sighash other than ALL needs the operator's eyes: NONE and SINGLE let
-        // the coordinator rewrite outputs after our signature.
-        //
-        // Taproot is the exception: BIP-341 defines 0x00 as SIGHASH_DEFAULT, which
-        // means exactly ALL (every wallet emits it), so flagging it would fire on
-        // every taproot PSBT and train the operator to ignore the line. 0x00 stays
-        // unsafe for a non-taproot input, where it is not a legal sighash at all.
         let taproot = map
             .iter()
             .any(|kv| kv.key.first() == Some(&psbt::input_type::TAP_INTERNAL_KEY));
-        // BTC-2 (external audit 2026-11-19): read the declaration through the SAME
-        // accessor the signer uses. The old code matched the key's first byte and took the
-        // value's first byte, so a malformed key could show the operator a different
-        // sighash than the one the device would sign. An entry that exists but cannot be
-        // read is treated as unsafe, never as "absent".
+        // Non-ALL sighash is unsafe; taproot 0x00 is SIGHASH_DEFAULT. Malformed records fail closed as unsafe.
         match psbt::input_sighash_type(map) {
             Ok(Some(v)) => {
                 let all = v == 0x01 || (taproot && v == 0x00);
                 if !all {
-                    view.flags |= flag::SIGHASH_UNSAFE;
+                    flags |= flag::SIGHASH_UNSAFE;
                 }
             }
             Ok(None) => {}
-            Err(_) => view.flags |= flag::SIGHASH_UNSAFE,
+            Err(_) => flags |= flag::SIGHASH_UNSAFE,
         }
     }
 
-    // ── outputs: total + per-output rendering ──
-    let mut total_out: u64 = 0;
-    let mut out_lines_pushed = 0usize;
+    // Outputs: aggregate every output, retain the first four for Unified, and
+    // keep the first foreign address for the summary.
+    let mut total_out = 0u64;
+    let mut outputs: heapless::Vec<BtcOutputFact, REVIEW_OUTPUTS_MAX> = heapless::Vec::new();
+    let mut first_foreign = heapless::String::<REVIEW_LINE_MAX>::new();
+    let mut first_foreign_unknown = false;
+    let mut details_unknown = false;
+    let mut foreign_details_count = 0usize;
+    let mut foreign = 0u64;
+    let mut foreign_count = 0usize;
+    let mut change = 0u64;
+    let mut change_count = 0usize;
+    let mut own_receive = 0u64;
+    let mut own_receive_count = 0usize;
+    let mut unclassified_count = 0usize;
     for (i, out) in psbt.unsigned_tx.outputs.iter().enumerate() {
         total_out = total_out.saturating_add(out.value);
-        if i >= REVIEW_OUTPUTS_MAX || out_lines_pushed >= REVIEW_OUTPUTS_MAX {
-            continue;
-        }
         let spk = crate::types::wire_bytes::wire_slice(&out.script_pubkey);
         let owner = match (master_fingerprint, psbt.output_map_checked(i)) {
             (Some(ours), Some(map)) => output_ownership(map, ours),
             _ => Ownership::Foreign,
         };
-        // One labelled row per output: the amount carries its unit and the
-        // role (send / change) so a page never shows a bare number, and the
-        // address follows on its own line (wrapped, never truncated).
-        view.push_fmt(format_args!(
-            "{} {} sats",
-            match owner {
-                Ownership::OwnChange => "change",
-                Ownership::OwnReceive => "to you",
-                Ownership::Foreign => "send",
-                // Neutral, not a warning: the operator sees what happened (a derivation
-                // record we could not read) and judges it. Filtering it into "send"
-                // would be a claim we cannot support.
-                Ownership::Unreadable => "unclassified",
-            },
-            out.value
-        ))?;
-        match btc_script::render(spk, network) {
-            Ok(addr) => view.push_wrapped(<_ as AsRef<str>>::as_ref(&addr))?,
-            Err(_) => {
-                view.flags |= flag::UNKNOWN_SCRIPT;
-                view.push_str("address unknown")?;
+        match owner {
+            Ownership::Foreign => {
+                foreign = foreign.saturating_add(out.value);
+                foreign_count += 1;
+            }
+            Ownership::OwnChange => {
+                change = change.saturating_add(out.value);
+                change_count += 1;
+            }
+            Ownership::OwnReceive => {
+                own_receive = own_receive.saturating_add(out.value);
+                own_receive_count += 1;
+            }
+            Ownership::Unreadable => unclassified_count += 1,
+        }
+
+        let first_foreign_row = owner == Ownership::Foreign && foreign_count == 1;
+        let detail_row = outputs.len() < REVIEW_OUTPUTS_MAX;
+        let legacy_detail_row = outputs.len() < BTC_DETAIL_OUTPUTS_MAX;
+        if detail_row || first_foreign_row {
+            let address = match btc_script::render(spk, network) {
+                Ok(address) => {
+                    let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
+                    text.push_str(<_ as AsRef<str>>::as_ref(&address))
+                        .map_err(|_| {
+                            ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow)
+                        })?;
+                    text
+                }
+                Err(_) => {
+                    if legacy_detail_row {
+                        flags |= flag::UNKNOWN_SCRIPT;
+                    }
+                    if detail_row {
+                        details_unknown = true;
+                    }
+                    if first_foreign_row {
+                        first_foreign_unknown = true;
+                    }
+                    // Unknown scripts use neutral fixed words, never raw bytes.
+                    let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
+                    text.push_str("ADDRESS UNKNOWN").map_err(|_| {
+                        ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow)
+                    })?;
+                    text
+                }
+            };
+            if first_foreign_row {
+                first_foreign = address.clone();
+            }
+            if detail_row {
+                if owner == Ownership::Foreign {
+                    foreign_details_count += 1;
+                }
+                outputs
+                    .push(BtcOutputFact {
+                        value: out.value,
+                        owner,
+                        address,
+                    })
+                    .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
             }
         }
-        out_lines_pushed += 2;
     }
     if out_count > REVIEW_OUTPUTS_MAX {
-        view.flags |= flag::MANY_OUTPUTS;
+        flags |= flag::MANY_OUTPUTS;
     }
 
-    // ── fee + totals (pushed first, so the summary is at the top) ──
-    let mut head: heapless::Vec<Line, 5> = heapless::Vec::new();
-    let mut push_head = |args: core::fmt::Arguments<'_>| -> Result<()> {
-        use core::fmt::Write;
-        let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
-        text.write_fmt(args)
-            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-        text.make_ascii_uppercase();
-        head.push(Line {
-            text,
-            no_break_before: false,
-        })
-        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))
-    };
-    // No title line: the page header already says "review"; every body line
-    // must carry information (first real-device layout review, 2026-11-05).
-    push_head(format_args!("in {} / out {}", in_count, out_count))?;
-    match total_in {
+    let fee = match total_in {
         Some(ti) if ti >= total_out => {
             let fee = ti - total_out;
-            // A declared input amount can only understate the true total, so the fee computed from
-            // it is a lower bound. Say so in the value itself (`>=`) rather than adding a warning:
-            // every segwit request has declared amounts, and a permanent banner would dilute the
-            // markers that do point at real risk.
             if any_amount_declared {
-                view.flags |= flag::FEE_UNVERIFIED;
-                push_head(format_args!("fee >= {} sats", fee))?;
+                flags |= flag::FEE_UNVERIFIED;
+                BtcFee::LowerBound(fee)
             } else {
-                push_head(format_args!("fee {} sats", fee))?;
-            }
-            if fee > HIGH_FEE_SATS {
-                view.flags |= flag::HIGH_FEE;
-            }
-            // "Fee larger than any single payment" is the classic drain shape.
-            if psbt.unsigned_tx.outputs.iter().all(|o| o.value < fee) {
-                view.flags |= flag::FEE_GT_AMOUNT;
+                BtcFee::Verified(fee)
             }
         }
         Some(_) => {
-            // outputs exceed inputs: the coordinator built an invalid tx
-            view.flags |= flag::FEE_GT_AMOUNT;
-            push_head(format_args!("fee: outputs exceed inputs"))?;
+            flags |= flag::FEE_GT_AMOUNT;
+            BtcFee::OutputsExceedInputs
         }
         None => {
-            view.flags |= flag::FEE_UNKNOWN;
-            push_head(format_args!("fee unknown (input value missing)"))?;
+            flags |= flag::FEE_UNKNOWN;
+            BtcFee::Unknown
+        }
+    };
+    if let BtcFee::Verified(fee) | BtcFee::LowerBound(fee) = fee {
+        if fee > HIGH_FEE_SATS {
+            flags |= flag::HIGH_FEE;
+        }
+        if psbt.unsigned_tx.outputs.iter().all(|out| out.value < fee) {
+            flags |= flag::FEE_GT_AMOUNT;
         }
     }
-    // Fee rate: an ESTIMATE, and labelled as one. The witness of an unsigned
-    // transaction is not written yet, so the exact vsize does not exist; we weight
-    // each input by its script type from the witness UTXO (the standard estimates:
-    // P2WPKH 272 WU, P2TR 230, P2SH-P2WPKH 364, P2PKH 592). Any input or output
-    // whose type we cannot price drops the line entirely rather than guessing.
-    if let (Some(ti), true) = (total_in, total_in.is_some()) {
-        if ti >= total_out {
-            let fee = ti - total_out;
-            if let Some(wu) = estimated_weight(psbt) {
-                let vb = wu.div_ceil(4);
-                if vb > 0 {
-                    let hundredths = fee_rate_hundredths(fee, wu);
-                    // Two decimals, matching what wallets display: a whole-number
-                    // truncation once reported 1.317 sat/vB as "1".
-                    push_head(format_args!(
-                        "fee rate ~{}.{:02} sat/vB",
-                        hundredths / 100,
-                        hundredths % 100
-                    ))?;
-                }
-            }
-        }
+    // An unsigned transaction has no witness yet, so the fee rate is an estimate.
+    let fee_rate_hundredths = match fee {
+        BtcFee::Verified(fee) | BtcFee::LowerBound(fee) => estimated_weight(psbt).and_then(|wu| {
+            let vb = wu.div_ceil(4);
+            (vb > 0).then(|| fee_rate_hundredths(fee, wu))
+        }),
+        BtcFee::OutputsExceedInputs | BtcFee::Unknown => None,
+    };
+    // RBF is operational, not a security warning.
+    if rbf {
+        flags |= flag::RBF;
     }
+    // Report locktime; consensus ignores it when every input is final.
+    let locktime = (psbt.unsigned_tx.lock_time != 0).then(|| BtcLocktime {
+        value: psbt.unsigned_tx.lock_time,
+        domain: locktime_domain(psbt.unsigned_tx.lock_time),
+        ignored: all_inputs_final(psbt),
+    });
 
-    // RBF is an OPERATIONAL property, not a security one: it only says the
-    // transaction can still be fee-bumped, which wallets advertise as "speed
-    // up" and therefore enable by default. Warning on it would fire on most
-    // transactions and dilute the warnings that matter (sighash, fee anomalies).
-    // Both states are reported instead, because the notable one is the ABSENCE:
-    // a non-replaceable transaction is locked in — if the fee is too low it
-    // cannot be fixed. The operator decides; we do not label it a risk.
-    view.flags |= if rbf { flag::RBF } else { 0 };
+    Ok(BtcReviewFacts {
+        in_count,
+        out_count,
+        flags,
+        rbf,
+        fee,
+        fee_rate_hundredths,
+        locktime,
+        outputs,
+        first_foreign,
+        first_foreign_unknown,
+        details_unknown,
+        foreign_details_count,
+        foreign,
+        foreign_count,
+        change,
+        change_count,
+        own_receive,
+        own_receive_count,
+        unclassified_count,
+    })
+}
 
-    // Locktime is REPORTED, not judged. Bitcoin Core — and therefore Sparrow —
-    // stamps every transaction with the current block height (anti-fee-sniping),
-    // and offline we cannot tell that height from a deliberately future one. The
-    // honest move is to show the value and its domain so the operator can judge;
-    // suppressing it would hide a real time-lock, and warning on every tx would
-    // train the operator to ignore warnings.
-    if psbt.unsigned_tx.lock_time != 0 {
-        let lock = psbt.unsigned_tx.lock_time;
-        let domain = match locktime_domain(lock) {
+#[cfg(feature = "chain-btc")]
+fn push_btc_warnings(view: &mut ReviewView, flags: u16) -> Result<()> {
+    for warning in warn_lines(flags).into_iter().flatten() {
+        view.push_str(warning)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "chain-btc")]
+fn push_btc_unified_warnings(view: &mut ReviewView, flags: u16) -> Result<()> {
+    push_btc_warnings(view, flags)?;
+    if flags & flag::UNKNOWN_SCRIPT != 0 {
+        view.push_str("WARN: UNKNOWN SCRIPT")?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "chain-btc")]
+fn push_btc_fee_line(view: &mut ReviewView, fee: BtcFee) -> Result<()> {
+    match fee {
+        BtcFee::Verified(amount) => view.push_fmt(format_args!("fee {} sats", amount)),
+        BtcFee::LowerBound(amount) => view.push_fmt(format_args!("fee >= {} sats", amount)),
+        BtcFee::OutputsExceedInputs => view.push_str("fee: outputs exceed inputs"),
+        BtcFee::Unknown => view.push_str("fee unknown (input value missing)"),
+    }
+}
+
+#[cfg(feature = "chain-btc")]
+fn push_btc_fee_rate(view: &mut ReviewView, hundredths: Option<u64>) -> Result<()> {
+    if let Some(hundredths) = hundredths {
+        view.push_fmt(format_args!(
+            "fee rate ~{}.{:02} sat/vB",
+            hundredths / 100,
+            hundredths % 100
+        ))?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "chain-btc")]
+fn push_btc_locktime(view: &mut ReviewView, locktime: Option<BtcLocktime>) -> Result<()> {
+    if let Some(locktime) = locktime {
+        let domain = match locktime.domain {
             LocktimeDomain::Height => "height",
             LocktimeDomain::Time => "time",
         };
-        if all_inputs_final(psbt) {
-            // nLockTime is inert when every input is final (consensus).
-            push_head(format_args!("locktime {} {} ignored", lock, domain))?;
+        if locktime.ignored {
+            view.push_fmt(format_args!(
+                "locktime {} {} ignored",
+                locktime.value, domain
+            ))?;
         } else {
-            push_head(format_args!("locktime {} {}", lock, domain))?;
+            view.push_fmt(format_args!("locktime {} {}", locktime.value, domain))?;
         }
     }
-    push_head(format_args!(
+    Ok(())
+}
+
+#[cfg(feature = "chain-btc")]
+fn push_btc_replaceable(view: &mut ReviewView, rbf: bool) -> Result<()> {
+    view.push_fmt(format_args!(
         "replaceable {}",
         if rbf { "yes" } else { "no" }
-    ))?;
+    ))
+}
 
-    // head -> warnings -> body. The warnings sit directly under the totals so
-    // they are never below the fold of a one-page review.
-    let mut merged: heapless::Vec<Line, REVIEW_LINES_MAX> = heapless::Vec::new();
-    for line in head.iter() {
-        merged
+#[cfg(feature = "chain-btc")]
+fn push_btc_output_details(
+    view: &mut ReviewView,
+    facts: &BtcReviewFacts,
+    limit: usize,
+) -> Result<()> {
+    for output in facts.outputs.iter().take(limit) {
+        view.push_fmt(format_args!(
+            "{} {} sats",
+            match output.owner {
+                Ownership::OwnChange => "change",
+                Ownership::OwnReceive => "to you",
+                Ownership::Foreign => "send",
+                Ownership::Unreadable => "unclassified",
+            },
+            output.value
+        ))?;
+        view.push_wrapped(output.address.as_str())?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "chain-btc")]
+fn render_btc_legacy(facts: &BtcReviewFacts) -> Result<ReviewView> {
+    let mut view = ReviewView::new();
+    view.push_fmt(format_args!(
+        "in {} / out {}",
+        facts.in_count, facts.out_count
+    ))?;
+    push_btc_fee_line(&mut view, facts.fee)?;
+    push_btc_fee_rate(&mut view, facts.fee_rate_hundredths)?;
+    push_btc_locktime(&mut view, facts.locktime)?;
+    push_btc_replaceable(&mut view, facts.rbf)?;
+    push_btc_warnings(&mut view, facts.flags)?;
+    push_btc_output_details(&mut view, facts, BTC_DETAIL_OUTPUTS_MAX)?;
+    view.flags = facts.flags;
+    view.input_count = facts.in_count as u8;
+    view.output_count = facts.out_count as u8;
+    Ok(view)
+}
+
+/// LuckyFox's physical review budget: eleven wrapped rows total, including the
+/// optional 2x title, at twenty-one body columns. Forms cannot import the
+/// carrier, so these values deliberately mirror `flux/luckyfox/src/layout.rs`.
+#[cfg(feature = "chain-btc")]
+const BTC_SUMMARY_ROWS_MAX: usize = 11;
+/// LuckyFox's current product pagination: six body rows per page.
+#[cfg(feature = "chain-btc")]
+const BTC_SUMMARY_LINES_MAX: usize = 6;
+#[cfg(feature = "chain-btc")]
+const BTC_SUMMARY_COLS: usize = 21;
+
+/// Upper bound on the rows LuckyFox needs for one ASCII review line. This
+/// mirrors its word-wrap rule without allocating; non-ASCII input falls back to
+/// one row per character, which is conservative.
+///
+/// Accepted Minor: this bound, the test-local mirror and LuckyFox's layout stay
+/// separate; parity is pinned by tests rather than a shared geometry module.
+#[cfg(feature = "chain-btc")]
+fn btc_wrapped_rows_upper_bound(line: &str) -> usize {
+    if line.is_empty() {
+        return 1;
+    }
+    if !line.is_ascii() {
+        return line.chars().count();
+    }
+    let mut rest = line.as_bytes();
+    let mut rows = 0usize;
+    loop {
+        if rest.len() <= BTC_SUMMARY_COLS {
+            return rows.saturating_add(1);
+        }
+        let mut break_at = None;
+        for (index, byte) in rest[..BTC_SUMMARY_COLS].iter().enumerate() {
+            if *byte == b' ' {
+                break_at = Some(index);
+            }
+        }
+        if let Some(index) = break_at {
+            if index > 0 {
+                let next = &rest[index + 1..];
+                let next = &next[next
+                    .iter()
+                    .position(|byte| *byte != b' ')
+                    .unwrap_or(next.len())..];
+                let token_len = next
+                    .iter()
+                    .position(|byte| *byte == b' ')
+                    .unwrap_or(next.len());
+                if token_len <= BTC_SUMMARY_COLS {
+                    rows = rows.saturating_add(1);
+                    rest = next;
+                    continue;
+                }
+            }
+        }
+        rows = rows.saturating_add(1);
+        rest = &rest[BTC_SUMMARY_COLS..];
+        if rest.is_empty() {
+            return rows;
+        }
+    }
+}
+
+#[cfg(feature = "chain-btc")]
+fn btc_summary_rows_upper_bound(view: &ReviewView) -> usize {
+    view.lines()
+        .iter()
+        .fold(0usize, |rows, line| {
+            rows.saturating_add(btc_wrapped_rows_upper_bound(line.as_str()))
+        })
+        // One spare row keeps the bound conservative against future wording
+        // changes without under-estating carrier row usage.
+        .saturating_add(1)
+}
+
+#[cfg(feature = "chain-btc")]
+fn btc_summary_fits(page_two: &ReviewView, follow: &ReviewView) -> bool {
+    page_two.lines().len() == BTC_SUMMARY_LINES_MAX
+        && follow.lines().len() == BTC_SUMMARY_LINES_MAX
+        && btc_summary_rows_upper_bound(page_two) <= BTC_SUMMARY_ROWS_MAX
+        && btc_summary_rows_upper_bound(follow) <= BTC_SUMMARY_ROWS_MAX
+}
+
+#[cfg(all(test, feature = "chain-btc"))]
+mod btc_summary_fit_pins {
+    use super::*;
+
+    #[test]
+    fn five_semantic_lines_do_not_claim_page_two() {
+        let mut summary = ReviewView::new();
+        for line in [
+            "BITCOIN",
+            "IN 1 / OUT 1",
+            "FEE >= 70 SATS",
+            "CHANGE 1 SATS",
+            "DETAILS ON PAGE 2",
+        ] {
+            summary.push_str(line).expect("a short review line fits");
+        }
+        assert_eq!(summary.lines().len(), 5);
+        assert!(
+            !btc_summary_fits(&summary, &summary),
+            "a short summary must use DETAILS FOLLOW instead of inventing page 2"
+        );
+    }
+
+    #[test]
+    fn six_short_semantic_lines_fit() {
+        let mut summary = ReviewView::new();
+        for line in [
+            "BITCOIN",
+            "IN 1 / OUT 2",
+            "FEE >= 70 SATS",
+            "CHANGE 1 SATS",
+            "TO YOU 1 SATS",
+            "DETAILS ON PAGE 2",
+        ] {
+            summary.push_str(line).expect("a short review line fits");
+        }
+        assert_eq!(summary.lines().len(), BTC_SUMMARY_LINES_MAX);
+        assert!(btc_summary_fits(&summary, &summary));
+    }
+
+    #[test]
+    fn six_semantic_lines_can_still_overflow_wrapped_rows() {
+        let mut summary = ReviewView::new();
+        for _ in 0..BTC_SUMMARY_LINES_MAX {
+            summary
+                .push_str("abcdefghijklmnopqrstuvwxyzabcdefghijklmnop")
+                .expect("a 42-character review line fits");
+        }
+        assert_eq!(summary.lines().len(), BTC_SUMMARY_LINES_MAX);
+        assert!(btc_summary_rows_upper_bound(&summary) > BTC_SUMMARY_ROWS_MAX);
+        assert!(
+            !btc_summary_fits(&summary, &summary),
+            "six semantic lines must still fail when their wrapped rows exceed the glass"
+        );
+    }
+}
+
+#[cfg(feature = "chain-btc")]
+fn render_btc_summary(
+    facts: &BtcReviewFacts,
+    unified_flags: u16,
+    page_two: bool,
+) -> Result<ReviewView> {
+    let mut summary = ReviewView::new();
+    summary.push_str("BITCOIN")?;
+    push_btc_unified_warnings(&mut summary, unified_flags)?;
+    summary.push_fmt(format_args!(
+        "in {} / out {}",
+        facts.in_count, facts.out_count
+    ))?;
+    if facts.foreign_count > 0 {
+        summary.push_fmt(format_args!("SEND {} SATS", facts.foreign))?;
+    }
+    push_btc_fee_line(&mut summary, facts.fee)?;
+    if facts.foreign_count > 0 {
+        summary.push_str("TO:")?;
+        summary.glue_next_line();
+        summary.push_str_preserve_case(facts.first_foreign.as_str())?;
+    }
+    if facts.foreign_details_count > 1 {
+        summary.push_fmt(format_args!(
+            "+{} MORE IN DETAILS",
+            facts.foreign_details_count - 1
+        ))?;
+    }
+    if facts.change_count > 0 {
+        summary.push_fmt(format_args!("CHANGE {} SATS", facts.change))?;
+    }
+    if facts.own_receive_count > 0 {
+        summary.push_fmt(format_args!("TO YOU {} SATS", facts.own_receive))?;
+    }
+    if facts.unclassified_count > 0 {
+        summary.push_fmt(format_args!(
+            "UNCLASSIFIED {} OUTPUTS",
+            facts.unclassified_count
+        ))?;
+    }
+    summary.push_str(if page_two {
+        "DETAILS ON PAGE 2"
+    } else {
+        "DETAILS FOLLOW"
+    })?;
+    Ok(summary)
+}
+
+/// Unified BTC: a wrapped-row-safe summary followed by the shared detail
+/// facts. Risk rows appear once, at the top of the summary.
+#[cfg(feature = "chain-btc")]
+fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
+    let unified_flags = facts.flags
+        | if facts.first_foreign_unknown || facts.details_unknown {
+            flag::UNKNOWN_SCRIPT
+        } else {
+            0
+        };
+    let page_two = render_btc_summary(facts, unified_flags, true)?;
+    let follow = render_btc_summary(facts, unified_flags, false)?;
+    let summary_fits = btc_summary_fits(&page_two, &follow);
+    let summary = if summary_fits { page_two } else { follow };
+
+    let mut view = ReviewView::new();
+    for line in summary.lines() {
+        view.lines
             .push(line.clone())
             .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
     }
-    for warn in warn_lines(view.flags).into_iter().flatten() {
-        let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
-        text.push_str(warn)
-            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-        merged
-            .push(Line {
-                text,
-                no_break_before: false,
-            })
-            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-    }
-    for line in view.lines.iter() {
-        merged
-            .push(line.clone())
-            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-    }
-    view.lines = merged;
+    push_btc_fee_rate(&mut view, facts.fee_rate_hundredths)?;
+    push_btc_locktime(&mut view, facts.locktime)?;
+    push_btc_replaceable(&mut view, facts.rbf)?;
+    push_btc_output_details(&mut view, facts, REVIEW_OUTPUTS_MAX)?;
+    view.flags = unified_flags;
+    view.input_count = facts.in_count as u8;
+    view.output_count = facts.out_count as u8;
     Ok(view)
 }
 

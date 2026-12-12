@@ -512,17 +512,31 @@ fn product_dry_run_marks_psbt_change_from_the_live_key_session() {
         "product dry-run failed\nstderr:\n{stderr}"
     );
 
-    assert!(
-        stdout.contains("002|CHANGE 649017 SATS"),
-        "the product review must label the signing key's change output using the live session fingerprint\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert!(
-        stdout.contains("006|TO YOU 500 SATS"),
-        "the signing key's own receive output must remain to you:\n{stdout}"
-    );
+    let page_one = stdout
+        .split("\n\n")
+        .find(|block| block.starts_with("PAGE 1/") && block.contains("000|BITCOIN"))
+        .unwrap_or_else(|| panic!("the first Bitcoin review page is missing:\n{stdout}"));
+    for wanted in [
+        "003|CHANGE 649017 SATS",
+        "004|TO YOU 500 SATS",
+        "005|DETAILS ON PAGE 2",
+    ] {
+        assert!(
+            page_one.contains(wanted),
+            "page one is missing {wanted:?}:\n{page_one}"
+        );
+    }
     assert!(
         !stdout.contains("SEND "),
         "no output in this self-payment may be labelled send:\n{stdout}"
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("emit: "))
+            .collect::<Vec<_>>(),
+        ["crypto-psbt 551 bytes sha256=ec4f4329b2369b91"],
+        "the signed artifact receipt must remain byte-for-byte stable:\n{stdout}"
     );
 }
 

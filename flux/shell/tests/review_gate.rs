@@ -161,6 +161,41 @@ fn explicit_legacy_style_draws_the_original_review_lines() {
 }
 
 #[test]
+fn unified_style_rejects_non_six_row_pagination_before_side_effects() {
+    let seed = seed();
+    let config = ShellConfig {
+        keys: ShellKeys::Seed(&seed),
+        network: Network::BitcoinTestnet,
+        review_style: ReviewStyle::Unified,
+        master_fingerprint: None,
+        rows_per_page: 5,
+        entropy: &[],
+        dedupe_exchange: false,
+        wire_view: WireView::Indexed,
+    };
+    let mut carrier = ScriptedCarrier::new([Action::Confirm]);
+    let mut workspaces = Workspaces::owned();
+
+    assert_eq!(
+        run_once(&mut carrier, &config, &mut workspaces.borrow()),
+        Err(ShellError::Misconfigured)
+    );
+    assert!(!carrier.taken, "validation must precede request staging");
+    assert!(
+        carrier.pages.is_empty(),
+        "validation must precede carrier draw"
+    );
+    assert_eq!(
+        carrier.action_calls, 0,
+        "validation must precede review input"
+    );
+    assert!(
+        carrier.emitted.is_empty(),
+        "validation must precede signing"
+    );
+}
+
+#[test]
 fn seed_keys_expose_the_borrowed_seed() {
     let seed = seed();
     let keys = ShellKeys::Seed(&seed);
