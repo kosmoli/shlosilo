@@ -255,6 +255,12 @@ fn kind_of(type_name: &str) -> Kind {
     }
 }
 
+/// Extract the explicit Unified title, refusing a view with nothing to review.
+fn unified_title<'a>(lines: impl IntoIterator<Item = &'a str>) -> Result<&'a str, ShellError> {
+    let mut lines = lines.into_iter();
+    lines.next().ok_or(ShellError::Misconfigured)
+}
+
 /// Run one **session**: requests until the carrier runs out, a signature, or a refusal.
 ///
 /// # What a session is
@@ -569,7 +575,7 @@ fn run_loop<C: Carrier>(
                     let layout = config
                         .review_layout
                         .expect("Unified layout validated before request staging");
-                    let title = view.lines().first().map(|line| line.as_str());
+                    let title = unified_title(view.lines().iter().map(|line| line.as_str()))?;
                     let body = view.lines().get(1..).unwrap_or(&[]);
                     let mut count = 0usize;
                     for (slot, line) in rows.iter_mut().zip(body.iter()) {
@@ -584,7 +590,7 @@ fn run_loop<C: Carrier>(
                         layout.body_rows,
                         layout.row_cost,
                     );
-                    (title, count, page_mask, pages, Some(layout))
+                    (Some(title), count, page_mask, pages, Some(layout))
                 } else {
                     let count = view.lines().len();
                     for (slot, line) in rows.iter_mut().zip(view.lines().iter()) {
@@ -924,6 +930,22 @@ mod tests {
     #[test]
     fn sign_failure_fallback_is_exact_uppercase() {
         assert_eq!(SIGN_FAILURE_FALLBACK, "SIGN FAILED");
+    }
+
+    #[test]
+    fn unified_title_rejects_an_empty_view() {
+        assert_eq!(
+            unified_title(core::iter::empty::<&str>()),
+            Err(ShellError::Misconfigured)
+        );
+    }
+
+    #[test]
+    fn unified_title_extracts_the_first_line_without_changing_it() {
+        assert_eq!(
+            unified_title(["ETHEREUM", "CHAIN 1 ETHEREUM"]),
+            Ok("ETHEREUM")
+        );
     }
 
     #[test]

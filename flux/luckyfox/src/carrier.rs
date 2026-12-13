@@ -549,6 +549,21 @@ fn contextual_status(
     }
 }
 
+/// Apply the carrier's contextual footer without changing any other composed row.
+///
+/// Multi-page review keeps the full action in FOOT1 and moves the page indicator to
+/// FOOT2 beside the home hint. Single-page, non-review and explicit-status pages keep
+/// their existing footer shape.
+fn apply_contextual_footer(composed: &mut Composed<'_>, page: &Page<'_>, product_review: bool) {
+    if let Some(status) = contextual_status(product_review, page.page, page.pages, page.status) {
+        composed.footer[0] = status.to_owned();
+        if product_review && page.status.is_none() && page.pages > 1 {
+            composed.footer[1] =
+                layout::footer_text_with_status("HOLD K1 HOME", page.page, page.pages);
+        }
+    }
+}
+
 /// The scan page's status block: the solved-fragment count, optional decode metrics, or forms'
 /// failure words.
 ///
@@ -2422,10 +2437,7 @@ impl LuckyFoxCarrier {
         // `--dump-pages` is the host mirror of product review, so it must print the same
         // contextual actions as the board even though it is not the product lifecycle.
         let product_review = self.product_mode || matches!(&self.platform, Platform::Dump { .. });
-        if let Some(status) = contextual_status(product_review, page.page, page.pages, page.status)
-        {
-            composed.footer[0] = status.to_owned();
-        }
+        apply_contextual_footer(&mut composed, page, product_review);
         report_overflow(&composed);
         self.last_page = Some((page.page, page.pages));
         self.page_overflow = composed.overflow.is_some();
@@ -4273,6 +4285,57 @@ mod tests {
         );
         for status in ["shell status", "K1 BACK BOTH SIGN", "export status"] {
             assert_eq!(contextual_status(true, 3, 3, Some(status)), Some(status));
+        }
+    }
+
+    #[test]
+    fn multi_page_review_footer_keeps_action_and_moves_page_number_to_home_row() {
+        let lines = ["body"];
+        for (page, pages, action) in [(1, 3, "K1 BACK K2 NEXT"), (3, 3, "K1 BACK BOTH SIGN")] {
+            let page_value = Page {
+                title: Some("BITCOIN"),
+                lines: &lines,
+                page,
+                pages,
+                status: None,
+            };
+            let mut composed = layout::compose(&page_value);
+            apply_contextual_footer(&mut composed, &page_value, true);
+            assert_eq!(composed.footer[0], action);
+            assert_eq!(
+                composed.footer[1],
+                format!("HOLD K1 HOME      {page}/{pages}")
+            );
+            assert_eq!(composed.footer[1].chars().count(), layout::BODY_COLS);
+        }
+    }
+
+    #[test]
+    fn single_page_non_review_and_explicit_status_footers_are_unchanged() {
+        let lines = ["body"];
+        for (page, pages, product_review, status, expected_foot1, expected_foot2) in [
+            (1, 1, true, None, "                  1/1", "HOLD K1 HOME"),
+            (1, 3, false, None, "                  1/3", "HOLD K1 HOME"),
+            (
+                1,
+                2,
+                true,
+                Some("K1/K2 MOVE  BOTH OK"),
+                "K1/K2 MOVE  BOTH OK",
+                "HOLD K1 HOME",
+            ),
+        ] {
+            let page_value = Page {
+                title: None,
+                lines: &lines,
+                page,
+                pages,
+                status,
+            };
+            let mut composed = layout::compose(&page_value);
+            apply_contextual_footer(&mut composed, &page_value, product_review);
+            assert_eq!(composed.footer[0], expected_foot1);
+            assert_eq!(composed.footer[1], expected_foot2);
         }
     }
 

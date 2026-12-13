@@ -316,49 +316,52 @@ supersedes an incomplete multipart set; a shape change alone is not container da
 
 One block per page, in draw order. `PAGE n/m (rows=6)` carries the page number and the
 required Unified profile selector; the physical Unified body budget is ten wrapped rows.
-`000|` is the repeated 2x chain title, followed by the body rows. `FOOT1|` is the contextual
-action row, and `FOOT2|` is the home hint. Multi-page review footers do not repeat the page
-number: pages before the last show `K1 BACK K2 NEXT`, and the final page shows
-`K1 BACK BOTH SIGN`.
+`000|` is the repeated 2x chain title, followed by the body rows. `FOOT1|` keeps the full
+contextual action. `FOOT2|` combines `HOLD K1 HOME` with the right-aligned `n/m`, padded
+to 21 columns. Single-page and non-review footers keep their existing shape.
 
-The example below is real `--dump-pages` output for `tests/fixtures/sparrow_signet_12k.psbt`.
-The 12,437-byte fixture was encoded as 63 `crypto-psbt` multipart frames with
-`UrMultipartEncoder` (200 B fragment cap), then reviewed with `--rows 6 --network testnet
---mfp f3b9960b --seed-hex 07` repeated 64 times:
+The example below is the real stdout of the host binary for
+`tests/fixtures/sparrow_frames.txt`, generated with:
+
+```bash
+SHLOSILO_LIMITS=luckyfox cargo build --offline -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox
+seed=$(printf '07%.0s' $(seq 1 64))
+SHLOSILO_LIMITS=luckyfox ./target/debug/shlosilo-flux-luckyfox \
+  --dump-pages --in tests/fixtures/sparrow_frames.txt --rows 6 \
+  --network testnet --mfp f3b9960b --seed-hex "$seed"
+```
 
 ```text
 PAGE 1/2 (rows=6)
 000|BITCOIN
 001|IN 1 / OUT 2
-002|SEND 1000 SATS
-003|FEE >= 70 SATS
-004|TO:
-005|tb1qsqft0jlvgzskc06xa
-006|zx7cmkngc2gtpuwlhmmyt
-007|CHANGE 650087 SATS
-008|FEE RATE ~0.50 SAT/VB
-009|LOCKTIME 319336
-010|HEIGHT
+002|FEE >= 70 SATS
+003|CHANGE 649017 SATS
+004|TO YOU 500 SATS
+005|FEE RATE ~0.50 SAT/VB
+006|LOCKTIME 329315
+007|HEIGHT
+008|REPLACEABLE YES
+009|TO YOU 500 SATS
 FOOT1|K1 BACK K2 NEXT
-FOOT2|HOLD K1 HOME
+FOOT2|HOLD K1 HOME      1/2
 
 PAGE 2/2 (rows=6)
 000|BITCOIN
-001|REPLACEABLE YES
-002|SEND 1000 SATS
-003|tb1qsqft0jlvgzskc06xa
-004|zx7cmkngc2gtpuwlhmmyt
-005|CHANGE 650087 SATS
-006|tb1q3sumufg45npqhjzs5
-007|mjlrknzx8fcw7xhysd52m
+001|tb1qmtkx2x9h9aujew23n
+002|ck578g83z7cpuk06rwktc
+003|CHANGE 649017 SATS
+004|tb1qn6g3u4cp7zsxf22cd
+005|z3f8fmrtxgf4xuuanaped
 FOOT1|K1 BACK BOTH SIGN
-FOOT2|HOLD K1 HOME
+FOOT2|HOLD K1 HOME      2/2
 
 ```
 
 Those rows are what the panel paints: both go through `layout::compose`, so a dump cannot
-drift from the glass. The page number belongs to the `PAGE n/m` header; the footer rows carry
-only the contextual action and the home hint.
+drift from the glass. The `PAGE n/m` header remains the page identity; on multi-page review
+the footer repeats `n/m` beside the home hint so the continuation cue is visible on the
+physical footer row.
 
 ### The wrapping rule
 

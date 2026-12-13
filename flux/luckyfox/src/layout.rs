@@ -243,17 +243,20 @@ fn first_token_exceeds(text: &str, cols: usize) -> bool {
 /// so a dump of this row is the row. A status that does not fit beside the indicator is cut
 /// at the cell boundary rather than allowed to overwrite the page number: the page number is
 /// what tells the operator there is more to read.
-pub fn footer_text(page: &Page<'_>) -> String {
-    let indicator = format!("{}/{}", page.page, page.pages);
+pub fn footer_text_with_status(status: &str, page: usize, pages: usize) -> String {
+    let indicator = format!("{page}/{pages}");
     let mut text = String::with_capacity(BODY_COLS);
-    if let Some(status) = page.status {
-        let room = BODY_COLS.saturating_sub(indicator.chars().count() + 1);
-        text.push_str(clip_chars(status, room));
-    }
+    let room = BODY_COLS.saturating_sub(indicator.chars().count() + 1);
+    text.push_str(clip_chars(status, room));
     let used = text.chars().count() + indicator.chars().count();
     text.extend(core::iter::repeat_n(' ', BODY_COLS.saturating_sub(used)));
     text.push_str(&indicator);
     text
+}
+
+/// The footer row's text for a shell page, preserving its optional status slot.
+pub fn footer_text(page: &Page<'_>) -> String {
+    footer_text_with_status(page.status.unwrap_or(""), page.page, page.pages)
 }
 
 /// The home-hint footer row: long-press K1 returns home unless the page already says how.
@@ -691,6 +694,42 @@ mod tests {
         assert_eq!(composed.footer[0], footer_text(&page));
         assert_eq!(composed.footer[1], "HOLD K1 HOME");
         assert_eq!(ROWS_MAX, 11);
+    }
+
+    #[test]
+    fn footer_status_helper_combines_home_hint_with_right_aligned_page_number() {
+        for (page, pages, expected) in [
+            (1, 2, "HOLD K1 HOME      1/2"),
+            (3, 3, "HOLD K1 HOME      3/3"),
+        ] {
+            let footer = footer_text_with_status("HOLD K1 HOME", page, pages);
+            assert_eq!(footer, expected);
+            assert_eq!(footer.chars().count(), BODY_COLS);
+        }
+    }
+
+    #[test]
+    fn footer_text_reuses_the_status_helper_and_keeps_empty_status_layout() {
+        let lines = ["a"];
+        let with_status = Page {
+            title: None,
+            lines: &lines,
+            page: 1,
+            pages: 2,
+            status: Some("K1 BACK K2 NEXT"),
+        };
+        assert_eq!(
+            footer_text(&with_status),
+            footer_text_with_status("K1 BACK K2 NEXT", 1, 2)
+        );
+        assert_eq!(footer_text(&with_status), "K1 BACK K2 NEXT   1/2");
+
+        let without_status = page(&lines, 1, 1);
+        assert_eq!(
+            footer_text(&without_status),
+            footer_text_with_status("", 1, 1)
+        );
+        assert_eq!(footer_text(&without_status), "                  1/1");
     }
 
     #[test]

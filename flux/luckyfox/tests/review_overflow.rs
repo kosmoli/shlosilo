@@ -174,15 +174,20 @@ fn parse_review_pages(stdout: &str) -> Vec<DumpPage> {
                 panic!("unexpected review line: {line:?}");
             }
         }
-        let expected_foot1 = if total == 1 {
-            "                  1/1"
-        } else if number == total {
-            "K1 BACK BOTH SIGN"
+        if total == 1 {
+            assert_eq!(foot1.as_deref(), Some("                  1/1"));
+            assert_eq!(foot2.as_deref(), Some("HOLD K1 HOME"));
         } else {
-            "K1 BACK K2 NEXT"
-        };
-        assert_eq!(foot1.as_deref(), Some(expected_foot1));
-        assert_eq!(foot2.as_deref(), Some("HOLD K1 HOME"));
+            let expected_foot1 = if number == total {
+                "K1 BACK BOTH SIGN"
+            } else {
+                "K1 BACK K2 NEXT"
+            };
+            let expected_foot2 = format!("HOLD K1 HOME      {number}/{total}");
+            assert_eq!(foot1.as_deref(), Some(expected_foot1));
+            assert_eq!(foot2.as_deref(), Some(expected_foot2.as_str()));
+            assert_eq!(expected_foot2.chars().count(), 21);
+        }
         pages.push(DumpPage {
             number,
             total,

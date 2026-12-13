@@ -564,8 +564,8 @@ fn product_dry_run_marks_psbt_change_from_the_live_key_session() {
         review_pages[1]
     );
     assert!(
-        review_pages[0].contains("FOOT1|K1 BACK K2 NEXT\n")
-            && review_pages[1].contains("FOOT1|K1 BACK BOTH SIGN\n"),
+        review_pages[0].ends_with("FOOT1|K1 BACK K2 NEXT\nFOOT2|HOLD K1 HOME      1/2")
+            && review_pages[1].ends_with("FOOT1|K1 BACK BOTH SIGN\nFOOT2|HOLD K1 HOME      2/2"),
         "the review footers drifted:\n{stdout}"
     );
     assert!(

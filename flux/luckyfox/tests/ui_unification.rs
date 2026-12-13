@@ -229,21 +229,28 @@ fn assert_two_footer_layout(pages: &[DumpPage]) {
             page.number,
             page.rows.len()
         );
-        assert_eq!(
-            page.foot2, "HOLD K1 HOME",
-            "page {} footer: {page:#?}",
-            page.number
-        );
+        if page.total == 1 {
+            assert_eq!(page.foot1, "                  1/1");
+            assert_eq!(page.foot2, "HOLD K1 HOME");
+            continue;
+        }
         let expected_status = if page.number == page.total {
             "K1 BACK BOTH SIGN"
         } else {
             "K1 BACK K2 NEXT"
         };
-        assert!(
-            page.foot1.starts_with(expected_status),
-            "page {} footer must start with {expected_status:?}: {page:#?}",
+        assert_eq!(
+            page.foot1, expected_status,
+            "page {} footer action: {page:#?}",
             page.number
         );
+        let expected_foot2 = format!("HOLD K1 HOME      {}/{}", page.number, page.total);
+        assert_eq!(
+            page.foot2, expected_foot2,
+            "page {} footer status: {page:#?}",
+            page.number
+        );
+        assert_eq!(page.foot2.chars().count(), 21);
     }
 }
 
@@ -391,6 +398,7 @@ fn luckyfox_dump_pages_uses_unified_eth_review_and_two_footers() {
 
 fn assert_typed_data_dump_pages(output: &Output) {
     let pages = successful_pages(output);
+    assert_two_footer_layout(&pages);
     for page in &pages {
         assert_eq!(
             page.rows[0], "ETHEREUM",
@@ -400,11 +408,6 @@ fn assert_typed_data_dump_pages(output: &Output) {
         assert!(
             page.rows.len() <= BODY_ROWS_MAX,
             "the typed-data review exceeded the carrier body: {page:#?}"
-        );
-        assert_eq!(
-            page.foot2, "HOLD K1 HOME",
-            "page {} footer: {page:#?}",
-            page.number
         );
     }
     assert_eq!(pages[0].rows[0], "ETHEREUM", "typed-data title: {pages:#?}");
