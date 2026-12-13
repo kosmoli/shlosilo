@@ -20,10 +20,13 @@ The carrier seam is four calls (`flux/shell/src/surface.rs`): `next_request`, `d
 | **this carrier** | *its own I/O*: the SPI panel, the two keys, the frame buffer, the text rendering, the request transport (`--in`, `--scan`, or a scanned product plate), the QR carousel (dwell, order, module blitting) | review text, page breaks, signing, UR framing |
 
 Concretely, `layout.rs` chooses the *vertical geometry*: `ROWS_MAX = 11` total wrapped row
-slots above two 1x footer rows (contextual status/`n/m` and the home hint). The optional 2x
-title consumes one of those 11 slots, leaving at most 10 further 1x rows. Which review *lines*
-appear on which page is forms' `review::page_count` / `page_span`, driven by the
-`rows_per_page` this carrier reports through `ShellConfig`. What this carrier adds on top is
+slots above two 1x footer rows (contextual status/`n/m` and the home hint). Unified review
+extracts the chain title from the first forms line and repeats it as an explicit 2x title on
+**every page**. The title consumes one slot, so forms paginates the remaining body with
+`review::page_count_with_cost` / `page_span_with_cost`, LuckyFox's `review_row_cost`, and a
+budget of **ten wrapped body rows**. `--rows 6` remains the required Unified profile selector;
+it is not the physical line budget. Legacy review keeps the full forms line sequence, the old
+`page_count` / `page_span` behavior, and `title = None`. What this carrier adds on top is
 *row* wrapping — one review line may need several rows — which `layout.rs` owns precisely
 because it is a pixel fact, not a pagination decision.
 
@@ -189,8 +192,9 @@ is not a claim of real-wallet acceptance, radio/camera behaviour, or on-device t
 ```text
 --in (one ur: frame per line)  ->  forms' fountain decoder over this carrier's pools
   or --scan (QR frames off the camera)                                    ->  Request { type_name, payload }
-   shell: forms review::build  ->  page_count / page_span (rows_per_page)
-   carrier: layout::compose    ->  wrapped rows + two footer rows, fitted to the 11-row body
+   shell: forms review::build  ->  Unified: extract title + page_count_with_cost / page_span_with_cost
+                                   (10 body rows, carrier row_cost; Legacy: old six-line spans)
+  carrier: layout::compose    ->  repeated 2x title + wrapped body rows + two footer rows
    draw (panel) or --dump-pages (stdout)      K2 = next, K1 = prev, both = confirm, K1 held = cancel
    confirm -> forms sign_reviewed_ws -> carrier emit: receipt line
                                     -> carousel: forms' UR frames -> QR at 1 px/module, n times
@@ -310,10 +314,12 @@ supersedes an incomplete multipart set; a shape change alone is not container da
 
 ### `--dump-pages` output format
 
-One block per page, in draw order. `PAGE n/m (rows=6)` carries the page number, `NNN|` is
-the wrapped row's exact text, `FOOT1|` is the contextual action row, and `FOOT2|` is the home
-hint. Multi-page review footers do not repeat the page number: pages before the last show
-`K1 BACK K2 NEXT`, and the final page shows `K1 BACK BOTH SIGN`.
+One block per page, in draw order. `PAGE n/m (rows=6)` carries the page number and the
+required Unified profile selector; the physical Unified body budget is ten wrapped rows.
+`000|` is the repeated 2x chain title, followed by the body rows. `FOOT1|` is the contextual
+action row, and `FOOT2|` is the home hint. Multi-page review footers do not repeat the page
+number: pages before the last show `K1 BACK K2 NEXT`, and the final page shows
+`K1 BACK BOTH SIGN`.
 
 The example below is real `--dump-pages` output for `tests/fixtures/sparrow_signet_12k.psbt`.
 The 12,437-byte fixture was encoded as 63 `crypto-psbt` multipart frames with
@@ -321,7 +327,7 @@ The 12,437-byte fixture was encoded as 63 `crypto-psbt` multipart frames with
 --mfp f3b9960b --seed-hex 07` repeated 64 times:
 
 ```text
-PAGE 1/3 (rows=6)
+PAGE 1/2 (rows=6)
 000|BITCOIN
 001|IN 1 / OUT 2
 002|SEND 1000 SATS
@@ -329,28 +335,25 @@ PAGE 1/3 (rows=6)
 004|TO:
 005|tb1qsqft0jlvgzskc06xa
 006|zx7cmkngc2gtpuwlhmmyt
+007|CHANGE 650087 SATS
+008|FEE RATE ~0.50 SAT/VB
+009|LOCKTIME 319336
+010|HEIGHT
 FOOT1|K1 BACK K2 NEXT
 FOOT2|HOLD K1 HOME
 
-PAGE 2/3 (rows=6)
-000|CHANGE 650087 SATS
-001|DETAILS FOLLOW
-002|FEE RATE ~0.50 SAT/VB
-003|LOCKTIME 319336
-004|HEIGHT
-005|REPLACEABLE YES
-006|SEND 1000 SATS
-FOOT1|K1 BACK K2 NEXT
-FOOT2|HOLD K1 HOME
-
-PAGE 3/3 (rows=6)
-000|tb1qsqft0jlvgzskc06xa
-001|zx7cmkngc2gtpuwlhmmyt
-002|CHANGE 650087 SATS
-003|tb1q3sumufg45npqhjzs5
-004|mjlrknzx8fcw7xhysd52m
+PAGE 2/2 (rows=6)
+000|BITCOIN
+001|REPLACEABLE YES
+002|SEND 1000 SATS
+003|tb1qsqft0jlvgzskc06xa
+004|zx7cmkngc2gtpuwlhmmyt
+005|CHANGE 650087 SATS
+006|tb1q3sumufg45npqhjzs5
+007|mjlrknzx8fcw7xhysd52m
 FOOT1|K1 BACK BOTH SIGN
 FOOT2|HOLD K1 HOME
+
 ```
 
 Those rows are what the panel paints: both go through `layout::compose`, so a dump cannot
@@ -359,16 +362,17 @@ only the contextual action and the home hint.
 
 ### The wrapping rule
 
-A review line may be a few hundred characters; one 1x row holds **21**. A line is cut into
-`ceil(len / 21)` rows at exactly 21 characters — no truncation, no filtering, no indent on
-continuation rows (an indent would spend characters the operator needs for a `bc1q…`
-address). The rows of a line, concatenated, are the line.
+A review line may be a few hundred characters; one 1x row holds **21**. Wrapping breaks
+between words when the next word fits on a row of its own; a word wider than 21 characters
+(the common `bc1q…` / Monero-address case) is hard-split at the column boundary. No text is
+truncated or filtered, and continuation rows have no indent. The rows of a line, concatenated
+with only the consumed separator spaces removed, are the line.
 
 21 is derived, not chosen: `panel::row_cols` computes it from the glass so that the last lit
 pixel of the last cell stays left of column 127 (the ring invariant). The 22nd cell would
 start at column 128, i.e. past the glass.
 
-### Vertical budget and the `--rows` ceiling
+### Vertical budget and the `--rows` profile selector
 
 ```text
 row   2   optional title slot, 2x                              16 px
@@ -379,17 +383,19 @@ row 118   footer row 2, 1x: home hint                          8 px
 row 126   last lit pixel row; row 127 stays dark
 ```
 
-Only page 1 may use the optional 2x title slot. Later pages start at `BODY_TOP` even when their first line is short; review labels such as `TO:` and `DATA: NONE` are body content, not titles.
+Unified review repeats the chain title on every page. That explicit 2x title consumes one
+of the 11 slots, leaving **ten wrapped body rows** per page. Non-review pages keep the
+optional page-1 short-title heuristic, and Legacy review keeps its unchanged line sequence
+and pagination.
 
-`--rows` is the shell's `rows_per_page` — review *lines* per page. LuckyFox Unified review
+`--rows` is a profile selector, not the Unified physical budget. LuckyFox Unified review
 requires exactly **6** (the default); any other accepted value exits 1 before request parsing
 or signing with `misconfigured: Unified review requires --rows 6`. The full **1..=11** range
 remains available to non-review modes; `--rows 12` is refused by name
 (`--rows: 12 is outside 1..=11; the 128 px glass holds 11 total wrapped row slots, including an
-optional 2x title, above the two footer rows`).
-Because `--rows` counts lines and wrapping multiplies rows, a page can still need more rows
-than the glass holds: the carrier then prints one fixed ASCII line to stderr and draws no
-truncated review —
+optional 2x title, above the two footer rows`). Unified page breaks use the ten-row body
+budget and the carrier's row-cost callback. If a page still exceeds the glass, the carrier
+prints one fixed ASCII line to stderr and draws no truncated review —
 
 ```text
 page overflow: cancelled

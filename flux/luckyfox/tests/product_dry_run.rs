@@ -132,6 +132,16 @@ fn scan_receipts(stdout: &str) -> Vec<&str> {
         .collect()
 }
 
+fn review_rows(block: &str) -> Vec<&str> {
+    block
+        .lines()
+        .filter_map(|line| {
+            let (prefix, text) = line.split_once('|')?;
+            (prefix.len() == 3 && prefix.bytes().all(|byte| byte.is_ascii_digit())).then_some(text)
+        })
+        .collect()
+}
+
 #[test]
 fn export_success_clears_the_session_before_the_next_export() {
     let script = format!(
@@ -512,20 +522,58 @@ fn product_dry_run_marks_psbt_change_from_the_live_key_session() {
         "product dry-run failed\nstderr:\n{stderr}"
     );
 
-    let page_one = stdout
+    let review_pages: Vec<&str> = stdout
         .split("\n\n")
-        .find(|block| block.starts_with("PAGE 1/") && block.contains("000|BITCOIN"))
-        .unwrap_or_else(|| panic!("the first Bitcoin review page is missing:\n{stdout}"));
-    for wanted in [
-        "003|CHANGE 649017 SATS",
-        "004|TO YOU 500 SATS",
-        "005|DETAILS ON PAGE 2",
-    ] {
-        assert!(
-            page_one.contains(wanted),
-            "page one is missing {wanted:?}:\n{page_one}"
-        );
-    }
+        .filter(|block| block.starts_with("PAGE ") && block.contains("000|BITCOIN"))
+        .collect();
+    assert_eq!(
+        review_pages.len(),
+        2,
+        "the Bitcoin review must print exactly two pages:\n{stdout}"
+    );
+    assert!(review_pages[0].starts_with("PAGE 1/2 (rows=6)\n"));
+    assert!(review_pages[1].starts_with("PAGE 2/2 (rows=6)\n"));
+    assert_eq!(
+        review_rows(review_pages[0]),
+        [
+            "BITCOIN",
+            "IN 1 / OUT 2",
+            "FEE >= 70 SATS",
+            "CHANGE 649017 SATS",
+            "TO YOU 500 SATS",
+            "FEE RATE ~0.50 SAT/VB",
+            "LOCKTIME 329315",
+            "HEIGHT",
+            "REPLACEABLE YES",
+            "TO YOU 500 SATS",
+        ],
+        "page one physical rows drifted:\n{}",
+        review_pages[0]
+    );
+    assert_eq!(
+        review_rows(review_pages[1]),
+        [
+            "BITCOIN",
+            "tb1qmtkx2x9h9aujew23n",
+            "ck578g83z7cpuk06rwktc",
+            "CHANGE 649017 SATS",
+            "tb1qn6g3u4cp7zsxf22cd",
+            "z3f8fmrtxgf4xuuanaped",
+        ],
+        "page two physical rows drifted:\n{}",
+        review_pages[1]
+    );
+    assert!(
+        review_pages[0].contains("FOOT1|K1 BACK K2 NEXT\n")
+            && review_pages[1].contains("FOOT1|K1 BACK BOTH SIGN\n"),
+        "the review footers drifted:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("DETAILS ON PAGE 2")
+            && !stdout.contains("DETAILS FOLLOW")
+            && !stdout.contains("MORE IN DETAILS"),
+        "Unified must rely on pagination without a details pointer:\n{stdout}"
+    );
     assert!(
         !stdout.contains("SEND "),
         "no output in this self-payment may be labelled send:\n{stdout}"

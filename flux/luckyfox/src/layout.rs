@@ -355,6 +355,21 @@ pub fn origins(rows: &[Row<'_>]) -> Vec<i32> {
 }
 
 #[cfg(test)]
+mod permit_test_fixtures {
+    // Dependencies of the shared `eth_lab` source used by the permit capacity pin.
+    pub const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
+    pub const USDC: &str = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
+}
+
+#[cfg(test)]
+use permit_test_fixtures::{ETH_SIGN_REQUEST_URI, USDC};
+
+#[cfg(test)]
+#[path = "../../../tests/common/eth_lab.rs"]
+#[allow(dead_code)]
+mod eth_lab_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -844,19 +859,33 @@ mod tests {
     }
 
     #[test]
-    fn standard_permit_is_a_shared_legacy_unified_physical_limit() {
+    fn standard_and_compact_permits_use_unified_physical_body_rows() {
+        use eth_lab_fixture as eth_lab;
         use shlosilo::business::review::{self, ReviewStyle, ReviewView};
 
-        fn rows_per_page(view: &ReviewView) -> Vec<usize> {
-            let count = view.lines().len();
-            let mask = view.break_mask();
-            let pages = review::page_count(count, mask, 6);
+        fn unified_body_rows(view: &ReviewView) -> Vec<usize> {
+            let lines = view.lines();
+            assert_eq!(
+                lines.first().map(|line| line.as_str()),
+                Some("ETHEREUM"),
+                "Unified extracts the chain title from the first review line"
+            );
+            let body: Vec<&str> = lines[1..].iter().map(|line| line.as_str()).collect();
+            let mask = view.break_mask() >> 1;
+            let pages =
+                review::page_count_with_cost(&body, mask, REVIEW_BODY_ROWS, review_row_cost);
             (0..pages)
                 .map(|page| {
-                    let (start, len) = review::page_span(count, mask, 6, page);
-                    view.lines()[start..start + len]
+                    let (start, len) = review::page_span_with_cost(
+                        &body,
+                        mask,
+                        REVIEW_BODY_ROWS,
+                        review_row_cost,
+                        page,
+                    );
+                    body[start..start + len]
                         .iter()
-                        .map(|line| wrap_line(line.as_str(), BODY_COLS).len())
+                        .map(|line| review_row_cost(line))
                         .sum()
                 })
                 .collect()
@@ -864,16 +893,13 @@ mod tests {
 
         let payload = include_bytes!("../../../tests/fixtures/eip712_standard_permit.cbor");
         let mut ws = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
-        let legacy = review::build_eth(payload, &mut ws).expect("Legacy permit renders");
-        let unified = review::build_eth_with_style(payload, &mut ws, ReviewStyle::Unified)
-            .expect("Unified permit renders");
-        let legacy_rows = rows_per_page(&legacy);
-        let unified_rows = rows_per_page(&unified);
-        assert_eq!(
-            legacy_rows,
-            vec![7, 12],
-            "the shared physical limit must not drift"
-        );
-        assert_eq!(legacy_rows, unified_rows, "per-page parity must hold");
+        let standard = review::build_eth_with_style(payload, &mut ws, ReviewStyle::Unified)
+            .expect("Unified standard permit renders");
+        assert_eq!(unified_body_rows(&standard), vec![9, 9]);
+
+        let compact_payload = eth_lab::typed_data_request(&eth_lab::typed_data_permit_doc());
+        let compact = review::build_eth_with_style(&compact_payload, &mut ws, ReviewStyle::Unified)
+            .expect("Unified compact permit renders");
+        assert_eq!(unified_body_rows(&compact), vec![10, 6]);
     }
 }
