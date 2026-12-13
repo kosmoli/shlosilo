@@ -878,7 +878,7 @@ Add a failing regression at the real composition boundary, fix the root cause, r
 
 **Step 1: Write failing tests.**
 
-Pin exact spans for a three-line page with costs `[2, 3, 1]` and budget 5: page 1 holds the first two lines, page 2 holds the third. Pin glue: a line with `no_break_before` cannot open a page, so the break moves back. Pin a single over-budget line: pagination advances one line and the carrier remains responsible for fail-closed overflow. Pin `page_count_with_cost` and `page_span_with_cost` agree for every page.
+Pin exact spans for a three-line page with costs `[2, 3, 1]` and budget 5: page 1 holds the first two lines, page 2 holds the third. Pin glue: a line with `no_break_before` cannot open a page, so the break moves back. Pin a single over-budget line: pagination advances one line and the carrier remains responsible for fail-closed overflow. Pin empty input as count 1 / span `(0,0)`, and zero-budget non-empty input as one non-empty line per page with contiguous coverage through `lines.len()` regardless of whether `row_cost` returns zero. Pin `page_count_with_cost` and `page_span_with_cost` agree for every page.
 
 **Step 2: Run and verify failure.**
 
@@ -947,29 +947,34 @@ Delete the `+N MORE IN DETAILS` block, the final pointer pushes, and the `page_t
 
 Run the same three test targets plus `cargo fmt --all -- --check`. Expected: zero failures; Legacy baselines unchanged.
 
-### Task 10.5.3: Add `ReviewLayout` and explicit `Page.title`
+### Task 10.5.3: Integrate shell and LuckyFox physical layout
 
-**Objective:** Extend the shell seam without changing Legacy behavior.
+**Objective:** Extend the shell seam and implement the real LuckyFox row-cost/title composer in one independently green task.
 
 **Files:**
-- Modify: `flux/shell/src/surface.rs`
-- Modify: `flux/shell/src/flow.rs`
+- Modify: `flux/shell/src/surface.rs`, `flux/shell/src/flow.rs`
 - Modify/Test: `flux/shell/tests/review_gate.rs`, `flux/shell/tests/single_request.rs`
+- Modify: `flux/luckyfox/src/layout.rs`, `flux/luckyfox/src/carrier.rs`, `flux/luckyfox/src/main.rs`
+- Test: `flux/luckyfox/src/layout.rs`, `flux/luckyfox/tests/ui_unification.rs`, `flux/luckyfox/tests/xmr_review_pages.rs`
 - Constructor sweep: every `Page` and `ShellConfig` literal listed in the inventory
 
-**Step 1: Write failing shell tests.**
+**Step 1: Write failing shell and layout tests.**
 
-Add a scripted Unified request whose body lines have known row costs. Assert every drawn page has `title = Some("BITCOIN")`, `lines` excludes the title, the break mask is shifted by one, and pages use the physical budget. Add a Legacy request asserting `title = None`, the title remains in `lines`, and the old six-line spans are unchanged. Assert Unified without `ReviewLayout` is `Misconfigured` before draw/sign.
+Shell: add a scripted Unified request whose body lines have known row costs. Assert every drawn page has `title = Some("BITCOIN")`, `lines` excludes the title, the break mask is shifted by one, and pages use the physical budget. Add a Legacy request asserting `title = None`, the title remains in `lines`, and old six-line spans are unchanged. Assert Unified without `ReviewLayout` is `Misconfigured` before draw/sign.
+
+LuckyFox: assert `review_row_cost(line) == wrap_line(line, BODY_COLS).len()` for empty lines, word boundaries, overlong tokens, non-ASCII input, and every real fixture line. Assert `REVIEW_BODY_ROWS == 10`. Compose `title = Some("ETHEREUM")` with body `["TO:", "DATA: NONE"]`: both body rows are 1x at `BODY_TOP`; the title is the only 2x row. Assert title plus ten body rows fits and title plus eleven overflows fail-closed. Assert pages without `title` keep the existing optional-title behavior. Update the real BTC/ETH/XMR carrier receipts to two pages each, title on every page, no pointer, and body rows BTC `[10,6]`, ETH `[10,5]`, XMR `[10,7]`.
 
 **Step 2: Run and verify red.**
 
 ```bash
 SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-shell --test review_gate --test single_request
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox layout::tests
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --test ui_unification --test xmr_review_pages
 ```
 
-Expected: missing fields / missing physical pagination.
+Expected: missing fields / row-cost API / explicit-title behavior.
 
-**Step 3: Implement the frozen structs and wire the Unified path.**
+**Step 3: Implement the frozen structs, shell wiring, and carrier composer.**
 
 ```rust
 pub struct ReviewLayout {
@@ -982,64 +987,38 @@ pub review_layout: Option<ReviewLayout>,
 pub title: Option<&'a str>,
 ```
 
-For Unified, require `review_layout`, extract `view.lines()[0]` as the title, paginate `&view.lines()[1..]` with `view.break_mask() >> 1` and the new forms functions, and set `Page.title` on every page. Legacy keeps full `view.lines()`, old pagination, and `title = None`. Update all 27 shell `Page` literals and 16 `ShellConfig` literals in the same task. Legacy constructors use `review_layout: None`; LuckyFox Unified constructors use the real layout from Task 10.5.4; shell Unified tests use a deterministic test layout with `body_rows = 10`.
+For Unified, require `review_layout`, extract `view.lines()[0]` as title, stage `&view.lines()[1..]` into a fixed `[&str; REVIEW_LINES_MAX]` stack array (no allocation and no forms API change to accept `Line`), paginate that body slice with `view.break_mask() >> 1` and the new forms functions, and set `Page.title` on every page. Legacy keeps full `view.lines()`, old pagination, and `title = None`.
+
+Add `REVIEW_BODY_ROWS = ROWS_MAX - 1` and `review_row_cost` in LuckyFox layout. `compose_with_selection` pushes `page.title` as the first 2x row when present; only use the old short-first-line heuristic when `page.title.is_none()`. Overflow remains measured against `ROWS_MAX`.
+
+Update all 27 shell `Page` literals and 16 `ShellConfig` literals in this task. Legacy constructors use `review_layout: None`; all six LuckyFox Unified constructors use `Some(ReviewLayout { body_rows: REVIEW_BODY_ROWS, row_cost: review_row_cost })`; shell Unified tests use a deterministic module-level `fn` row-cost with `body_rows = 10`. Desktop and `single_request.rs` stay Legacy/None. Do not touch the `ui_unification.rs` string tripwire or the unrelated pico2/FFI `Page` types.
 
 **Step 4: Verify green and commit.**
 
-Run both shell test targets, `cargo clippy --offline -p shlosilo-flux-shell --all-targets --no-deps -- -D warnings`, and `cargo fmt --all -- --check`. Expected: zero failures; no constructor omitted.
+Run all three commands above, `cargo test --offline -p shlosilo-flux-desktop`, `cargo clippy --offline -p shlosilo-flux-shell -p shlosilo-flux-luckyfox -p shlosilo-flux-desktop --all-targets --no-deps -- -D warnings`, and `cargo fmt --all -- --check`. Expected: zero failures; no constructor omitted; Legacy shell/desktop tests unchanged.
 
-### Task 10.5.4: LuckyFox row cost, explicit title composer, and production wiring
+---
 
-**Objective:** Make the real carrier supply the physical layout and draw the repeated title.
+### Task 10.5.4: Migrate capacity fixtures, overflow tests, and snapshots
+
+**Objective:** Pin the approved capacity limits and migrate overflow/dry-run/README snapshots; real BTC/ETH/XMR page receipts are owned by Task 10.5.3.
 
 **Files:**
-- Modify: `flux/luckyfox/src/layout.rs`
-- Modify: `flux/luckyfox/src/carrier.rs`
-- Modify: `flux/luckyfox/src/main.rs`
-- Test: `flux/luckyfox/src/layout.rs`, `flux/luckyfox/tests/ui_unification.rs`
+- Modify: `flux/luckyfox/tests/review_overflow.rs`
+- Modify: `flux/luckyfox/tests/product_dry_run.rs`
+- Modify: `flux/luckyfox/src/layout.rs` standard-permit test only
+- Modify: `flux/luckyfox/README.md`
+- Test fixtures: existing EIP-712 fixtures and the real BTC/ETH/XMR fixtures migrated in Task 10.5.3
 
-**Step 1: Write failing layout/carrier tests.**
+**Step 1: Add exact capacity and snapshot assertions.**
 
-Assert `review_row_cost(line) == wrap_line(line, BODY_COLS).len()` for empty lines, word boundaries, overlong tokens, non-ASCII input, and every real fixture line. Assert `REVIEW_BODY_ROWS == 10`. Compose a page with `title = Some("ETHEREUM")` and body `["TO:", "DATA: NONE"]`: both body rows are 1x and start at `BODY_TOP`; the title is the only 2x row. Assert a title plus ten body rows fits and title plus eleven overflows fail-closed. Assert pages without `title` keep the existing optional-title behavior.
+The standard four-domain permit renders two pages with body rows `[9, 9]`; the compact-domain permit remains `[10, 6]`. Re-run every former EIP-712 capacity counterexample and record its new body-row pages. Overflow tests must still prove no truncated review, no payload leakage, and no sign/emit on overflow. Product dry-run snapshots must show repeated titles, no pointers, and the new page counts. Keep `dump-pages: done` and no `page overflow` on successful dumps.
 
 **Step 2: Run and verify red.**
 
 ```bash
 SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox layout::tests
-SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --test ui_unification
-```
-
-Expected: missing `review_row_cost` / `REVIEW_BODY_ROWS` / explicit-title behavior.
-
-**Step 3: Implement the carrier side.**
-
-Add `REVIEW_BODY_ROWS = ROWS_MAX - 1` and `review_row_cost`. Refactor `compose_with_selection` to push `page.title` as the first 2x row when present; only use the old short-first-line heuristic when `page.title.is_none()`. Keep overflow measured against `ROWS_MAX`. Set all four LuckyFox `main.rs` `ShellConfig` literals and both `carrier.rs` test configs to `Some(ReviewLayout { body_rows: REVIEW_BODY_ROWS, row_cost: review_row_cost })`.
-
-**Step 4: Verify green and commit.**
-
-Run the two commands above, `cargo clippy --offline -p shlosilo-flux-luckyfox --all-targets --no-deps -- -D warnings`, and `cargo fmt --all -- --check`. Expected: zero failures.
-
-### Task 10.5.5: Migrate real carrier receipts and capacity fixtures
-
-**Objective:** Pin the approved page layouts and re-measure the true overflow set.
-
-**Files:**
-- Modify: `flux/luckyfox/tests/ui_unification.rs`
-- Modify: `flux/luckyfox/tests/xmr_review_pages.rs`
-- Modify: `flux/luckyfox/tests/review_overflow.rs`
-- Modify: `flux/luckyfox/tests/product_dry_run.rs`
-- Modify: `flux/luckyfox/src/layout.rs` standard-permit test
-- Modify: `flux/luckyfox/README.md`
-- Test fixtures: existing `sparrow_frames.txt`, `eth_req.txt`, `xmr_txunsigned_frames.txt`, EIP-712 fixtures
-
-**Step 1: Add exact real-fixture assertions.**
-
-BTC and ETH must each render two pages; XMR two pages. Every page starts with the chain title. No page contains a pointer. BTC body rows are `[10, 6]`, ETH `[10, 5]`, XMR `[10, 7]`. The standard four-domain permit renders two pages with body rows `[9, 9]`; the compact-domain permit remains `[10, 6]`. Keep `dump-pages: done`, no `page overflow`, and no payload leakage assertions.
-
-**Step 2: Run and verify red.**
-
-```bash
-SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --test ui_unification --test xmr_review_pages --test review_overflow --test product_dry_run
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --test review_overflow --test product_dry_run
 ```
 
 Expected: old page counts / pointer expectations fail.
@@ -1050,9 +1029,9 @@ Replace the old standard-permit overflow pin with the new green physical-layout 
 
 **Step 4: Verify green and commit.**
 
-Run the four test targets, the full LuckyFox package tests, and fmt. Expected: zero failures; every former overflow fixture is explicitly green or red with measured row counts.
+Run the commands above, the full LuckyFox package tests, and fmt. Expected: zero failures; every former overflow fixture is explicitly green or red with measured row counts.
 
-### Task 10.5.6: Full verification and device regression
+### Task 10.5.5: Full verification and device regression
 
 **Objective:** Prove the integrated change on host, CI, and the real panel.
 

@@ -119,6 +119,7 @@ Legacy 审阅继续传完整 `view.lines()`、旧分页函数、`title: None`。
 的 compose overflow fail-closed，禁止截断或静默丢行。
 
 - 单行成本 `> body_rows`：允许分页推进一行，但该页必须 overflow/cancel。
+- `row_budget == 0` 且 `lines` 非空：无论 `row_cost` 是否返回 0，都逐行推进；`page_count == lines.len()`，每页 span 为 `(i, 1)`，不得产生空页。空输入仍为 count 1 / span `(0, 0)`。
 - 任意正文页 `> 10` 行：不得绘制可确认页。
 - 不新增 compact renderer，不抬高共享 `REVIEW_LINES_MAX`。
 - 所有 risk flags、金额、地址、签名与 zeroization 语义不变。
