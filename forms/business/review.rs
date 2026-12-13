@@ -122,8 +122,7 @@ pub const HIGH_FEE_SATS: u64 = 1_000_000;
 /// The existing entry points remain Legacy wrappers. Unified selects the
 /// summary-first chain presentation without changing parsed values. It may
 /// surface additional summary-only risk flags, such as an unknown script
-/// shown in the summary. The current Unified pointer contract requires the
-/// carrier's six-row page budget; the shell rejects other budgets.
+/// shown in the summary. Continuation is owned by the carrier's paginator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewStyle {
     Legacy,
@@ -813,7 +812,6 @@ struct BtcReviewFacts {
     first_foreign: heapless::String<REVIEW_LINE_MAX>,
     first_foreign_unknown: bool,
     details_unknown: bool,
-    foreign_details_count: usize,
     foreign: u128,
     foreign_count: usize,
     change: u128,
@@ -880,7 +878,6 @@ fn collect_btc_facts(
     let mut first_foreign = heapless::String::<REVIEW_LINE_MAX>::new();
     let mut first_foreign_unknown = false;
     let mut details_unknown = false;
-    let mut foreign_details_count = 0usize;
     let mut foreign = 0u128;
     let mut foreign_count = 0usize;
     let mut change = 0u128;
@@ -959,9 +956,6 @@ fn collect_btc_facts(
                 first_foreign = address.clone();
             }
             if detail_row {
-                if owner == Ownership::Foreign {
-                    foreign_details_count += 1;
-                }
                 outputs
                     .push(BtcOutputFact {
                         value: out.value,
@@ -1034,7 +1028,6 @@ fn collect_btc_facts(
         first_foreign,
         first_foreign_unknown,
         details_unknown,
-        foreign_details_count,
         foreign,
         foreign_count,
         change,
@@ -1150,155 +1143,8 @@ fn render_btc_legacy(facts: &BtcReviewFacts) -> Result<ReviewView> {
     Ok(view)
 }
 
-/// LuckyFox's physical review budget: eleven wrapped rows total, including the
-/// optional 2x title, at twenty-one body columns. Forms cannot import the
-/// carrier, so these values deliberately mirror `flux/luckyfox/src/layout.rs`.
-#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
-const UNIFIED_SUMMARY_ROWS_MAX: usize = 11;
-/// LuckyFox's current product pagination: six body rows per page.
-#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
-const UNIFIED_SUMMARY_LINES_MAX: usize = 6;
-#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
-const UNIFIED_SUMMARY_COLS: usize = 21;
-
-/// Upper bound on the rows LuckyFox needs for one ASCII review line. This
-/// mirrors its word-wrap rule without allocating; non-ASCII input falls back to
-/// one row per character, which is conservative.
-///
-/// Accepted Minor: this bound, the test-local mirror and LuckyFox's layout stay
-/// separate; parity is pinned by tests rather than a shared geometry module.
-#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
-fn unified_wrapped_rows_upper_bound(line: &str) -> usize {
-    if line.is_empty() {
-        return 1;
-    }
-    if !line.is_ascii() {
-        return line.chars().count();
-    }
-    let mut rest = line.as_bytes();
-    let mut rows = 0usize;
-    loop {
-        if rest.len() <= UNIFIED_SUMMARY_COLS {
-            return rows.saturating_add(1);
-        }
-        let mut break_at = None;
-        for (index, byte) in rest[..UNIFIED_SUMMARY_COLS].iter().enumerate() {
-            if *byte == b' ' {
-                break_at = Some(index);
-            }
-        }
-        if let Some(index) = break_at {
-            if index > 0 {
-                let next = &rest[index + 1..];
-                let next = &next[next
-                    .iter()
-                    .position(|byte| *byte != b' ')
-                    .unwrap_or(next.len())..];
-                let token_len = next
-                    .iter()
-                    .position(|byte| *byte == b' ')
-                    .unwrap_or(next.len());
-                if token_len <= UNIFIED_SUMMARY_COLS {
-                    rows = rows.saturating_add(1);
-                    rest = next;
-                    continue;
-                }
-            }
-        }
-        rows = rows.saturating_add(1);
-        rest = &rest[UNIFIED_SUMMARY_COLS..];
-        if rest.is_empty() {
-            return rows;
-        }
-    }
-}
-
-#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
-fn unified_summary_rows_upper_bound(view: &ReviewView) -> usize {
-    view.lines()
-        .iter()
-        .fold(0usize, |rows, line| {
-            rows.saturating_add(unified_wrapped_rows_upper_bound(line.as_str()))
-        })
-        // One spare row keeps the bound conservative against future wording
-        // changes without under-estating carrier row usage.
-        .saturating_add(1)
-}
-
-#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
-fn unified_summary_fits(page_two: &ReviewView, follow: &ReviewView) -> bool {
-    page_two.lines().len() == UNIFIED_SUMMARY_LINES_MAX
-        && follow.lines().len() == UNIFIED_SUMMARY_LINES_MAX
-        && unified_summary_rows_upper_bound(page_two) <= UNIFIED_SUMMARY_ROWS_MAX
-        && unified_summary_rows_upper_bound(follow) <= UNIFIED_SUMMARY_ROWS_MAX
-}
-
-#[cfg(all(
-    test,
-    any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr")
-))]
-mod unified_summary_fit_pins {
-    use super::*;
-
-    #[test]
-    fn five_semantic_lines_do_not_claim_page_two() {
-        let mut summary = ReviewView::new();
-        for line in [
-            "BITCOIN",
-            "IN 1 / OUT 1",
-            "FEE >= 70 SATS",
-            "CHANGE 1 SATS",
-            "DETAILS ON PAGE 2",
-        ] {
-            summary.push_str(line).expect("a short review line fits");
-        }
-        assert_eq!(summary.lines().len(), 5);
-        assert!(
-            !unified_summary_fits(&summary, &summary),
-            "a short summary must use DETAILS FOLLOW instead of inventing page 2"
-        );
-    }
-
-    #[test]
-    fn six_short_semantic_lines_fit() {
-        let mut summary = ReviewView::new();
-        for line in [
-            "BITCOIN",
-            "IN 1 / OUT 2",
-            "FEE >= 70 SATS",
-            "CHANGE 1 SATS",
-            "TO YOU 1 SATS",
-            "DETAILS ON PAGE 2",
-        ] {
-            summary.push_str(line).expect("a short review line fits");
-        }
-        assert_eq!(summary.lines().len(), UNIFIED_SUMMARY_LINES_MAX);
-        assert!(unified_summary_fits(&summary, &summary));
-    }
-
-    #[test]
-    fn six_semantic_lines_can_still_overflow_wrapped_rows() {
-        let mut summary = ReviewView::new();
-        for _ in 0..UNIFIED_SUMMARY_LINES_MAX {
-            summary
-                .push_str("abcdefghijklmnopqrstuvwxyzabcdefghijklmnop")
-                .expect("a 42-character review line fits");
-        }
-        assert_eq!(summary.lines().len(), UNIFIED_SUMMARY_LINES_MAX);
-        assert!(unified_summary_rows_upper_bound(&summary) > UNIFIED_SUMMARY_ROWS_MAX);
-        assert!(
-            !unified_summary_fits(&summary, &summary),
-            "six semantic lines must still fail when their wrapped rows exceed the glass"
-        );
-    }
-}
-
 #[cfg(feature = "chain-btc")]
-fn render_btc_summary(
-    facts: &BtcReviewFacts,
-    unified_flags: u16,
-    page_two: bool,
-) -> Result<ReviewView> {
+fn render_btc_summary(facts: &BtcReviewFacts, unified_flags: u16) -> Result<ReviewView> {
     let mut summary = ReviewView::new();
     summary.push_str("BITCOIN")?;
     push_btc_unified_warnings(&mut summary, unified_flags)?;
@@ -1315,12 +1161,6 @@ fn render_btc_summary(
         summary.glue_next_line();
         summary.push_str_preserve_case(facts.first_foreign.as_str())?;
     }
-    if facts.foreign_details_count > 1 {
-        summary.push_fmt(format_args!(
-            "+{} MORE IN DETAILS",
-            facts.foreign_details_count - 1
-        ))?;
-    }
     if facts.change_count > 0 {
         summary.push_fmt(format_args!("CHANGE {} SATS", facts.change))?;
     }
@@ -1333,16 +1173,11 @@ fn render_btc_summary(
             facts.unclassified_count
         ))?;
     }
-    summary.push_str(if page_two {
-        "DETAILS ON PAGE 2"
-    } else {
-        "DETAILS FOLLOW"
-    })?;
     Ok(summary)
 }
 
-/// Unified BTC: a wrapped-row-safe summary followed by the shared detail
-/// facts. Risk rows appear once, at the top of the summary.
+/// Unified BTC: a summary followed by the shared detail facts. Risk rows
+/// appear once, at the top of the summary.
 #[cfg(feature = "chain-btc")]
 fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
     if facts.totals_overflow {
@@ -1354,10 +1189,7 @@ fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
         } else {
             0
         };
-    let page_two = render_btc_summary(facts, unified_flags, true)?;
-    let follow = render_btc_summary(facts, unified_flags, false)?;
-    let summary_fits = unified_summary_fits(&page_two, &follow);
-    let summary = if summary_fits { page_two } else { follow };
+    let summary = render_btc_summary(facts, unified_flags)?;
 
     let mut view = ReviewView::new();
     for line in summary.lines() {
@@ -2811,7 +2643,7 @@ fn render_eth_tx_legacy(facts: &EthTxFacts<'_>) -> Result<ReviewView> {
 }
 
 #[cfg(feature = "chain-eth")]
-fn render_eth_tx_summary(facts: &EthTxFacts<'_>, flags: u16, page_two: bool) -> Result<ReviewView> {
+fn render_eth_tx_summary(facts: &EthTxFacts<'_>, flags: u16) -> Result<ReviewView> {
     let mut summary = ReviewView::new();
     summary.push_str("ETHEREUM")?;
     push_chain_unified(&mut summary, facts.chain_id)?;
@@ -2833,11 +2665,6 @@ fn render_eth_tx_summary(facts: &EthTxFacts<'_>, flags: u16, page_two: bool) -> 
     push_wei(&mut summary, "VALUE", facts.amount)?;
     push_wei(&mut summary, "MAX COST", facts.max_cost)?;
     push_destination(&mut summary, facts.destination)?;
-    summary.push_str(if page_two {
-        "DETAILS ON PAGE 2"
-    } else {
-        "DETAILS FOLLOW"
-    })?;
     Ok(summary)
 }
 
@@ -2860,13 +2687,7 @@ fn render_eth_tx_unified(facts: &EthTxFacts<'_>) -> Result<ReviewView> {
         details.push_str("contract deploy")?;
     }
 
-    let page_two = render_eth_tx_summary(facts, details.flags, true)?;
-    let follow = render_eth_tx_summary(facts, details.flags, false)?;
-    let summary = if unified_summary_fits(&page_two, &follow) {
-        page_two
-    } else {
-        follow
-    };
+    let summary = render_eth_tx_summary(facts, details.flags)?;
 
     let mut view = ReviewView::new();
     for line in summary.lines().iter().chain(details.lines()) {
@@ -3054,8 +2875,7 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
 /// Both styles share the same destination walk, exact amount formatter, fold count and
 /// refusal for an over-capacity [`XmrReviewFacts::dests_listed`]. Legacy keeps the table
 /// documented on [`build_xmr`]; Unified emits `MONERO`, counts, send total, optional fee,
-/// the first destination and a details pointer, followed by change, unlock, every listed
-/// destination and the fold count.
+/// the first destination, then change, unlock, every listed destination and the fold count.
 #[cfg(feature = "chain-xmr")]
 pub fn build_xmr_with_style(
     facts: &XmrReviewFacts,
@@ -3139,15 +2959,7 @@ fn push_xmr_destination_details(
 }
 
 #[cfg(feature = "chain-xmr")]
-fn render_xmr_summary(
-    facts: &XmrReviewFacts,
-    addr_text: &[u8],
-    page_two: bool,
-) -> Result<ReviewView> {
-    let has_details = facts.change != 0
-        || facts.unlock_time != 0
-        || facts.dests_listed > 0
-        || facts.out_count > facts.dests_listed;
+fn render_xmr_summary(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
     let mut summary = ReviewView::new();
     summary.push_str("MONERO")?;
     summary.push_fmt(format_args!(
@@ -3169,28 +2981,15 @@ fn render_xmr_summary(
             summary.push_prefixed_wrapped("TO: ", address)?;
         }
     }
-    if has_details {
-        summary.push_str(if page_two {
-            "DETAILS ON PAGE 2"
-        } else {
-            "DETAILS FOLLOW"
-        })?;
-    }
     Ok(summary)
 }
 
-/// Unified XMR: a wrapped-row-safe summary followed by the same complete destination facts
-/// Legacy renders. The first destination intentionally appears in both the summary and details;
+/// Unified XMR: a summary followed by the same complete destination facts Legacy
+/// renders. The first destination intentionally appears in both the summary and details;
 /// every additional listed destination is itemized in details.
 #[cfg(feature = "chain-xmr")]
 fn render_xmr_unified(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
-    let page_two = render_xmr_summary(facts, addr_text, true)?;
-    let follow = render_xmr_summary(facts, addr_text, false)?;
-    let summary = if unified_summary_fits(&page_two, &follow) {
-        page_two
-    } else {
-        follow
-    };
+    let summary = render_xmr_summary(facts, addr_text)?;
 
     let mut view = ReviewView::new();
     for line in summary.lines() {

@@ -32,6 +32,21 @@ fn lines(view: &review::ReviewView) -> Vec<&str> {
     view.lines().iter().map(|line| line.as_str()).collect()
 }
 
+fn assert_no_details_pointers(rendered: &[&str]) {
+    assert!(
+        !rendered.contains(&"DETAILS ON PAGE 2"),
+        "Unified must rely on pagination, not a page-two pointer: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains(&"DETAILS FOLLOW"),
+        "Unified must rely on pagination, not a follow pointer: {rendered:?}"
+    );
+    assert!(
+        !rendered.iter().any(|line| line.contains("MORE IN DETAILS")),
+        "Unified must not point additional destinations to details: {rendered:?}"
+    );
+}
+
 fn legacy_btc(master_fingerprint: Option<&[u8; 4]>) -> review::ReviewView {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -91,8 +106,13 @@ fn bitcoin_unified_summary_and_details() {
     assert_eq!(unified.break_mask(), dispatched.break_mask());
 
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
+    let details_start = rendered
+        .iter()
+        .position(|line| line.starts_with("FEE RATE "))
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
     assert_eq!(
-        &rendered[..8],
+        &rendered[..details_start],
         [
             "BITCOIN",
             "IN 1 / OUT 2",
@@ -101,7 +121,6 @@ fn bitcoin_unified_summary_and_details() {
             "TO:",
             address.as_str(),
             "CHANGE 650087 SATS",
-            "DETAILS FOLLOW",
         ],
         "unified summary order: {rendered:?}"
     );
@@ -109,13 +128,18 @@ fn bitcoin_unified_summary_and_details() {
         unified.flags, legacy.flags,
         "style must not change risk flags"
     );
+    let destination_label = rendered
+        .iter()
+        .position(|line| *line == "TO:")
+        .unwrap_or_else(|| panic!("missing destination label: {rendered:?}"));
+    let destination_bit = 1u64 << (destination_label + 1);
     assert_eq!(
-        unified.break_mask() & (1 << 5),
-        1 << 5,
+        unified.break_mask() & destination_bit,
+        destination_bit,
         "the first destination stays glued to its TO: label"
     );
 
-    let details = &rendered[8..];
+    let details = &rendered[details_start..];
     for expected in [
         "FEE RATE ~0.50 SAT/VB",
         "REPLACEABLE YES",
@@ -139,7 +163,7 @@ fn bitcoin_unified_summary_and_details() {
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
-fn bitcoin_unified_overflow_points_additional_destinations_to_details() {
+fn bitcoin_unified_overflow_preserves_detail_window_without_pointers() {
     let payload = expanded_sparrow(true);
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -156,6 +180,7 @@ fn bitcoin_unified_overflow_points_additional_destinations_to_details() {
     .expect("the expanded unified BTC review builds");
 
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     for expected in [
         "WARN: SIGHASH NOT ALL",
         "WARN: FEE OVER AMOUNT",
@@ -168,26 +193,6 @@ fn bitcoin_unified_overflow_points_additional_destinations_to_details() {
             "risk line {expected:?} must appear exactly once: {rendered:?}"
         );
     }
-    let pointer = rendered
-        .iter()
-        .position(|line| *line == "DETAILS FOLLOW")
-        .unwrap_or_else(|| panic!("an over-capacity summary must not claim page 2: {rendered:?}"));
-    assert!(
-        !rendered.contains(&"DETAILS ON PAGE 2"),
-        "the summary overflowed, so page 2 would be a false pointer: {rendered:?}"
-    );
-    assert_eq!(
-        rendered[..pointer]
-            .iter()
-            .filter(|line| **line == "+2 MORE IN DETAILS")
-            .count(),
-        1,
-        "only foreign outputs inside the four-output detail window may be counted: {rendered:?}"
-    );
-    assert!(
-        !rendered.iter().any(|line| line.contains("MORE ON PAGE 2")),
-        "no additional-destination pointer may invent page 2: {rendered:?}"
-    );
     let first_warn = rendered
         .iter()
         .position(|line| line.starts_with("WARN:"))
@@ -200,7 +205,11 @@ fn bitcoin_unified_overflow_points_additional_destinations_to_details() {
         first_warn < first_send,
         "risk lines precede amounts: {rendered:?}"
     );
-    let details = &rendered[pointer + 1..];
+    let details_start = rendered
+        .iter()
+        .position(|line| line.starts_with("FEE RATE "))
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
+    let details = &rendered[details_start..];
     assert_eq!(
         details
             .iter()
@@ -217,64 +226,13 @@ fn bitcoin_unified_overflow_points_additional_destinations_to_details() {
         1,
         "the Unified detail window must contain exactly one change output: {details:?}"
     );
-    assert!(
-        !details.iter().any(|line| line.contains("MORE IN DETAILS")),
-        "the pointer text must not leak into the details: {details:?}"
-    );
-}
-
-/// Test-local mirror of LuckyFox's 21-column word wrap, used to prove the
-/// regression crosses the physical row budget rather than merely having a long
-/// semantic line.
-#[cfg(feature = "alloc-fallback")]
-fn test_wrapped_rows(line: &str, cols: usize) -> usize {
-    if line.is_empty() {
-        return 1;
-    }
-    let mut rest = line;
-    let mut rows = 0usize;
-    loop {
-        if rest.chars().count() <= cols {
-            return rows + 1;
-        }
-        let mut break_at = None;
-        for (count, (index, ch)) in rest.char_indices().enumerate() {
-            if count == cols {
-                break;
-            }
-            if ch == ' ' {
-                break_at = Some(index);
-            }
-        }
-        if let Some(index) = break_at {
-            if index > 0 {
-                let next = rest[index + 1..].trim_start_matches(' ');
-                let token = next.split(' ').next().unwrap_or("");
-                if token.chars().count() <= cols {
-                    rows += 1;
-                    rest = next;
-                    continue;
-                }
-            }
-        }
-        let cut = rest
-            .char_indices()
-            .nth(cols)
-            .map(|(index, _)| index)
-            .unwrap_or(rest.len());
-        rows += 1;
-        rest = &rest[cut..];
-        if rest.is_empty() {
-            return rows;
-        }
-    }
 }
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
-fn bitcoin_unified_wrapped_summary_overflow_uses_follow() {
-    // This fixture exceeds the six-line semantic budget and wraps past the
-    // eleven physical rows on LuckyFox's 21-column glass.
+fn bitcoin_unified_wrapped_summary_preserves_details_without_pointers() {
+    // Keep a long summary in the regression: continuation must come from pagination,
+    // never from pointer text, even when the summary wraps past one legacy page.
     let payload = expanded_sparrow(false);
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -291,29 +249,20 @@ fn bitcoin_unified_wrapped_summary_overflow_uses_follow() {
     .expect("the wrapped-row overflow review builds");
 
     let rendered = lines(&unified);
-    let pointer = rendered
+    assert_no_details_pointers(&rendered);
+    let details_start = rendered
         .iter()
-        .position(|line| *line == "DETAILS FOLLOW")
-        .unwrap_or_else(|| panic!("wrapped summary must use DETAILS FOLLOW: {rendered:?}"));
+        .position(|line| line.starts_with("FEE RATE "))
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
     assert!(
-        pointer < 11,
-        "the regression must have at most eleven semantic summary lines: {rendered:?}"
+        rendered[..details_start].iter().any(|line| line.len() > 21),
+        "the regression summary must include a line that wraps at 21 columns: {rendered:?}"
     );
     assert!(
-        rendered[..=pointer].iter().any(|line| line.len() > 21),
-        "the regression must include a line that wraps at 21 columns: {rendered:?}"
-    );
-    let wrapped_rows = rendered[..=pointer]
-        .iter()
-        .map(|line| test_wrapped_rows(line, 21))
-        .sum::<usize>();
-    assert!(
-        wrapped_rows > 11,
-        "the summary must exceed LuckyFox's eleven physical rows: rows={wrapped_rows}, {rendered:?}"
-    );
-    assert!(
-        !rendered.contains(&"DETAILS ON PAGE 2"),
-        "a wrapped summary must not claim page 2: {rendered:?}"
+        rendered[details_start..]
+            .iter()
+            .any(|line| line.starts_with("LOCKTIME ")),
+        "details must follow the wrapped summary without a pointer: {rendered:?}"
     );
 }
 
@@ -431,6 +380,7 @@ fn bitcoin_unified_foreign_total_exceeds_u64_exactly() {
     )
     .expect("the exact-total Unified BTC review builds");
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(
         rendered
             .iter()
@@ -476,8 +426,10 @@ fn bitcoin_unified_two_max_foreign_outputs_keep_exact_total() {
         ReviewStyle::Unified,
     )
     .expect("the two-max Unified BTC review builds");
+    let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(
-        lines(&unified)
+        rendered
             .iter()
             .find(|line| line.starts_with("SEND "))
             .copied(),
@@ -519,7 +471,7 @@ fn change_only_sparrow() -> Vec<u8> {
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
-fn bitcoin_unified_change_only_summary_uses_follow() {
+fn bitcoin_unified_change_only_summary_has_no_details_pointer() {
     let payload = change_only_sparrow();
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -533,22 +485,22 @@ fn bitcoin_unified_change_only_summary_uses_follow() {
     )
     .expect("the change-only Unified BTC review builds");
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(
-        &rendered[..2],
-        ["BITCOIN", "IN 1 / OUT 1"],
-        "the change-only summary must retain its header: {rendered:?}"
-    );
-    assert_eq!(
-        rendered[2], "FEE >= 1070 SATS",
-        "fee line missing or changed: {rendered:?}"
-    );
-    assert_eq!(rendered[3], "CHANGE 650087 SATS");
-    assert_eq!(
-        rendered[4], "DETAILS FOLLOW",
-        "a five-line summary must not claim page 2: {rendered:?}"
+        &rendered[..4],
+        [
+            "BITCOIN",
+            "IN 1 / OUT 1",
+            "FEE >= 1070 SATS",
+            "CHANGE 650087 SATS",
+        ],
+        "the change-only summary must retain its header and facts: {rendered:?}"
     );
     assert!(!rendered.iter().any(|line| line.starts_with("SEND ")));
-    assert!(!rendered.contains(&"DETAILS ON PAGE 2"));
+    assert!(
+        rendered.iter().any(|line| line.starts_with("FEE RATE ")),
+        "details must still follow the change-only summary: {rendered:?}"
+    );
 }
 
 /// Put two change outputs before the first foreign output, and make that
@@ -653,6 +605,7 @@ fn bitcoin_unified_flags_non_first_foreign_unknown_inside_details() {
     )
     .expect("the Unified unknown-script review builds");
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_ne!(
         unified.flags & review::flag::UNKNOWN_SCRIPT,
         0,
@@ -666,12 +619,12 @@ fn bitcoin_unified_flags_non_first_foreign_unknown_inside_details() {
         1,
         "the summary must carry exactly one unknown-script warning: {rendered:?}"
     );
-    let pointer = rendered
+    let details_start = rendered
         .iter()
-        .position(|line| *line == "DETAILS FOLLOW")
-        .unwrap();
+        .position(|line| line.starts_with("LOCKTIME "))
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
     assert_eq!(
-        rendered[pointer + 1..]
+        rendered[details_start..]
             .iter()
             .filter(|line| **line == "ADDRESS UNKNOWN")
             .count(),
@@ -712,6 +665,7 @@ fn bitcoin_unified_flags_first_foreign_unknown_outside_legacy_details() {
     )
     .expect("the Unified unknown-script review builds");
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert!(
         rendered.contains(&"ADDRESS UNKNOWN"),
         "the summary must show the neutral unknown-script words: {rendered:?}"

@@ -15,6 +15,21 @@ fn lines(view: &review::ReviewView) -> Vec<&str> {
     view.lines().iter().map(|line| line.as_str()).collect()
 }
 
+fn assert_no_details_pointers(rendered: &[&str]) {
+    assert!(
+        !rendered.contains(&"DETAILS ON PAGE 2"),
+        "Unified must rely on pagination, not a page-two pointer: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains(&"DETAILS FOLLOW"),
+        "Unified must rely on pagination, not a follow pointer: {rendered:?}"
+    );
+    assert!(
+        !rendered.iter().any(|line| line.contains("MORE IN DETAILS")),
+        "Unified must not point additional destinations to details: {rendered:?}"
+    );
+}
+
 fn direct(style: ReviewStyle, payload: &[u8]) -> review::ReviewView {
     let mut ws = review_span();
     review::build_xmr_request_with_style(
@@ -132,6 +147,7 @@ fn unified_lab_fixture_matches_through_both_entries() {
     assert_same_view(&unified, &dispatched);
 
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(unified.flags, 0);
     assert_eq!(unified.input_count, 1);
     assert_eq!(unified.output_count, 1);
@@ -143,7 +159,6 @@ fn unified_lab_fixture_matches_through_both_entries() {
                 "IN 1 / OUT 1",
                 "SEND 0.001 XMR",
                 "FEE 0.00003042 XMR",
-                "DETAILS FOLLOW",
                 "CHANGE 0.09896958 XMR",
                 "AND 1 MORE",
             ],
@@ -153,20 +168,23 @@ fn unified_lab_fixture_matches_through_both_entries() {
     }
 
     let destination = format!("TO: {LAB_ADDRESS}");
+    let details_start = rendered
+        .iter()
+        .position(|line| *line == "CHANGE 0.09896958 XMR")
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
     assert_eq!(
-        &rendered[..6],
+        &rendered[..details_start],
         [
             "MONERO",
             "IN 1 / OUT 1",
             "SEND 0.001 XMR",
             "FEE 0.00003042 XMR",
             destination.as_str(),
-            "DETAILS ON PAGE 2",
         ],
         "Unified summary order: {rendered:?}"
     );
     assert_eq!(
-        &rendered[6..],
+        &rendered[details_start..],
         [
             "CHANGE 0.09896958 XMR",
             destination.as_str(),
@@ -174,8 +192,13 @@ fn unified_lab_fixture_matches_through_both_entries() {
         ],
         "Unified details repeat the full first destination and carry change: {rendered:?}"
     );
+    let detail_destination = rendered
+        .iter()
+        .rposition(|line| *line == destination.as_str())
+        .unwrap_or_else(|| panic!("missing detail destination: {rendered:?}"));
+    let amount_bit = 1u64 << (detail_destination + 1);
     assert_ne!(
-        unified.break_mask() & (1 << 8),
+        unified.break_mask() & amount_bit,
         0,
         "the detail amount stays glued to its destination"
     );
@@ -256,6 +279,7 @@ fn unified_marks_subaddresses_and_preserves_address_case() {
     let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
         .expect("subaddress facts render");
     let rendered = lines(&view);
+    assert_no_details_pointers(&rendered);
     assert!(rendered.contains(&format!("TO: {}", texts[0]).as_str()));
     assert!(rendered.contains(&"AMOUNT 0.000001 XMR SUB"));
     assert!(!rendered.contains(&"TO: ADDRESS UNAVAILABLE"));
@@ -271,18 +295,19 @@ fn unified_details_itemize_every_listed_destination_and_count_the_tail() {
     let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
         .expect("multi-destination facts render");
     let rendered = lines(&view);
-    let pointer = rendered
+    assert_no_details_pointers(&rendered);
+    let details_start = rendered
         .iter()
-        .position(|line| *line == "DETAILS ON PAGE 2")
-        .expect("six semantic summary lines claim page two");
-    assert!(!rendered[..pointer]
+        .position(|line| *line == "CHANGE 0.000002 XMR")
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
+    assert!(!rendered[..details_start]
         .iter()
         .any(|line| line.contains(&texts[1])));
-    assert!(!rendered[..pointer]
+    assert!(!rendered[..details_start]
         .iter()
         .any(|line| line.contains(&texts[2])));
 
-    let details = &rendered[pointer + 1..];
+    let details = &rendered[details_start..];
     assert!(details.contains(&"CHANGE 0.000002 XMR"));
     assert!(details.contains(&"UNLOCK 42"));
     for (index, text) in texts.iter().enumerate() {
@@ -302,20 +327,36 @@ fn unified_details_itemize_every_listed_destination_and_count_the_tail() {
 }
 
 #[test]
-fn unified_without_fee_uses_follow() {
+fn unified_without_fee_has_no_details_pointer() {
     if review_facts::XMR_REVIEW_DESTS_MAX < 1 {
-        // This pin needs one destination to exercise the five-line fee-less summary.
+        // This pin needs one destination to exercise the fee-less summary.
         return;
     }
-    let (facts, addr_text, _) = facts_with_dests(1, 1, None, 0, 0);
+    let (facts, addr_text, texts) = facts_with_dests(1, 1, None, 0, 0);
     let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
         .expect("fee-less facts render");
     let rendered = lines(&view);
+    assert_no_details_pointers(&rendered);
     assert!(!rendered.iter().any(|line| line.starts_with("FEE ")));
+    let destination = format!("TO: {}", texts[0]);
+    let details_start = rendered
+        .iter()
+        .rposition(|line| *line == destination.as_str())
+        .unwrap_or_else(|| panic!("missing detail destination: {rendered:?}"));
     assert_eq!(
-        rendered.iter().position(|line| *line == "DETAILS FOLLOW"),
-        Some(4),
-        "a five-line summary must not invent page two: {rendered:?}"
+        &rendered[..details_start],
+        [
+            "MONERO",
+            "IN 1 / OUT 1",
+            "SEND 0.000001 XMR",
+            destination.as_str(),
+        ],
+        "a fee-less summary must retain its facts without a pointer: {rendered:?}"
+    );
+    assert_eq!(
+        &rendered[details_start..],
+        [destination.as_str(), "AMOUNT 0.000001 XMR"],
+        "destination and amount details must remain glued: {rendered:?}"
     );
 }
 
@@ -324,8 +365,10 @@ fn unified_without_destination_does_not_invent_to() {
     let facts = XmrReviewFacts::default();
     let view = review::build_xmr_with_style(&facts, &[], ReviewStyle::Unified)
         .expect("empty facts render");
+    let rendered = lines(&view);
+    assert_no_details_pointers(&rendered);
     assert_eq!(
-        lines(&view),
+        rendered,
         ["MONERO", "IN 0 / OUT 0", "SEND 0 XMR", "FEE 0 XMR",]
     );
 }
@@ -336,7 +379,8 @@ fn unified_worst_case_fits_the_profile_line_budget() {
     let (facts, addr_text, _) = facts_with_dests(max, (max + 1) as u16, Some(0), 1, 1);
     let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
         .expect("worst-case Unified facts fit the profile");
-    let expected = if max == 0 { 8 } else { 9 + 2 * max };
+    assert_no_details_pointers(&lines(&view));
+    let expected = if max == 0 { 7 } else { 8 + 2 * max };
     assert_eq!(view.lines().len(), expected);
     assert_eq!(
         view.lines().last().map(|line| line.as_str()),

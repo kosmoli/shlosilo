@@ -93,10 +93,18 @@ fn assert_legacy_baseline(name: &str, payload: &[u8], expected: &[&str], mask: u
     assert_eq!(view.flags, flags, "{name}: Legacy flags changed");
 }
 
-fn assert_no_details_pointer(rendered: &[&str]) {
+fn assert_no_details_pointers(rendered: &[&str]) {
     assert!(
-        !rendered.contains(&"DETAILS FOLLOW") && !rendered.contains(&"DETAILS ON PAGE 2"),
-        "multi-page typed-data summaries must rely on pagination, not a pointer: {rendered:?}"
+        !rendered.contains(&"DETAILS ON PAGE 2"),
+        "Unified must rely on pagination, not a page-two pointer: {rendered:?}"
+    );
+    assert!(
+        !rendered.contains(&"DETAILS FOLLOW"),
+        "Unified must rely on pagination, not a follow pointer: {rendered:?}"
+    );
+    assert!(
+        !rendered.iter().any(|line| line.contains("MORE IN DETAILS")),
+        "Unified must not point additional destinations to details: {rendered:?}"
     );
 }
 
@@ -165,7 +173,7 @@ fn assert_typed_data_legacy_parity(payload: &[u8], domain_slots: &[&str], contex
         legacy_view.break_mask(),
         "Unified must preserve Legacy's label/value glue: {context}"
     );
-    assert_no_details_pointer(&unified_rendered);
+    assert_no_details_pointers(&unified_rendered);
     assert!(
         !unified_rendered.contains(&"SIGN TYPED DATA"),
         "Unified EIP-712 must not add SIGN TYPED DATA: {context}, {unified_rendered:?}"
@@ -331,8 +339,13 @@ fn eth_unified_real_uri_summary_and_details() {
     assert_same_view(&unified, &dispatched);
 
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
+    let details_start = rendered
+        .iter()
+        .position(|line| line.starts_with("GAS LIMIT "))
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
     assert_eq!(
-        &rendered[..8],
+        &rendered[..details_start],
         [
             "ETHEREUM",
             "CHAIN 1 ETHEREUM MAINNET",
@@ -341,12 +354,11 @@ fn eth_unified_real_uri_summary_and_details() {
             "MAX COST 42000000000999 WEI",
             "TO:",
             "0x2222222222222222222222222222222222222222",
-            "DETAILS FOLLOW",
         ],
         "the real EIP-1559 URI must have the exact Unified summary: {rendered:?}"
     );
     assert_eq!(
-        &rendered[8..],
+        &rendered[details_start..],
         [
             "GAS LIMIT 21000",
             "MAX FEE 2000000000 WEI",
@@ -356,12 +368,16 @@ fn eth_unified_real_uri_summary_and_details() {
         "gas, fees, and calldata belong to Unified details: {rendered:?}"
     );
     assert_eq!(unified.flags, 0);
+    let destination_label = rendered
+        .iter()
+        .position(|line| *line == "TO:")
+        .unwrap_or_else(|| panic!("missing destination label: {rendered:?}"));
+    let destination_bit = 1u64 << (destination_label + 1);
     assert_ne!(
-        unified.break_mask() & (1 << 6),
+        unified.break_mask() & destination_bit,
         0,
         "the destination stays glued to TO:"
     );
-    assert!(!rendered.contains(&"DETAILS ON PAGE 2"));
 }
 
 #[test]
@@ -377,14 +393,15 @@ fn eth_unified_contract_creation_is_deploy() {
     );
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(rendered[0], "ETHEREUM");
     assert_eq!(rendered[2], "DEPLOY 1", "{rendered:?}");
     assert!(rendered.contains(&"TO: CONTRACT CREATION"), "{rendered:?}");
-    let pointer = rendered
+    let details_start = rendered
         .iter()
-        .position(|line| *line == "DETAILS FOLLOW")
-        .unwrap_or_else(|| panic!("missing details pointer: {rendered:?}"));
-    let details = &rendered[pointer + 1..];
+        .position(|line| line.starts_with("GAS LIMIT "))
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
+    let details = &rendered[details_start..];
     assert!(details.contains(&"DATA 5 BYTES"), "{details:?}");
     assert!(details.contains(&"CONTRACT DEPLOY"), "{details:?}");
     assert!(!details.contains(&"CALL: CONTRACT DEPLOY"), "{details:?}");
@@ -399,12 +416,13 @@ fn eth_unified_empty_calldata_contract_creation_keeps_deploy_verdict() {
     let payload = fee_market_request(1, None, 0, 100_000, 2_000_000_000, 1_000_000_000, &[]);
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(rendered[2], "DEPLOY 1", "{rendered:?}");
-    let pointer = rendered
+    let details_start = rendered
         .iter()
-        .position(|line| *line == "DETAILS FOLLOW")
-        .unwrap_or_else(|| panic!("missing details pointer: {rendered:?}"));
-    let details = &rendered[pointer + 1..];
+        .position(|line| line.starts_with("GAS LIMIT "))
+        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
+    let details = &rendered[details_start..];
     assert!(details.contains(&"DATA: NONE"), "{details:?}");
     assert!(details.contains(&"CONTRACT DEPLOY"), "{details:?}");
 
@@ -440,6 +458,7 @@ fn eth_unified_unknown_chain_stays_numeric() {
     );
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(rendered[1], "CHAIN 99999", "{rendered:?}");
     assert!(
         !rendered.iter().any(|line| line.contains("UNKNOWN")),
@@ -460,6 +479,7 @@ fn eth_unified_unknown_calldata_warns_once_before_value() {
     );
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(
         rendered
             .iter()
@@ -503,6 +523,7 @@ fn eth_unified_known_selector_uppercases_fixed_name() {
     );
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert!(rendered.contains(&"SAFETRANSFERFROM"), "{rendered:?}");
     assert!(rendered.contains(&"ARGS NOT DECODED"), "{rendered:?}");
     assert!(rendered.contains(&"SELECTOR 0X42842E0E"), "{rendered:?}");
@@ -533,6 +554,7 @@ fn eth_unified_shape_mismatch_uppercases_fixed_name() {
     );
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert!(rendered.contains(&"ERC20 TRANSFER"), "{rendered:?}");
     assert!(rendered.contains(&"SHAPE DOES NOT MATCH"), "{rendered:?}");
     assert!(rendered.contains(&"SELECTOR 0XA9059CBB"), "{rendered:?}");
@@ -555,8 +577,10 @@ fn eth_unified_personal_message_keeps_sanitized_bytes() {
     let message = b"line1\nline2\x1b[31m";
     let payload = personal_request(message);
     let unified = direct(ReviewStyle::Unified, &payload);
+    let rendered = lines(&unified);
+    assert_no_details_pointers(&rendered);
     assert_eq!(
-        lines(&unified),
+        rendered,
         [
             "ETHEREUM",
             "SIGN MESSAGE",
@@ -596,7 +620,7 @@ fn eth_unified_typed_data_permit_preserves_legacy_order_without_pointer() {
         ],
         "Unified typed-data lines must retain Legacy order: {rendered:?}"
     );
-    assert_no_details_pointer(&rendered);
+    assert_no_details_pointers(&rendered);
     assert!(!rendered.contains(&"SIGN TYPED DATA"), "{rendered:?}");
     assert_typed_data_legacy_parity(
         &payload,
@@ -689,7 +713,7 @@ fn eth_unified_one_field_typed_data_preserves_legacy_order_without_pointer() {
         ],
         "one-field typed data must retain Legacy order and payload case: {rendered:?}"
     );
-    assert_no_details_pointer(&rendered);
+    assert_no_details_pointers(&rendered);
     assert_typed_data_legacy_parity(
         &payload,
         &["name", "version", "verifyingContract", "salt"],
@@ -716,7 +740,7 @@ fn eth_unified_eight_line_summary_preserves_legacy_order_without_pointer() {
         ],
         "the typed-data view must retain Legacy's domain-before-fields order: {rendered:?}"
     );
-    assert_no_details_pointer(&rendered);
+    assert_no_details_pointers(&rendered);
     assert_typed_data_legacy_parity(
         &payload,
         &["name", "version", "chainId", "verifyingContract"],
@@ -740,7 +764,7 @@ fn eth_unified_five_line_summary_preserves_legacy_order_without_pointer() {
         ],
         "a short typed-data view must retain Legacy order without a pointer: {rendered:?}"
     );
-    assert_no_details_pointer(&rendered);
+    assert_no_details_pointers(&rendered);
     assert_typed_data_legacy_parity(&payload, &["name"], "five-line typed data");
 }
 
