@@ -108,13 +108,14 @@ Rules:
 - Unified details itemize up to four outputs. Legacy keeps its historical two-output/four-line detail window; outputs beyond four remain covered by `WARN: OUTPUTS NOT LISTED`. The `+N MORE IN DETAILS` count includes only additional foreign outputs actually itemized in that four-output window.
 - ETH sends use `CALL 1` for one top-level transaction call; contract creation uses `DEPLOY 1`.
 - ETH value uses `VALUE`; the authorized ceiling uses `MAX COST`.
-- EIP-712 keeps its specialized semantic fields. Its first page is `ETHEREUM`,
-  `SIGN TYPED DATA`, `CHAIN`, `VERIFYING CONTRACT`, `TYPE`, followed by the top-level
-  fields; remaining fields move to details pages. Domain name/version/salt move to details
-  under uppercase slot labels `NAME`/`VERSION`/`SALT`, matching Legacy's byte lengths
-  so line-width refusals stay identical. It uses the same uppercase fixed labels and shared footer.
+- EIP-712 keeps Legacy's semantic line order and count. Unified starts with `ETHEREUM`,
+  `TYPE <primary>`, `DOMAIN`, then the domain slots in canonical order (`NAME`, `VERSION`,
+  `CHAIN`, `VERIFYING CONTRACT`, `SALT`) and the message fields. `TYPE` has the same width as
+  Legacy's `SIGN`; `ETHEREUM` is shorter than `ETH TYPED DATA`; fixed labels are uppercase and
+  payload-controlled type/field/value case is preserved. No EIP-712 pointer is added: the shared
+  footer's `n/m` provides navigation without changing pagination.
 - Addresses are rendered canonically and preserve their case.
-- Canonical single-page summaries use `DETAILS ON PAGE 2` only when the pointer-free summary has five semantic lines and the pointer fits the eleven-row physical budget. Shorter pointer-free summaries use `DETAILS FOLLOW`. A six-line pointer-free summary already fills the page and needs no pointer; longer EIP-712 field summaries also omit it because pagination itself continues. The UI must not print a false page number.
+- BTC/XMR canonical single-page summaries use `DETAILS ON PAGE 2` only when the pointer-free summary has five semantic lines and the pointer fits the eleven-row physical budget. Shorter pointer-free summaries use `DETAILS FOLLOW`. A six-line pointer-free summary already fills the page and needs no pointer. EIP-712 preserves Legacy's line sequence and adds no pointer; the shared footer's `n/m` is the navigation cue. The UI must not print a false page number.
 
 ### 3.3 Details pages
 
@@ -124,6 +125,9 @@ detail moves to following pages:
 - BTC: fee rate, locktime domain/value, RBF state, per-output breakdown, risk lines.
 - XMR: subaddress/account facts and any additional transfer details that do not fit the summary.
 - ETH: gas limit, max fee, priority fee, calldata size, decoded call, selector, typed-data fields.
+
+EIP-712 keeps its domain slots in Legacy order before the message fields; pagination, not a
+pointer or a reordered details tail, separates the first confirmation from later pages.
 
 Risk lines remain ahead of amount/destination content. No risk flag may be dropped.
 
@@ -153,14 +157,14 @@ style selector with two variants:
 LuckyFox calls `Unified`; ForgeBox and existing C ABI callers keep `Legacy`. No C ABI signature
 changes are required. The style selector may choose labels/order and may add summary-only flags
 such as `UNKNOWN_SCRIPT`; it may not change parsed values or refusal behavior. Glue relationships
-are presentation-specific but must keep each label/value pair together. Unified EIP-712 keeps the
-`SIGN TYPED DATA` action line and omits only the redundant `DOMAIN` details header. It labels the
-primary type `TYPE`, exactly the same width as Legacy's `SIGN`, so that line wraps identically.
-The removed `DOMAIN` line balances the added `SIGN TYPED DATA` line; the shared field/detail
-rendering and identical primary-line width preserve per-page semantic and physical row parity
-with Legacy. Multi-page summaries omit the pointer. Single-page summaries may add a pointer only
-under the exact-six / short-summary rule and must still fit the page budget. Normal-size documents
-keep the itemized layout; no compact field renderer is needed.
+are presentation-specific but must keep each label/value pair together. Unified EIP-712 preserves
+Legacy's exact semantic line order and count; only the title, fixed-label case, and the `TYPE` label
+change. `TYPE` has the same width as Legacy's `SIGN`, and `ETHEREUM` is shorter than `ETH TYPED
+DATA`, so every corresponding line occupies no more physical rows. Because the line sequence is
+identical, every Unified page has the same semantic lines as Legacy and cannot exceed its physical
+row budget. Unified retains the `DOMAIN` header and adds no EIP-712 pointer; the shared footer's
+`n/m` supplies navigation without changing pagination. Normal-size documents keep the itemized
+layout; no compact field renderer is needed.
 
 ### 4.2 Export label is shared
 
