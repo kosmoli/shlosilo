@@ -2592,7 +2592,7 @@ fn eth_calldata_handle<'a>(
 fn eth_calldata_handle<'a>(
     bytes: &crate::types::wire_bytes::WireBytes<'a>,
 ) -> crate::types::wire_bytes::WireBytes<'a> {
-    *bytes
+    bytes
 }
 
 /// The signer refuses a request whose envelope chain disagrees with the

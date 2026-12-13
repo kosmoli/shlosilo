@@ -5,10 +5,16 @@
 mod common;
 
 use common::{SPARROW_FOREIGN_ADDRESS, SPARROW_MFP};
-use shlosilo::business::review::{self, ReviewKeys, ReviewStyle, ReviewWorkspace};
+use shlosilo::business::review::{self, ReviewStyle};
+#[cfg(feature = "chain-xmr")]
+use shlosilo::business::review::{ReviewKeys, ReviewWorkspace};
+#[cfg(feature = "chain-xmr")]
 use shlosilo::business::sign::SignWsLayout;
-use shlosilo::chain::btc::psbt::{self, KvRec};
+#[cfg(feature = "alloc-fallback")]
+use shlosilo::chain::btc::psbt;
+use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::network::Network;
+#[cfg(feature = "chain-xmr")]
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
@@ -131,6 +137,7 @@ fn bitcoin_unified_summary_and_details() {
     );
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn bitcoin_unified_overflow_points_additional_destinations_to_details() {
     let payload = expanded_sparrow(true);
@@ -219,6 +226,7 @@ fn bitcoin_unified_overflow_points_additional_destinations_to_details() {
 /// Test-local mirror of LuckyFox's 21-column word wrap, used to prove the
 /// regression crosses the physical row budget rather than merely having a long
 /// semantic line.
+#[cfg(feature = "alloc-fallback")]
 fn test_wrapped_rows(line: &str, cols: usize) -> usize {
     if line.is_empty() {
         return 1;
@@ -262,6 +270,7 @@ fn test_wrapped_rows(line: &str, cols: usize) -> usize {
     }
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn bitcoin_unified_wrapped_summary_overflow_uses_follow() {
     // This fixture exceeds the six-line semantic budget and wraps past the
@@ -308,6 +317,7 @@ fn bitcoin_unified_wrapped_summary_overflow_uses_follow() {
     );
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn patch_unique(bytes: &mut [u8], needle: &[u8], replacement: &[u8]) {
     assert_eq!(
         needle.len(),
@@ -329,6 +339,7 @@ fn patch_unique(bytes: &mut [u8], needle: &[u8], replacement: &[u8]) {
     bytes[pos..pos + needle.len()].copy_from_slice(replacement);
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn owned_map(map: psbt::KvMap<'_>) -> Vec<psbt::KeyValue<'static>> {
     map.iter()
         .map(|kv| psbt::KeyValue {
@@ -340,6 +351,7 @@ fn owned_map(map: psbt::KvMap<'_>) -> Vec<psbt::KeyValue<'static>> {
 
 /// Expand the real Sparrow fixture to five outputs and raise the declared input
 /// amount so the fee warnings fire. `unsafe_sighash` adds the sighash warning.
+#[cfg(feature = "alloc-fallback")]
 fn expanded_sparrow(unsafe_sighash: bool) -> Vec<u8> {
     let mut patched = SPARROW_PSBT.to_vec();
     let mut amount_needle = vec![0x01, 0x01, 0x1f];
@@ -379,6 +391,7 @@ fn expanded_sparrow(unsafe_sighash: bool) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn foreign_outputs_sparrow(values: &[u64]) -> Vec<u8> {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -402,6 +415,7 @@ fn foreign_outputs_sparrow(values: &[u64]) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn bitcoin_unified_foreign_total_exceeds_u64_exactly() {
     let payload = foreign_outputs_sparrow(&[u64::MAX, 1]);
@@ -447,6 +461,7 @@ fn bitcoin_unified_foreign_total_exceeds_u64_exactly() {
     );
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn bitcoin_unified_two_max_foreign_outputs_keep_exact_total() {
     let payload = foreign_outputs_sparrow(&[u64::MAX, u64::MAX]);
@@ -482,6 +497,7 @@ fn bitcoin_unified_two_max_foreign_outputs_keep_exact_total() {
     .expect("Legacy still renders two u64::MAX foreign outputs");
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn change_only_sparrow() -> Vec<u8> {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -501,6 +517,7 @@ fn change_only_sparrow() -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn bitcoin_unified_change_only_summary_uses_follow() {
     let payload = change_only_sparrow();
@@ -536,6 +553,7 @@ fn bitcoin_unified_change_only_summary_uses_follow() {
 
 /// Put two change outputs before the first foreign output, and make that
 /// foreign script unrenderable. It is outside Legacy's two-output detail window.
+#[cfg(feature = "alloc-fallback")]
 fn first_foreign_unknown_after_legacy_details() -> Vec<u8> {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -568,6 +586,7 @@ fn first_foreign_unknown_after_legacy_details() -> Vec<u8> {
 
 /// Put two change outputs before two foreign outputs; only the second foreign
 /// script is unrenderable, inside Unified's four-output detail window.
+#[cfg(feature = "alloc-fallback")]
 fn non_first_foreign_unknown_inside_unified_details() -> Vec<u8> {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -601,6 +620,7 @@ fn non_first_foreign_unknown_inside_unified_details() -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn bitcoin_unified_flags_non_first_foreign_unknown_inside_details() {
     let payload = non_first_foreign_unknown_inside_unified_details();
@@ -660,6 +680,7 @@ fn bitcoin_unified_flags_non_first_foreign_unknown_inside_details() {
     );
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn bitcoin_unified_flags_first_foreign_unknown_outside_legacy_details() {
     let payload = first_foreign_unknown_after_legacy_details();
@@ -722,6 +743,7 @@ fn bitcoin_unified_flags_first_foreign_unknown_outside_legacy_details() {
     );
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn legacy_btc_details_window_stays_two_outputs() {
     let payload = expanded_sparrow(true);
@@ -806,6 +828,7 @@ fn legacy_build_with_style_matches_the_wrapper() {
     assert_eq!(actual.flags, BASELINE_LEGACY_FLAGS);
 }
 
+#[cfg(feature = "chain-xmr")]
 #[test]
 fn legacy_build_request_with_style_matches_the_wrapper() {
     let session = KeySession::from_entropy(&[0x22; 32], b"").expect("the existing lab session");
