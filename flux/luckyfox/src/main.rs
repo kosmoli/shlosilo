@@ -134,7 +134,8 @@
 //!   panel, the camera and the sensor node are opened **once**, not per frame.
 //!
 //! `--rows` is `rows_per_page` for the shell's paginator: review *lines* per page, default 6,
-//! at most 12 (16 px title + 12x8 px body + 8 px footer is what the 128 px glass holds).
+//! at most 11 (the 128 px glass holds 11 wrapped body rows above two footer rows). LuckyFox
+//! Unified review requires exactly 6; other accepted values are rejected before review.
 //! `--network` and `--mfp` are what the shell hands forms' review renderer.
 //!
 //! Every mode leaves its result on the glass after it exits, because the screen is the
@@ -259,6 +260,10 @@ const DEFAULT_FRAMES: usize = 1;
 /// ~1.2 GB appended to one file — past that the operator wants a smaller `--width` or their own
 /// loop, and a run that quietly filled the board's flash would be the wrong default.
 const FRAMES_MAX: usize = 600;
+
+/// LuckyFox's Unified review pagination is part of its presentation contract.
+const UNIFIED_REVIEW_ROWS: usize = 6;
+const UNIFIED_REVIEW_ROWS_ERROR: &str = "misconfigured: Unified review requires --rows 6";
 
 /// What the operator asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -456,6 +461,17 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+
+    // Every LuckyFox review path uses Unified pagination. Refuse a different row budget
+    // before rkaiq setup, request parsing, review rendering, or signing can begin.
+    if matches!(
+        options.mode,
+        Mode::Product | Mode::ProductDryRun | Mode::Review | Mode::DumpPages | Mode::DumpFrames
+    ) && options.rows != UNIFIED_REVIEW_ROWS
+    {
+        eprintln!("{UNIFIED_REVIEW_ROWS_ERROR}");
+        return ExitCode::from(1);
+    }
 
     if options.ae == ExposureControl::External
         && (matches!(options.mode, Mode::Product | Mode::Preview)
@@ -2327,7 +2343,7 @@ fn flow_exit_code(
             ExitCode::from(4)
         }
         Err(ShellError::Misconfigured) => {
-            eprintln!("misconfigured: --rows must be at least 1");
+            eprintln!("{UNIFIED_REVIEW_ROWS_ERROR}");
             ExitCode::from(1)
         }
     }

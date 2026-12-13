@@ -18,6 +18,7 @@ use shlosilo::ur::ur_multipart::UrMultipartEncoder;
 
 const ROWS_PER_PAGE: usize = 6;
 const BODY_ROWS_MAX: usize = 11;
+const UNIFIED_REVIEW_ROWS_ERROR: &str = "misconfigured: Unified review requires --rows 6";
 const SPARROW_PSBT: &[u8] = include_bytes!("../../../tests/fixtures/sparrow_signet_12k.psbt");
 
 /// Destination in the shared `ETH_SIGN_REQUEST_URI` EIP-1559 transfer fixture.
@@ -88,14 +89,19 @@ fn eth_request() -> TempRequest {
     TempRequest::new("eth", format!("{ETH_SIGN_REQUEST_URI}\n"))
 }
 
-fn run_dump_pages(request: &Path, network: &str, mfp: Option<&str>) -> Output {
+fn run_dump_pages_with_rows(
+    request: &Path,
+    network: &str,
+    mfp: Option<&str>,
+    rows: usize,
+) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_shlosilo-flux-luckyfox"));
     command
         .arg("--dump-pages")
         .arg("--in")
         .arg(request)
         .arg("--rows")
-        .arg(ROWS_PER_PAGE.to_string())
+        .arg(rows.to_string())
         .arg("--network")
         .arg(network)
         .arg("--seed-hex")
@@ -104,6 +110,10 @@ fn run_dump_pages(request: &Path, network: &str, mfp: Option<&str>) -> Output {
         command.arg("--mfp").arg(mfp);
     }
     command.output().expect("run the real LuckyFox binary")
+}
+
+fn run_dump_pages(request: &Path, network: &str, mfp: Option<&str>) -> Output {
+    run_dump_pages_with_rows(request, network, mfp, ROWS_PER_PAGE)
 }
 
 fn successful_pages(output: &Output) -> Vec<DumpPage> {
@@ -262,6 +272,34 @@ fn luckyfox_shell_config_constructors_all_select_unified() {
         unified, constructors,
         "a LuckyFox ShellConfig is not Unified"
     );
+}
+
+#[test]
+fn luckyfox_dump_pages_rejects_non_six_unified_row_budgets_before_review() {
+    let request = eth_request();
+    for rows in [5, BODY_ROWS_MAX] {
+        let output = run_dump_pages_with_rows(request.path(), "mainnet", None, rows);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "--rows {rows} must exit 1\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert_eq!(
+            stderr.lines().collect::<Vec<_>>(),
+            [UNIFIED_REVIEW_ROWS_ERROR],
+            "--rows {rows} must fail before review setup\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(
+            stdout.is_empty(),
+            "--rows {rows} printed a review page before refusing the row budget:\n{stdout}"
+        );
+        assert!(
+            !stderr.contains("artifact"),
+            "--rows {rows} reached signing before refusing the row budget:\n{stderr}"
+        );
+    }
 }
 
 #[test]

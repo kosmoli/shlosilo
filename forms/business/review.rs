@@ -721,13 +721,14 @@ struct BtcReviewFacts {
     first_foreign_unknown: bool,
     details_unknown: bool,
     foreign_details_count: usize,
-    foreign: u64,
+    foreign: u128,
     foreign_count: usize,
-    change: u64,
+    change: u128,
     change_count: usize,
-    own_receive: u64,
+    own_receive: u128,
     own_receive_count: usize,
     unclassified_count: usize,
+    totals_overflow: bool,
 }
 
 #[cfg(feature = "chain-btc")]
@@ -787,13 +788,14 @@ fn collect_btc_facts(
     let mut first_foreign_unknown = false;
     let mut details_unknown = false;
     let mut foreign_details_count = 0usize;
-    let mut foreign = 0u64;
+    let mut foreign = 0u128;
     let mut foreign_count = 0usize;
-    let mut change = 0u64;
+    let mut change = 0u128;
     let mut change_count = 0usize;
-    let mut own_receive = 0u64;
+    let mut own_receive = 0u128;
     let mut own_receive_count = 0usize;
     let mut unclassified_count = 0usize;
+    let mut totals_overflow = false;
     for (i, out) in psbt.unsigned_tx.outputs.iter().enumerate() {
         total_out = total_out.saturating_add(out.value);
         let spk = crate::types::wire_bytes::wire_slice(&out.script_pubkey);
@@ -803,15 +805,27 @@ fn collect_btc_facts(
         };
         match owner {
             Ownership::Foreign => {
-                foreign = foreign.saturating_add(out.value);
+                if let Some(total) = foreign.checked_add(u128::from(out.value)) {
+                    foreign = total;
+                } else {
+                    totals_overflow = true;
+                }
                 foreign_count += 1;
             }
             Ownership::OwnChange => {
-                change = change.saturating_add(out.value);
+                if let Some(total) = change.checked_add(u128::from(out.value)) {
+                    change = total;
+                } else {
+                    totals_overflow = true;
+                }
                 change_count += 1;
             }
             Ownership::OwnReceive => {
-                own_receive = own_receive.saturating_add(out.value);
+                if let Some(total) = own_receive.checked_add(u128::from(out.value)) {
+                    own_receive = total;
+                } else {
+                    totals_overflow = true;
+                }
                 own_receive_count += 1;
             }
             Ownership::Unreadable => unclassified_count += 1,
@@ -935,6 +949,7 @@ fn collect_btc_facts(
         own_receive,
         own_receive_count,
         unclassified_count,
+        totals_overflow,
     })
 }
 
@@ -1237,6 +1252,9 @@ fn render_btc_summary(
 /// facts. Risk rows appear once, at the top of the summary.
 #[cfg(feature = "chain-btc")]
 fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
+    if facts.totals_overflow {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
     let unified_flags = facts.flags
         | if facts.first_foreign_unknown || facts.details_unknown {
             flag::UNKNOWN_SCRIPT
@@ -1613,18 +1631,20 @@ fn push_decoded_calldata(
     view: &mut ReviewView,
     decoded: &crate::chain::eth::calldata::DecodedCalldata,
 ) -> Result<()> {
-    push_decoded_calldata_style(view, decoded, false)
+    push_decoded_calldata_style(view, decoded, ReviewStyle::Legacy)
 }
 
-/// Render decoded calldata with the style's selector casing. Legacy keeps the
-/// historical lowercase hex digits; Unified uses the fixed uppercase vocabulary.
+/// Render decoded calldata with the style's fixed-name and selector casing.
+/// Legacy keeps the historical lowercase hex digits and registry name case;
+/// Unified uses the fixed uppercase vocabulary.
 #[cfg(feature = "chain-eth")]
 fn push_decoded_calldata_style(
     view: &mut ReviewView,
     decoded: &crate::chain::eth::calldata::DecodedCalldata,
-    uppercase_selector: bool,
+    style: ReviewStyle,
 ) -> Result<()> {
     use crate::chain::eth::calldata::DecodedCalldata as D;
+    let uppercase_selector = matches!(style, ReviewStyle::Unified);
 
     /// 20-byte address → the same EIP-55 checksummed form the destination line uses.
     fn push_addr(view: &mut ReviewView, label: &str, addr: &[u8; 20]) -> Result<()> {
@@ -1753,14 +1773,20 @@ fn push_decoded_calldata_style(
         // Selector recognised, arguments NOT split: say so instead of implying a full
         // decode (an NFT transfer and an NFT approval must not look the same).
         D::KnownSelector { name, selector } => {
-            view.push_str_preserve_case(name)?;
+            match style {
+                ReviewStyle::Legacy => view.push_str_preserve_case(name)?,
+                ReviewStyle::Unified => view.push_str(name)?,
+            }
             view.push_str("args not decoded")?;
             push_selector(view, selector, uppercase_selector)
         }
         // A3c-F12 (2026-11-20): the calldata has a known selector but NOT that call's canonical
         // length. The extra bytes are signed too, so this must not read like a clean transfer.
         D::ShapeMismatch { selector, name } => {
-            view.push_str_preserve_case(name)?;
+            match style {
+                ReviewStyle::Legacy => view.push_str_preserve_case(name)?,
+                ReviewStyle::Unified => view.push_str(name)?,
+            }
             view.push_str("shape does not match")?;
             push_selector(view, selector, uppercase_selector)
         }
@@ -1843,9 +1869,9 @@ fn push_calldata_style(
     destination: Option<[u8; 20]>,
     style: ReviewStyle,
 ) -> Result<()> {
-    let (deploy_label, uppercase_selector) = match style {
-        ReviewStyle::Legacy => ("call: contract deploy", false),
-        ReviewStyle::Unified => ("contract deploy", true),
+    let deploy_label = match style {
+        ReviewStyle::Legacy => "call: contract deploy",
+        ReviewStyle::Unified => "contract deploy",
     };
     if calldata.is_empty() {
         return view.push_str("data: none");
@@ -1863,7 +1889,7 @@ fn push_calldata_style(
             ) {
                 view.flags |= flag::UNKNOWN_CALLDATA;
             }
-            push_decoded_calldata_style(view, &decoded, uppercase_selector)?;
+            push_decoded_calldata_style(view, &decoded, style)?;
         }
         Err(_) => {
             view.flags |= flag::UNKNOWN_CALLDATA;
@@ -3329,6 +3355,32 @@ mod output_ownership_pins {
             v.extend_from_slice(&e.to_le_bytes());
         }
         v
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "chain-btc")]
+mod btc_total_overflow_pins {
+    use super::*;
+
+    const SPARROW_PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
+
+    #[test]
+    fn unified_refuses_an_overflowed_foreign_total() {
+        let mut arena = [0u8; 16 * 1024];
+        let mut recs = [psbt::KvRec::EMPTY; 128];
+        let psbt = psbt::parse_psbt_any(SPARROW_PSBT, Some(&mut arena), Some(&mut recs))
+            .expect("the real Sparrow PSBT parses");
+        let mut facts = collect_btc_facts(&psbt, Network::BitcoinTestnet, None)
+            .expect("the real Sparrow facts collect");
+        facts.foreign = u128::MAX;
+        facts.foreign_count = 2;
+        facts.totals_overflow = true;
+
+        let error = render_btc_unified(&facts)
+            .err()
+            .expect("Unified must refuse an overflowed aggregate");
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
     }
 }
 

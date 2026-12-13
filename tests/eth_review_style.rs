@@ -401,6 +401,66 @@ fn eth_unified_unknown_calldata_warns_once_before_value() {
 }
 
 #[test]
+fn eth_unified_known_selector_uppercases_fixed_name() {
+    let payload = fee_market_request(
+        1,
+        Some([0x86; 20]),
+        7,
+        21_000,
+        2_000_000_000,
+        1_000_000_000,
+        &[0x42, 0x84, 0x2e, 0x0e],
+    );
+    let unified = direct(ReviewStyle::Unified, &payload);
+    let rendered = lines(&unified);
+    assert!(rendered.contains(&"SAFETRANSFERFROM"), "{rendered:?}");
+    assert!(rendered.contains(&"ARGS NOT DECODED"), "{rendered:?}");
+    assert!(rendered.contains(&"SELECTOR 0X42842E0E"), "{rendered:?}");
+    assert!(!rendered.contains(&"safeTransferFrom"), "{rendered:?}");
+
+    let legacy_view = legacy(&payload);
+    let legacy_rendered = lines(&legacy_view);
+    assert!(
+        legacy_rendered.contains(&"safeTransferFrom"),
+        "{legacy_rendered:?}"
+    );
+    assert!(
+        legacy_rendered.contains(&"SELECTOR 0X42842e0e"),
+        "{legacy_rendered:?}"
+    );
+}
+
+#[test]
+fn eth_unified_shape_mismatch_uppercases_fixed_name() {
+    let payload = fee_market_request(
+        1,
+        Some([0x86; 20]),
+        7,
+        21_000,
+        2_000_000_000,
+        1_000_000_000,
+        &[0xa9, 0x05, 0x9c, 0xbb],
+    );
+    let unified = direct(ReviewStyle::Unified, &payload);
+    let rendered = lines(&unified);
+    assert!(rendered.contains(&"ERC20 TRANSFER"), "{rendered:?}");
+    assert!(rendered.contains(&"SHAPE DOES NOT MATCH"), "{rendered:?}");
+    assert!(rendered.contains(&"SELECTOR 0XA9059CBB"), "{rendered:?}");
+    assert!(!rendered.contains(&"erc20 transfer"), "{rendered:?}");
+
+    let legacy_view = legacy(&payload);
+    let legacy_rendered = lines(&legacy_view);
+    assert!(
+        legacy_rendered.contains(&"erc20 transfer"),
+        "{legacy_rendered:?}"
+    );
+    assert!(
+        legacy_rendered.contains(&"SELECTOR 0Xa9059cbb"),
+        "{legacy_rendered:?}"
+    );
+}
+
+#[test]
 fn eth_unified_personal_message_keeps_sanitized_bytes() {
     let message = b"line1\nline2\x1b[31m";
     let payload = personal_request(message);

@@ -379,6 +379,109 @@ fn expanded_sparrow(unsafe_sighash: bool) -> Vec<u8> {
     bytes
 }
 
+fn foreign_outputs_sparrow(values: &[u64]) -> Vec<u8> {
+    let mut arena = [0u8; ARENA];
+    let mut recs = [KvRec::EMPTY; RECS];
+    let psbt = psbt::parse_psbt_any(SPARROW_PSBT, Some(&mut arena), Some(&mut recs))
+        .expect("the canonical Sparrow fixture parses");
+    let mut unsigned_tx = psbt.unsigned_tx.clone();
+    let foreign = unsigned_tx.outputs[0].clone();
+    unsigned_tx.outputs.clear();
+    for value in values {
+        let mut output = foreign.clone();
+        output.value = *value;
+        unsigned_tx.outputs.push(output).unwrap();
+    }
+    let inputs = (0..unsigned_tx.inputs.len())
+        .map(|i| owned_map(psbt.input_map(i)))
+        .collect::<Vec<_>>();
+    let outputs = vec![owned_map(psbt.output_map(0)); values.len()];
+    let expanded = psbt::psbt_from_maps_leaky(unsigned_tx, &inputs, &outputs);
+    let mut bytes = vec![0u8; psbt::serialize_psbt_len(&expanded)];
+    psbt::serialize_psbt_into(&expanded, &mut bytes).expect("serialize foreign-output PSBT");
+    bytes
+}
+
+#[test]
+fn bitcoin_unified_foreign_total_exceeds_u64_exactly() {
+    let payload = foreign_outputs_sparrow(&[u64::MAX, 1]);
+    let mut arena = [0u8; ARENA];
+    let mut recs = [KvRec::EMPTY; RECS];
+    let unified = review::build_btc_with_style(
+        &payload,
+        Network::BitcoinTestnet,
+        Some(&SPARROW_MFP),
+        &mut arena,
+        &mut recs,
+        ReviewStyle::Unified,
+    )
+    .expect("the exact-total Unified BTC review builds");
+    let rendered = lines(&unified);
+    assert_eq!(
+        rendered
+            .iter()
+            .find(|line| line.starts_with("SEND "))
+            .copied(),
+        Some("SEND 18446744073709551616 SATS"),
+        "Unified must print the exact u128 sum, not the saturated u64: {rendered:?}"
+    );
+
+    let mut legacy_arena = [0u8; ARENA];
+    let mut legacy_recs = [KvRec::EMPTY; RECS];
+    let legacy = review::build_btc(
+        &payload,
+        Network::BitcoinTestnet,
+        Some(&SPARROW_MFP),
+        &mut legacy_arena,
+        &mut legacy_recs,
+    )
+    .expect("Legacy still renders the same real PSBT");
+    assert_eq!(
+        lines(&legacy)
+            .iter()
+            .filter(|line| line.starts_with("SEND "))
+            .copied()
+            .collect::<Vec<_>>(),
+        ["SEND 18446744073709551615 SATS", "SEND 1 SATS"],
+        "Legacy must keep its per-output detail bytes unchanged"
+    );
+}
+
+#[test]
+fn bitcoin_unified_two_max_foreign_outputs_keep_exact_total() {
+    let payload = foreign_outputs_sparrow(&[u64::MAX, u64::MAX]);
+    let mut arena = [0u8; ARENA];
+    let mut recs = [KvRec::EMPTY; RECS];
+    let unified = review::build_btc_with_style(
+        &payload,
+        Network::BitcoinTestnet,
+        Some(&SPARROW_MFP),
+        &mut arena,
+        &mut recs,
+        ReviewStyle::Unified,
+    )
+    .expect("the two-max Unified BTC review builds");
+    assert_eq!(
+        lines(&unified)
+            .iter()
+            .find(|line| line.starts_with("SEND "))
+            .copied(),
+        Some("SEND 36893488147419103230 SATS"),
+        "two u64::MAX outputs fit in u128 and must not be treated as overflow"
+    );
+
+    let mut legacy_arena = [0u8; ARENA];
+    let mut legacy_recs = [KvRec::EMPTY; RECS];
+    review::build_btc(
+        &payload,
+        Network::BitcoinTestnet,
+        Some(&SPARROW_MFP),
+        &mut legacy_arena,
+        &mut legacy_recs,
+    )
+    .expect("Legacy still renders two u64::MAX foreign outputs");
+}
+
 fn change_only_sparrow() -> Vec<u8> {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];

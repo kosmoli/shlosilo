@@ -379,9 +379,12 @@ row 118   footer row 2, 1x: home hint                          8 px
 row 126   last lit pixel row; row 127 stays dark
 ```
 
-`--rows` is the shell's `rows_per_page` — review *lines* per page, default **6**, maximum
-**11**; `--rows 12` is refused by name (`--rows: 12 is outside 1..=11; the 128 px glass holds
-11 total wrapped row slots, including an optional 2x title, above the two footer rows`).
+`--rows` is the shell's `rows_per_page` — review *lines* per page. LuckyFox Unified review
+requires exactly **6** (the default); any other accepted value exits 1 before request parsing
+or signing with `misconfigured: Unified review requires --rows 6`. The full **1..=11** range
+remains available to non-review modes; `--rows 12` is refused by name
+(`--rows: 12 is outside 1..=11; the 128 px glass holds 11 total wrapped row slots, including an
+optional 2x title, above the two footer rows`).
 Because `--rows` counts lines and wrapping multiplies rows, a page can still need more rows
 than the glass holds: the carrier then prints one fixed ASCII line to stderr and draws no
 truncated review —
