@@ -2,13 +2,17 @@
 
 > **For Hermes:** Use subagent-driven-development skill to implement this plan task-by-task.
 
-**Goal:** Implement the approved LuckyFox product UI: one-page EXPORT selection, summary-first BTC/XMR/ETH review pages, chain-name titles, uppercase fixed text, and a shared two-row footer, without changing signing or QR payload bytes.
+**Goal:** Implement the approved LuckyFox product UI: one-page EXPORT selection, summary-first BTC/XMR/ETH review pages, per-page chain-name titles, uppercase fixed text, a shared two-row footer, and physical-row Unified pagination without details pointers, without changing signing or QR payload bytes.
 
-**Architecture:** Keep review semantics in `forms`; add a `Legacy`/`Unified` presentation style and have LuckyFox select `Unified` through `ShellConfig`. Keep the export catalogue in forms, add a LuckyFox-only selection renderer, and reserve two footer rows in LuckyFox layout. ForgeBox and the C ABI stay on `Legacy`.
+**Architecture:** Keep review semantics in `forms`; add a `Legacy`/`Unified` presentation style and have LuckyFox select `Unified` through `ShellConfig`. Unified extracts the chain title into `Page.title`, paginates body lines with a carrier-supplied `ReviewLayout` row-cost function, and reserves ten body rows under the repeated title. Legacy keeps the existing line pagination and byte output. Keep the export catalogue in forms, add a LuckyFox-only selection renderer, and reserve two footer rows in LuckyFox layout. ForgeBox and the C ABI stay on `Legacy`.
 
 **Tech Stack:** Rust `no_std`, heapless buffers, existing `flux/shell` page model, LuckyFox SSD1327 panel driver, cargo tests, product dry-run, full gate batch, CI, and manual LuckyFox visual regression.
 
 **Design source:** `docs/superpowers/specs/2026-12-12-luckyfox-ui-unification-design.md`
+
+**Frozen interfaces:** `docs/superpowers/specs/2026-12-14-luckyfox-review-pagination-interface.md`
+
+> **Revision 2026-12-14:** Task 10.5 adds physical-row Unified pagination, repeats the chain title on every page, and removes Unified details pointers. It supersedes the pointer and fixed-six-line rules in Tasks 6–8 and the old standard-permit overflow expectation.
 
 ---
 
@@ -838,7 +842,7 @@ Kosmo verifies on the real panel:
 1. EXPORT shows all five labels on one page, selected row inverse, footer does not overlap.
 2. BTC summary/details match the approved order and uppercase fixed text.
 3. XMR long address wraps in place and remains complete.
-4. ETH title is `ETHEREUM` on page 1 only; `TO:` and `DATA: NONE` remain body rows on later pages, and `CHAIN 1 ETHEREUM MAINNET` / address case are preserved.
+4. ETH title is `ETHEREUM` on every review page; `TO:` and `DATA: NONE` remain body rows, and `CHAIN 1 ETHEREUM MAINNET` / address case are preserved.
 5. K1/K2/BOTH/long-K1 behavior is unchanged except for the new footer text.
 
 Record photos and exact screen text. Any mismatch returns to the responsible task; do not patch around it in Task 10.
@@ -846,6 +850,221 @@ Record photos and exact screen text. Any mismatch returns to the responsible tas
 **Step 5a: Fix defects found during visual acceptance**
 
 Add a failing regression at the real composition boundary, fix the root cause, rerun the full gate batch and CI, rebuild, and repeat the affected visual acceptance. The 2026-12-14 ETH case (`TO:` / `DATA: NONE` promoted to 2x titles) is pinned by `layout::tests::later_review_pages_never_promote_a_short_body_line_to_title`.
+
+---
+
+## Task 10.5: Physical-row Unified pagination, per-page title, and pointer removal
+
+**Objective:** Implement the approved 2026-12-14 revision without changing Legacy output, signing, review flags, session lifetime, zeroization, or QR payload bytes.
+
+**Base:** `ef6c73d1` on `feat/luckyfox-review-density-117`.
+
+**Frozen interface:** `docs/superpowers/specs/2026-12-14-luckyfox-review-pagination-interface.md`.
+
+**Measured evidence:** `~/works/shlosilo-acceptance/ui-117-task10-device/review-pagination-probe-permits.log` and `review_pagination_probe_with_permits.rs`.
+
+**Constructor inventory verified at base:**
+
+- Shell `Page` literals: 27 across `flux/shell/src/flow.rs` (2), `flux/luckyfox/src/main.rs` (3), `flux/luckyfox/src/carrier.rs` (15), and `flux/luckyfox/src/layout.rs` (7). Do not touch `flux/pico2/src/ui.rs`; its `Page` is a different enum.
+- `ShellConfig` literals: 16 across `flux/desktop/src/main.rs` (1), `flux/desktop/tests/roundtrip.rs` (1), `flux/luckyfox/src/main.rs` (4), `flux/luckyfox/src/carrier.rs` (2), `flux/shell/tests/review_gate.rs` (7), and `flux/shell/tests/single_request.rs` (1). The `ui_unification.rs` match is a string tripwire, not a constructor.
+
+### Task 10.5.1: Add forms row-cost pagination
+
+**Objective:** Add allocation-free pagination by actual row cost while keeping the existing line-count API unchanged.
+
+**Files:**
+- Modify: `forms/business/review.rs` near `next_page_end` / `page_count` / `page_span`
+- Test: `forms/business/review.rs` unit tests and `tests/review_view.rs`
+
+**Step 1: Write failing tests.**
+
+Pin exact spans for a three-line page with costs `[2, 3, 1]` and budget 5: page 1 holds the first two lines, page 2 holds the third. Pin glue: a line with `no_break_before` cannot open a page, so the break moves back. Pin a single over-budget line: pagination advances one line and the carrier remains responsible for fail-closed overflow. Pin `page_count_with_cost` and `page_span_with_cost` agree for every page.
+
+**Step 2: Run and verify failure.**
+
+```bash
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo --lib business::review::tests
+```
+
+Expected: the new functions do not exist yet.
+
+**Step 3: Implement the frozen API.**
+
+```rust
+pub fn page_count_with_cost(
+    lines: &[&str],
+    break_mask: u64,
+    row_budget: usize,
+    row_cost: fn(&str) -> usize,
+) -> usize;
+
+pub fn page_span_with_cost(
+    lines: &[&str],
+    break_mask: u64,
+    row_budget: usize,
+    row_cost: fn(&str) -> usize,
+    page: usize,
+) -> (usize, usize);
+```
+
+Use a private `next_page_end_with_cost`: accumulate `row_cost(line)` until the next line would exceed `row_budget`; if none fits, advance one line; then walk the end backward while the break is glued and more than one line remains. Keep `page_count` / `page_span` and Legacy behavior unchanged.
+
+**Step 4: Verify green and commit.**
+
+```bash
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo --lib business::review::tests
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo --test review_view
+```
+
+Expected: nonzero passed counts, zero failures. Commit only the forms API and its tests.
+
+### Task 10.5.2: Remove Unified details pointers
+
+**Objective:** Remove `DETAILS ON PAGE 2`, `DETAILS FOLLOW`, and `+N MORE IN DETAILS` from Unified only; keep `IN n / OUT n` and all detail facts.
+
+**Files:**
+- Modify: `forms/business/review.rs` (`render_btc_summary`, `render_eth_tx_summary`, `render_xmr_summary`, `render_*_unified`)
+- Test: `tests/review_style.rs`, `tests/eth_review_style.rs`, `tests/xmr_review_style.rs`
+- Remove: `unified_summary_fits`, `unified_summary_rows_upper_bound`, `unified_wrapped_rows_upper_bound`, and their pointer-choice tests when no production caller remains
+
+**Step 1: Update tests to the approved output.**
+
+Assert Unified contains none of the three pointer strings. Assert BTC still prints `IN 1 / OUT 2`, the first destination, change, and every detail fact. Assert ETH still prints `CALL 1` / `DEPLOY 1`, value/max cost, gas/fees/calldata. Assert XMR still prints the first destination, change, and every detail destination/amount. Legacy golden assertions stay unchanged.
+
+**Step 2: Run and verify red.**
+
+```bash
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo --features alloc-fallback --test review_style --test eth_review_style --test xmr_review_style
+```
+
+Expected: Unified pointer-absence assertions fail on the base implementation.
+
+**Step 3: Remove pointer construction and selection.**
+
+Delete the `+N MORE IN DETAILS` block, the final pointer pushes, and the `page_two` / `follow` summary selection. Each Unified renderer now builds one summary and appends the same details as before. Do not alter Legacy functions, flags, amounts, addresses, refusals, or output caps.
+
+**Step 4: Verify green and commit.**
+
+Run the same three test targets plus `cargo fmt --all -- --check`. Expected: zero failures; Legacy baselines unchanged.
+
+### Task 10.5.3: Add `ReviewLayout` and explicit `Page.title`
+
+**Objective:** Extend the shell seam without changing Legacy behavior.
+
+**Files:**
+- Modify: `flux/shell/src/surface.rs`
+- Modify: `flux/shell/src/flow.rs`
+- Modify/Test: `flux/shell/tests/review_gate.rs`, `flux/shell/tests/single_request.rs`
+- Constructor sweep: every `Page` and `ShellConfig` literal listed in the inventory
+
+**Step 1: Write failing shell tests.**
+
+Add a scripted Unified request whose body lines have known row costs. Assert every drawn page has `title = Some("BITCOIN")`, `lines` excludes the title, the break mask is shifted by one, and pages use the physical budget. Add a Legacy request asserting `title = None`, the title remains in `lines`, and the old six-line spans are unchanged. Assert Unified without `ReviewLayout` is `Misconfigured` before draw/sign.
+
+**Step 2: Run and verify red.**
+
+```bash
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-shell --test review_gate --test single_request
+```
+
+Expected: missing fields / missing physical pagination.
+
+**Step 3: Implement the frozen structs and wire the Unified path.**
+
+```rust
+pub struct ReviewLayout {
+    pub body_rows: usize,
+    pub row_cost: fn(&str) -> usize,
+}
+// ShellConfig field:
+pub review_layout: Option<ReviewLayout>,
+// Page field:
+pub title: Option<&'a str>,
+```
+
+For Unified, require `review_layout`, extract `view.lines()[0]` as the title, paginate `&view.lines()[1..]` with `view.break_mask() >> 1` and the new forms functions, and set `Page.title` on every page. Legacy keeps full `view.lines()`, old pagination, and `title = None`. Update all 27 shell `Page` literals and 16 `ShellConfig` literals in the same task. Legacy constructors use `review_layout: None`; LuckyFox Unified constructors use the real layout from Task 10.5.4; shell Unified tests use a deterministic test layout with `body_rows = 10`.
+
+**Step 4: Verify green and commit.**
+
+Run both shell test targets, `cargo clippy --offline -p shlosilo-flux-shell --all-targets --no-deps -- -D warnings`, and `cargo fmt --all -- --check`. Expected: zero failures; no constructor omitted.
+
+### Task 10.5.4: LuckyFox row cost, explicit title composer, and production wiring
+
+**Objective:** Make the real carrier supply the physical layout and draw the repeated title.
+
+**Files:**
+- Modify: `flux/luckyfox/src/layout.rs`
+- Modify: `flux/luckyfox/src/carrier.rs`
+- Modify: `flux/luckyfox/src/main.rs`
+- Test: `flux/luckyfox/src/layout.rs`, `flux/luckyfox/tests/ui_unification.rs`
+
+**Step 1: Write failing layout/carrier tests.**
+
+Assert `review_row_cost(line) == wrap_line(line, BODY_COLS).len()` for empty lines, word boundaries, overlong tokens, non-ASCII input, and every real fixture line. Assert `REVIEW_BODY_ROWS == 10`. Compose a page with `title = Some("ETHEREUM")` and body `["TO:", "DATA: NONE"]`: both body rows are 1x and start at `BODY_TOP`; the title is the only 2x row. Assert a title plus ten body rows fits and title plus eleven overflows fail-closed. Assert pages without `title` keep the existing optional-title behavior.
+
+**Step 2: Run and verify red.**
+
+```bash
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox layout::tests
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --test ui_unification
+```
+
+Expected: missing `review_row_cost` / `REVIEW_BODY_ROWS` / explicit-title behavior.
+
+**Step 3: Implement the carrier side.**
+
+Add `REVIEW_BODY_ROWS = ROWS_MAX - 1` and `review_row_cost`. Refactor `compose_with_selection` to push `page.title` as the first 2x row when present; only use the old short-first-line heuristic when `page.title.is_none()`. Keep overflow measured against `ROWS_MAX`. Set all four LuckyFox `main.rs` `ShellConfig` literals and both `carrier.rs` test configs to `Some(ReviewLayout { body_rows: REVIEW_BODY_ROWS, row_cost: review_row_cost })`.
+
+**Step 4: Verify green and commit.**
+
+Run the two commands above, `cargo clippy --offline -p shlosilo-flux-luckyfox --all-targets --no-deps -- -D warnings`, and `cargo fmt --all -- --check`. Expected: zero failures.
+
+### Task 10.5.5: Migrate real carrier receipts and capacity fixtures
+
+**Objective:** Pin the approved page layouts and re-measure the true overflow set.
+
+**Files:**
+- Modify: `flux/luckyfox/tests/ui_unification.rs`
+- Modify: `flux/luckyfox/tests/xmr_review_pages.rs`
+- Modify: `flux/luckyfox/tests/review_overflow.rs`
+- Modify: `flux/luckyfox/tests/product_dry_run.rs`
+- Modify: `flux/luckyfox/src/layout.rs` standard-permit test
+- Modify: `flux/luckyfox/README.md`
+- Test fixtures: existing `sparrow_frames.txt`, `eth_req.txt`, `xmr_txunsigned_frames.txt`, EIP-712 fixtures
+
+**Step 1: Add exact real-fixture assertions.**
+
+BTC and ETH must each render two pages; XMR two pages. Every page starts with the chain title. No page contains a pointer. BTC body rows are `[10, 6]`, ETH `[10, 5]`, XMR `[10, 7]`. The standard four-domain permit renders two pages with body rows `[9, 9]`; the compact-domain permit remains `[10, 6]`. Keep `dump-pages: done`, no `page overflow`, and no payload leakage assertions.
+
+**Step 2: Run and verify red.**
+
+```bash
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --test ui_unification --test xmr_review_pages --test review_overflow --test product_dry_run
+```
+
+Expected: old page counts / pointer expectations fail.
+
+**Step 3: Migrate snapshots and capacity pins.**
+
+Replace the old standard-permit overflow pin with the new green physical-layout pin. Re-run every former EIP-712 capacity counterexample; keep fail-closed only for documents whose new body page exceeds ten rows. Update overflow tests to behavior assertions plus the new exact page counts. Regenerate README examples from actual `--dump-pages` output; do not hand-edit measured output.
+
+**Step 4: Verify green and commit.**
+
+Run the four test targets, the full LuckyFox package tests, and fmt. Expected: zero failures; every former overflow fixture is explicitly green or red with measured row counts.
+
+### Task 10.5.6: Full verification and device regression
+
+**Objective:** Prove the integrated change on host, CI, and the real panel.
+
+**Steps:**
+
+1. Run the four-package all-targets tests separately by package; record suites/passed/failed/ignored from the logs.
+2. Run host and LuckyFox clippy with `-D warnings`, feature checks, fmt, diff-check, header/keep checks, and the complete gate batch in a clean integration worktree.
+3. Push the branch, confirm CI success on the final SHA, then build the LuckyFox armv7 binary from the clean committed tree and record sha/size/profile/target.
+4. Deploy without retargeting the product symlink until identity is verified; run BTC/XMR/ETH `--review` fixtures detached; Kosmo verifies two pages per chain, repeated title, no pointer, no overflow, and unchanged key behavior.
+5. Restore the product wrapper and record product/daemon PID/exe/sha.
+
+**Acceptance:** all gates and CI green; real device shows BTC/ETH/XMR two pages each with repeated chain titles and no pointer; standard permit is reviewable; Legacy golden unchanged; no signing/zeroization/QR behavior change.
 
 ---
 
