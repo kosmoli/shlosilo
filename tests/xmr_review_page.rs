@@ -314,9 +314,10 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
 /// The profile's itemization capacity must fit both review styles it is compiled into.
 ///
 /// Legacy's worst case is seven fixed/detail rows plus two rows per listed destination.
-/// Unified has the same destination cost, but its six-row summary exists only when at least
-/// one destination is listed; with zero capacity there is no `TO:` row and the worst case is
-/// eight rows. `tiny-test` deliberately has only eight review rows, so its destination
+/// Unified is pointer-free: `MONERO`, counts, send total, fee, an optional summary
+/// destination, change, unlock, destination pairs, then the fold count. Its fixed overhead is
+/// seven rows with zero listed destinations and eight rows otherwise; each listed destination
+/// still costs two rows. `tiny-test` deliberately has only eight review rows, so its destination
 /// capacity must derive down to zero rather than letting a valid facts object overflow.
 #[test]
 fn configured_destination_capacity_fits_the_profile_review_budget() {
@@ -368,7 +369,7 @@ fn configured_destination_capacity_fits_the_profile_review_budget() {
 
     let unified = review::build_xmr_with_style(&facts, &addr, review::ReviewStyle::Unified)
         .expect("the configured Unified page fits");
-    let unified_expected = if MAX == 0 { 8 } else { 9 + MAX * DEST_LINES };
+    let unified_expected = if MAX == 0 { 7 } else { 8 + MAX * DEST_LINES };
     assert_eq!(
         unified.lines().len(),
         unified_expected,
