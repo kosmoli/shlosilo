@@ -1,7 +1,7 @@
 # LuckyFox UI unification design (#117)
 
 - Date: 2026-12-12
-- Status: approved; implementation in progress (Tasks 0–9 and 9.5 complete, Task 9.6 active)
+- Status: approved; implementation in progress (Tasks 0–9.6 complete, Task 10 active)
 - Scope: LuckyFox product UI only
 - Related: pool #117, QR plan #122, shell plan #121
 
