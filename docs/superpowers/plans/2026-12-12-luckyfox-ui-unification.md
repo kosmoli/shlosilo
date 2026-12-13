@@ -625,7 +625,7 @@ TO:
 DETAILS FOLLOW
 ```
 
-For contract creation, assert `DEPLOY 1` and a details-level `CONTRACT DEPLOY`, including the empty-calldata boundary; Legacy keeps its historical empty-calldata output unchanged. For a personal message, assert `ETHEREUM`, `SIGN MESSAGE`, the true byte length, and the unchanged sanitized message. For EIP-712, assert the first page starts with `ETHEREUM`, `SIGN TYPED DATA`, `CHAIN`, `VERIFYING CONTRACT`, `PRIMARY TYPE`, followed by the top-level fields; domain name/version/salt move to details. Assert an unknown chain id stays numeric, unknown calldata emits `WARN: UNKNOWN CALL` before amounts, short summaries use `DETAILS FOLLOW`, and Legacy remains byte-identical. Add a capacity regression using eight `uint256[]` fields (the spec-review fixture), a scalar-heavy nested-struct document that Legacy renders at exactly `REVIEW_LINES_MAX`, a long-name `string[3]` document that Legacy renders at exactly `REVIEW_LINES_MAX`, and a boundary document Legacy renders at exactly `REVIEW_LINES_MAX`; Unified must render all four with exactly the same semantic-line count as Legacy and no pointer on multi-page summaries. Move shared typed-data request/workspace/permit helpers into `tests/common/eth_lab.rs`; do not copy another test's private constants.
+For contract creation, assert `DEPLOY 1` and a details-level `CONTRACT DEPLOY`, including the empty-calldata boundary; Legacy keeps its historical empty-calldata output unchanged. For a personal message, assert `ETHEREUM`, `SIGN MESSAGE`, the true byte length, and the unchanged sanitized message. For EIP-712, assert the first page starts with `ETHEREUM`, `SIGN TYPED DATA`, `CHAIN`, `VERIFYING CONTRACT`, `TYPE`, followed by the top-level fields; domain name/version/salt move to details. Assert an unknown chain id stays numeric, unknown calldata emits `WARN: UNKNOWN CALL` before amounts, short summaries use `DETAILS FOLLOW`, and Legacy remains byte-identical. Add a capacity regression using eight `uint256[]` fields (the spec-review fixture), a scalar-heavy nested-struct document that Legacy renders at exactly `REVIEW_LINES_MAX`, a long-name `string[3]` document that Legacy renders at exactly `REVIEW_LINES_MAX`, and a boundary document Legacy renders at exactly `REVIEW_LINES_MAX`; Unified must render all four with no more semantic lines than Legacy and no pointer on multi-page summaries. Task 9.6 additionally pins per-page physical parity at LuckyFox's 21-column width. Move shared typed-data request/workspace/permit helpers into `tests/common/eth_lab.rs`; do not copy another test's private constants.
 
 **Step 2: Run the tests and verify failure**
 
@@ -637,7 +637,7 @@ Expected: FAIL on old `ETH SEND` title, lowercase chain name, or old field order
 
 **Step 3: Implement the minimal change**
 
-Add `build_eth_with_style(payload, ws, style)`; keep `build_eth` as the Legacy wrapper. Parse and validate each request once into shared transaction/typed-data facts, then render Legacy or Unified. Legacy keeps its exact title, order, labels, chain-name case, calldata wording, and refusals. Unified uses `ETHEREUM`, uppercase fixed labels and known chain names, `CALL 1`/`DEPLOY 1`, `VALUE`, `MAX COST`, destination, then a truthful pointer; gas and calldata move to details. Render `WARN: UNKNOWN CALL` before amount/destination when set. For EIP-712, keep the existing fold gate and digest computation; split domain summary (chain, verifying contract) from domain details (name/version/salt), then render `PRIMARY TYPE` and top-level fields. Personal messages use `ETHEREUM`/`SIGN MESSAGE` with unchanged bytes. Reuse the shared exact-six/wrapped-row pointer predicate. For EIP-712, omit the redundant Unified `DOMAIN` details header; use uppercase `NAME`/`VERSION`/`SALT` slot labels with the same byte lengths as Legacy so `td_labeled` crosses the 104-column boundary at the same point. Render the field summary without a pointer first. If the pointer-free summary has fewer than six semantic lines and the pointer fits the eleven-row budget, append `DETAILS ON PAGE 2` for exactly five lines, otherwise `DETAILS FOLLOW`. A six-line pointer-free summary already fills the page and gets no pointer; longer multi-page summaries also get no pointer because pagination itself continues. This removes one line in every multi-page case and balances the added `PRIMARY TYPE` line, keeping multi-page Unified at Legacy's semantic-line count. Do not add a compact field renderer. Update `build_with_style` so `style` is unused only when neither BTC nor ETH is compiled.
+Add `build_eth_with_style(payload, ws, style)`; keep `build_eth` as the Legacy wrapper. Parse and validate each request once into shared transaction/typed-data facts, then render Legacy or Unified. Legacy keeps its exact title, order, labels, chain-name case, calldata wording, and refusals. Unified uses `ETHEREUM`, uppercase fixed labels and known chain names, `CALL 1`/`DEPLOY 1`, `VALUE`, `MAX COST`, destination, then a truthful pointer; gas and calldata move to details. Render `WARN: UNKNOWN CALL` before amount/destination when set. For EIP-712, keep the existing fold gate and digest computation; split domain summary (chain, verifying contract) from domain details (name/version/salt), then render `TYPE` and top-level fields. Personal messages use `ETHEREUM`/`SIGN MESSAGE` with unchanged bytes. Reuse the shared exact-six/wrapped-row pointer predicate. For EIP-712, keep the `SIGN TYPED DATA` action line and omit only the redundant Unified `DOMAIN` details header; use uppercase `NAME`/`VERSION`/`SALT` slot labels with the same byte lengths as Legacy so `td_labeled` crosses the 104-column boundary at the same point. `TYPE` has the same width as Legacy's `SIGN`, so the primary-type line wraps identically. Render the field summary without a pointer first. If the pointer-free summary has fewer than six semantic lines and the pointer fits the eleven-row budget, append `DETAILS ON PAGE 2` for exactly five lines, otherwise `DETAILS FOLLOW`. A six-line pointer-free summary already fills the page and gets no pointer; longer multi-page summaries also get no pointer because pagination itself continues. The removed `DOMAIN` line balances the added `SIGN TYPED DATA` line, preserving per-page semantic and physical parity with Legacy. Do not add a compact field renderer. Update `build_with_style` so `style` is unused only when neither BTC nor ETH is compiled.
 
 **Step 4: Run ETH and review tests**
 
@@ -753,31 +753,37 @@ and the design spec/vault mirror.
 
 ---
 
-## Task 9.6: Restore EIP-712 physical-row parity
+## Task 9.6: Restore EIP-712 per-page physical-row parity
 
-**Objective:** Unified must not need more LuckyFox body rows than Legacy for the same typed-data
-document.
+**Objective:** For the same typed-data document and six semantic lines per page, every Unified
+page must fit LuckyFox's eleven physical rows whenever Legacy does.
 
-**Finding:** A legal document with a 32-byte primary type, only `chainId` / `verifyingContract`
-in the domain, and a 40-byte first field value renders 11 physical rows in Legacy but 12 in
-Unified at 21 columns; the product cancels with `page overflow`.
+**Round-1 finding:** Removing `SIGN TYPED DATA` fixed the no-details 32-byte-primary boundary,
+but reviews found two legal per-page overflows: a domain-name detail is pulled onto page one
+behind a five-line summary, and the real ERC-2612 permit packs six semantic lines / thirteen
+physical rows onto page one. Total-row parity is insufficient because the shell paginates by
+semantic lines.
 
-**Fix:** Remove the redundant `SIGN TYPED DATA` line from the Unified summary. `ETHEREUM` plus
-`PRIMARY TYPE` already identify the action and document. Keep Legacy unchanged and update the
-pointer tests for the one-line reduction.
+**Fix:** Restore `SIGN TYPED DATA` and rename Unified `PRIMARY TYPE` to `TYPE`. `TYPE` has exactly
+the same width as Legacy's `SIGN`, so the primary-type line wraps identically. The removed
+`DOMAIN` header balances the added `SIGN TYPED DATA` line; shared field/detail rendering and the
+identical primary-line width preserve per-page semantic and physical parity. Keep Legacy
+unchanged and restore the pre-round-1 pointer and overflow fixtures.
 
-**Invariant:** At 21 columns, Unified physical rows must be no greater than Legacy physical rows.
-The two removed lines (`DOMAIN`, `SIGN TYPED DATA`) pay for the longer `PRIMARY TYPE` label, which
-can add at most one wrapped row.
+**Invariant:** Per-page parity, not merely total-row parity. Prove it through the real LuckyFox
+carrier for three shapes: no domain details, a domain-name detail, and the real permit. Root
+tests may compare semantic lines and use the real carrier layout for physical rows; a
+`ceil(bytes / 21)` estimate is not acceptance evidence.
 
 **Files:** `forms/business/review.rs`, `tests/common/eth_lab.rs`, `tests/eth_review_style.rs`,
-`flux/luckyfox/tests/ui_unification.rs`, and the design spec/vault mirror.
+`flux/luckyfox/tests/ui_unification.rs`, `flux/luckyfox/tests/review_overflow.rs`, and the design
+spec/vault mirror.
 
-**Acceptance:** the real LuckyFox `--dump-pages` boundary fixture is red before the fix and green
-afterward (`dump-pages: done`, no `page overflow`, `PRIMARY TYPE` present); a root parity test
-covers primary lengths 1..=32 with known and unknown chain ids; pointer/capacity tests remain
-green; four-package all-targets, Clippy, fmt, and diff-check pass before fresh spec, quality, and
-integration reviews.
+**Acceptance:** all three real `--dump-pages` fixtures are red before the fix and green afterward
+(`dump-pages: done`, no `page overflow`, every page <= 11 rows, `TYPE` present); the root parity
+test covers primary lengths 1..=32 with known/unknown chains and domain details present/absent;
+pointer/capacity tests are restored; four-package all-targets, Clippy, fmt, and diff-check pass
+before fresh spec, quality, and integration reviews.
 
 ---
 
