@@ -5,13 +5,18 @@
 - Scope: LuckyFox product UI only
 - Related: pool #117, QR plan #122, shell plan #121
 
+> **Revision 2026-12-14:** Unified review now uses physical-row pagination, repeats the chain
+> title on every page, and prints no details pointer. Sections 3.2–3.4 and 4.1 supersede the
+> earlier six-line/pointer/title-only-on-page-1 rules. Frozen interfaces:
+> `2026-12-14-luckyfox-review-pagination-interface.md`.
+
 ## 1. Goal
 
 Unify LuckyFox's product pages without changing signing, review semantics, zeroization, or QR payload bytes:
 
 1. EXPORT lists every supported format on one page with an inverse-video selection row.
 2. BTC, XMR, and ETH review pages share one summary-first information architecture.
-3. Page titles are the chain names `BITCOIN`, `MONERO`, and `ETHEREUM`.
+3. Page titles are the chain names `BITCOIN`, `MONERO`, and `ETHEREUM`, repeated on every review page.
 4. Fixed UI text is uppercase; case-sensitive values such as addresses keep their exact case.
 5. Key hints live in a shared bottom footer.
 
@@ -58,7 +63,7 @@ All chains use the same reading order:
 2. chain/network or transaction scale;
 3. amount and fee/max-cost;
 4. destination;
-5. a pointer to chain-specific details when more than one page is required.
+5. continuation is communicated only by the footer's `n/m`; no pointer line is printed.
 
 Approved examples:
 
@@ -70,10 +75,9 @@ FEE >= 70 SATS
 TO:
 tb1q0s9...v6kr9fm
 CHANGE 650087 SATS
-DETAILS FOLLOW
 ```
 
-LuckyFox currently paginates at six review lines per page. `DETAILS ON PAGE 2` is reserved for summaries of exactly six semantic lines that also fit the eleven physical rows, under the supported LuckyFox Unified contract `rows_per_page == 6`; the shell rejects Unified with any other row budget. Shorter summaries use `DETAILS FOLLOW` because details would otherwise begin on page one.
+LuckyFox Unified paginates by actual wrapped rows. The repeated 2x chain title consumes one of the eleven vertical slots, leaving ten body rows per page. The shell extracts the title from the Unified view, paginates only the body lines with the carrier's row-cost function, and preserves the view's glue mask. `--rows 6` remains the supported LuckyFox Unified profile selector; it is not the physical row budget.
 
 ```text
 MONERO
@@ -96,7 +100,6 @@ MAX COST
 TO:
 0x2222222222222222
 22222222222222222222
-DETAILS FOLLOW
 ```
 
 Rules:
@@ -104,35 +107,30 @@ Rules:
 - Title is exactly the chain name, never `ETH SEND`, `XMR SEND`, or `ETH SEND REQUEST`.
 - ETH chain names are uppercase. Unknown chain ids remain numeric and are not guessed.
 - BTC/XMR keep their existing `IN n / OUT n` scale line.
-- BTC summary aggregates foreign outputs into `SEND`, shows the first foreign destination after `TO:`, and points any additional destinations to the details page. Change is aggregated as `CHANGE`; own-receive and unclassified outputs remain explicit rather than being silently folded into either total.
-- Unified details itemize up to four outputs. Legacy keeps its historical two-output/four-line detail window; outputs beyond four remain covered by `WARN: OUTPUTS NOT LISTED`. The `+N MORE IN DETAILS` count includes only additional foreign outputs actually itemized in that four-output window.
+- BTC summary aggregates foreign outputs into `SEND`, shows the first foreign destination after `TO:`, and leaves additional destinations to the details pages. The `IN n / OUT n` scale line preserves the complete output count. Change is aggregated as `CHANGE`; own-receive and unclassified outputs remain explicit rather than being silently folded into either total.
+- Unified details itemize up to four outputs. Legacy keeps its historical two-output/four-line detail window; outputs beyond four remain covered by `WARN: OUTPUTS NOT LISTED`.
 - ETH sends use `CALL 1` for one top-level transaction call; contract creation uses `DEPLOY 1`.
 - ETH value uses `VALUE`; the authorized ceiling uses `MAX COST`.
 - EIP-712 keeps Legacy's semantic line order and count. Unified starts with `ETHEREUM`,
   `TYPE <primary>`, `DOMAIN`, then the domain slots in canonical order (`NAME`, `VERSION`,
   `CHAIN`, `VERIFYING CONTRACT`, `SALT`) and the message fields. `TYPE` has the same width as
   Legacy's `SIGN`; `ETHEREUM` is shorter than `ETH TYPED DATA`; fixed labels are uppercase and
-  payload-controlled type/field/value case is preserved. No EIP-712 pointer is added: the shared
-  footer's `n/m` provides navigation without changing pagination.
+  payload-controlled type/field/value case is preserved. No EIP-712 pointer is added; the shared
+  footer's `n/m` is the only continuation cue.
 - Addresses are rendered canonically and preserve their case.
-- BTC/XMR canonical single-page summaries use `DETAILS ON PAGE 2` only when the pointer-free summary has five semantic lines and the pointer fits the eleven-row physical budget. Shorter pointer-free summaries use `DETAILS FOLLOW`. A six-line pointer-free summary already fills the page and needs no pointer. EIP-712 preserves Legacy's line sequence and adds no pointer; the shared footer's `n/m` is the navigation cue. The UI must not print a false page number.
+- Unified prints no `DETAILS ON PAGE 2`, `DETAILS FOLLOW`, or `+N MORE IN DETAILS` line. The footer's `n/m` is the only continuation cue; `IN n / OUT n` retains the output count. EIP-712 likewise adds no pointer.
 
 ### 3.3 Details pages
 
-The summary page carries only the facts needed for the first confirmation. Chain-specific
-detail moves to following pages:
+The summary page carries only the facts needed for the first confirmation. Every page repeats the same chain title; chain-specific detail moves to following pages:
 
 - BTC: fee rate, locktime domain/value, RBF state, per-output breakdown, risk lines.
 - XMR: subaddress/account facts and any additional transfer details that do not fit the summary.
 - ETH: gas limit, max fee, priority fee, calldata size, decoded call, selector, typed-data fields.
 
-EIP-712 keeps its domain slots in Legacy order before the message fields; pagination, not a
-pointer or a reordered details tail, separates the first confirmation from later pages.
+EIP-712 keeps its domain slots in Legacy order before the message fields; physical-row pagination, not a pointer or a reordered details tail, separates the first confirmation from later pages.
 
-The standard four-domain-slot ERC-2612 permit is a shared physical limit on LuckyFox at six
-semantic lines per page: both Legacy and Unified produce `[7, 12]` physical rows, so page 2
-fails closed. The compact-domain permit with the same five message fields fits and is the
-carrier regression fixture; the shared limit is pinned by a LuckyFox layout test.
+The standard four-domain-slot ERC-2612 permit now fits LuckyFox Unified in two pages with body row counts `[9, 9]`; the old fixed-six-line `[7, 12]` shared limit is superseded. The compact-domain permit remains a green carrier fixture with body rows `[10, 6]`. Capacity tests must pin the new physical-row contract and re-mevaluate every former overflow fixture; a document that still exceeds ten body rows on a page must fail closed.
 
 Risk lines remain ahead of amount/destination content. No risk flag may be dropped.
 
@@ -144,7 +142,7 @@ LuckyFox product pages use a two-row footer:
   `K1 EXPORT K2 CAMERA`);
 - row 2: `HOLD K1 HOME` where long-press K1 is valid.
 
-The total wrapped-row budget becomes 11, including the optional 2x title row. Only page 1 may use that title slot; later pages always start at the body top, even when their first line is a short uppercase label such as `TO:` or `DATA: NONE`. Layout and pagination tests must prove that long addresses and existing review fixtures still fit without overlap or clipped text.
+The total wrapped-row budget is 11. Unified review uses an explicit 2x title on every page, leaving ten body rows; non-review pages without an explicit title keep the existing optional-title behavior. Later review pages never promote a short body label such as `TO:` or `DATA: NONE` into a title. Layout and pagination tests must prove that long addresses and existing review fixtures fit without overlap or clipped text.
 
 The current EXPORT QR dismissal behavior remains unchanged in #117: two-key chord dismisses,
 single key is ignored, long K1 cancels. #122 replaces this keymap later.
@@ -159,17 +157,7 @@ style selector with two variants:
 - `Legacy`: current byte-for-byte output, used by the C ABI and ForgeBox;
 - `Unified`: the summary-first LuckyFox layout.
 
-LuckyFox calls `Unified`; ForgeBox and existing C ABI callers keep `Legacy`. No C ABI signature
-changes are required. The style selector may choose labels/order and may add summary-only flags
-such as `UNKNOWN_SCRIPT`; it may not change parsed values or refusal behavior. Glue relationships
-are presentation-specific but must keep each label/value pair together. Unified EIP-712 preserves
-Legacy's exact semantic line order and count; only the title, fixed-label case, and the `TYPE` label
-change. `TYPE` has the same width as Legacy's `SIGN`, and `ETHEREUM` is shorter than `ETH TYPED
-DATA`, so every corresponding line occupies no more physical rows. Because the line sequence is
-identical, every Unified page has the same semantic lines as Legacy and cannot exceed its physical
-row budget. Unified retains the `DOMAIN` header and adds no EIP-712 pointer; the shared footer's
-`n/m` supplies navigation without changing pagination. Normal-size documents keep the itemized
-layout; no compact field renderer is needed.
+LuckyFox calls `Unified`; ForgeBox and existing C ABI callers keep `Legacy`. No C ABI signature changes are required. The style selector may choose labels/order and may add summary-only flags such as `UNKNOWN_SCRIPT`; it may not change parsed values or refusal behavior. Glue relationships are presentation-specific but must keep each label/value pair together. Unified EIP-712 preserves Legacy's exact semantic line order and count; only the title, fixed-label case, and the `TYPE` label change. `TYPE` has the same width as Legacy's `SIGN`, and `ETHEREUM` is shorter than `ETH TYPED DATA`. Legacy output remains byte-identical. LuckyFox Unified then paginates the preserved body sequence by actual wrapped rows with a repeated explicit title, so page boundaries may differ from Legacy and short-line documents use the glass more fully. Unified retains the `DOMAIN` header and adds no pointer; the footer's `n/m` supplies navigation. Normal-size documents keep the itemized layout; no compact field renderer is needed.
 
 ### 4.2 Export label is shared
 
@@ -187,11 +175,11 @@ in the carrier; no panel-specific logic enters forms.
 
 1. EXPORT shows all five labels on one page; the selected row is inverse video; K1/K2 clamp at
    the ends according to the existing selection policy; BOTH selects; long K1 returns home.
-2. BTC/XMR/ETH review summaries match the approved order and titles.
-3. Fixed labels, units, and chain names are uppercase; addresses and other case-sensitive values
-   are unchanged.
-4. Details pagination preserves every existing review fact and risk flag.
+2. BTC/XMR/ETH review summaries match the approved order and titles; every review page repeats the chain title.
+3. Fixed labels, units, and chain names are uppercase; addresses and other case-sensitive values are unchanged.
+4. Details pagination preserves every existing review fact and risk flag; Unified prints no details pointer.
 5. Two-row footer does not overlap body text; long-address fixtures paginate correctly.
 6. Legacy review output remains byte-for-byte unchanged for C ABI / ForgeBox.
 7. EXPORT payload bytes, signing output, session lifetime, and zeroization are unchanged.
-8. Host tests, product dry-run snapshots, full gate batch, CI, and LuckyFox visual regression pass.
+8. The real BTC/ETH/XMR fixtures render in two pages each under Unified physical-row pagination; the standard four-domain permit renders in two pages with body rows `[9, 9]`; genuine over-budget pages still fail closed.
+9. Host tests, product dry-run snapshots, full gate batch, CI, and LuckyFox visual regression pass.
