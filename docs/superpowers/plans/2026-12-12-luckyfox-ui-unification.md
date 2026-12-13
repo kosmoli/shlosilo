@@ -1031,6 +1031,29 @@ Replace the old standard-permit overflow pin with the new green physical-layout 
 
 Run the commands above, the full LuckyFox package tests, and fmt. Expected: zero failures; every former overflow fixture is explicitly green or red with measured row counts.
 
+### Task 10.5.4a: Migrate the XMR profile capacity pin
+
+**Objective:** Update the XMR profile capacity regression to the pointer-free Unified line count. No production behavior changes.
+
+**Evidence:** The first full gate batch at `b330514d` reported `XMRREVIEWPROFILES=1`, `TEST=101`, `TESTALL=101`, and `CHAINAXES=1`. All four failures trace to `tests/xmr_review_page.rs::configured_destination_capacity_fits_the_profile_review_budget`: the old formula expects `9 + MAX * 2` Unified lines (25 for `MAX=8`), while pointer removal produces `8 + MAX * 2` (24).
+
+**Files:**
+- Modify: `tests/xmr_review_page.rs`
+
+**Step 1: Update the pin and its doc comment.**
+- Change the Unified zero-capacity expectation from 8 to 7 lines.
+- Change the non-empty expectation from `9 + MAX * DEST_LINES` to `8 + MAX * DEST_LINES`.
+- Update the comment that describes the old six-row summary/pointer contract.
+- Keep the Legacy formula and all capacity/refusal assertions unchanged.
+
+**Step 2: Verify.**
+```bash
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo --test xmr_review_page configured_destination_capacity_fits_the_profile_review_budget -- --exact
+bash scripts/check_xmr_review_profiles.sh
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo --test xmr_review_page
+```
+Expected: all green; the exact test count is nonzero. Re-run the full gate batch after the fix lands.
+
 ### Task 10.5.5: Full verification and device regression
 
 **Objective:** Prove the integrated change on host, CI, and the real panel.
