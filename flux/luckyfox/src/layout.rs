@@ -215,10 +215,11 @@ pub fn home_footer_text(page: &Page<'_>) -> &'static str {
 
 /// Turn one shell page into rows, wrapping each line and rejecting the page if it does not fit.
 ///
-/// The first row keeps the 2x title treatment **when it fits there** (at most
+/// The first row of page 1 keeps the 2x title treatment **when it fits there** (at most
 /// [`TITLE_COLS`] = 10 characters). A longer first line is drawn at 1x like the rest: at 2x
 /// it would run past the glass, and truncating it is not an option, so the scale gives way
-/// instead of the text. Every other row is 1x.
+/// instead of the text. Later pages always start at 1x: their first line is review content,
+/// not a title, even when it is a short label such as `TO:` or `DATA: NONE`.
 ///
 /// Overflow is fail-closed: [`Composed::rows`] is empty whenever [`Composed::overflow`] is
 /// present, so no caller can accidentally paint or print a truncated review.
@@ -232,7 +233,7 @@ pub fn compose<'a>(page: &Page<'a>) -> Composed<'a> {
 pub fn compose_with_selection<'a>(page: &Page<'a>, selected_line: Option<usize>) -> Composed<'a> {
     let mut rows: Vec<Row<'_>> = Vec::new();
     for (index, line) in page.lines.iter().enumerate() {
-        let title = index == 0 && line.chars().count() <= TITLE_COLS;
+        let title = page.page == 1 && index == 0 && line.chars().count() <= TITLE_COLS;
         for wrapped in wrap_line(line, BODY_COLS) {
             rows.push(Row {
                 text: wrapped,
@@ -630,6 +631,23 @@ mod tests {
         assert_eq!(composed.rows[0].scale, BODY_SCALE);
         assert_eq!(composed.rows[0].text, "in 1 / out 2");
         assert_eq!(origins(&composed.rows), vec![BODY_TOP, BODY_TOP + CELL_H]);
+    }
+
+    #[test]
+    fn later_review_pages_never_promote_a_short_body_line_to_title() {
+        for (index, first) in [(2, "TO:"), (3, "DATA: NONE")] {
+            let lines = [first, "body"];
+            let composed = compose(&page(&lines, index, 3));
+            assert_eq!(composed.rows[0].text, first);
+            assert_eq!(
+                composed.rows[0].scale, BODY_SCALE,
+                "page {index} body line must not become a title: {composed:#?}"
+            );
+            assert_eq!(origins(&composed.rows)[0], BODY_TOP);
+        }
+
+        let first = compose(&page(&["ETHEREUM", "CHAIN 1 ETHEREUM"], 1, 3));
+        assert_eq!(first.rows[0].scale, TITLE_SCALE);
     }
 
     #[test]

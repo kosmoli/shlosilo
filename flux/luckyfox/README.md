@@ -379,6 +379,8 @@ row 118   footer row 2, 1x: home hint                          8 px
 row 126   last lit pixel row; row 127 stays dark
 ```
 
+Only page 1 may use the optional 2x title slot. Later pages start at `BODY_TOP` even when their first line is short; review labels such as `TO:` and `DATA: NONE` are body content, not titles.
+
 `--rows` is the shell's `rows_per_page` — review *lines* per page. LuckyFox Unified review
 requires exactly **6** (the default); any other accepted value exits 1 before request parsing
 or signing with `misconfigured: Unified review requires --rows 6`. The full **1..=11** range

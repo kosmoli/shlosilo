@@ -794,7 +794,7 @@ integration reviews.
 
 **Objective:** Prove the change is green beyond unit tests and visually correct on the actual LuckyFox panel.
 
-**Files:** no source changes unless a gate finds a defect.
+**Files:** no source changes unless a gate or visual acceptance finds a defect.
 
 **Step 1: Run the complete gate batch in the merged main tree**
 
@@ -838,10 +838,14 @@ Kosmo verifies on the real panel:
 1. EXPORT shows all five labels on one page, selected row inverse, footer does not overlap.
 2. BTC summary/details match the approved order and uppercase fixed text.
 3. XMR long address wraps in place and remains complete.
-4. ETH title is `ETHEREUM`, `CHAIN 1 ETHEREUM MAINNET`, address case preserved.
+4. ETH title is `ETHEREUM` on page 1 only; `TO:` and `DATA: NONE` remain body rows on later pages, and `CHAIN 1 ETHEREUM MAINNET` / address case are preserved.
 5. K1/K2/BOTH/long-K1 behavior is unchanged except for the new footer text.
 
 Record photos and exact screen text. Any mismatch returns to the responsible task; do not patch around it in Task 10.
+
+**Step 5a: Fix defects found during visual acceptance**
+
+Add a failing regression at the real composition boundary, fix the root cause, rerun the full gate batch and CI, rebuild, and repeat the affected visual acceptance. The 2026-12-14 ETH case (`TO:` / `DATA: NONE` promoted to 2x titles) is pinned by `layout::tests::later_review_pages_never_promote_a_short_body_line_to_title`.
 
 ---
 
