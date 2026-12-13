@@ -17,13 +17,15 @@
 
 真实 fixture 探针结果（正文行数，不含重复标题）：
 
-| Fixture | 旧分页 | 新分页 |
-| --- | --- | --- |
-| BTC Sparrow device fixture | 3 页，physical rows `[7,7,5]` | 2 页，body rows `[10,6]` |
-| ETH mainnet call | 3 页，physical rows `[7,9,1]` | 2 页，body rows `[10,5]` |
-| XMR mainnet unsigned | 2 页，physical rows `[11,8]` | 2 页，body rows `[10,7]` |
-| ETH standard four-domain permit | 2 页，physical rows `[7,12]`，第 2 页溢出 | 2 页，body rows `[9,9]`，可审阅 |
-| ETH compact-domain permit | 2 页，physical rows `[11,6]` | 2 页，body rows `[10,6]` |
+| Fixture | 最终 Unified 分页 |
+| --- | --- |
+| BTC Sparrow signet fixture (`mfp=f3b9960b`) | 2 页，body rows `[10,7]` |
+| ETH mainnet call | 2 页，body rows `[10,5]` |
+| XMR stagenet lab unsigned | 2 页，body rows `[9,6]` |
+| ETH standard four-domain permit | 2 页，body rows `[9,9]`，待 Task 10.5.4 复测 |
+| ETH compact-domain permit | 2 页，body rows `[10,6]`，待 Task 10.5.4 复测 |
+
+2026-12-14 实测修订：早期 BTC `[10,6]` / XMR `[10,7]` 是简化 row-cost 探针在不同 fixture、mfp 与 network 下的估计。最终 carrier 测试使用生产 `review_row_cost` 与上表真实夹具，实测 BTC `[10,7]`、ETH `[10,5]`、XMR `[9,6]`。XMR 第 1 页的下一行是 5 行地址组，剩余 1 行无法合法装入，因此第 1 页 9 行、第 2 页 6 行；这是 glue 约束下的正确分页，不是留白浪费。标准/compact permit 的 `[9,9]` / `[10,6]` 仍由 Task 10.5.4 复测。
 
 旧 `[7,12]` 共享上限与 pointer 规则作废。新的容量边界由真实 carrier 与物理行探针重新钉死。
 
