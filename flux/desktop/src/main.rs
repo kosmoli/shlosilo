@@ -606,6 +606,7 @@ fn main() -> ExitCode {
         review_style: ReviewStyle::Legacy,
         master_fingerprint: args.master_fingerprint,
         rows_per_page: args.rows,
+        review_layout: None,
         // This carrier lends no entropy yet (it is the host TDD face, and its requests are
         // BTC/ETH, which sign deterministically): an XMR leg would refuse with forms'
         // `EntropyInjectionInvalid` instead of quietly signing from nothing.

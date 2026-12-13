@@ -190,6 +190,7 @@ use shlosilo::business::review::ReviewStyle;
 use shlosilo::derivation::bip32_secp256k1::master_fingerprint_from_seed;
 use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
+use shlosilo_flux_shell::flow::ReviewLayout;
 use shlosilo_flux_shell::{
     run_once, run_once_single_with_history, Carrier, ExchangeHistory, Page, ShellConfig,
     ShellError, ShellKeys, SingleOutcome, WireView,
@@ -199,7 +200,7 @@ use zeroize::Zeroizing;
 use crate::camera::{Camera, SensorControls};
 use crate::carrier::{CarouselExit, LuckyFoxCarrier, ScanOptions};
 use crate::keys::{Input, KeyEdge, KeyId, KeyState, Keys};
-use crate::layout::ROWS_MAX;
+use crate::layout::{review_row_cost, REVIEW_BODY_ROWS, ROWS_MAX};
 use crate::memory::ShellMemory;
 use crate::panel::{chars_fit, clip_chars, text_width, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
 use crate::preview::{ExposureControl, Preview, Sampling, Shutter};
@@ -1133,6 +1134,7 @@ fn carrier_demo() -> Result<ExitCode, String> {
         "fee    0.00001000 BTC",
     ];
     let page = shlosilo_flux_shell::Page {
+        title: None,
         lines: &lines,
         page: 1,
         pages: 1,
@@ -1237,6 +1239,10 @@ fn review(options: &Options) -> Result<ExitCode, String> {
         master_fingerprint: review_fingerprint(options, Some(&seed))
             .map_err(|error| error.to_string())?,
         rows_per_page: options.rows,
+        review_layout: Some(ReviewLayout {
+            body_rows: REVIEW_BODY_ROWS,
+            row_cost: review_row_cost,
+        }),
         entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
@@ -1548,6 +1554,10 @@ fn run_product_loop(
                                 )
                                 .map_err(|error| error.to_string())?,
                                 rows_per_page: options.rows,
+                                review_layout: Some(ReviewLayout {
+                                    body_rows: REVIEW_BODY_ROWS,
+                                    row_cost: review_row_cost,
+                                }),
                                 entropy: &*entropy,
                                 dedupe_exchange: true,
                                 wire_view: state.wire_view,
@@ -1706,6 +1716,7 @@ impl ExportListPage {
     fn page(&self) -> Page<'_> {
         debug_assert!(self.index < export_format::format_count());
         Page {
+            title: None,
             lines: &self.lines,
             page: 1,
             pages: 1,
@@ -1782,6 +1793,7 @@ fn draw_product_page(
         return;
     };
     carrier.draw(&Page {
+        title: None,
         lines,
         page: 1,
         pages: 1,
@@ -1877,6 +1889,10 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
         )
         .map_err(|error| error.to_string())?,
         rows_per_page: options.rows,
+        review_layout: Some(ReviewLayout {
+            body_rows: REVIEW_BODY_ROWS,
+            row_cost: review_row_cost,
+        }),
         entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
@@ -1933,6 +1949,10 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
         master_fingerprint: review_fingerprint(options, Some(&seed))
             .map_err(|error| error.to_string())?,
         rows_per_page: options.rows,
+        review_layout: Some(ReviewLayout {
+            body_rows: REVIEW_BODY_ROWS,
+            row_cost: review_row_cost,
+        }),
         entropy: &*entropy,
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.

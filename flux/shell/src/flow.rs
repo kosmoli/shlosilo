@@ -142,6 +142,19 @@ impl<'a> ShellKeys<'a> {
     }
 }
 
+/// Carrier-owned physical layout for Unified review pagination.
+///
+/// `body_rows` is the number of wrapped 1x rows available after the repeated 2x
+/// title. `row_cost` must return the same row count as the carrier's renderer and
+/// must not allocate; forms uses it to keep semantic glue while packing pages.
+#[derive(Clone, Copy, Debug)]
+pub struct ReviewLayout {
+    /// Wrapped body rows that fit on one page after the title.
+    pub body_rows: usize,
+    /// No-allocation physical row cost for one semantic review line.
+    pub row_cost: fn(&str) -> usize,
+}
+
 /// What the flow needs that no carrier seam provides yet.
 ///
 /// Design §4 freezes four carrier calls and defers `persist`/`entropy`/`now_ms`/
@@ -185,6 +198,12 @@ pub struct ShellConfig<'a> {
     /// This is the platform's number, so it enters here; it is not the shell's to guess
     /// and it is not a forms constant (a device screen and a terminal differ).
     pub rows_per_page: usize,
+    /// Physical Unified-review layout supplied by the carrier.
+    ///
+    /// Legacy review ignores this and keeps `rows_per_page` semantic-line spans.
+    /// Unified requires it so wrapped rows, rather than semantic line count, decide
+    /// page boundaries; a missing layout is rejected before request staging.
+    pub review_layout: Option<ReviewLayout>,
     /// Entropy lent by the caller for **this run** (design 2026-11-30 §2 I4).
     ///
     /// The shell never draws, caches or reuses randomness of its own: this slice is handed
@@ -388,9 +407,12 @@ fn run_loop<C: Carrier>(
     if config.rows_per_page == 0 {
         return Err(ShellError::Misconfigured);
     }
-    // Unified's page-2 pointer is valid only for LuckyFox's six-row product
-    // pagination; reject other carriers before staging, review, draw or sign.
-    if config.review_style == ReviewStyle::Unified && config.rows_per_page != 6 {
+    // Unified's repeated-title layout is valid only for LuckyFox's six-row product
+    // pagination and an explicit carrier row-cost layout; reject other carriers before
+    // staging, review, draw or sign.
+    if config.review_style == ReviewStyle::Unified
+        && (config.rows_per_page != 6 || config.review_layout.is_none())
+    {
         return Err(ShellError::Misconfigured);
     }
 
@@ -541,21 +563,56 @@ fn run_loop<C: Carrier>(
 
             // ── 3a. page through the review (forms owns both halves of the geometry) ──
             let break_mask = view.break_mask();
-            let count = view.lines().len();
-            let pages = review::page_count(count, break_mask, config.rows_per_page);
-            let mut page = 0usize;
-            loop {
-                let (start, len) = review::page_span(count, break_mask, config.rows_per_page, page);
-                let mut rows: [&str; review::REVIEW_LINES_MAX] = [""; review::REVIEW_LINES_MAX];
-                let mut shown = 0usize;
-                if let Some(span) = view.lines().get(start..start + len) {
-                    for (slot, line) in rows.iter_mut().zip(span.iter()) {
+            let mut rows: [&str; review::REVIEW_LINES_MAX] = [""; review::REVIEW_LINES_MAX];
+            let (title, count, page_mask, pages, layout) =
+                if config.review_style == ReviewStyle::Unified {
+                    let layout = config
+                        .review_layout
+                        .expect("Unified layout validated before request staging");
+                    let title = view.lines().first().map(|line| line.as_str());
+                    let body = view.lines().get(1..).unwrap_or(&[]);
+                    let mut count = 0usize;
+                    for (slot, line) in rows.iter_mut().zip(body.iter()) {
+                        *slot = line.as_str();
+                        count += 1;
+                    }
+                    let body = &rows[..count];
+                    let page_mask = break_mask >> 1;
+                    let pages = review::page_count_with_cost(
+                        body,
+                        page_mask,
+                        layout.body_rows,
+                        layout.row_cost,
+                    );
+                    (title, count, page_mask, pages, Some(layout))
+                } else {
+                    let count = view.lines().len();
+                    for (slot, line) in rows.iter_mut().zip(view.lines().iter()) {
                         *slot = line.as_str();
                     }
+                    let pages = review::page_count(count, break_mask, config.rows_per_page);
+                    (None, count, break_mask, pages, None)
+                };
+            let mut page = 0usize;
+            loop {
+                let (start, len) = if let Some(layout) = layout {
+                    review::page_span_with_cost(
+                        &rows[..count],
+                        page_mask,
+                        layout.body_rows,
+                        layout.row_cost,
+                        page,
+                    )
+                } else {
+                    review::page_span(count, page_mask, config.rows_per_page, page)
+                };
+                let mut shown = 0usize;
+                if let Some(span) = rows.get(start..start + len) {
                     shown = span.len();
                 }
                 carrier.draw(&Page {
-                    lines: &rows[..shown],
+                    title,
+                    lines: &rows[start..start + shown],
                     page: page + 1,
                     pages,
                     status: None,
@@ -851,6 +908,7 @@ fn refuse_with_text<C: Carrier>(
         *slot = line;
     }
     carrier.draw(&Page {
+        title: None,
         lines: &rows[..used],
         page: 1,
         pages: 1,

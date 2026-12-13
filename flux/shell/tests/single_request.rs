@@ -65,6 +65,7 @@ fn config<'a>(keys: ShellKeys<'a>) -> ShellConfig<'a> {
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 6,
+        review_layout: None,
         entropy: &[],
         dedupe_exchange: false,
         wire_view: WireView::Indexed,

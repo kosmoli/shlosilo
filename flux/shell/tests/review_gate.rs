@@ -7,6 +7,7 @@ use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_encode::UrTypeTag;
+use shlosilo_flux_shell::flow::ReviewLayout;
 use shlosilo_flux_shell::{
     run_once, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError, ShellKeys,
     WireView, Workspaces,
@@ -29,6 +30,12 @@ fn seed() -> [u8; 64] {
     out
 }
 
+/// A deterministic physical cost for shell wiring tests: long semantic lines cost
+/// more than one row, so a ten-row body budget cannot be mistaken for ten lines.
+fn test_row_cost(line: &str) -> usize {
+    line.chars().count().div_ceil(40).max(1)
+}
+
 #[derive(Default)]
 struct ScriptedCarrier {
     taken: bool,
@@ -38,6 +45,7 @@ struct ScriptedCarrier {
     last_page: Option<(usize, usize)>,
     pages: Vec<(usize, usize)>,
     drawn_lines: Vec<Vec<String>>,
+    drawn_titles: Vec<Option<String>>,
     action_calls: usize,
     emitted: Vec<(String, Vec<u8>)>,
 }
@@ -79,6 +87,8 @@ impl Carrier for ScriptedCarrier {
         self.pages.push((page.page, page.pages));
         self.drawn_lines
             .push(page.lines.iter().map(|line| (*line).to_owned()).collect());
+        self.drawn_titles
+            .push(page.title.map(|title| title.to_owned()));
     }
 
     fn action(&mut self) -> Action {
@@ -108,6 +118,7 @@ fn run(actions: impl IntoIterator<Item = Action>) -> (Result<(), ShellError>, Sc
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
+        review_layout: None,
         entropy: &[],
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
@@ -119,26 +130,27 @@ fn run(actions: impl IntoIterator<Item = Action>) -> (Result<(), ShellError>, Sc
 }
 
 #[test]
-fn explicit_legacy_style_draws_the_original_review_lines() {
+fn explicit_legacy_style_keeps_full_lines_and_six_line_spans() {
     let seed = seed();
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: Network::BitcoinTestnet,
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
-        rows_per_page: review::REVIEW_LINES_MAX,
+        rows_per_page: 6,
+        review_layout: None,
         entropy: &[],
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };
-    let mut carrier = ScriptedCarrier::new([Action::Cancel]);
+    let mut carrier = ScriptedCarrier::new([]);
     let mut workspaces = Workspaces::owned();
 
     assert_eq!(
         run_once(&mut carrier, &config, &mut workspaces.borrow()),
-        Err(ShellError::Cancelled)
+        Ok(())
     );
-    assert!(carrier.emitted.is_empty(), "Cancel must not sign");
+    assert_eq!(carrier.emitted.len(), 1, "Legacy still signs once");
 
     let mut arena = [0u8; shlosilo::limits::PSBT_ARENA_BYTES];
     let mut recs = [KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
@@ -152,23 +164,36 @@ fn explicit_legacy_style_draws_the_original_review_lines() {
         &mut vec![0u8; shlosilo::ffi::c_abi::review_ws_len()],
     )
     .expect("the original BTC review builds");
-    let expected_lines: Vec<String> = expected
-        .lines()
-        .iter()
-        .map(|line| line.as_str().to_owned())
-        .collect();
-    assert_eq!(carrier.drawn_lines, vec![expected_lines]);
+    let expected_lines: Vec<&str> = expected.lines().iter().map(|line| line.as_str()).collect();
+    let pages = review::page_count(expected_lines.len(), expected.break_mask(), 6);
+    let mut expected_pages = Vec::new();
+    for page in 0..pages {
+        let (start, len) = review::page_span(expected_lines.len(), expected.break_mask(), 6, page);
+        assert!(len <= 6, "Legacy keeps its old six-line spans");
+        expected_pages.push(
+            expected_lines[start..start + len]
+                .iter()
+                .map(|line| (*line).to_owned())
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(carrier.drawn_lines, expected_pages);
+    assert_eq!(carrier.drawn_titles, vec![None; pages]);
 }
 
 #[test]
-fn unified_style_rejects_non_six_row_pagination_before_side_effects() {
+fn unified_style_requires_six_rows_and_layout_before_side_effects() {
     let seed = seed();
-    let config = ShellConfig {
+    let mut config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: Network::BitcoinTestnet,
         review_style: ReviewStyle::Unified,
         master_fingerprint: None,
         rows_per_page: 5,
+        review_layout: Some(ReviewLayout {
+            body_rows: 10,
+            row_cost: test_row_cost,
+        }),
         entropy: &[],
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
@@ -192,6 +217,121 @@ fn unified_style_rejects_non_six_row_pagination_before_side_effects() {
     assert!(
         carrier.emitted.is_empty(),
         "validation must precede signing"
+    );
+
+    config.rows_per_page = 6;
+    config.review_layout = None;
+    let mut carrier = ScriptedCarrier::new([Action::Confirm]);
+    let mut workspaces = Workspaces::owned();
+    assert_eq!(
+        run_once(&mut carrier, &config, &mut workspaces.borrow()),
+        Err(ShellError::Misconfigured)
+    );
+    assert!(
+        !carrier.taken,
+        "missing layout must precede request staging"
+    );
+    assert!(carrier.pages.is_empty(), "missing layout must precede draw");
+    assert_eq!(carrier.action_calls, 0, "missing layout must precede input");
+    assert!(
+        carrier.emitted.is_empty(),
+        "missing layout must precede signing"
+    );
+}
+
+#[test]
+fn unified_style_separates_title_and_uses_physical_row_budget() {
+    let seed = seed();
+    let body_rows = 4;
+    let config = ShellConfig {
+        keys: ShellKeys::Seed(&seed),
+        network: Network::BitcoinTestnet,
+        review_style: ReviewStyle::Unified,
+        master_fingerprint: None,
+        rows_per_page: 6,
+        review_layout: Some(ReviewLayout {
+            body_rows,
+            row_cost: test_row_cost,
+        }),
+        entropy: &[],
+        dedupe_exchange: false,
+        wire_view: WireView::Indexed,
+    };
+    let mut carrier = ScriptedCarrier::new([]);
+    let mut workspaces = Workspaces::owned();
+    run_once(&mut carrier, &config, &mut workspaces.borrow()).expect("Unified review signs");
+
+    let mut arena = [0u8; shlosilo::limits::PSBT_ARENA_BYTES];
+    let mut recs = [KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
+    let view = review::build_btc_with_style(
+        UNSIGNED_PSBT,
+        Network::BitcoinTestnet,
+        None,
+        &mut arena,
+        &mut recs,
+        ReviewStyle::Unified,
+    )
+    .expect("the Unified BTC review builds");
+    assert_eq!(view.lines()[0].as_str(), "BITCOIN");
+    let body: Vec<&str> = view.lines()[1..].iter().map(|line| line.as_str()).collect();
+    let break_mask = view.break_mask() >> 1;
+    let pages = review::page_count_with_cost(&body, break_mask, body_rows, test_row_cost);
+    let mut expected_pages = Vec::new();
+    for page in 0..pages {
+        let (start, len) =
+            review::page_span_with_cost(&body, break_mask, body_rows, test_row_cost, page);
+        let lines = &body[start..start + len];
+        assert!(
+            lines.iter().map(|line| test_row_cost(line)).sum::<usize>() <= body_rows,
+            "physical body budget exceeded on page {}: {lines:?}",
+            page + 1
+        );
+        expected_pages.push(
+            lines
+                .iter()
+                .map(|line| (*line).to_owned())
+                .collect::<Vec<_>>(),
+        );
+    }
+    let to_index = body
+        .iter()
+        .position(|line| *line == "TO:")
+        .expect("the Unified BTC summary has a destination label");
+    let address = body
+        .get(to_index + 1)
+        .expect("the destination label is followed by its address");
+    assert_eq!(
+        body[..=to_index]
+            .iter()
+            .map(|line| test_row_cost(line))
+            .sum::<usize>(),
+        body_rows,
+        "the fixture must place the natural budget break between TO: and its address"
+    );
+    let to_page = carrier
+        .drawn_lines
+        .iter()
+        .position(|lines| lines.iter().any(|line| line == "TO:"))
+        .expect("the destination label was drawn");
+    assert!(
+        carrier.drawn_lines[to_page]
+            .iter()
+            .any(|line| line == address),
+        "TO: and its address must remain on the same page: {:?}",
+        carrier.drawn_lines
+    );
+    assert_eq!(carrier.drawn_lines, expected_pages);
+    assert_eq!(
+        carrier.drawn_titles,
+        vec![Some("BITCOIN".to_owned()); pages]
+    );
+    assert!(
+        carrier
+            .drawn_lines
+            .iter()
+            .flatten()
+            .all(|line| line != "BITCOIN"),
+        "the explicit title must not remain in body lines"
     );
 }
 
@@ -251,6 +391,7 @@ fn keyed_wire_view_signs_never_paired_without_pairing_records() {
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
+        review_layout: None,
         entropy: &entropy,
         dedupe_exchange: false,
         wire_view: WireView::Keyed,
@@ -385,6 +526,7 @@ fn keystone_bound_session_with_indexed_view_refuses_xmr_before_review_or_sign() 
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
+        review_layout: None,
         entropy: &[],
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
@@ -433,6 +575,7 @@ fn cake_bound_session_with_keyed_view_refuses_xmr_before_review_or_sign() {
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
+        review_layout: None,
         entropy: &[],
         dedupe_exchange: false,
         wire_view: WireView::Keyed,
@@ -483,6 +626,7 @@ fn keystone_bound_session_refuses_pairing_before_parse_or_derive() {
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: 1,
+        review_layout: None,
         entropy: &entropy,
         dedupe_exchange: false,
         wire_view: WireView::Indexed,

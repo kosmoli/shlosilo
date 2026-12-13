@@ -58,6 +58,8 @@ pub const FOOTER_TOP: i32 = FOOTER2_TOP - CELL_H;
 /// checked against (a page asks for at most one row per review line, and a line wraps to at
 /// least one row, so more lines than this could not be shown at all).
 pub const ROWS_MAX: usize = ((FOOTER_TOP - BODY_TOP) / CELL_H) as usize;
+/// Wrapped 1x body rows available after one repeated 2x Unified title.
+pub const REVIEW_BODY_ROWS: usize = ROWS_MAX - 1;
 /// Review lines one page holds when `--rows` says nothing.
 pub const DEFAULT_ROWS: usize = 6;
 /// Characters one 1x row holds: 21.
@@ -172,6 +174,55 @@ pub fn wrap_line(line: &str, cols: usize) -> Vec<&str> {
     rows
 }
 
+/// Physical rows one Unified review line consumes on this glass.
+///
+/// This is the no-allocation counterpart of [`wrap_line`]: it follows the same
+/// word-break and hard-split rules without building a `Vec`, so shell pagination
+/// can call it for every candidate line.
+pub fn review_row_cost(line: &str) -> usize {
+    wrapped_row_count(line, BODY_COLS)
+}
+
+fn wrapped_row_count(line: &str, cols: usize) -> usize {
+    if line.is_empty() {
+        return 1;
+    }
+    let cols = cols.max(1);
+    let mut rest = line;
+    let mut rows = 0usize;
+    loop {
+        if rest.chars().count() <= cols {
+            return rows + 1;
+        }
+        let mut break_at = None;
+        for (count, (index, ch)) in rest.char_indices().enumerate() {
+            if count == cols {
+                break;
+            }
+            if ch == ' ' {
+                break_at = Some(index);
+            }
+        }
+        match break_at {
+            Some(index) if index > 0 && !first_token_exceeds(&rest[index + 1..], cols) => {
+                rest = rest[index + 1..].trim_start_matches(' ');
+            }
+            _ => {
+                let cut = rest
+                    .char_indices()
+                    .nth(cols)
+                    .map(|(index, _)| index)
+                    .unwrap_or(rest.len());
+                rest = &rest[cut..];
+            }
+        }
+        rows += 1;
+        if rest.is_empty() {
+            return rows;
+        }
+    }
+}
+
 /// Is the first token of `text` too long for one row?
 ///
 /// The question `wrap_line` asks before it breaks at a space: breaking *before* a token that
@@ -215,11 +266,13 @@ pub fn home_footer_text(page: &Page<'_>) -> &'static str {
 
 /// Turn one shell page into rows, wrapping each line and rejecting the page if it does not fit.
 ///
-/// The first row of page 1 keeps the 2x title treatment **when it fits there** (at most
-/// [`TITLE_COLS`] = 10 characters). A longer first line is drawn at 1x like the rest: at 2x
-/// it would run past the glass, and truncating it is not an option, so the scale gives way
-/// instead of the text. Later pages always start at 1x: their first line is review content,
-/// not a title, even when it is a short label such as `TO:` or `DATA: NONE`.
+/// An explicit [`Page::title`] is drawn first at 2x on every page. Without one,
+/// the first row of page 1 keeps the legacy 2x title treatment **when it fits
+/// there** (at most [`TITLE_COLS`] = 10 characters). A longer first line is drawn
+/// at 1x like the rest: at 2x it would run past the glass, and truncating it is not
+/// an option, so the scale gives way instead of the text. Later pages without an
+/// explicit title always start at 1x: their first line is review content, not a
+/// title, even when it is a short label such as `TO:` or `DATA: NONE`.
 ///
 /// Overflow is fail-closed: [`Composed::rows`] is empty whenever [`Composed::overflow`] is
 /// present, so no caller can accidentally paint or print a truncated review.
@@ -232,8 +285,20 @@ pub fn compose<'a>(page: &Page<'a>) -> Composed<'a> {
 /// `selected_line` indexes `page.lines`; every wrapped row produced by that line is selected.
 pub fn compose_with_selection<'a>(page: &Page<'a>, selected_line: Option<usize>) -> Composed<'a> {
     let mut rows: Vec<Row<'_>> = Vec::new();
+    if let Some(title) = page.title {
+        for wrapped in wrap_line(title, TITLE_COLS) {
+            rows.push(Row {
+                text: wrapped,
+                scale: TITLE_SCALE,
+                selected: false,
+            });
+        }
+    }
     for (index, line) in page.lines.iter().enumerate() {
-        let title = page.page == 1 && index == 0 && line.chars().count() <= TITLE_COLS;
+        let title = page.title.is_none()
+            && page.page == 1
+            && index == 0
+            && line.chars().count() <= TITLE_COLS;
         for wrapped in wrap_line(line, BODY_COLS) {
             rows.push(Row {
                 text: wrapped,
@@ -300,12 +365,29 @@ mod tests {
             page: index,
             pages,
             status: None,
+            title: None,
+        }
+    }
+
+    fn titled_page<'a>(
+        title: &'a str,
+        lines: &'a [&'a str],
+        index: usize,
+        pages: usize,
+    ) -> Page<'a> {
+        Page {
+            lines,
+            page: index,
+            pages,
+            status: None,
+            title: Some(title),
         }
     }
 
     #[test]
     fn compose_can_mark_one_body_row_as_selected() {
         let page = Page {
+            title: None,
             lines: &["EXPORT", "UR:CRYPTO-ACCOUNT", "JSON: MONERO (CAKE)"],
             page: 1,
             pages: 1,
@@ -321,6 +403,7 @@ mod tests {
     #[test]
     fn compose_marks_every_wrapped_row_of_the_selected_line() {
         let page = Page {
+            title: None,
             lines: &["EXPORT", "JSON: MONERO (FEATHER)", "JSON: MONERO (CAKE)"],
             page: 1,
             pages: 1,
@@ -448,6 +531,60 @@ mod tests {
     }
 
     #[test]
+    fn review_row_cost_matches_wrapping_for_edges_and_real_fixture_lines() {
+        let exact = "x".repeat(BODY_COLS);
+        let over = "x".repeat(BODY_COLS + 1);
+        let multibyte = "\u{4e2d}".repeat(25);
+        for line in [
+            "",
+            "TO:",
+            "DATA: NONE",
+            exact.as_str(),
+            over.as_str(),
+            "scan the matching seed plate",
+            "to: 59XTb28LSyCW8V1vMQZcfLFNuVUTTm8rp23NRiULyUbdQ8eWa4kNygGdCMjuTF8yHW7kySrSq7qbQLfkaPAycvEBDdVAWtX",
+            multibyte.as_str(),
+        ] {
+            assert_eq!(
+                review_row_cost(line),
+                wrap_line(line, BODY_COLS).len(),
+                "row cost drifted from wrapping for {line:?}"
+            );
+        }
+
+        let btc_payload =
+            include_bytes!("../../../tests/fixtures/core_regtest_p2sh_p2wpkh_331b.psbt");
+        let mut arena = vec![0u8; shlosilo::limits::PSBT_ARENA_BYTES];
+        let mut recs =
+            vec![shlosilo::chain::btc::psbt::KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
+        let btc = shlosilo::business::review::build_btc_with_style(
+            btc_payload,
+            shlosilo::network::Network::BitcoinTestnet,
+            None,
+            &mut arena,
+            &mut recs,
+            shlosilo::business::review::ReviewStyle::Unified,
+        )
+        .expect("the real BTC fixture renders");
+        let eth_payload = include_bytes!("../../../tests/fixtures/eip712_standard_permit.cbor");
+        let mut eth_ws = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
+        let eth = shlosilo::business::review::build_eth_with_style(
+            eth_payload,
+            &mut eth_ws,
+            shlosilo::business::review::ReviewStyle::Unified,
+        )
+        .expect("the real ETH fixture renders");
+        for line in btc.lines().iter().chain(eth.lines().iter()) {
+            let line = line.as_str();
+            assert_eq!(
+                review_row_cost(line),
+                wrap_line(line, BODY_COLS).len(),
+                "row cost drifted from wrapping for fixture line {line:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_page_of_long_lines_reports_its_overflow_instead_of_clipping_silently() {
         // Six lines of 200 characters: 60 wrapped rows against an 11-row glass.
         let long = "y".repeat(200);
@@ -529,6 +666,7 @@ mod tests {
     #[test]
     fn footer_has_context_and_home_rows() {
         let page = Page {
+            title: None,
             lines: &["BITCOIN"],
             page: 1,
             pages: 2,
@@ -551,6 +689,7 @@ mod tests {
             (Some(""), "HOLD K1 HOME"),
         ] {
             let page = Page {
+                title: None,
                 lines: &lines,
                 page: 1,
                 pages: 1,
@@ -580,6 +719,7 @@ mod tests {
     fn a_status_shares_the_footer_row_without_hiding_the_page_number() {
         let lines = ["a"];
         let page_with_status = Page {
+            title: None,
             lines: &lines,
             page: 2,
             pages: 4,
@@ -600,6 +740,7 @@ mod tests {
 
         // A status that would collide with the indicator is cut, and the indicator stays.
         let long = Page {
+            title: None,
             lines: &lines,
             page: 12,
             pages: 34,
@@ -612,6 +753,45 @@ mod tests {
             "{:?}",
             composed.footer[0]
         );
+    }
+
+    #[test]
+    fn explicit_title_is_the_only_2x_row_on_every_page() {
+        let lines = ["TO:", "DATA: NONE"];
+        for index in [1, 2] {
+            let composed = compose(&titled_page("BITCOIN", &lines, index, 2));
+            assert!(composed.overflow.is_none());
+            assert_eq!(composed.rows[0].text, "BITCOIN");
+            assert_eq!(composed.rows[0].scale, TITLE_SCALE);
+            assert_eq!(
+                composed.rows[1..]
+                    .iter()
+                    .map(|row| (row.text, row.scale))
+                    .collect::<Vec<_>>(),
+                vec![("TO:", BODY_SCALE), ("DATA: NONE", BODY_SCALE)]
+            );
+            assert_eq!(
+                origins(&composed.rows),
+                vec![TITLE_TOP, BODY_TOP, BODY_TOP + CELL_H]
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_title_plus_ten_body_rows_fits_but_eleven_overflows() {
+        let owned = vec!["z".repeat(BODY_COLS); REVIEW_BODY_ROWS + 1];
+        let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let fitting = compose(&titled_page("BITCOIN", &lines[..REVIEW_BODY_ROWS], 1, 2));
+        assert!(fitting.overflow.is_none());
+        assert_eq!(fitting.rows.len(), ROWS_MAX);
+
+        let overflowing = compose(&titled_page("BITCOIN", &lines, 1, 2));
+        let overflow = overflowing
+            .overflow
+            .expect("a title plus eleven body rows exceeds the glass");
+        assert_eq!(overflow.wrapped, ROWS_MAX + 1);
+        assert_eq!(overflow.capacity, ROWS_MAX);
+        assert!(overflowing.rows.is_empty());
     }
 
     #[test]

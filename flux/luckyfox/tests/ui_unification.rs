@@ -247,17 +247,33 @@ fn assert_two_footer_layout(pages: &[DumpPage]) {
     }
 }
 
-fn summary_rows(pages: &[DumpPage]) -> Vec<String> {
-    let mut rows = Vec::new();
-    for page in pages {
-        for row in &page.rows {
-            rows.push(row.clone());
-            if row == "DETAILS FOLLOW" {
-                return rows;
-            }
-        }
+fn assert_unified_two_page_receipt(pages: &[DumpPage], title: &str, body_rows: [usize; 2]) {
+    assert_eq!(
+        pages.len(),
+        2,
+        "Unified receipt must have two pages: {pages:#?}"
+    );
+    for (page, expected_rows) in pages.iter().zip(body_rows) {
+        assert_eq!(page.rows[0], title, "page {} title: {page:#?}", page.number);
+        assert_eq!(
+            page.rows.len() - 1,
+            expected_rows,
+            "page {} body rows: {page:#?}",
+            page.number
+        );
+        assert!(
+            page.rows.iter().all(|row| {
+                row.as_str() != "DETAILS ON PAGE 2"
+                    && row.as_str() != "DETAILS FOLLOW"
+                    && !row.contains("MORE IN DETAILS")
+            }),
+            "Unified relies on the footer, not a details pointer: {page:#?}"
+        );
     }
-    panic!("the Unified summary never printed DETAILS FOLLOW: {pages:#?}");
+}
+
+fn first_page_body(pages: &[DumpPage]) -> Vec<String> {
+    pages[0].rows[1..].to_vec()
 }
 
 /// Consume exactly the wrapped rows that reconstruct `expected`, without using the
@@ -334,18 +350,19 @@ fn luckyfox_dump_pages_uses_unified_btc_review_and_two_footers() {
     let output = run_dump_pages(request.path(), "testnet", Some("f3b9960b"));
     let pages = successful_pages(&output);
     assert_two_footer_layout(&pages);
+    assert_unified_two_page_receipt(&pages, "BITCOIN", [10, 7]);
 
-    let summary = summary_rows(&pages);
-    assert_eq!(summary[0], "BITCOIN", "summary: {summary:#?}");
-    assert_eq!(summary[1], "IN 1 / OUT 2", "summary: {summary:#?}");
-    assert_eq!(summary[2], "SEND 1000 SATS", "summary: {summary:#?}");
-    assert_eq!(summary[3], "FEE >= 70 SATS", "summary: {summary:#?}");
-    assert_eq!(summary[4], "TO:", "summary: {summary:#?}");
-    let destination_rows = take_wrapped_value(&summary[5..], SPARROW_FOREIGN_ADDRESS);
-    let after_destination = &summary[5 + destination_rows..];
-    assert_eq!(after_destination.len(), 2, "summary: {summary:#?}");
-    assert_eq!(after_destination[0], "CHANGE 650087 SATS");
-    assert_eq!(after_destination[1], "DETAILS FOLLOW");
+    let summary = first_page_body(&pages);
+    assert_eq!(summary[0], "IN 1 / OUT 2", "summary: {summary:#?}");
+    assert_eq!(summary[1], "SEND 1000 SATS", "summary: {summary:#?}");
+    assert_eq!(summary[2], "FEE >= 70 SATS", "summary: {summary:#?}");
+    assert_eq!(summary[3], "TO:", "summary: {summary:#?}");
+    let destination_rows = take_wrapped_value(&summary[4..], SPARROW_FOREIGN_ADDRESS);
+    let after_destination = &summary[4 + destination_rows..];
+    assert_eq!(
+        after_destination[0], "CHANGE 650087 SATS",
+        "summary: {summary:#?}"
+    );
 }
 
 #[test]
@@ -354,21 +371,20 @@ fn luckyfox_dump_pages_uses_unified_eth_review_and_two_footers() {
     let output = run_dump_pages(request.path(), "mainnet", None);
     let pages = successful_pages(&output);
     assert_two_footer_layout(&pages);
+    assert_unified_two_page_receipt(&pages, "ETHEREUM", [10, 5]);
 
-    let summary = summary_rows(&pages);
-    assert_eq!(summary[0], "ETHEREUM", "summary: {summary:#?}");
-    assert_eq!(summary[1], "CHAIN 1 ETHEREUM", "summary: {summary:#?}");
-    assert_eq!(summary[2], "MAINNET", "summary: {summary:#?}");
-    assert_eq!(summary[3], "CALL 1", "summary: {summary:#?}");
-    assert_eq!(summary[4], "VALUE 999 WEI", "summary: {summary:#?}");
-    assert_eq!(summary[5], "MAX COST", "summary: {summary:#?}");
-    assert_eq!(summary[6], "42000000000999 WEI", "summary: {summary:#?}");
-    assert_eq!(summary[7], "TO:", "summary: {summary:#?}");
-    let destination_rows = take_wrapped_value(&summary[8..], ETH_DESTINATION);
-    let after_destination = &summary[8 + destination_rows..];
+    let summary = first_page_body(&pages);
+    assert_eq!(summary[0], "CHAIN 1 ETHEREUM", "summary: {summary:#?}");
+    assert_eq!(summary[1], "MAINNET", "summary: {summary:#?}");
+    assert_eq!(summary[2], "CALL 1", "summary: {summary:#?}");
+    assert_eq!(summary[3], "VALUE 999 WEI", "summary: {summary:#?}");
+    assert_eq!(summary[4], "MAX COST", "summary: {summary:#?}");
+    assert_eq!(summary[5], "42000000000999 WEI", "summary: {summary:#?}");
+    assert_eq!(summary[6], "TO:", "summary: {summary:#?}");
+    let destination_rows = take_wrapped_value(&summary[7..], ETH_DESTINATION);
+    let after_destination = &summary[7 + destination_rows..];
     assert_eq!(
-        after_destination,
-        ["DETAILS FOLLOW"],
+        after_destination[0], "GAS LIMIT 21000",
         "summary: {summary:#?}"
     );
 }
@@ -376,6 +392,11 @@ fn luckyfox_dump_pages_uses_unified_eth_review_and_two_footers() {
 fn assert_typed_data_dump_pages(output: &Output) {
     let pages = successful_pages(output);
     for page in &pages {
+        assert_eq!(
+            page.rows[0], "ETHEREUM",
+            "typed-data title must repeat on page {}: {page:#?}",
+            page.number
+        );
         assert!(
             page.rows.len() <= BODY_ROWS_MAX,
             "the typed-data review exceeded the carrier body: {page:#?}"

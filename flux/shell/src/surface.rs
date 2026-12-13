@@ -40,6 +40,11 @@ pub struct Request<'a> {
 /// on a label and its value opened the next page is exactly what a second paginator
 /// re-introduces).
 pub struct Page<'a> {
+    /// Explicit per-page title, drawn by carriers that support a title slot.
+    ///
+    /// `None` preserves the legacy first-line heuristic. Unified review pages set
+    /// this to the chain title and keep it out of [`Page::lines`].
+    pub title: Option<&'a str>,
     /// Rendered rows for this page, in display order.
     pub lines: &'a [&'a str],
     /// 1-based index of this page.

@@ -140,31 +140,39 @@ fn dump_pages_prints_the_lab_review_page() {
     assert_eq!(
         pages.len(),
         2,
-        "the Unified summary fills page one and details open page two\n{stdout}"
+        "the Unified review must fit two physical pages\n{stdout}"
     );
+    assert!(
+        stderr.contains("dump-pages: done"),
+        "dump did not finish: {stderr}"
+    );
+    assert!(!stdout.contains("page overflow") && !stderr.contains("page overflow"));
     let page1 = &pages[0];
     let page2 = &pages[1];
-    for wanted in [
-        "MONERO",
-        "IN 1 / OUT 1",
-        "SEND 0.001 XMR",
-        "FEE 0.00003042 XMR",
-        "DETAILS ON PAGE 2",
-    ] {
+    assert_eq!(page1[0], "MONERO", "page one title: {page1:#?}");
+    assert_eq!(page2[0], "MONERO", "page two title: {page2:#?}");
+    assert_eq!(page1.len() - 1, 9, "page one body rows: {page1:#?}");
+    assert_eq!(page2.len() - 1, 6, "page two body rows: {page2:#?}");
+    assert!(
+        !stdout.contains("DETAILS ON PAGE 2")
+            && !stdout.contains("DETAILS FOLLOW")
+            && !stdout.contains("MORE IN DETAILS"),
+        "Unified relies on the footer, not a details pointer:\n{stdout}"
+    );
+    for wanted in ["IN 1 / OUT 1", "SEND 0.001 XMR", "FEE 0.00003042 XMR"] {
         assert!(
             page1.iter().any(|row| row == wanted),
             "page one is missing the row {wanted:?}\npage1: {page1:#?}"
         );
     }
-    for wanted in ["CHANGE 0.09896958 XMR", "AMOUNT 0.001 XMR"] {
-        assert!(
-            page2.iter().any(|row| row == wanted),
-            "page two is missing the row {wanted:?}\npage2: {page2:#?}"
-        );
-    }
+    let wanted = "AMOUNT 0.001 XMR";
     assert!(
-        !page1.iter().any(|row| row.starts_with("CHANGE ")),
-        "change belongs to Unified details, not the summary: {page1:#?}"
+        page2.iter().any(|row| row == wanted),
+        "page two is missing the row {wanted:?}\npage2: {page2:#?}"
+    );
+    assert!(
+        page1.iter().any(|row| row == "CHANGE 0.09896958 XMR"),
+        "physical packing pulls the first detail fact onto page one: {page1:#?}"
     );
 
     // Unified intentionally repeats the first destination in details, so each page must

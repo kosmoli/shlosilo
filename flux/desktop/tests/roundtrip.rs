@@ -162,6 +162,7 @@ fn config() -> ShellConfig<'static> {
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: ROWS,
+        review_layout: None,
         // This carrier's flows are BTC (RFC-6979), which never reads entropy; an XMR leg
         // would refuse with forms' `EntropyInjectionInvalid` rather than invent a source.
         entropy: &[],

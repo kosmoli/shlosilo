@@ -100,6 +100,8 @@ use std::io::{self, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use shlosilo_flux_shell::flow::ReviewLayout;
 use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
 use zeroize::Zeroizing;
 
@@ -109,6 +111,8 @@ use crate::decode_worker::{DecodeWorker, WorkerStopped};
 use crate::dry_run::ScriptedScan;
 use crate::keys::{Input, KeyEdge, KeyId, Keys};
 use crate::layout::{self, Composed, BODY_SCALE};
+#[cfg(test)]
+use crate::layout::{review_row_cost, REVIEW_BODY_ROWS};
 use crate::panel::{Panel, CELL_H, TEXT_MARGIN, WIDTH};
 use crate::preview::{self, ExposureControl, Preview};
 use crate::product::{
@@ -2124,6 +2128,7 @@ impl LuckyFoxCarrier {
         let rows = scan_page_lines(scan_page, solved);
         let lines: Vec<&str> = rows.iter().map(String::as_str).collect();
         let page = Page {
+            title: None,
             lines: &lines,
             page: 1,
             pages: 1,
@@ -3329,6 +3334,7 @@ mod tests {
     fn a_selected_body_row_is_filled_without_touching_the_outer_ring() {
         let lines = ["EXPORT", "UR:CRYPTO-ACCOUNT"];
         let page = Page {
+            title: None,
             lines: &lines,
             page: 1,
             pages: 1,
@@ -3358,6 +3364,7 @@ mod tests {
         let owned = vec![widest; layout::ROWS_MAX];
         let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
         let page = Page {
+            title: None,
             lines: &lines,
             page: 12,
             pages: 34,
@@ -3381,6 +3388,7 @@ mod tests {
         let long = "y".repeat(200);
         let lines = [long.as_str(), "amount 0.5 BTC"];
         let page = Page {
+            title: None,
             lines: &lines,
             page: 1,
             pages: 2,
@@ -3403,12 +3411,14 @@ mod tests {
     fn the_frame_dump_confirms_where_the_page_dump_cancels() {
         let lines = ["a", "b"];
         let page = Page {
+            title: None,
             lines: &lines,
             page: 1,
             pages: 3,
             status: None,
         };
         let last = Page {
+            title: None,
             lines: &lines,
             page: 3,
             pages: 3,
@@ -3434,6 +3444,7 @@ mod tests {
         assert!(carrier.next_request().is_none());
         let lines = ["a", "b"];
         let page = Page {
+            title: None,
             lines: &lines,
             page: 1,
             pages: 3,
@@ -3444,6 +3455,7 @@ mod tests {
         // On the last page there is nowhere to go, and the seam requires progress: the dump
         // is complete, so it cancels (which is also why it never reaches `emit`).
         let last = Page {
+            title: None,
             lines: &lines,
             page: 3,
             pages: 3,
@@ -3458,6 +3470,7 @@ mod tests {
         let long = "y".repeat(200);
         let lines = [long.as_str(), long.as_str()];
         let page = Page {
+            title: None,
             lines: &lines,
             page: 1,
             pages: 1,
@@ -3488,6 +3501,7 @@ mod tests {
         let long = "y".repeat(200);
         let lines = [long.as_str(), long.as_str()];
         let page = Page {
+            title: None,
             lines: &lines,
             page: 1,
             pages: 2,
@@ -3547,6 +3561,7 @@ mod tests {
         for (name, carrier) in &mut carriers {
             for (page, pages) in [(1, 2), (2, 2)] {
                 carrier.draw(&Page {
+                    title: None,
                     lines: &lines,
                     page,
                     pages,
@@ -3579,6 +3594,7 @@ mod tests {
 
         for (name, carrier) in &mut carriers {
             carrier.draw(&Page {
+                title: None,
                 lines: &overflow_lines,
                 page: 1,
                 pages: 1,
@@ -3586,6 +3602,7 @@ mod tests {
             });
             assert_eq!(carrier.action(), Action::Cancel, "{name} overflow");
             carrier.draw(&Page {
+                title: None,
                 lines: &fitting_lines,
                 page: 1,
                 pages: 1,
@@ -3670,6 +3687,7 @@ mod tests {
         let mut carrier = LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), VecDeque::new());
         let lines = ["a", "b"];
         carrier.draw(&Page {
+            title: None,
             lines: &lines,
             page: 1,
             pages: 2,
@@ -3677,6 +3695,7 @@ mod tests {
         });
         assert_eq!(carrier.action(), Action::Next);
         carrier.draw(&Page {
+            title: None,
             lines: &lines,
             page: 2,
             pages: 2,
@@ -4553,6 +4572,10 @@ mod tests {
                 review_style: shlosilo::business::review::ReviewStyle::Unified,
                 master_fingerprint: None,
                 rows_per_page: 6,
+                review_layout: Some(ReviewLayout {
+                    body_rows: REVIEW_BODY_ROWS,
+                    row_cost: review_row_cost,
+                }),
                 // BTC/ETH sign deterministically (RFC-6979) and never read entropy, so this
                 // anchor lends none: the artifact must not depend on it.
                 entropy: &[],
@@ -4881,6 +4904,10 @@ mod tests {
             review_style: shlosilo::business::review::ReviewStyle::Unified,
             master_fingerprint: None,
             rows_per_page: 6,
+            review_layout: Some(ReviewLayout {
+                body_rows: REVIEW_BODY_ROWS,
+                row_cost: review_row_cost,
+            }),
             entropy,
             // These sessions are recorded files (the file transport), so a message that appears
             // twice is two messages the recorder captured — the pre-camera semantics, kept here
