@@ -1,7 +1,7 @@
 # LuckyFox UI unification design (#117)
 
 - Date: 2026-12-12
-- Status: approved; implementation in progress (Tasks 0–9 complete, Task 10 active)
+- Status: approved; implementation in progress (Tasks 0–9 and 9.5 complete, Task 9.6 active)
 - Scope: LuckyFox product UI only
 - Related: pool #117, QR plan #122, shell plan #121
 
@@ -153,12 +153,14 @@ style selector with two variants:
 LuckyFox calls `Unified`; ForgeBox and existing C ABI callers keep `Legacy`. No C ABI signature
 changes are required. The style selector may choose labels/order and may add summary-only flags
 such as `UNKNOWN_SCRIPT`; it may not change parsed values or refusal behavior. Glue relationships
-are presentation-specific but must keep each label/value pair together. Unified EIP-712 omits the redundant
-`DOMAIN` details header and, when the field summary already spans multiple pages, the redundant
-pointer. For those multi-page summaries the removed header balances the added `PRIMARY TYPE`
-line, so Unified uses no more semantic lines than Legacy. Single-page summaries may add a pointer
-and still fit the page budget. Normal-size documents keep the itemized layout; no compact field
-renderer is needed.
+are presentation-specific but must keep each label/value pair together. Unified EIP-712 omits the
+redundant `DOMAIN` details header and the redundant `SIGN TYPED DATA` action line: the `ETHEREUM`
+title plus `PRIMARY TYPE` already identify the action and document. When the field summary spans
+multiple pages it also omits the redundant pointer. The two removed lines pay for the longer
+`PRIMARY TYPE` label (at most one extra wrapped row at 21 columns), so Unified uses no more
+semantic or physical rows than Legacy. Single-page summaries may add a pointer only under the
+exact-six / short-summary rule and must still fit the page budget. Normal-size documents keep the
+itemized layout; no compact field renderer is needed.
 
 ### 4.2 Export label is shared
 

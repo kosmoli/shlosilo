@@ -753,6 +753,34 @@ and the design spec/vault mirror.
 
 ---
 
+## Task 9.6: Restore EIP-712 physical-row parity
+
+**Objective:** Unified must not need more LuckyFox body rows than Legacy for the same typed-data
+document.
+
+**Finding:** A legal document with a 32-byte primary type, only `chainId` / `verifyingContract`
+in the domain, and a 40-byte first field value renders 11 physical rows in Legacy but 12 in
+Unified at 21 columns; the product cancels with `page overflow`.
+
+**Fix:** Remove the redundant `SIGN TYPED DATA` line from the Unified summary. `ETHEREUM` plus
+`PRIMARY TYPE` already identify the action and document. Keep Legacy unchanged and update the
+pointer tests for the one-line reduction.
+
+**Invariant:** At 21 columns, Unified physical rows must be no greater than Legacy physical rows.
+The two removed lines (`DOMAIN`, `SIGN TYPED DATA`) pay for the longer `PRIMARY TYPE` label, which
+can add at most one wrapped row.
+
+**Files:** `forms/business/review.rs`, `tests/common/eth_lab.rs`, `tests/eth_review_style.rs`,
+`flux/luckyfox/tests/ui_unification.rs`, and the design spec/vault mirror.
+
+**Acceptance:** the real LuckyFox `--dump-pages` boundary fixture is red before the fix and green
+afterward (`dump-pages: done`, no `page overflow`, `PRIMARY TYPE` present); a root parity test
+covers primary lengths 1..=32 with known and unknown chain ids; pointer/capacity tests remain
+green; four-package all-targets, Clippy, fmt, and diff-check pass before fresh spec, quality, and
+integration reviews.
+
+---
+
 ## Task 10: Full gates, CI, and real-device visual regression
 
 **Objective:** Prove the change is green beyond unit tests and visually correct on the actual LuckyFox panel.
