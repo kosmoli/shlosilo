@@ -129,6 +129,11 @@ detail moves to following pages:
 EIP-712 keeps its domain slots in Legacy order before the message fields; pagination, not a
 pointer or a reordered details tail, separates the first confirmation from later pages.
 
+The standard four-domain-slot ERC-2612 permit is a shared physical limit on LuckyFox at six
+semantic lines per page: both Legacy and Unified produce `[7, 12]` physical rows, so page 2
+fails closed. The compact-domain permit with the same five message fields fits and is the
+carrier regression fixture; the shared limit is pinned by a LuckyFox layout test.
+
 Risk lines remain ahead of amount/destination content. No risk flag may be dropped.
 
 ### 3.4 Footer

@@ -780,11 +780,13 @@ carrier for the review counterexamples.
 `flux/luckyfox/tests/ui_unification.rs`, and the design spec/vault mirror.
 
 **Acceptance:** real `--dump-pages` fixtures are red before the fix and green afterward for
-no-details 40-byte, domain-detail 60/80-byte, two-field 20/90-byte, and permit documents
-(`dump-pages: done`, no `page overflow`, every page <= 11 rows); a root normalized line-sequence
-parity matrix covers primary lengths, domain shapes, known/unknown chains, and value lengths;
-EIP-712 emits no pointer; Legacy baselines remain byte-identical; four-package all-targets,
-Clippy, fmt, and diff-check pass before fresh spec, quality, and integration reviews.
+no-details 40-byte, domain-detail 60/80-byte, two-field 20/90-byte, and compact-domain permit
+documents (`dump-pages: done`, no `page overflow`, every page <= 11 rows); a root normalized
+line-sequence parity matrix covers primary lengths, domain shapes, known/unknown chains, and
+value lengths; the standard four-domain-slot permit is pinned as a shared Legacy/Unified
+`[7, 12]` physical-row limit; EIP-712 emits no pointer; Legacy baselines remain byte-identical;
+four-package all-targets, Clippy, fmt, and diff-check pass before fresh spec, quality, and
+integration reviews.
 
 ---
 
