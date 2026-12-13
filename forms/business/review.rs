@@ -340,6 +340,43 @@ fn next_page_end(start: usize, count: usize, page_lines: usize, break_mask: u64)
     end
 }
 
+/// Where the page starting at `start` ends when lines consume actual display rows.
+///
+/// A zero row budget always advances exactly one line, regardless of `row_cost`. A line
+/// that alone exceeds a non-zero `row_budget` still advances exactly one line, leaving the
+/// over-budget page visible so the carrier can fail closed instead of looping forever.
+fn next_page_end_with_cost(
+    lines: &[&str],
+    break_mask: u64,
+    row_budget: usize,
+    row_cost: fn(&str) -> usize,
+    start: usize,
+) -> usize {
+    if row_budget == 0 && start < lines.len() {
+        return start + 1;
+    }
+    let mut end = start;
+    let mut rows = 0usize;
+    while end < lines.len() {
+        let cost = row_cost(lines[end]);
+        if cost > row_budget - rows {
+            break;
+        }
+        rows += cost;
+        end += 1;
+    }
+    if end == start && end < lines.len() {
+        end += 1;
+    }
+    if end >= lines.len() {
+        return lines.len();
+    }
+    while end > start + 1 && !break_allowed(break_mask, end) {
+        end -= 1;
+    }
+    end
+}
+
 /// Number of pages the operator will page through.
 pub fn page_count(count: usize, break_mask: u64, page_lines: usize) -> usize {
     if count == 0 || page_lines == 0 {
@@ -373,6 +410,62 @@ pub fn page_span(count: usize, break_mask: u64, page_lines: usize, page: usize) 
         return (start, 0);
     }
     let end = next_page_end(start, count, page_lines, break_mask);
+    (start, end - start)
+}
+
+/// Number of pages when each line consumes its actual display-row cost.
+///
+/// Empty input reports one page, matching [`page_count`]. With non-empty input, a zero
+/// row budget advances one line per page regardless of `row_cost`, so the carrier can fail
+/// closed on each over-budget page. This path performs no allocation; `row_cost` is supplied
+/// by the carrier.
+pub fn page_count_with_cost(
+    lines: &[&str],
+    break_mask: u64,
+    row_budget: usize,
+    row_cost: fn(&str) -> usize,
+) -> usize {
+    if lines.is_empty() {
+        return 1;
+    }
+    let mut pages = 0usize;
+    let mut start = 0usize;
+    while start < lines.len() {
+        start = next_page_end_with_cost(lines, break_mask, row_budget, row_cost, start);
+        pages += 1;
+    }
+    if pages == 0 {
+        1
+    } else {
+        pages
+    }
+}
+
+/// `(first, len)` of a zero-based page using actual display-row costs.
+///
+/// Empty input returns `(0, 0)`. With non-empty input, a zero row budget returns one-line
+/// spans regardless of `row_cost`, so the carrier can fail closed on each over-budget page.
+/// Out-of-range pages are empty, matching [`page_span`]. This path performs no allocation.
+pub fn page_span_with_cost(
+    lines: &[&str],
+    break_mask: u64,
+    row_budget: usize,
+    row_cost: fn(&str) -> usize,
+    page: usize,
+) -> (usize, usize) {
+    if lines.is_empty() {
+        return (0, 0);
+    }
+    let mut start = 0usize;
+    let mut p = 0usize;
+    while start < lines.len() && p < page {
+        start = next_page_end_with_cost(lines, break_mask, row_budget, row_cost, start);
+        p += 1;
+    }
+    if start >= lines.len() {
+        return (start, 0);
+    }
+    let end = next_page_end_with_cost(lines, break_mask, row_budget, row_cost, start);
     (start, end - start)
 }
 
@@ -3326,6 +3419,99 @@ mod calldata_render_pins {
             selector: [1, 2, 3, 4],
         });
         assert!(ks.contains("ARGS NOT DECODED"), "{ks}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_lines_page_by_actual_row_cost() {
+        let lines = ["aa", "bbb", "c"];
+        let row_cost: fn(&str) -> usize = str::len;
+        assert_eq!(page_count_with_cost(&lines, 0, 5, row_cost), 2);
+        assert_eq!(page_span_with_cost(&lines, 0, 5, row_cost, 0), (0, 2));
+        assert_eq!(page_span_with_cost(&lines, 0, 5, row_cost, 1), (2, 1));
+        assert_eq!(page_span_with_cost(&lines, 0, 5, row_cost, 2), (3, 0));
+    }
+
+    #[test]
+    fn glue_moves_the_cost_based_break_backward() {
+        let lines = ["aa", "bbb", "c"];
+        let row_cost: fn(&str) -> usize = str::len;
+        let mask = 1u64 << 2;
+        assert_eq!(page_count_with_cost(&lines, mask, 5, row_cost), 2);
+        assert_eq!(page_span_with_cost(&lines, mask, 5, row_cost, 0), (0, 1));
+        assert_eq!(page_span_with_cost(&lines, mask, 5, row_cost, 1), (1, 2));
+    }
+
+    #[test]
+    fn an_over_budget_line_advances_exactly_one_line() {
+        let lines = ["aaaaaa", "b"];
+        let row_cost: fn(&str) -> usize = str::len;
+        assert_eq!(page_count_with_cost(&lines, 0, 5, row_cost), 2);
+        assert_eq!(page_span_with_cost(&lines, 0, 5, row_cost, 0), (0, 1));
+        assert_eq!(page_span_with_cost(&lines, 0, 5, row_cost, 1), (1, 1));
+        assert_eq!(page_span_with_cost(&["aaaaaa"], 0, 5, row_cost, 0), (0, 1));
+    }
+
+    #[test]
+    fn row_cost_page_count_and_spans_agree_for_every_page() {
+        let lines = ["aa", "bbb", "c"];
+        let row_cost: fn(&str) -> usize = str::len;
+        for mask in [0, 1u64 << 2] {
+            let pages = page_count_with_cost(&lines, mask, 5, row_cost);
+            let mut next = 0usize;
+            for page in 0..pages {
+                let (first, len) = page_span_with_cost(&lines, mask, 5, row_cost, page);
+                assert_eq!(first, next, "mask {mask:#x} page {page}");
+                assert!(len > 0, "mask {mask:#x} page {page} is empty");
+                next += len;
+            }
+            assert_eq!(next, lines.len(), "mask {mask:#x}");
+            assert_eq!(
+                page_span_with_cost(&lines, mask, 5, row_cost, pages),
+                (next, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn row_cost_empty_input_keeps_legacy_conventions() {
+        let row_cost: fn(&str) -> usize = str::len;
+        for row_budget in [0, 5] {
+            assert_eq!(page_count_with_cost(&[], 0, row_budget, row_cost), 1);
+            assert_eq!(page_span_with_cost(&[], 0, row_budget, row_cost, 0), (0, 0));
+        }
+    }
+
+    #[test]
+    fn row_cost_zero_budget_advances_one_line_per_page() {
+        fn zero_cost(_: &str) -> usize {
+            0
+        }
+
+        let lines = ["aa", "bbb", "c"];
+        let row_costs: [fn(&str) -> usize; 2] = [str::len, zero_cost];
+        for row_cost in row_costs {
+            for mask in [0, !1u64] {
+                let pages = page_count_with_cost(&lines, mask, 0, row_cost);
+                assert_eq!(pages, lines.len(), "mask {mask:#x}");
+                let mut next = 0usize;
+                for page in 0..pages {
+                    let (first, len) = page_span_with_cost(&lines, mask, 0, row_cost, page);
+                    assert_eq!((first, len), (page, 1), "mask {mask:#x} page {page}");
+                    assert!(len > 0, "mask {mask:#x} page {page} is empty");
+                    next += len;
+                }
+                assert_eq!(next, lines.len(), "mask {mask:#x}");
+                assert_eq!(
+                    page_span_with_cost(&lines, mask, 0, row_cost, pages),
+                    (lines.len(), 0)
+                );
+            }
+        }
     }
 }
 
