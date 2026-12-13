@@ -732,8 +732,9 @@ git commit -m "feat(luckyfox): render unified product review pages"
 1. **BTC exact summary totals** — `BtcReviewFacts` currently saturates `foreign` / `change` /
    `own_receive` at `u64::MAX`, so two large foreign outputs can print a false total. Keep Legacy
    behavior unchanged, widen the Unified aggregates to `u128`, record overflow explicitly, and
-   fail closed in Unified rather than printing a saturated amount. Add exact-sum and overflow
-   regressions.
+   fail closed in Unified rather than printing a saturated amount. Pin `u64::MAX + 1` and
+   `2 × u64::MAX` as exact successful sums; a true `u128` overflow is fail-closed and covered by
+   an internal facts-level regression.
 2. **ETH fixed selector names** — `KnownSelector` / `ShapeMismatch` names use
    `push_str_preserve_case`, so Unified can print lowercase registry text. Pass `ReviewStyle` into
    the decoded-calldata renderer, uppercase fixed names only in Unified, and pin both styles.
