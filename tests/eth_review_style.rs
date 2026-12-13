@@ -9,10 +9,13 @@ mod common;
 
 use alloc::vec::Vec;
 use common::eth_lab::{
-    fee_market_request, four_line_summary_typed_data, legacy_request, long_name_unfolded_array_doc,
-    long_scalar_nested_doc, long_scalar_nested_doc_with_domain_name, one_field_typed_data, permit,
-    personal_request, real_request_payload, review_ws, six_line_summary_typed_data,
-    typed_data_capacity_doc, typed_data_request, typed_data_request_with_chain,
+    eight_line_summary_typed_data, fee_market_request, five_line_summary_typed_data,
+    legacy_request, long_name_unfolded_array_doc, long_scalar_nested_doc,
+    long_scalar_nested_doc_with_domain_name, one_field_typed_data, permit, personal_request,
+    real_request_payload, review_ws, typed_data_capacity_doc, typed_data_domain_name_doc,
+    typed_data_full_domain_doc, typed_data_no_chain_or_contract_doc,
+    typed_data_physical_boundary_doc_with_value_len, typed_data_request,
+    typed_data_request_with_chain, typed_data_two_field_doc,
 };
 use shlosilo::business::review::{self, ReviewKeys, ReviewStyle, ReviewWorkspace};
 use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
@@ -94,6 +97,93 @@ fn assert_no_details_pointer(rendered: &[&str]) {
     assert!(
         !rendered.contains(&"DETAILS FOLLOW") && !rendered.contains(&"DETAILS ON PAGE 2"),
         "multi-page typed-data summaries must rely on pagination, not a pointer: {rendered:?}"
+    );
+}
+
+/// Normalize only the fixed vocabulary that Unified is allowed to change. The
+/// caller supplies the fixture's canonical domain slots so message fields named
+/// `name`, `version`, `salt`, or `CHAIN` cannot be mistaken for domain labels.
+fn normalized_legacy_typed_data(rendered: &[&str], domain_slots: &[&str]) -> Vec<String> {
+    let mut normalized = Vec::with_capacity(rendered.len());
+    for (index, line) in rendered.iter().enumerate() {
+        let mut output = (*line).to_owned();
+        match index {
+            0 => {
+                assert_eq!(*line, "ETH TYPED DATA", "Legacy title: {rendered:?}");
+                output = "ETHEREUM".to_owned();
+            }
+            1 => {
+                let primary = line
+                    .strip_prefix("SIGN ")
+                    .unwrap_or_else(|| panic!("missing Legacy SIGN line: {rendered:?}"));
+                output = alloc::format!("TYPE {primary}");
+            }
+            2 => assert_eq!(*line, "DOMAIN", "Legacy domain header: {rendered:?}"),
+            _ if index >= 3 && index < 3 + domain_slots.len() => {
+                let slot = domain_slots[index - 3];
+                let (legacy_label, unified_label) = match slot {
+                    "name" => ("name ", "NAME "),
+                    "version" => ("version ", "VERSION "),
+                    "chainId" => ("CHAIN ", "CHAIN "),
+                    "verifyingContract" => ("VERIFYING CONTRACT ", "VERIFYING CONTRACT "),
+                    "salt" => ("salt ", "SALT "),
+                    other => panic!("unknown domain slot {other:?}"),
+                };
+                let value = line.strip_prefix(legacy_label).unwrap_or_else(|| {
+                    panic!("domain slot {slot:?} lost its Legacy label: {rendered:?}")
+                });
+                output = if slot == "chainId" {
+                    line.to_ascii_uppercase()
+                } else {
+                    alloc::format!("{unified_label}{value}")
+                };
+            }
+            _ => {}
+        }
+        normalized.push(output);
+    }
+    normalized
+}
+
+fn assert_typed_data_legacy_parity(payload: &[u8], domain_slots: &[&str], context: &str) {
+    let legacy_view = legacy(payload);
+    let unified = direct(ReviewStyle::Unified, payload);
+    let legacy_rendered = lines(&legacy_view);
+    let unified_rendered = lines(&unified);
+    let expected = normalized_legacy_typed_data(&legacy_rendered, domain_slots);
+    let actual = unified_rendered
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual, expected,
+        "Unified must preserve Legacy's normalized line sequence: {context}, \
+         unified={unified_rendered:?}, legacy={legacy_rendered:?}"
+    );
+    assert_eq!(
+        unified.break_mask(),
+        legacy_view.break_mask(),
+        "Unified must preserve Legacy's label/value glue: {context}"
+    );
+    assert_no_details_pointer(&unified_rendered);
+    assert!(
+        !unified_rendered.contains(&"SIGN TYPED DATA"),
+        "Unified EIP-712 must not add SIGN TYPED DATA: {context}, {unified_rendered:?}"
+    );
+}
+
+#[test]
+fn eth_standard_permit_fixture_matches_shared_builder() {
+    let fixture = include_bytes!("fixtures/eip712_standard_permit.cbor");
+    assert_eq!(
+        fixture.len(),
+        703,
+        "the standard permit fixture must not drift"
+    );
+    assert_eq!(
+        fixture,
+        typed_data_request(&permit()).as_slice(),
+        "the carrier fixture must be the shared builder's exact CBOR bytes"
     );
 }
 
@@ -484,116 +574,184 @@ fn eth_unified_personal_message_keeps_sanitized_bytes() {
 }
 
 #[test]
-fn eth_unified_typed_data_permit_uses_domain_details() {
+fn eth_unified_typed_data_permit_preserves_legacy_order_without_pointer() {
     let payload = typed_data_request(&permit());
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
     assert_eq!(
-        &rendered[..5],
+        rendered,
         [
             "ETHEREUM",
-            "SIGN TYPED DATA",
+            "TYPE Permit",
+            "DOMAIN",
+            "NAME USD Coin",
+            "VERSION 2",
             "CHAIN 1 ETHEREUM MAINNET",
             "VERIFYING CONTRACT 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-            "PRIMARY TYPE Permit",
+            "owner 0x1111111111111111111111111111111111111111",
+            "spender 0x2222222222222222222222222222222222222222",
+            "value 1000000",
+            "nonce 0",
+            "deadline 1700000000",
         ],
-        "Unified typed-data summary order: {rendered:?}"
+        "Unified typed-data lines must retain Legacy order: {rendered:?}"
     );
-    for expected in [
-        "owner 0x1111111111111111111111111111111111111111",
-        "spender 0x2222222222222222222222222222222222222222",
-        "value 1000000",
-        "nonce 0",
-        "deadline 1700000000",
-        "NAME USD Coin",
-        "VERSION 2",
-    ] {
-        assert!(
-            rendered.contains(&expected),
-            "missing {expected:?}: {rendered:?}"
-        );
-    }
-    assert!(
-        !rendered.contains(&"DOMAIN"),
-        "the redundant Unified DOMAIN details header must be omitted: {rendered:?}"
-    );
-    assert!(!rendered.contains(&"DETAILS ON PAGE 2"), "{rendered:?}");
     assert_no_details_pointer(&rendered);
-    let legacy_view = legacy(&payload);
-    assert_eq!(rendered.len(), lines(&legacy_view).len(), "{rendered:?}");
+    assert!(!rendered.contains(&"SIGN TYPED DATA"), "{rendered:?}");
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "version", "chainId", "verifyingContract"],
+        "permit",
+    );
     assert_eq!(unified.flags, 0);
 }
 
 #[test]
-fn eth_unified_one_field_typed_data_claims_page_two() {
+fn eth_unified_typed_data_normalized_lines_match_legacy_across_boundary_matrix() {
+    for chain_id in [1, 999_999] {
+        for primary_len in 1..=32 {
+            for value_len in [1, 20, 40, 60, 80, 90] {
+                for domain_shape in 0..5 {
+                    let (json, domain_slots): (String, &[&str]) = match domain_shape {
+                        0 => (
+                            typed_data_no_chain_or_contract_doc(primary_len, value_len),
+                            &[],
+                        ),
+                        1 => (
+                            typed_data_domain_name_doc(primary_len, value_len),
+                            &["name"],
+                        ),
+                        2 => (
+                            typed_data_physical_boundary_doc_with_value_len(
+                                primary_len,
+                                chain_id,
+                                None,
+                                value_len,
+                            ),
+                            &["chainId", "verifyingContract"],
+                        ),
+                        3 => (
+                            typed_data_physical_boundary_doc_with_value_len(
+                                primary_len,
+                                chain_id,
+                                Some("D"),
+                                value_len,
+                            ),
+                            &["name", "chainId", "verifyingContract"],
+                        ),
+                        4 => (
+                            typed_data_full_domain_doc(primary_len, chain_id, value_len),
+                            &["name", "version", "chainId", "verifyingContract", "salt"],
+                        ),
+                        _ => unreachable!("the matrix has five domain shapes"),
+                    };
+                    let payload = typed_data_request(&json);
+                    assert_typed_data_legacy_parity(
+                        &payload,
+                        domain_slots,
+                        &alloc::format!(
+                            "chain_id={chain_id}, primary_len={primary_len}, \
+                             value_len={value_len}, domain_shape={domain_shape}"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn eth_unified_typed_data_two_field_preserves_legacy_order() {
+    let payload = typed_data_request(&typed_data_two_field_doc());
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "chainId", "verifyingContract"],
+        "two-field 20/90-byte values",
+    );
+}
+
+#[test]
+fn eth_unified_one_field_typed_data_preserves_legacy_order_without_pointer() {
     let payload = typed_data_request(&one_field_typed_data());
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
     assert_eq!(
-        &rendered[..6],
+        rendered,
         [
             "ETHEREUM",
-            "SIGN TYPED DATA",
+            "TYPE MiXeD",
+            "DOMAIN",
+            "NAME USD Coin",
+            "VERSION 2",
             "VERIFYING CONTRACT 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-            "PRIMARY TYPE MiXeD",
+            "SALT 0x1111111111111111111111111111111111111111111111111111111111111111",
             "MiXeDField HeLLoWorLD",
-            "DETAILS ON PAGE 2",
         ],
-        "one-field summary must precede the pointer: {rendered:?}"
-    );
-    assert!(rendered.contains(&"NAME USD Coin"), "{rendered:?}");
-    assert!(rendered.contains(&"VERSION 2"), "{rendered:?}");
-    assert!(
-        rendered
-            .contains(&"SALT 0x1111111111111111111111111111111111111111111111111111111111111111"),
-        "{rendered:?}"
-    );
-}
-
-#[test]
-fn eth_unified_six_line_summary_omits_pointer() {
-    let payload = typed_data_request(&six_line_summary_typed_data());
-    let unified = direct(ReviewStyle::Unified, &payload);
-    let rendered = lines(&unified);
-    assert_eq!(
-        &rendered[..6],
-        [
-            "ETHEREUM",
-            "SIGN TYPED DATA",
-            "CHAIN 1 ETHEREUM MAINNET",
-            "VERIFYING CONTRACT 0x2222222222222222222222222222222222222222",
-            "PRIMARY TYPE T",
-            "x 1",
-        ],
-        "the pointer-free summary must already fill six lines: {rendered:?}"
+        "one-field typed data must retain Legacy order and payload case: {rendered:?}"
     );
     assert_no_details_pointer(&rendered);
-    assert_eq!(rendered[6], "NAME D", "{rendered:?}");
-    assert_eq!(rendered[7], "VERSION 1", "{rendered:?}");
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "version", "verifyingContract", "salt"],
+        "mixed-case one-field typed data",
+    );
 }
 
 #[test]
-fn eth_unified_four_line_summary_uses_follow() {
-    let payload = typed_data_request(&four_line_summary_typed_data());
+fn eth_unified_eight_line_summary_preserves_legacy_order_without_pointer() {
+    let payload = typed_data_request(&eight_line_summary_typed_data());
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
     assert_eq!(
-        &rendered[..5],
+        rendered,
         [
             "ETHEREUM",
-            "SIGN TYPED DATA",
-            "VERIFYING CONTRACT NONE",
-            "PRIMARY TYPE T",
-            "DETAILS FOLLOW",
+            "TYPE T",
+            "DOMAIN",
+            "NAME D",
+            "VERSION 1",
+            "CHAIN 1 ETHEREUM MAINNET",
+            "VERIFYING CONTRACT 0x2222222222222222222222222222222222222222",
+            "x 1",
         ],
-        "a shorter single-page summary must still use FOLLOW: {rendered:?}"
+        "the typed-data view must retain Legacy's domain-before-fields order: {rendered:?}"
     );
-    assert_eq!(rendered[5], "NAME D", "{rendered:?}");
+    assert_no_details_pointer(&rendered);
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "version", "chainId", "verifyingContract"],
+        "eight-line typed data",
+    );
+}
+
+#[test]
+fn eth_unified_five_line_summary_preserves_legacy_order_without_pointer() {
+    let payload = typed_data_request(&five_line_summary_typed_data());
+    let unified = direct(ReviewStyle::Unified, &payload);
+    let rendered = lines(&unified);
+    assert_eq!(
+        rendered,
+        [
+            "ETHEREUM",
+            "TYPE T",
+            "DOMAIN",
+            "NAME D",
+            "VERIFYING CONTRACT NONE",
+        ],
+        "a short typed-data view must retain Legacy order without a pointer: {rendered:?}"
+    );
+    assert_no_details_pointer(&rendered);
+    assert_typed_data_legacy_parity(&payload, &["name"], "five-line typed data");
 }
 
 #[test]
 fn eth_unified_small_typed_data_array_stays_itemized() {
     let payload = typed_data_request(&typed_data_capacity_doc(1, 0));
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "version", "chainId", "verifyingContract"],
+        "small folded array",
+    );
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
     assert!(rendered.contains(&"a0 8 ITEMS"), "{rendered:?}");
@@ -601,20 +759,19 @@ fn eth_unified_small_typed_data_array_stays_itemized() {
 }
 
 #[test]
-fn eth_unified_eight_array_typed_data_matches_legacy_line_count() {
+fn eth_unified_eight_array_typed_data_preserves_legacy_sequence() {
     let payload = typed_data_request(&typed_data_capacity_doc(8, 0));
     let legacy_view = legacy(&payload);
     let legacy_rendered = lines(&legacy_view);
     assert_eq!(legacy_rendered.len(), 47, "{legacy_rendered:?}");
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "version", "chainId", "verifyingContract"],
+        "eight folded arrays",
+    );
 
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
-    assert_eq!(
-        rendered.len(),
-        legacy_rendered.len(),
-        "Unified must match Legacy's line count with itemized fields: {rendered:?}"
-    );
-    assert_no_details_pointer(&rendered);
     for i in 0..8 {
         let expected = alloc::format!("a{i} 8 ITEMS");
         assert!(
@@ -630,7 +787,7 @@ fn eth_unified_eight_array_typed_data_matches_legacy_line_count() {
 }
 
 #[test]
-fn eth_unified_typed_data_at_legacy_line_cap_matches_legacy_line_count() {
+fn eth_unified_typed_data_at_legacy_line_cap_preserves_legacy_sequence() {
     let payload = typed_data_request(&typed_data_capacity_doc(7, 6));
     let legacy_view = legacy(&payload);
     let legacy_rendered = lines(&legacy_view);
@@ -639,15 +796,14 @@ fn eth_unified_typed_data_at_legacy_line_cap_matches_legacy_line_count() {
         review::REVIEW_LINES_MAX,
         "the boundary fixture must exactly fill Legacy's review-line budget: {legacy_rendered:?}"
     );
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "version", "chainId", "verifyingContract"],
+        "typed data at Legacy line cap",
+    );
 
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
-    assert_eq!(
-        rendered.len(),
-        legacy_rendered.len(),
-        "Unified must match Legacy's line count with itemized fields: {rendered:?}"
-    );
-    assert_no_details_pointer(&rendered);
     assert!(
         rendered.contains(&"a0 8 ITEMS"),
         "folded arrays must retain their itemized count rows: {rendered:?}"
@@ -655,7 +811,7 @@ fn eth_unified_typed_data_at_legacy_line_cap_matches_legacy_line_count() {
 }
 
 #[test]
-fn eth_unified_scalar_heavy_nested_struct_matches_legacy_line_count() {
+fn eth_unified_scalar_heavy_nested_struct_preserves_legacy_sequence() {
     let payload = typed_data_request_with_chain(&long_scalar_nested_doc(), Some(1));
     let legacy_view = legacy(&payload);
     let legacy_rendered = lines(&legacy_view);
@@ -664,15 +820,14 @@ fn eth_unified_scalar_heavy_nested_struct_matches_legacy_line_count() {
         review::REVIEW_LINES_MAX,
         "{legacy_rendered:?}"
     );
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "version", "chainId", "verifyingContract"],
+        "scalar-heavy nested structs",
+    );
 
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
-    assert_eq!(
-        rendered.len(),
-        legacy_rendered.len(),
-        "Unified must match Legacy's line count with itemized fields: {rendered:?}"
-    );
-    assert_no_details_pointer(&rendered);
     assert!(rendered.contains(&"inner1 STRUCT Inner"), "{rendered:?}");
     assert!(rendered.contains(&"inner2 STRUCT Inner"), "{rendered:?}");
     assert!(
@@ -686,7 +841,7 @@ fn eth_unified_scalar_heavy_nested_struct_matches_legacy_line_count() {
 }
 
 #[test]
-fn eth_unified_long_domain_name_matches_legacy_line_count() {
+fn eth_unified_long_domain_name_preserves_legacy_sequence() {
     let domain_name = "n".repeat(93);
     let payload = typed_data_request_with_chain(
         &long_scalar_nested_doc_with_domain_name(&domain_name),
@@ -699,10 +854,14 @@ fn eth_unified_long_domain_name_matches_legacy_line_count() {
         review::REVIEW_LINES_MAX,
         "{legacy_rendered:?}"
     );
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "version", "chainId", "verifyingContract"],
+        "93-byte domain name",
+    );
 
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
-    assert_eq!(rendered.len(), legacy_rendered.len(), "{rendered:?}");
     let expected = alloc::format!("NAME {domain_name}");
     assert!(
         rendered.contains(&expected.as_str()),
@@ -712,7 +871,7 @@ fn eth_unified_long_domain_name_matches_legacy_line_count() {
 }
 
 #[test]
-fn eth_unified_long_name_unfolded_arrays_match_legacy_line_count() {
+fn eth_unified_long_name_unfolded_arrays_preserve_legacy_sequence() {
     let payload = typed_data_request(&long_name_unfolded_array_doc());
     let legacy_view = legacy(&payload);
     let legacy_rendered = lines(&legacy_view);
@@ -721,15 +880,14 @@ fn eth_unified_long_name_unfolded_arrays_match_legacy_line_count() {
         review::REVIEW_LINES_MAX,
         "{legacy_rendered:?}"
     );
+    assert_typed_data_legacy_parity(
+        &payload,
+        &["name", "chainId", "verifyingContract"],
+        "long-name unfolded arrays",
+    );
 
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
-    assert_eq!(
-        rendered.len(),
-        legacy_rendered.len(),
-        "Unified must match Legacy's line count with itemized fields: {rendered:?}"
-    );
-    assert_no_details_pointer(&rendered);
     let first_name = alloc::format!("00{}", "a".repeat(30));
     let count = alloc::format!("{first_name} 3 ITEMS");
     let first = alloc::format!("{first_name}[0] {}", "v".repeat(29));
@@ -741,6 +899,7 @@ fn eth_unified_long_name_unfolded_arrays_match_legacy_line_count() {
 fn eth_unified_missing_verifying_contract_is_explicit() {
     let json = r#"{"types":{"EIP712Domain":[{"name":"name","type":"string"},{"name":"chainId","type":"uint256"}],"T":[{"name":"x","type":"uint256"}]},"primaryType":"T","domain":{"name":"No Contract","chainId":1},"message":{"x":1}}"#;
     let payload = typed_data_request(json);
+    assert_typed_data_legacy_parity(&payload, &["name", "chainId"], "missing verifying contract");
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
     assert!(

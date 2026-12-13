@@ -644,4 +644,38 @@ mod tests {
         assert!(BODY_TOP + ROWS_MAX as i32 * CELL_H <= FOOTER_TOP);
         assert!(FOOTER2_TOP + CELL_H < HEIGHT as i32);
     }
+
+    #[test]
+    fn standard_permit_is_a_shared_legacy_unified_physical_limit() {
+        use shlosilo::business::review::{self, ReviewStyle, ReviewView};
+
+        fn rows_per_page(view: &ReviewView) -> Vec<usize> {
+            let count = view.lines().len();
+            let mask = view.break_mask();
+            let pages = review::page_count(count, mask, 6);
+            (0..pages)
+                .map(|page| {
+                    let (start, len) = review::page_span(count, mask, 6, page);
+                    view.lines()[start..start + len]
+                        .iter()
+                        .map(|line| wrap_line(line.as_str(), BODY_COLS).len())
+                        .sum()
+                })
+                .collect()
+        }
+
+        let payload = include_bytes!("../../../tests/fixtures/eip712_standard_permit.cbor");
+        let mut ws = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
+        let legacy = review::build_eth(payload, &mut ws).expect("Legacy permit renders");
+        let unified = review::build_eth_with_style(payload, &mut ws, ReviewStyle::Unified)
+            .expect("Unified permit renders");
+        let legacy_rows = rows_per_page(&legacy);
+        let unified_rows = rows_per_page(&unified);
+        assert_eq!(
+            legacy_rows,
+            vec![7, 12],
+            "the shared physical limit must not drift"
+        );
+        assert_eq!(legacy_rows, unified_rows, "per-page parity must hold");
+    }
 }

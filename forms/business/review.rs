@@ -1954,7 +1954,7 @@ const TD_VALUE_MAX: usize = REVIEW_LINE_MAX * 3;
 pub(crate) fn typed_data_fold_gate(pool: &Eip712Pool<'_>) -> Result<()> {
     let mut view: Option<&mut ReviewView> = None;
     let mut display = [0u8; 0];
-    walk_typed_data(pool, &mut view, &mut display)
+    walk_typed_data(pool, ReviewStyle::Legacy, &mut view, &mut display)
 }
 
 /// Refuse a typed-data request whose own `chain_id` (key 4) disagrees with the chain its
@@ -2012,9 +2012,12 @@ fn td_wrapped(view: &mut Option<&mut ReviewView>, s: &str) -> Result<()> {
 }
 
 #[cfg(feature = "chain-eth")]
-fn td_chain(view: &mut Option<&mut ReviewView>, chain_id: u64) -> Result<()> {
+fn td_chain(view: &mut Option<&mut ReviewView>, style: ReviewStyle, chain_id: u64) -> Result<()> {
     match view.as_deref_mut() {
-        Some(view) => push_chain(view, chain_id),
+        Some(view) => match style {
+            ReviewStyle::Legacy => push_chain(view, chain_id),
+            ReviewStyle::Unified => push_chain_unified(view, chain_id),
+        },
         None => Ok(()),
     }
 }
@@ -2145,17 +2148,24 @@ fn hex_nibble(byte: Option<u8>) -> Option<u8> {
     }
 }
 
-/// The message tree: `primaryType`, one `SIGN` line, then every top-level field.
+/// The message tree: `primaryType`, one typed-data identity line, the domain in
+/// canonical slot order, then every top-level field. Legacy and Unified share
+/// this walk so their semantic line sequence and pagination stay identical.
 #[cfg(feature = "chain-eth")]
 fn walk_typed_data(
     pool: &Eip712Pool<'_>,
+    style: ReviewStyle,
     view: &mut Option<&mut ReviewView>,
     display: &mut [u8],
 ) -> Result<()> {
     let primary = pool.primary_type()?;
-    td_str(view, "ETH TYPED DATA")?;
-    td_labeled(view, "SIGN", primary)?;
-    walk_domain(pool, view, display)?;
+    let (title, primary_label) = match style {
+        ReviewStyle::Legacy => ("ETH TYPED DATA", "SIGN"),
+        ReviewStyle::Unified => ("ETHEREUM", "TYPE"),
+    };
+    td_str(view, title)?;
+    td_labeled(view, primary_label, primary)?;
+    walk_domain(pool, style, view, display)?;
     let root_idx = typed_data_message_root(pool)?;
     walk_struct_fields(pool, primary, root_idx, "", 1, view, display)
 }
@@ -2172,7 +2182,7 @@ fn typed_data_message_root(pool: &Eip712Pool<'_>) -> Result<usize> {
 }
 
 /// One filled domain slot, already paired with its value node. Both styles use
-/// this single mask/children walk; only the labels and ordering diverge.
+/// this single mask/children walk; only the fixed-label case diverges.
 #[cfg(feature = "chain-eth")]
 #[derive(Clone, Copy)]
 struct DomainNodeFact {
@@ -2234,6 +2244,7 @@ fn collect_domain_facts(pool: &Eip712Pool<'_>) -> Result<DomainFacts> {
 #[cfg(feature = "chain-eth")]
 fn walk_domain(
     pool: &Eip712Pool<'_>,
+    style: ReviewStyle,
     view: &mut Option<&mut ReviewView>,
     display: &mut [u8],
 ) -> Result<()> {
@@ -2254,7 +2265,7 @@ fn walk_domain(
         match fact.name {
             "chainId" => match parse_decimal(text) {
                 // The shared chain renderer, so an id reads the same on every page.
-                Some(id) => td_chain(view, id)?,
+                Some(id) => td_chain(view, style, id)?,
                 // A chain id outside u64 cannot be named; it is still shown, raw.
                 None => td_labeled(view, "CHAIN", text)?,
             },
@@ -2262,7 +2273,15 @@ fn walk_domain(
                 contract_shown = true;
                 td_labeled(view, "VERIFYING CONTRACT", text)?;
             }
-            other => td_labeled(view, other, text)?,
+            other => {
+                let label = match (style, other) {
+                    (ReviewStyle::Unified, "name") => "NAME",
+                    (ReviewStyle::Unified, "version") => "VERSION",
+                    (ReviewStyle::Unified, "salt") => "SALT",
+                    _ => other,
+                };
+                td_labeled(view, label, text)?;
+            }
         }
     }
     if !contract_shown {
@@ -2273,142 +2292,6 @@ fn walk_domain(
         td_str(view, "VERIFYING CONTRACT NONE")?;
     }
     Ok(())
-}
-
-#[cfg(feature = "chain-eth")]
-fn domain_has_details(domain: &DomainFacts) -> bool {
-    domain
-        .nodes
-        .iter()
-        .any(|fact| matches!(fact.name, "name" | "version" | "salt"))
-}
-
-/// Unified typed-data summary: identity, chain, verifying contract, primary type,
-/// then the complete top-level field walk. Domain name/version/salt are details.
-#[cfg(feature = "chain-eth")]
-fn render_typed_data_summary(
-    pool: &Eip712Pool<'_>,
-    domain: &DomainFacts,
-    display: &mut [u8],
-) -> Result<ReviewView> {
-    let primary = pool.primary_type()?;
-    let mut summary = ReviewView::new();
-    summary.push_str("ETHEREUM")?;
-    summary.push_str("SIGN TYPED DATA")?;
-
-    for fact in domain.nodes.iter().filter(|fact| fact.name == "chainId") {
-        let n = td_atom_text(pool, &fact.node, display)?;
-        let text = core::str::from_utf8(&display[..n]).map_err(|_| invalid_doc())?;
-        match parse_decimal(text) {
-            Some(id) => push_chain_unified(&mut summary, id)?,
-            None => summary.push_fmt_preserve_case(format_args!("CHAIN {}", text))?,
-        }
-    }
-
-    let mut contract_shown = false;
-    for fact in domain
-        .nodes
-        .iter()
-        .filter(|fact| fact.name == "verifyingContract")
-    {
-        let n = td_atom_text(pool, &fact.node, display)?;
-        let text = core::str::from_utf8(&display[..n]).map_err(|_| invalid_doc())?;
-        summary.push_fmt_preserve_case(format_args!("VERIFYING CONTRACT {}", text))?;
-        contract_shown = true;
-    }
-    if !contract_shown {
-        summary.push_str("VERIFYING CONTRACT NONE")?;
-    }
-
-    {
-        let mut header_sink = Some(&mut summary);
-        td_labeled(&mut header_sink, "PRIMARY TYPE", primary)?;
-    }
-
-    let root_idx = typed_data_message_root(pool)?;
-    let mut fields = ReviewView::new();
-    {
-        let mut field_sink = Some(&mut fields);
-        walk_struct_fields(pool, primary, root_idx, "", 1, &mut field_sink, display)?;
-    }
-    append_review_view(&mut summary, &fields)?;
-
-    if domain_has_details(domain) && summary.lines.len() < UNIFIED_SUMMARY_LINES_MAX {
-        // exact-six includes the pointer: five field lines use ON PAGE 2,
-        // shorter summaries use FOLLOW, and a full six-line summary gets none.
-        let pointer = if summary.lines.len() + 1 == UNIFIED_SUMMARY_LINES_MAX {
-            "DETAILS ON PAGE 2"
-        } else {
-            "DETAILS FOLLOW"
-        };
-        let mut candidate = ReviewView::new();
-        append_review_view(&mut candidate, &summary)?;
-        candidate.push_str(pointer)?;
-        if unified_summary_rows_upper_bound(&candidate) <= UNIFIED_SUMMARY_ROWS_MAX {
-            summary = candidate;
-        }
-    }
-    Ok(summary)
-}
-
-/// Domain values that do not fit the summary's identity-first contract.
-#[cfg(feature = "chain-eth")]
-fn render_typed_data_details(
-    pool: &Eip712Pool<'_>,
-    domain: &DomainFacts,
-    display: &mut [u8],
-) -> Result<ReviewView> {
-    let mut details = ReviewView::new();
-    if !domain_has_details(domain) {
-        return Ok(details);
-    }
-    let mut sink = Some(&mut details);
-    for fact in &domain.nodes {
-        let label = match fact.name {
-            "name" => "NAME",
-            "version" => "VERSION",
-            "salt" => "SALT",
-            _ => continue,
-        };
-        let n = td_atom_text(pool, &fact.node, display)?;
-        let text = core::str::from_utf8(&display[..n]).map_err(|_| invalid_doc())?;
-        td_labeled(&mut sink, label, text)?;
-    }
-    Ok(details)
-}
-
-/// Append already-rendered lines without losing their label/value glue bits.
-#[cfg(feature = "chain-eth")]
-fn append_review_view(to: &mut ReviewView, from: &ReviewView) -> Result<()> {
-    for line in from.lines.iter() {
-        if line.no_break_before {
-            to.glue_next_line();
-        }
-        to.push_str_preserve_case(line.as_str())?;
-    }
-    to.flags |= from.flags;
-    Ok(())
-}
-
-/// Unified EIP-712: itemized fields, domain details without a section header,
-/// and a pointer only when the field summary itself fits on one page.
-#[cfg(feature = "chain-eth")]
-fn render_typed_data_unified(pool: &Eip712Pool<'_>, display: &mut [u8]) -> Result<ReviewView> {
-    // Preserve refusal parity: the historical walk validates the same labels,
-    // values, and line widths before the Unified presentation is rendered.
-    let mut legacy_probe = ReviewView::new();
-    {
-        let mut legacy_sink = Some(&mut legacy_probe);
-        walk_typed_data(pool, &mut legacy_sink, display)?;
-    }
-
-    let domain = collect_domain_facts(pool)?;
-    let summary = render_typed_data_summary(pool, &domain, display)?;
-    let details = render_typed_data_details(pool, &domain, display)?;
-    let mut view = ReviewView::new();
-    append_review_view(&mut view, &summary)?;
-    append_review_view(&mut view, &details)?;
-    Ok(view)
 }
 
 /// The page labels a value with the pool's own domain slot names, so the two lists cannot
@@ -2940,15 +2823,10 @@ pub fn build_eth_with_style(
             let pool = eip712_pool::parse_in(req.sign_data, region)?;
             typed_data_fold_gate(&pool)?;
             let _digest = eip712_pool::signing_hash_pool(&pool)?;
-            match style {
-                ReviewStyle::Legacy => {
-                    let mut view = ReviewView::new();
-                    let mut sink = Some(&mut view);
-                    walk_typed_data(&pool, &mut sink, display)?;
-                    Ok(view)
-                }
-                ReviewStyle::Unified => render_typed_data_unified(&pool, display),
-            }
+            let mut view = ReviewView::new();
+            let mut sink = Some(&mut view);
+            walk_typed_data(&pool, style, &mut sink, display)?;
+            Ok(view)
         }
         EthScheme::Personal => {
             // This scheme IS signed (EIP-191), so the operator has to see the message.
@@ -4323,29 +4201,29 @@ mod eth_typed_data_review_pins {
     fn typed_data_review_renders_a_permit() {
         let permit = br#"{"types":{"EIP712Domain":[{"name":"name","type":"string"},{"name":"version","type":"string"},{"name":"chainId","type":"uint256"},{"name":"verifyingContract","type":"address"}],"Permit":[{"name":"owner","type":"address"},{"name":"spender","type":"address"},{"name":"value","type":"uint256"},{"name":"nonce","type":"uint256"},{"name":"deadline","type":"uint256"}]},"primaryType":"Permit","domain":{"name":"USD Coin","version":"2","chainId":1,"verifyingContract":"0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"},"message":{"owner":"0x1111111111111111111111111111111111111111","spender":"0x2222222222222222222222222222222222222222","value":"1000000","nonce":0,"deadline":1700000000}}"#;
         let view = build_eth_ws(&typed_data_request(permit)).expect("permit renders");
-        let mut text = alloc::string::String::new();
-        for l in view.lines() {
-            text.push_str(l.as_str());
-            text.push('\n');
-        }
-        for needle in [
-            "ETH TYPED DATA",
-            "SIGN Permit",
-            "DOMAIN",
-            "name USD Coin",
-            "CHAIN 1 ethereum mainnet",
-            "VERIFYING CONTRACT",
-            // the address is re-encoded as EIP-55, not echoed as the wire's lowercase form
-            "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-            "owner",
-            "0x1111111111111111111111111111111111111111",
-            "spender",
-            "value 1000000",
-            "nonce 0",
-            "deadline 1700000000",
-        ] {
-            assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
-        }
+        let lines = view
+            .lines()
+            .iter()
+            .map(|line| line.as_str())
+            .collect::<alloc::vec::Vec<_>>();
+        assert_eq!(
+            lines,
+            [
+                "ETH TYPED DATA",
+                "SIGN Permit",
+                "DOMAIN",
+                "name USD Coin",
+                "version 2",
+                "CHAIN 1 ethereum mainnet",
+                "VERIFYING CONTRACT 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+                "owner 0x1111111111111111111111111111111111111111",
+                "spender 0x2222222222222222222222222222222222222222",
+                "value 1000000",
+                "nonce 0",
+                "deadline 1700000000",
+            ],
+            "Legacy typed-data line order must remain byte-identical"
+        );
     }
 
     /// A workspace one byte short of what the page needs is `BufferTooSmall` with the size

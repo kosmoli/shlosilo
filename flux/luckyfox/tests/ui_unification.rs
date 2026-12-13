@@ -7,13 +7,20 @@
 #[allow(unexpected_cfgs)] // The shared root module is feature-gated by the root crate.
 #[path = "../../../tests/common/mod.rs"]
 mod common;
+#[path = "../../../tests/common/eth_lab.rs"]
+#[allow(dead_code)]
+mod eth_lab;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use common::{ETH_SIGN_REQUEST_URI, SPARROW_FOREIGN_ADDRESS};
+use common::{ETH_SIGN_REQUEST_URI, SPARROW_FOREIGN_ADDRESS, USDC};
+use eth_lab::{
+    typed_data_permit_doc, typed_data_physical_boundary_doc,
+    typed_data_physical_boundary_doc_with_value_len, typed_data_request, typed_data_two_field_doc,
+};
 use shlosilo::ur::ur_multipart::UrMultipartEncoder;
 
 const ROWS_PER_PAGE: usize = 6;
@@ -89,6 +96,25 @@ fn eth_request() -> TempRequest {
     TempRequest::new("eth", format!("{ETH_SIGN_REQUEST_URI}\n"))
 }
 
+fn typed_data_request_fixture(label: &str, json: &str) -> TempRequest {
+    let payload = typed_data_request(json);
+    let mut encoder = UrMultipartEncoder::new("eth-sign-request", &payload, 200)
+        .expect("eth-sign-request encoder");
+    let fragments = encoder.fragment_count();
+    assert!(
+        fragments > 1,
+        "the typed-data fixture must exercise multipart framing"
+    );
+    let mut text = String::new();
+    for _ in 0..fragments {
+        let frame = encoder.next_frame().expect("eth-sign-request frame");
+        assert!(frame.starts_with("ur:eth-sign-request/"));
+        text.push_str(&frame);
+        text.push('\n');
+    }
+    TempRequest::new(label, text)
+}
+
 fn run_dump_pages_with_rows(
     request: &Path,
     network: &str,
@@ -124,8 +150,8 @@ fn successful_pages(output: &Output) -> Vec<DumpPage> {
         "--dump-pages failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        !stderr.contains("page overflow"),
-        "the review overflowed the carrier body\nstderr:\n{stderr}"
+        !stdout.contains("page overflow") && !stderr.contains("page overflow"),
+        "the review overflowed the carrier body\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stderr.contains("dump-pages: done"),
@@ -345,4 +371,90 @@ fn luckyfox_dump_pages_uses_unified_eth_review_and_two_footers() {
         ["DETAILS FOLLOW"],
         "summary: {summary:#?}"
     );
+}
+
+fn assert_typed_data_dump_pages(output: &Output) {
+    let pages = successful_pages(output);
+    for page in &pages {
+        assert!(
+            page.rows.len() <= BODY_ROWS_MAX,
+            "the typed-data review exceeded the carrier body: {page:#?}"
+        );
+        assert_eq!(
+            page.foot2, "HOLD K1 HOME",
+            "page {} footer: {page:#?}",
+            page.number
+        );
+    }
+    assert_eq!(pages[0].rows[0], "ETHEREUM", "typed-data title: {pages:#?}");
+    let rows = pages
+        .iter()
+        .flat_map(|page| page.rows.iter())
+        .collect::<Vec<_>>();
+    assert!(
+        rows.iter()
+            .any(|row| row.as_str() == "TYPE" || row.starts_with("TYPE ")),
+        "the typed-data review must retain its TYPE label: {pages:#?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.as_str() == "DOMAIN"),
+        "the typed-data review must retain its DOMAIN header: {pages:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.as_str() == "SIGN TYPED DATA"),
+        "the typed-data review must not add SIGN TYPED DATA: {pages:#?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| { row.as_str() == "DETAILS ON PAGE 2" || row.as_str() == "DETAILS FOLLOW" }),
+        "EIP-712 must rely on pagination without a details pointer: {pages:#?}"
+    );
+}
+
+#[test]
+fn luckyfox_dump_pages_typed_data_boundary_without_domain_details_fits() {
+    let request = typed_data_request_fixture(
+        "eth-typed-data-boundary-no-domain-details",
+        &typed_data_physical_boundary_doc(32, 1),
+    );
+    let output = run_dump_pages(request.path(), "mainnet", None);
+    assert_typed_data_dump_pages(&output);
+}
+
+#[test]
+fn luckyfox_dump_pages_typed_data_boundary_with_domain_details_60_bytes_fits() {
+    let request = typed_data_request_fixture(
+        "eth-typed-data-boundary-domain-details-60",
+        &typed_data_physical_boundary_doc_with_value_len(32, 1, Some("D"), 60),
+    );
+    let output = run_dump_pages(request.path(), "mainnet", None);
+    assert_typed_data_dump_pages(&output);
+}
+
+#[test]
+fn luckyfox_dump_pages_typed_data_boundary_with_domain_details_80_bytes_fits() {
+    let request = typed_data_request_fixture(
+        "eth-typed-data-boundary-domain-details-80",
+        &typed_data_physical_boundary_doc_with_value_len(32, 1, Some("D"), 80),
+    );
+    let output = run_dump_pages(request.path(), "mainnet", None);
+    assert_typed_data_dump_pages(&output);
+}
+
+#[test]
+fn luckyfox_dump_pages_typed_data_two_field_20_90_bytes_fits() {
+    let request = typed_data_request_fixture(
+        "eth-typed-data-two-field-20-90",
+        &typed_data_two_field_doc(),
+    );
+    let output = run_dump_pages(request.path(), "mainnet", None);
+    assert_typed_data_dump_pages(&output);
+}
+
+#[test]
+fn luckyfox_dump_pages_typed_data_permit_fits() {
+    let request = typed_data_request_fixture("eth-typed-data-permit", &typed_data_permit_doc());
+    let output = run_dump_pages(request.path(), "mainnet", None);
+    assert_typed_data_dump_pages(&output);
 }

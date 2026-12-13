@@ -85,7 +85,8 @@
 #define REVIEW_LINE_MAX 104
 
 /**
- * Outputs summarized in detail; beyond this we only say "many outputs".
+ * Maximum outputs itemized in Unified details; Legacy renders only the first
+ * two. Totals still aggregate every output, and larger transactions warn.
  */
 #define REVIEW_OUTPUTS_MAX 4
 

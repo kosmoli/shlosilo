@@ -68,22 +68,133 @@ pub fn permit() -> String {
     )
 }
 
+/// A carrier-sized ERC-2612 permit with the standard five message fields and
+/// only the chain / verifying-contract domain slots. The full four-slot
+/// `permit()` baseline is intentionally unchanged; this variant keeps the
+/// unchanged Legacy sequence within the carrier's six-line page budget.
+pub fn typed_data_permit_doc() -> String {
+    format!(
+        r#"{{"types":{{"EIP712Domain":[{{"name":"chainId","type":"uint256"}},{{"name":"verifyingContract","type":"address"}}],"Permit":[{{"name":"owner","type":"address"}},{{"name":"spender","type":"address"}},{{"name":"value","type":"uint256"}},{{"name":"nonce","type":"uint256"}},{{"name":"deadline","type":"uint256"}}]}},"primaryType":"Permit","domain":{{"chainId":1,"verifyingContract":"{USDC}"}},"message":{{"owner":"0x1111111111111111111111111111111111111111","spender":"0x2222222222222222222222222222222222222222","value":"1000000","nonce":0,"deadline":1700000000}}}}"#,
+    )
+}
+
 /// A valid one-field EIP-712 document with all domain detail slots. The mixed
 /// casing pins that Unified preserves payload-controlled type/field/value case.
 pub fn one_field_typed_data() -> String {
     r#"{"types":{"EIP712Domain":[{"name":"name","type":"string"},{"name":"version","type":"string"},{"name":"verifyingContract","type":"address"},{"name":"salt","type":"bytes32"}],"MiXeD":[{"name":"MiXeDField","type":"string"}]},"primaryType":"MiXeD","domain":{"name":"USD Coin","version":"2","verifyingContract":"0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48","salt":"0x1111111111111111111111111111111111111111111111111111111111111111"},"message":{"MiXeDField":"HeLLoWorLD"}}"#.to_string()
 }
 
-/// A typed-data document whose pointer-free Unified summary is exactly six
-/// semantic lines, with domain details that would otherwise add a seventh.
-pub fn six_line_summary_typed_data() -> String {
+/// A typed-data document with four domain slots and one message field. Unified
+/// retains Legacy's eight-line domain-before-fields sequence without a pointer.
+pub fn eight_line_summary_typed_data() -> String {
     r#"{"types":{"EIP712Domain":[{"name":"name","type":"string"},{"name":"version","type":"string"},{"name":"chainId","type":"uint256"},{"name":"verifyingContract","type":"address"}],"T":[{"name":"x","type":"uint256"}]},"primaryType":"T","domain":{"name":"D","version":"1","chainId":1,"verifyingContract":"0x2222222222222222222222222222222222222222"},"message":{"x":1}}"#.to_string()
 }
 
-/// A typed-data document whose pointer-free Unified summary is four semantic
-/// lines, so a details pointer still fits on the first page.
-pub fn four_line_summary_typed_data() -> String {
+/// A short typed-data document with only `domain.name`; Unified keeps Legacy's
+/// five-line sequence and emits no details pointer.
+pub fn five_line_summary_typed_data() -> String {
     r#"{"types":{"EIP712Domain":[{"name":"name","type":"string"}],"T":[]},"primaryType":"T","domain":{"name":"D"},"message":{}}"#.to_string()
+}
+
+/// The EIP-712 physical-row boundary without domain details: a primary type of
+/// `primary_len` bytes, only `chainId` / `verifyingContract` in the domain, and
+/// a 40-byte first string value. At 21 columns a 32-byte primary type makes
+/// Legacy use exactly eleven physical rows.
+pub fn typed_data_physical_boundary_doc(primary_len: usize, chain_id: u64) -> String {
+    typed_data_physical_boundary_doc_with_domain_name(primary_len, chain_id, None)
+}
+
+/// The same physical-row boundary with an optional `domain.name` detail.
+pub fn typed_data_physical_boundary_doc_with_domain_name(
+    primary_len: usize,
+    chain_id: u64,
+    domain_name: Option<&str>,
+) -> String {
+    typed_data_physical_boundary_doc_with_value_len(primary_len, chain_id, domain_name, 40)
+}
+
+/// The same physical-row boundary with a caller-controlled string-value length.
+pub fn typed_data_physical_boundary_doc_with_value_len(
+    primary_len: usize,
+    chain_id: u64,
+    domain_name: Option<&str>,
+    value_len: usize,
+) -> String {
+    assert!(
+        (1..=32).contains(&primary_len),
+        "the primary-type boundary must be within 1..=32 bytes"
+    );
+    let primary = "P".repeat(primary_len);
+    let value = "v".repeat(value_len);
+    let (domain_fields, domain_values) = match domain_name {
+        Some(name) => (
+            r#"{"name":"name","type":"string"},{"name":"chainId","type":"uint256"},{"name":"verifyingContract","type":"address"}"#,
+            format!(
+                r#""name":"{name}","chainId":{chain_id},"verifyingContract":"0x2222222222222222222222222222222222222222""#
+            ),
+        ),
+        None => (
+            r#"{"name":"chainId","type":"uint256"},{"name":"verifyingContract","type":"address"}"#,
+            format!(
+                r#""chainId":{chain_id},"verifyingContract":"0x2222222222222222222222222222222222222222""#
+            ),
+        ),
+    };
+    format!(
+        r#"{{"types":{{"EIP712Domain":[{domain_fields}],"{primary}":[{{"name":"s","type":"string"}}]}},"primaryType":"{primary}","domain":{{{domain_values}}},"message":{{"s":"{value}"}}}}"#,
+    )
+}
+
+/// A typed-data document with no domain slots at all: no chain and no verifying
+/// contract. The review must still print `DOMAIN` and `VERIFYING CONTRACT NONE`.
+pub fn typed_data_no_chain_or_contract_doc(primary_len: usize, value_len: usize) -> String {
+    assert!(
+        (1..=32).contains(&primary_len),
+        "the primary-type boundary must be within 1..=32 bytes"
+    );
+    let primary = "P".repeat(primary_len);
+    let value = "v".repeat(value_len);
+    format!(
+        r#"{{"types":{{"EIP712Domain":[],"{primary}":[{{"name":"s","type":"string"}}]}},"primaryType":"{primary}","domain":{{}},"message":{{"s":"{value}"}}}}"#,
+    )
+}
+
+/// A typed-data document whose only domain slot is `name = D`; it has neither
+/// a chain id nor a verifying contract.
+pub fn typed_data_domain_name_doc(primary_len: usize, value_len: usize) -> String {
+    assert!(
+        (1..=32).contains(&primary_len),
+        "the primary-type boundary must be within 1..=32 bytes"
+    );
+    let primary = "P".repeat(primary_len);
+    let value = "v".repeat(value_len);
+    format!(
+        r#"{{"types":{{"EIP712Domain":[{{"name":"name","type":"string"}}],"{primary}":[{{"name":"s","type":"string"}}]}},"primaryType":"{primary}","domain":{{"name":"D"}},"message":{{"s":"{value}"}}}}"#,
+    )
+}
+
+/// A typed-data document with every canonical domain slot filled. This keeps
+/// the `VERSION` / `SALT` fixed-label cases in the parity matrix.
+pub fn typed_data_full_domain_doc(primary_len: usize, chain_id: u64, value_len: usize) -> String {
+    assert!(
+        (1..=32).contains(&primary_len),
+        "the primary-type boundary must be within 1..=32 bytes"
+    );
+    let primary = "P".repeat(primary_len);
+    let value = "v".repeat(value_len);
+    format!(
+        r#"{{"types":{{"EIP712Domain":[{{"name":"name","type":"string"}},{{"name":"version","type":"string"}},{{"name":"chainId","type":"uint256"}},{{"name":"verifyingContract","type":"address"}},{{"name":"salt","type":"bytes32"}}],"{primary}":[{{"name":"s","type":"string"}}]}},"primaryType":"{primary}","domain":{{"name":"D","version":"1","chainId":{chain_id},"verifyingContract":"0x2222222222222222222222222222222222222222","salt":"0x1111111111111111111111111111111111111111111111111111111111111111"}},"message":{{"s":"{value}"}}}}"#,
+    )
+}
+
+/// The two-field pagination counterexample: a 20-byte string followed by a
+/// 90-byte string, with a domain name that used to move behind both fields.
+pub fn typed_data_two_field_doc() -> String {
+    let a = "v".repeat(20);
+    let b = "v".repeat(90);
+    format!(
+        r#"{{"types":{{"EIP712Domain":[{{"name":"name","type":"string"}},{{"name":"chainId","type":"uint256"}},{{"name":"verifyingContract","type":"address"}}],"T":[{{"name":"a","type":"string"}},{{"name":"b","type":"string"}}]}},"primaryType":"T","domain":{{"name":"D","chainId":1,"verifyingContract":"0x2222222222222222222222222222222222222222"}},"message":{{"a":"{a}","b":"{b}"}}}}"#,
+    )
 }
 
 /// A valid typed-data document made of folded `uint256[]` fields and scalar
