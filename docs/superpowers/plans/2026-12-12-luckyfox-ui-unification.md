@@ -1054,6 +1054,39 @@ SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo --test xmr_review_page
 ```
 Expected: all green; the exact test count is nonzero. Re-run the full gate batch after the fix lands.
 
+### Task 10.5.5a: Restore footer page indicators and reject empty Unified views
+
+**Objective:** Close the two final-integration findings without changing review content, Legacy output, or key behavior.
+
+**Evidence:** Final integration review at `18b33685` found that `carrier.rs` replaces the entire first footer row with the contextual action, discarding `layout::footer_text`'s `n/m`; it also found that an empty Unified view is not explicitly rejected before pagination.
+
+**Files:**
+- Modify: `flux/luckyfox/src/layout.rs`, `flux/luckyfox/src/carrier.rs`
+- Modify/Test: `flux/luckyfox/tests/review_overflow.rs`, `flux/luckyfox/tests/ui_unification.rs`, `flux/luckyfox/tests/product_dry_run.rs`
+- Modify: `flux/luckyfox/README.md`
+- Modify/Test: `flux/shell/src/flow.rs`
+
+**Step 1: Add failing tests.**
+- Multi-page Unified review: `FOOT1` keeps the full `K1 BACK K2 NEXT` / `K1 BACK BOTH SIGN`; `FOOT2` is `HOLD K1 HOME` left-aligned with `n/m` right-aligned and padded to 21 columns.
+- Empty Unified view: the production title-extraction helper returns `Misconfigured` before pagination/draw/sign; non-empty view still returns its first line.
+
+**Step 2: Implement.**
+- Add a pure footer helper that combines a status/home hint with the right-aligned page indicator; reuse it from `footer_text`.
+- In the carrier's multi-page review path, keep `FOOT1` as the contextual action and set `FOOT2` to the home-hint + `n/m` helper. Do not alter single-page or non-review footers.
+- Add an explicit empty-view guard before Unified title extraction, with a unit test through the production helper.
+- Migrate exact footer assertions and regenerate the README example from real `--dump-pages` output.
+
+**Step 3: Verify.**
+```bash
+SHLOSILO_LIMITS=host cargo test --offline -p shlosilo-flux-shell --lib --test review_gate --test single_request
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --bin shlosilo-flux-luckyfox layout::tests
+SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-luckyfox --test ui_unification --test xmr_review_pages --test review_overflow --test product_dry_run
+SHLOSILO_LIMITS=host cargo clippy --offline -p shlosilo-flux-shell -p shlosilo-flux-luckyfox -p shlosilo-flux-desktop --all-targets --no-deps -- -D warnings
+cargo fmt --all -- --check
+git diff --check
+```
+Expected: all green; exact README/output match; final integration review re-run; full gate batch re-run before CI.
+
 ### Task 10.5.5: Full verification and device regression
 
 **Objective:** Prove the integrated change on host, CI, and the real panel.

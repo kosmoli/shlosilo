@@ -142,6 +142,11 @@ LuckyFox product pages use a two-row footer:
   `K1 EXPORT K2 CAMERA`);
 - row 2: `HOLD K1 HOME` where long-press K1 is valid.
 
+For multi-page Unified review, row 1 keeps the full contextual action text and row 2 combines
+`HOLD K1 HOME` with the right-aligned `n/m` indicator. Single-page and non-review pages keep
+their existing footer layout. An empty Unified review view is rejected before pagination,
+drawing, or signing.
+
 The total wrapped-row budget is 11. Unified review uses an explicit 2x title on every page, leaving ten body rows; non-review pages without an explicit title keep the existing optional-title behavior. Later review pages never promote a short body label such as `TO:` or `DATA: NONE` into a title. Layout and pagination tests must prove that long addresses and existing review fixtures fit without overlap or clipped text.
 
 The current EXPORT QR dismissal behavior remains unchanged in #117: two-key chord dismisses,
