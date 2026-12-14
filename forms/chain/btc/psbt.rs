@@ -1544,27 +1544,24 @@ pub fn sign_psbt_p2tr_keypath(psbt: &mut Psbt<'_>, sign_input: &PsbtP2TRSignInpu
     Ok(())
 }
 
-/// Sign a P2TR keypath input on the device path: ownership checks, BIP-341
-/// sighash assembly, Schnorr signature, `PSBT_IN_TAP_KEY_SIG` (0x13) injection.
-///
-/// Zero heap: the sighash view borrows the PSBT wire bytes, the sub-digests
-/// stream into SHA-256, and the signature goes into a stack buffer.
-///
-/// Refusals (all explicit — never a signature over a script we do not own):
-/// - the prevout is not `OP_1 <32>` (P2TR);
-/// - the prevout's witness program is not the BIP-86/BIP-341 output key of the
-///   caller's key (this is the check the reference firmware does not make: its
-///   taproot internal key is never compared with the prevout);
-/// - `PSBT_IN_TAP_INTERNAL_KEY` (0x17) disagrees with that key;
-/// - any input lacks a witness UTXO (its spent value/script feed the sighash);
-/// - the sighash type is not one BIP-341 allows;
-/// - the scriptPubKeys are too long for the one-byte length prefix in SigMsg.
-pub fn sign_psbt_p2tr_keypath_with_key(
+// Shared production path. The signer is injected so tests can prove the
+// verify-before-inject guard rejects a corrupted signature.
+fn sign_psbt_p2tr_keypath_with_key_impl<F>(
     psbt: &mut Psbt<'_>,
     input_index: usize,
     internal_sk: &crate::types::secret_bytes::SecretBytes<32>,
     aux_rand: &[u8; 32],
-) -> Result<()> {
+    sign: F,
+) -> Result<()>
+where
+    F: FnOnce(
+        &crate::chain::btc::taproot::P2TRKeypathSignInput<'_>,
+        &[u8; 32],
+        &[u8; 32],
+        u8,
+        &mut [u8; crate::chain::btc::taproot::SIGNATURE_MAX],
+    ) -> Result<usize>,
+{
     use crate::chain::btc::taproot;
     use crate::curve_primitive::secp256k1::{
         base_mul, point_to_compressed, scalar_from_bytes, Secp256k1Point,
@@ -1614,9 +1611,9 @@ pub fn sign_psbt_p2tr_keypath_with_key(
     let sighash = taproot_sighash_for(psbt, input_index, hash_type)?;
     let _ = amount;
 
-    // 6. Sign and inject TAP_KEY_SIG.
+    // 6. Sign, verify, and inject TAP_KEY_SIG.
     let mut sig = [0u8; taproot::SIGNATURE_MAX];
-    let sig_len = taproot::sign_p2tr_keypath_into(
+    let sig_len = sign(
         &taproot::P2TRKeypathSignInput {
             internal_sk,
             merkle_root,
@@ -1626,9 +1623,64 @@ pub fn sign_psbt_p2tr_keypath_with_key(
         hash_type,
         &mut sig,
     )?;
+
+    // k256's signer self-check is debug-only. Verify in every build before
+    // mutating the PSBT so a faulty signature can never be injected.
+    // BIP-341 wire shape: 64 bytes for DEFAULT, 65 with the hash_type suffix.
+    let valid_shape = match sig_len {
+        64 => hash_type == taproot::SIGHASH_DEFAULT,
+        65 => hash_type != taproot::SIGHASH_DEFAULT && sig[64] == hash_type,
+        _ => false,
+    };
+    if !valid_shape {
+        return Err(ShlosiloError::new(
+            ShlosiloErrorKind::CryptoSecp256k1SignFailed,
+        ));
+    }
+    use k256::schnorr::signature::hazmat::PrehashVerifier;
+    let signature = k256::schnorr::Signature::try_from(&sig[..64])
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::CryptoSecp256k1SignFailed))?;
+    let verifying_key = k256::schnorr::VerifyingKey::from_bytes((&program).into())
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::CryptoSecp256k1SignFailed))?;
+    verifying_key
+        .verify_prehash(&sighash, &signature)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::CryptoSecp256k1SignFailed))?;
+
     let key = [input_type::TAP_KEY_SIG];
     psbt.set_input_kv(input_index, &key, &sig[..sig_len])?;
     Ok(())
+}
+
+/// Sign a P2TR keypath input on the device path: ownership checks, BIP-341
+/// sighash assembly, Schnorr signature, verification, and `PSBT_IN_TAP_KEY_SIG`
+/// (0x13) injection.
+///
+/// Zero heap: the sighash view borrows the PSBT wire bytes, the sub-digests
+/// stream into SHA-256, and both signature and verification use stack buffers.
+///
+/// Refusals (all explicit — never a signature over a script we do not own):
+/// - the prevout is not `OP_1 <32>` (P2TR);
+/// - the prevout's witness program is not the BIP-86/BIP-341 output key of the
+///   caller's key (this is the check the reference firmware does not make: its
+///   taproot internal key is never compared with the prevout);
+/// - `PSBT_IN_TAP_INTERNAL_KEY` (0x17) disagrees with that key;
+/// - any input lacks a witness UTXO (its spent value/script feed the sighash);
+/// - the sighash type is not one BIP-341 allows;
+/// - the scriptPubKeys are too long for the one-byte length prefix in SigMsg;
+/// - the produced signature does not verify against the bound output key.
+pub fn sign_psbt_p2tr_keypath_with_key(
+    psbt: &mut Psbt<'_>,
+    input_index: usize,
+    internal_sk: &crate::types::secret_bytes::SecretBytes<32>,
+    aux_rand: &[u8; 32],
+) -> Result<()> {
+    sign_psbt_p2tr_keypath_with_key_impl(
+        psbt,
+        input_index,
+        internal_sk,
+        aux_rand,
+        crate::chain::btc::taproot::sign_p2tr_keypath_into,
+    )
 }
 
 /// The input's `PSBT_IN_SIGHASH_TYPE` (0x03), read with ONE rule for every consumer.
@@ -2572,6 +2624,24 @@ mod tests {
 
     use super::psbt_from_maps_leaky;
     use super::*;
+
+    /// Shared keystone Taproot fixture key (m/86'/1'/0'/0/2). The PSBT bytes live in
+    /// `tests/fixtures/keystone_p2tr_keypath_288b.psbt`; keeping the key here lets the
+    /// normal and fault-injection tests exercise the same real domain element.
+    const KEYSTONE_TAPROOT_INTERNAL_SK_HEX: &str =
+        "1fb777f1a6fb9b76724551f8bc8ad91b77f33b8c456d65d746035391d724922a";
+
+    fn keystone_taproot_psbt() -> Psbt<'static> {
+        parse_psbt(include_bytes!(
+            "../../../tests/fixtures/keystone_p2tr_keypath_288b.psbt"
+        ))
+        .expect("parse keystone P2TR fixture")
+    }
+
+    fn keystone_taproot_internal_sk() -> SecretBytes<32> {
+        SecretBytes::new(hex_decode_32arr(KEYSTONE_TAPROOT_INTERNAL_SK_HEX))
+    }
+
     // Alloc surface: consumers behind alloc-fallback / cfg(test).
     #[cfg(any(feature = "alloc-fallback", test))]
     use alloc::string::String;
@@ -3705,8 +3775,7 @@ mod tests {
         );
 
         // 4. Sign (internal sk from m/86\'/1\'/0\'/0/2, same seed as the fixture)
-        let internal_sk =
-            hex_decode_32arr("1fb777f1a6fb9b76724551f8bc8ad91b77f33b8c456d65d746035391d724922a");
+        let internal_sk = hex_decode_32arr(KEYSTONE_TAPROOT_INTERNAL_SK_HEX);
         let aux_rand = [0u8; 32];
         let sk_owner = crate::types::SecretBytes::new(internal_sk);
         let witness_sig = sign_p2tr_keypath(
@@ -3752,6 +3821,128 @@ mod tests {
         assert!(
             vk.verify_prehash(&sighash, &k_sig).is_ok(),
             "injected PSBT signature must verify against output key + sighash"
+        );
+    }
+
+    #[test]
+    fn psbt_taproot_keypath_with_key_injects_a_valid_signature() {
+        use crate::types::wire_bytes::wire_slice;
+
+        let mut psbt = keystone_taproot_psbt();
+        let internal_sk = keystone_taproot_internal_sk();
+
+        sign_psbt_p2tr_keypath_with_key(&mut psbt, 0, &internal_sk, &[0u8; 32])
+            .expect("valid keypath signature");
+
+        let injected = psbt
+            .input_map(0)
+            .iter()
+            .find(|kv| kv.key == [input_type::TAP_KEY_SIG])
+            .expect("TAP_KEY_SIG injected");
+        assert_eq!(injected.value.len(), 64);
+
+        let prev_out = psbt.unsigned_tx.inputs[0].prev_out.clone();
+        let (_, spk) = get_utxo_any(psbt.input_map(0), &prev_out).unwrap();
+        let output_key_x = decode_p2tr_script_pubkey(wire_slice(&spk)).unwrap();
+        let sighash =
+            taproot_sighash_for(&psbt, 0, crate::chain::btc::taproot::SIGHASH_DEFAULT).unwrap();
+        let vk = k256::schnorr::VerifyingKey::from_bytes((&output_key_x).into()).unwrap();
+        let sig = k256::schnorr::Signature::try_from(injected.value).unwrap();
+        use k256::schnorr::signature::hazmat::PrehashVerifier;
+        assert!(vk.verify_prehash(&sighash, &sig).is_ok());
+    }
+
+    #[test]
+    fn psbt_taproot_rejects_corrupted_signature_before_injection() {
+        let mut psbt = keystone_taproot_psbt();
+        let internal_sk = keystone_taproot_internal_sk();
+
+        let err = sign_psbt_p2tr_keypath_with_key_impl(
+            &mut psbt,
+            0,
+            &internal_sk,
+            &[0u8; 32],
+            |input, sighash, aux_rand, hash_type, out| {
+                let len = crate::chain::btc::taproot::sign_p2tr_keypath_into(
+                    input, sighash, aux_rand, hash_type, out,
+                )?;
+                out[0] ^= 1;
+                Ok(len)
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
+        assert!(
+            psbt.input_map(0)
+                .iter()
+                .all(|kv| kv.key != [input_type::TAP_KEY_SIG]),
+            "a corrupted signature must not be injected"
+        );
+    }
+
+    #[test]
+    fn psbt_taproot_rejects_corrupted_non_default_signature_before_injection() {
+        let mut psbt = keystone_taproot_psbt();
+        psbt.set_input_kv(0, &[input_type::SIGHASH_TYPE], &1u32.to_le_bytes())
+            .expect("set SIGHASH_ALL");
+        let internal_sk = keystone_taproot_internal_sk();
+
+        let err = sign_psbt_p2tr_keypath_with_key_impl(
+            &mut psbt,
+            0,
+            &internal_sk,
+            &[0u8; 32],
+            |input, sighash, aux_rand, hash_type, out| {
+                let len = crate::chain::btc::taproot::sign_p2tr_keypath_into(
+                    input, sighash, aux_rand, hash_type, out,
+                )?;
+                assert_eq!(len, 65);
+                assert_eq!(out[64], 0x01);
+                out[0] ^= 1;
+                Ok(len)
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
+        assert!(
+            psbt.input_map(0)
+                .iter()
+                .all(|kv| kv.key != [input_type::TAP_KEY_SIG]),
+            "a corrupted non-default signature must not be injected"
+        );
+    }
+
+    #[test]
+    fn psbt_taproot_rejects_mismatched_sighash_suffix_before_injection() {
+        let mut psbt = keystone_taproot_psbt();
+        psbt.set_input_kv(0, &[input_type::SIGHASH_TYPE], &1u32.to_le_bytes())
+            .expect("set SIGHASH_ALL");
+        let internal_sk = keystone_taproot_internal_sk();
+
+        let err = sign_psbt_p2tr_keypath_with_key_impl(
+            &mut psbt,
+            0,
+            &internal_sk,
+            &[0u8; 32],
+            |input, sighash, aux_rand, hash_type, out| {
+                let len = crate::chain::btc::taproot::sign_p2tr_keypath_into(
+                    input, sighash, aux_rand, hash_type, out,
+                )?;
+                assert_eq!(len, 65);
+                out[64] = 0x02;
+                Ok(len)
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
+        assert!(
+            psbt.input_map(0)
+                .iter()
+                .all(|kv| kv.key != [input_type::TAP_KEY_SIG]),
+            "a mismatched sighash suffix must not be injected"
         );
     }
 
