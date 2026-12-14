@@ -1,7 +1,7 @@
 # LuckyFox UI unification design (#117)
 
 - Date: 2026-12-12
-- Status: approved; implementation in progress (Tasks 0–9.6 complete, Task 10/10.5 active)
+- Status: implemented and accepted (2026-12-14); fast-forwarded to main at `e76e0756`
 - Scope: LuckyFox product UI only
 - Related: pool #117, QR plan #122, shell plan #121
 
@@ -9,6 +9,13 @@
 > title on every page, and prints no details pointer. Sections 3.2–3.4 and 4.1 supersede the
 > earlier six-line/pointer/title-only-on-page-1 rules. Frozen interfaces:
 > `2026-12-14-luckyfox-review-pagination-interface.md`.
+>
+> **Completion 2026-12-14:** #117 is implemented and accepted on LuckyFox. Final implementation
+> commit `e76e07561075c703494d280a1815684f6ec011ee` was fast-forwarded into `main` and pushed.
+> Local gates passed 49/49, four-package tests passed 2066, the clean armv7/host build passed,
+> and BTC/ETH/XMR visual acceptance passed. The branch push did not trigger CI; main integration
+> started CI run `49302345853` for `e76e0756`. The Task 11 documentation closure is a separate
+> docs-only commit.
 
 ## 1. Goal
 
