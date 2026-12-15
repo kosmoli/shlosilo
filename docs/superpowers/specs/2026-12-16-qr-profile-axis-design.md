@@ -2,7 +2,7 @@
 
 Date: 2026-12-16
 
-Status: Approved for implementation
+Status: D1 removal and QR profile axis approved; directional cap split pending re-confirmation after correcting the current LuckyFox cap to 1024/1024
 
 Scope: LuckyFox QR controls, build declarations, UR fountain capacity sizing
 
@@ -27,9 +27,9 @@ The product density set is exactly D2 and D3. `DensityLevel::L1` is removed from
 - `ur_inbound_fragments_max`: maximum source-fragment count accepted by the local UR decoder.
 - `ur_outbound_fragments_max`: maximum source-fragment count produced by the local UR encoder.
 
-LuckyFox uses `inbound = 4096` and `outbound = 1024`. The decoder workspace remains sized by the inbound cap. The fountain encoder and its alias sampler become const-generic over the outbound cap, so outbound policy changes no longer resize decoder pools.
+LuckyFox uses `inbound = 1024` and `outbound = 1024`. The decoder workspace remains sized by the inbound cap. The fountain encoder and its alias sampler become const-generic over the outbound cap, so outbound policy changes no longer resize decoder pools.
 
-The expected LuckyFox saving is approximately 43 KiB of stack per encoder instance when the outbound cap drops from 4096 to 1024. This is an estimate until a `size_of` regression records the real numbers.
+There is no current LuckyFox memory saving because both caps are 1024. The value is architectural: a future QR profile can change outbound capacity without changing the inbound decoder budget. The earlier 4096/1024 and 43 KiB saving claim was based on a misread of the committed profile and is withdrawn.
 
 ### D3 — Add a named QR profile axis
 
@@ -158,7 +158,7 @@ The generated Rust constants and C identity macros expose the same values. `buil
 
 | Profile | Inbound cap | Outbound cap |
 |---|---:|---:|
-| luckyfox | 4096 | 1024 |
+| luckyfox | 1024 | 1024 |
 | host | 1024 | 1024 |
 | forgebox | 1024 | 1024 |
 | pico2 | 1024 | 1024 |
