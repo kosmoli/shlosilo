@@ -1,47 +1,45 @@
-//! The QR frame: a text payload as 128x128 one-bit pixels, **one pixel per module**.
+//! The QR frame: text as a 128x128 one-bit image, with legacy 1 px modules and
+//! product tiers that draw native square module blocks.
 //!
-//! # The three rules this module exists to keep (measured on this panel, 2026-11-29)
+//! # Scope of the 1 px/module rule
 //!
-//! 1. **1 px/module, never scaled.** One pixel per module is what a phone camera reads off
-//!    this glass. Anything that resamples the symbol -- a two-pixel-per-module render scaled
-//!    down, an interpolating blit -- was measured to destroy it, so [`MODULE_PX`] is 1 and
-//!    there is no scale parameter to get wrong.
-//! 2. **Positive polarity.** The background, the quiet zone and the light modules are LIT;
-//!    the dark modules are UNLIT. The panel is emissive, so "dark module" means "pixel off".
-//!    An inverted symbol is not decoded by standard scanners, so nothing here inverts.
-//! 3. **A lit quiet zone at least three modules wide.** The glass is filled light and the
-//!    symbol is centred in it, so the margin *is* the quiet zone: at least [`QUIET_MIN`]
-//!    modules on every side, and at least [`QUIET_PREFERRED`] whenever the symbol is 120
-//!    modules or fewer. A symbol that would leave less than three modules is refused
-//!    (a reportable error), never squeezed.
+//! [`QrFrame::encode`] and [`QrFrame::encode_version`] are the legacy/diagnostic
+//! path: they always use [`MODULE_PX`] and retain the original four-module quiet
+//! zone. The product path uses [`QrFrame::encode_scaled`] at an exact version and
+//! an integer native scale; it never interpolates or resamples. Its quiet-zone
+//! floor is [`QUIET_MIN_PX`] pixels, which permits the approved D1/D2 geometries
+//! whose quiet zones are narrower than four modules.
 //!
-//! # What the caller gets to report, and why it must
+//! # Invariants shared by both paths
 //!
-//! Legibility on this panel is **not monotonic in version**: measured through a phone
-//! camera on this exact module, v20 (97 modules) decoded 100% of recorded frames, v22 (105
-//! modules) decoded **none** (both decoders failed), v24/v25 decoded again. Version is
-//! therefore not an internal detail: [`QrFrame::version`], [`QrFrame::modules`] and
-//! [`QrFrame::drawn_px`] are what the carrier prints next to every frame it puts on the
-//! glass, so a frame that lands on a bad module count is visible in the log instead of
-//! hiding behind "it drew something".
+//! * **Positive polarity.** The background, quiet zone and light modules are lit;
+//!   dark modules are unlit. Nothing here inverts the symbol.
+//! * **The margin is the quiet zone.** The symbol is centred in a fully lit frame,
+//!   and a geometry that cannot leave the required margin is refused, never
+//!   squeezed.
+//! * **No heap.** The encoder writes into two caller-owned worst-case buffers;
+//!   drawing writes directly into the fixed frame buffer.
 //!
-//! # Capacity, in one place
+//! # Capacity and version selection
 //!
-//! EC level **L**, **byte mode**, the **smallest** version that fits, and no ECC boosting
-//! (a boosted level would pick a different version than the payload's honest one). The
-//! encoder is [`qrcodegen_no_heap`]: two caller-owned buffers of
-//! `Version::MAX.buffer_len()` (3918 B each) because the version is the encoder's answer,
-//! not this module's -- asking it for a version ceiling it cannot exceed would report
-//! "too long" for a payload that does fit a symbol and merely not this glass. Both are
-//! stack arrays: the device path allocates nothing.
+//! EC level is **L** with no ECC boost. Legacy `encode` keeps its historical
+//! minimum of [`WORKING_VERSION`] and 1 px/module behavior; `encode_version` is the
+//! exact-version diagnostic entry point. Product `encode_scaled` pins the requested
+//! version exactly and rejects overflow instead of silently choosing another one.
+//! It passes text unchanged to `QrCode::encode_text`, which selects numeric,
+//! alphanumeric or byte mode from the actual characters.
 
 use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::panel::{Panel, HEIGHT, WIDTH};
 
-/// Pixels per QR module. Always 1 -- see the module docs. Not a knob.
+/// Pixels per QR module on the legacy/diagnostic path. Product tiers use
+/// [`QrFrame::encode_scaled`] instead.
 pub const MODULE_PX: usize = 1;
+
+/// Minimum lit quiet-zone margin, in pixels, for the scaled product path.
+pub const QUIET_MIN_PX: usize = 5;
 
 /// Bytes in one row of the 1bpp frame: 128 px / 8.
 pub const FRAME_ROW_BYTES: usize = WIDTH / 8;
@@ -50,7 +48,10 @@ pub const FRAME_BYTES: usize = FRAME_ROW_BYTES * HEIGHT;
 
 /// The quiet zone the QR specification asks for, in modules.
 pub const QUIET_PREFERRED: usize = 4;
-/// The quiet zone this carrier requires. The specification's 4 modules, no exception.
+/// The quiet zone the legacy/diagnostic path requires, in modules.
+///
+/// The product scaled path uses [`QUIET_MIN_PX`] instead, which permits the approved D1/D2
+/// geometries whose margin is below four modules.
 ///
 /// It used to accept 3 "as still decodable", and a density ladder measured on this panel
 /// (2026-12-01, six versions, 18 frames each, phone camera) showed what that costs: the two
@@ -59,7 +60,10 @@ pub const QUIET_PREFERRED: usize = 4;
 /// is what decides; a 3-module margin is a symbol a phone cannot lock onto.
 pub const QUIET_MIN: usize = 4;
 
-/// The symbol version every frame targets: v24, 113 modules, 7 px quiet zone.
+/// The symbol version every legacy/diagnostic frame targets: v24, 113 modules, 7 px quiet zone.
+///
+/// This constant does not apply to product tiers, which pin v5/v10/v25 through
+/// [`crate::qr_controls::density_spec`].
 ///
 /// The measured sweet spot of the same ladder (98.1% raw decode, the best of the six). Smaller
 /// payloads are **padded up to it** rather than drawn small: the same 352-character payload read
@@ -67,7 +71,8 @@ pub const QUIET_MIN: usize = 4;
 /// easier to aim at. Larger payloads cannot fit and are fragmented by the carousel instead.
 pub const WORKING_VERSION: u8 = 24;
 
-/// The widest symbol (in modules) that still leaves [`QUIET_MIN`] lit modules each side.
+/// The widest symbol (in modules) that still leaves [`QUIET_MIN`] lit modules each side on
+/// the legacy/diagnostic path.
 ///
 /// With [`QUIET_MIN`] = 4 the ceiling is version 25 (117 modules: 117 + 8 = 125 <= 128);
 /// version 26 is 121 modules and needs 129 px, so it no longer fits. (That is the intent: v26 was
@@ -79,17 +84,41 @@ pub const MAX_MODULES_ON_GLASS: usize = WIDTH - 2 * QUIET_MIN - 1;
 /// Where a payload could not be turned into a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QrError {
+    /// The requested exact QR version is outside the encoder's 1..=40 domain.
+    InvalidVersion,
+    /// A native module scale must be greater than zero.
+    InvalidScale,
     /// The text does not fit any QR version at EC level L; version 40 is the ceiling.
     TooLong {
         /// Payload length in bytes (the text is ASCII, so this is also its character count).
         bytes: usize,
     },
-    /// The text does fit a QR symbol, but not on this glass at 1 px/module.
+    /// The text does not fit the requested exact QR version at EC level L.
+    TooLongAtVersion {
+        /// Exact version requested by the caller.
+        version: u8,
+        /// Payload length in bytes.
+        bytes: usize,
+    },
+    /// The requested native module scale overflows the frame geometry arithmetic.
+    ScaleOverflow,
+    /// The legacy 1 px/module symbol does not fit the glass with its four-module quiet zone.
     TooBig {
         /// Version the encoder chose.
         version: u8,
         /// That version's module count (4 x version + 17).
         modules: usize,
+    },
+    /// A scaled product symbol does not fit the glass with its pixel quiet-zone floor.
+    TooBigScaled {
+        /// Exact version requested by the product tier.
+        version: u8,
+        /// That version's module count (4 x version + 17).
+        modules: usize,
+        /// Native pixels per module requested by the product tier.
+        module_px: usize,
+        /// Minimum lit quiet-zone margin in pixels.
+        quiet_min_px: usize,
     },
 }
 
@@ -97,12 +126,27 @@ impl QrError {
     /// One ASCII line -- the shape every failure in this carrier prints.
     pub fn message(self) -> String {
         match self {
+            QrError::InvalidVersion => String::from("qr: version must be in 1..=40"),
+            QrError::InvalidScale => String::from("qr: module scale must be greater than zero"),
             QrError::TooLong { bytes } => format!(
                 "qr: {bytes} bytes do not fit a QR symbol at EC level L (version 40 holds 2953)"
             ),
+            QrError::TooLongAtVersion { version, bytes } => format!(
+                "qr: {bytes} bytes do not fit the requested exact version {version} at EC level L"
+            ),
+            QrError::ScaleOverflow => String::from("qr: module scale overflows the frame geometry"),
             QrError::TooBig { version, modules } => format!(
                 "qr: version {version} ({modules} modules) does not fit {WIDTH} px at 1 px/module \
                  with a {QUIET_MIN}-module quiet zone (at most {MAX_MODULES_ON_GLASS} modules do)"
+            ),
+            QrError::TooBigScaled {
+                version,
+                modules,
+                module_px,
+                quiet_min_px,
+            } => format!(
+                "qr: version {version} ({modules} modules) at {module_px} px/module does not fit \
+                 {WIDTH} px with a {quiet_min_px} px quiet zone"
             ),
         }
     }
@@ -122,6 +166,8 @@ impl core::fmt::Display for QrError {
 pub struct QrFrame {
     version: u8,
     modules: usize,
+    /// Native pixels per module for this frame.
+    module_px: usize,
     /// 1bpp, MSB = leftmost pixel of the byte's 8-pixel group.
     bits: [u8; FRAME_BYTES],
 }
@@ -161,9 +207,13 @@ impl QrFrame {
         )
         .map_err(|_| QrError::TooLong { bytes: bytes.len() })?;
 
-        Self::finish(symbol.version().value(), symbol.size() as usize, |x, y| {
-            symbol.get_module(x as i32, y as i32)
-        })
+        Self::finish(
+            symbol.version().value(),
+            symbol.size() as usize,
+            MODULE_PX,
+            QUIET_MIN,
+            |x, y| symbol.get_module(x as i32, y as i32),
+        )
     }
 
     /// Encode `text` at **exactly** `version`, or fail.
@@ -192,44 +242,113 @@ impl QrFrame {
             false,
         )
         .map_err(|_| QrError::TooLong { bytes: bytes.len() })?;
-        Self::finish(symbol.version().value(), symbol.size() as usize, |x, y| {
-            symbol.get_module(x as i32, y as i32)
-        })
+        Self::finish(
+            symbol.version().value(),
+            symbol.size() as usize,
+            MODULE_PX,
+            QUIET_MIN,
+            |x, y| symbol.get_module(x as i32, y as i32),
+        )
     }
 
-    /// `symbol` -> the frame the glass gets: centred at 1 px/module, quiet zone checked.
+    /// Encode `text` at exactly `version`, drawing native `module_px` square blocks.
+    ///
+    /// This is the product path. The version is never clamped or promoted: a payload
+    /// that does not fit the requested version is refused with [`QrError::TooLongAtVersion`].
+    /// A zero scale, an overflowing scale and a version outside 1..=40 are refused with
+    /// fixed ASCII messages. The scaled path requires a lit quiet-zone margin of at least
+    /// [`QUIET_MIN_PX`] pixels on every side.
+    ///
+    /// Text is passed unchanged to [`QrCode::encode_text`], which selects numeric,
+    /// alphanumeric or byte mode from the actual characters. Static text currently uses
+    /// the legacy [`QrFrame::encode`] path; wiring it through this scaled entry point is
+    /// future Task 6 work.
+    pub fn encode_scaled(text: &str, version: u8, module_px: usize) -> Result<QrFrame, QrError> {
+        if !(Version::MIN.value()..=Version::MAX.value()).contains(&version) {
+            return Err(QrError::InvalidVersion);
+        }
+        if module_px == 0 {
+            return Err(QrError::InvalidScale);
+        }
+
+        let bytes = text.as_bytes();
+        let mut temp_buf = Zeroizing::new([0u8; Version::MAX.buffer_len()]);
+        let mut modules_buf = Zeroizing::new([0u8; Version::MAX.buffer_len()]);
+        if bytes.len() > temp_buf.len() {
+            return Err(QrError::TooLongAtVersion {
+                version,
+                bytes: bytes.len(),
+            });
+        }
+        let pinned = Version::new(version);
+        let symbol = QrCode::encode_text(
+            text,
+            &mut temp_buf[..],
+            &mut modules_buf[..],
+            QrCodeEcc::Low,
+            pinned,
+            pinned,
+            None,
+            false,
+        )
+        .map_err(|_| QrError::TooLongAtVersion {
+            version,
+            bytes: bytes.len(),
+        })?;
+        Self::finish(
+            symbol.version().value(),
+            symbol.size() as usize,
+            module_px,
+            QUIET_MIN_PX,
+            |x, y| symbol.get_module(x as i32, y as i32),
+        )
+    }
+
+    /// `symbol` -> the frame the glass gets: centred native blocks, quiet zone checked.
     fn finish(
         version: u8,
         modules: usize,
+        module_px: usize,
+        quiet_min_px: usize,
         is_dark: impl Fn(usize, usize) -> bool,
     ) -> Result<QrFrame, QrError> {
-        // The drawn size is the module count: MODULE_PX is 1 and there is nothing to round.
-        let drawn = modules * MODULE_PX;
-        // Check the fit **before** subtracting: a symbol wider than the glass would underflow
+        let drawn = modules
+            .checked_mul(module_px)
+            .ok_or(QrError::ScaleOverflow)?;
+        let too_big = || {
+            if module_px == MODULE_PX && quiet_min_px == QUIET_MIN {
+                QrError::TooBig { version, modules }
+            } else {
+                QrError::TooBigScaled {
+                    version,
+                    modules,
+                    module_px,
+                    quiet_min_px,
+                }
+            }
+        };
+        // Check the fit before subtracting: a symbol wider than the glass would underflow
         // here (panic in debug/test, wraparound in release where the check below then catches it
         // by luck). The check belongs first, and this order is what the ladder's "a version too
         // big for the glass is dropped" pin found.
         if drawn > WIDTH || drawn > HEIGHT {
-            return Err(QrError::TooBig { version, modules });
+            return Err(too_big());
         }
         let (origin_x, origin_y) = ((WIDTH - drawn) / 2, (HEIGHT - drawn) / 2);
         let margin = origin_x.min(origin_y);
-        // The margin *is* the quiet zone (the whole glass is filled light below). 4 modules is
-        // what the spec prefers; 3 is the measured-acceptable floor; anything narrower is
-        // refused rather than squeezed, because a symbol one pixel from a dark field is a
-        // symbol that cannot be scanned.
-        if margin < QUIET_MIN {
-            return Err(QrError::TooBig { version, modules });
+        if margin < quiet_min_px {
+            return Err(too_big());
         }
-        // A module count is odd and the glass is even, so a symbol that fits at all either has
-        // the preferred quiet zone or exactly the minimum -- never something in between.
-        debug_assert!(
-            margin >= QUIET_PREFERRED || margin == QUIET_MIN,
-            "quiet zone {margin} is neither the preferred {QUIET_PREFERRED} nor the minimum {QUIET_MIN}"
-        );
+        if module_px == MODULE_PX && quiet_min_px == QUIET_MIN {
+            debug_assert!(
+                margin >= QUIET_PREFERRED || margin == QUIET_MIN,
+                "quiet zone {margin} is neither the preferred {QUIET_PREFERRED} nor the minimum {QUIET_MIN}"
+            );
+        }
         let mut frame = QrFrame {
             version,
             modules,
+            module_px,
             bits: [0u8; FRAME_BYTES],
         };
         // Positive polarity, whole glass: everything starts LIT, and only the dark modules
@@ -241,11 +360,11 @@ impl QrFrame {
                 if !is_dark(mx, my) {
                     continue;
                 }
-                for dy in 0..MODULE_PX {
-                    for dx in 0..MODULE_PX {
+                for dy in 0..module_px {
+                    for dx in 0..module_px {
                         frame.set(
-                            origin_x + mx * MODULE_PX + dx,
-                            origin_y + my * MODULE_PX + dy,
+                            origin_x + mx * module_px + dx,
+                            origin_y + my * module_px + dy,
                             false,
                         );
                     }
@@ -265,17 +384,27 @@ impl QrFrame {
         self.modules
     }
 
-    /// The symbol's own drawn size in pixels: modules x [`MODULE_PX`], i.e. the module count.
+    /// Native pixels per module used to draw this frame.
+    pub fn module_px(&self) -> usize {
+        self.module_px
+    }
+
+    /// The symbol's own drawn size in pixels: `modules * module_px`.
     ///
     /// The quiet zone is *not* part of this number; it is the lit margin around it.
     pub fn drawn_px(&self) -> usize {
-        self.modules * MODULE_PX
+        self.modules * self.module_px
     }
 
-    /// The quiet zone in modules: the lit margin on the left/top edge (the right/bottom one is
-    /// the same or one pixel more, because a module count is odd and the glass is even).
+    /// The legacy quiet zone in modules (the legacy path is 1 px/module).
     #[cfg(test)]
     pub fn quiet(&self) -> usize {
+        (WIDTH - self.drawn_px()) / 2
+    }
+
+    /// The lit quiet-zone margin in pixels on the left/top edge.
+    #[cfg(test)]
+    pub fn quiet_px(&self) -> usize {
         (WIDTH - self.drawn_px()) / 2
     }
 
@@ -318,6 +447,7 @@ impl QrFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::qr_controls::{density_spec, DensityLevel};
 
     /// A payload of `count` ASCII characters: the shape of a UR frame URI (upper-case
     /// bytewords), without pretending to be one.
@@ -376,6 +506,24 @@ mod tests {
         let message = error.message();
         assert!(message.is_ascii(), "{message}");
         assert!(message.contains("quiet zone"), "{message}");
+    }
+
+    #[test]
+    fn legacy_too_big_message_is_byte_exact() {
+        let error = QrFrame::encode(&payload(1400))
+            .err()
+            .expect("version 27 does not fit the legacy glass");
+        assert_eq!(
+            error,
+            QrError::TooBig {
+                version: 27,
+                modules: 125,
+            }
+        );
+        assert_eq!(
+            error.message(),
+            "qr: version 27 (125 modules) does not fit 128 px at 1 px/module with a 4-module quiet zone (at most 119 modules do)"
+        );
     }
 
     #[test]
@@ -439,6 +587,206 @@ mod tests {
     }
 
     #[test]
+    fn scaled_product_tiers_have_exact_version_scale_and_quiet_zone() {
+        for (level, quiet) in [
+            (DensityLevel::L1, 8),
+            (DensityLevel::L2, 7),
+            (DensityLevel::L3, 5),
+        ] {
+            let spec = density_spec(level);
+            let frame = QrFrame::encode_scaled(&payload(32), spec.version, spec.module_px)
+                .expect("the frozen product tier fits the glass");
+            assert_eq!(frame.version(), spec.version, "{level:?}");
+            assert_eq!(frame.modules(), 4 * spec.version as usize + 17, "{level:?}");
+            assert_eq!(frame.module_px(), spec.module_px, "{level:?}");
+            assert_eq!(
+                frame.drawn_px(),
+                frame.modules() * spec.module_px,
+                "{level:?}"
+            );
+            assert_eq!(frame.quiet_px(), quiet, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn scaled_encoding_rejects_invalid_version_and_scale_with_fixed_messages() {
+        for version in [0, 41, 255] {
+            let error = QrFrame::encode_scaled("A", version, 1)
+                .err()
+                .expect("an invalid exact version is refused");
+            assert_eq!(error, QrError::InvalidVersion);
+            assert_eq!(error.message(), "qr: version must be in 1..=40");
+            assert!(error.message().is_ascii());
+        }
+        let error = QrFrame::encode_scaled("A", 5, 0)
+            .err()
+            .expect("a zero module scale is refused");
+        assert_eq!(error, QrError::InvalidScale);
+        assert_eq!(
+            error.message(),
+            "qr: module scale must be greater than zero"
+        );
+        assert!(error.message().is_ascii());
+
+        let overflow = QrFrame::encode_scaled("A", 5, usize::MAX)
+            .err()
+            .expect("an overflowing module scale is refused");
+        assert_eq!(overflow, QrError::ScaleOverflow);
+        assert_eq!(
+            overflow.message(),
+            "qr: module scale overflows the frame geometry"
+        );
+        assert!(overflow.message().is_ascii());
+    }
+
+    #[test]
+    fn scaled_text_uses_alphanumeric_mode_only_for_uppercase_text() {
+        let upper = "A".repeat(107);
+        let frame = QrFrame::encode_scaled(&upper, 5, 1)
+            .expect("uppercase text uses QR alphanumeric mode and fits exact v5");
+        assert_eq!(frame.version(), 5);
+
+        let lower = "a".repeat(107);
+        let error = QrFrame::encode_scaled(&lower, 5, 1)
+            .err()
+            .expect("lowercase text stays in byte mode and exceeds exact v5");
+        assert_eq!(
+            error,
+            QrError::TooLongAtVersion {
+                version: 5,
+                bytes: 107
+            }
+        );
+        assert_eq!(
+            error.message(),
+            "qr: 107 bytes do not fit the requested exact version 5 at EC level L"
+        );
+    }
+
+    #[test]
+    fn scaled_encoding_refuses_exact_version_overflow_and_quiet_zone_violations() {
+        let too_long = QrFrame::encode_scaled(&payload(200), 5, 1)
+            .err()
+            .expect("200 bytes do not fit exact version 5");
+        assert_eq!(
+            too_long,
+            QrError::TooLongAtVersion {
+                version: 5,
+                bytes: 200
+            }
+        );
+
+        let too_wide = QrFrame::encode_scaled(&payload(1300), 26, 1)
+            .err()
+            .expect("version 26 leaves only 3 px of quiet zone");
+        assert_eq!(
+            too_wide,
+            QrError::TooBigScaled {
+                version: 26,
+                modules: 121,
+                module_px: 1,
+                quiet_min_px: 5,
+            }
+        );
+        assert_eq!(
+            too_wide.message(),
+            "qr: version 26 (121 modules) at 1 px/module does not fit 128 px with a 5 px quiet zone"
+        );
+
+        let too_scaled = QrFrame::encode_scaled(&payload(32), 25, 2)
+            .err()
+            .expect("a 2 px/module version 25 does not fit");
+        assert_eq!(
+            too_scaled,
+            QrError::TooBigScaled {
+                version: 25,
+                modules: 117,
+                module_px: 2,
+                quiet_min_px: 5,
+            }
+        );
+        assert_eq!(
+            too_scaled.message(),
+            "qr: version 25 (117 modules) at 2 px/module does not fit 128 px with a 5 px quiet zone"
+        );
+    }
+
+    #[test]
+    fn legacy_encode_version_too_long_message_is_byte_exact() {
+        let error = QrFrame::encode_version(&payload(200), 5)
+            .err()
+            .expect("200 bytes do not fit legacy exact version 5");
+        assert_eq!(error, QrError::TooLong { bytes: 200 });
+        assert_eq!(
+            error.message(),
+            "qr: 200 bytes do not fit a QR symbol at EC level L (version 40 holds 2953)"
+        );
+    }
+
+    #[test]
+    fn scaled_modules_are_native_square_blocks_without_resampling() {
+        for level in [DensityLevel::L1, DensityLevel::L2] {
+            let spec = density_spec(level);
+            let frame = QrFrame::encode_scaled(&payload(32), spec.version, spec.module_px)
+                .expect("the frozen product tier fits the glass");
+            let drawn = frame.drawn_px();
+            let (origin_x, origin_y) = ((WIDTH - drawn) / 2, (HEIGHT - drawn) / 2);
+
+            for my in 0..frame.modules() {
+                for mx in 0..frame.modules() {
+                    let first = frame.pixel(
+                        origin_x + mx * spec.module_px,
+                        origin_y + my * spec.module_px,
+                    );
+                    for dy in 0..spec.module_px {
+                        for dx in 0..spec.module_px {
+                            assert_eq!(
+                                frame.pixel(
+                                    origin_x + mx * spec.module_px + dx,
+                                    origin_y + my * spec.module_px + dy,
+                                ),
+                                first,
+                                "{level:?} module ({mx},{my}) is not a native {} px block",
+                                spec.module_px,
+                            );
+                        }
+                    }
+                }
+            }
+
+            let dark = |mx: usize, my: usize| {
+                !frame.pixel(
+                    origin_x + mx * spec.module_px,
+                    origin_y + my * spec.module_px,
+                )
+            };
+            for (finder_x, finder_y) in [
+                (0usize, 0usize),
+                (frame.modules() - 7, 0),
+                (0, frame.modules() - 7),
+            ] {
+                for step in 0..7 {
+                    assert!(dark(finder_x + step, finder_y));
+                    assert!(dark(finder_x, finder_y + step));
+                    assert!(dark(finder_x + 6, finder_y + step));
+                    assert!(dark(finder_x + step, finder_y + 6));
+                }
+                for ring in 1..=5 {
+                    assert!(!dark(finder_x + 1, finder_y + ring));
+                    assert!(!dark(finder_x + 5, finder_y + ring));
+                    assert!(!dark(finder_x + ring, finder_y + 1));
+                    assert!(!dark(finder_x + ring, finder_y + 5));
+                }
+                for core_y in 2..5 {
+                    for core_x in 2..5 {
+                        assert!(dark(finder_x + core_x, finder_y + core_y));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_finder_patterns_sit_where_the_standard_puts_them() {
         // An independent check of the drawing (not of the encoder): every QR symbol has a
         // 7x7 finder pattern in three corners -- a dark outer ring, a light ring inside it
@@ -493,6 +841,7 @@ mod tests {
         let mut frame = QrFrame {
             version: 1,
             modules: 21,
+            module_px: MODULE_PX,
             bits: [0u8; FRAME_BYTES],
         };
         frame.set(0, 0, true);

@@ -13,15 +13,21 @@
 //!
 //! Two caller-owned buffers, both fields of [`Carousel`]:
 //!
-//! * `scratch` -- the part-CBOR staging area (`fragment + PART_CBOR_SLACK` bytes), and
-//! * `text` -- the frame text (`2 x fragment + the URI wrapper` bytes, since bytewords is
-//!   two characters per payload byte),
+//! * `scratch` -- the part-CBOR staging area (`MAX_FRAGMENT_LEN + PART_CBOR_SLACK` bytes), and
+//! * `text` -- the frame text (`2 x MAX_FRAGMENT_LEN + the URI wrapper` bytes, since bytewords
+//!   is two characters per payload byte),
 //!
-//! handed to `next_frame_into(scratch, out)`, which is forms' no-allocation entry point. The
-//! fragment length is **not** a number here: it is
-//! [`shlosilo::limits::UR_ENCODE_FRAGMENT_LEN`], the ceiling the platform profile compiles in
-//! (570 B on `limits/luckyfox.toml`, 200 B on the host profile), so a frame can never be
-//! wider than the panel's frame buffer without a build-time error saying so.
+//! handed to `next_frame_into(scratch, out)`, which is forms' no-allocation entry point.
+//! [`MAX_FRAGMENT_LEN`] is the larger of the profile cap and the frozen 580 B product D3
+//! fragment, so host/tiny profiles still have enough scratch and text for product D3. The
+//! legacy fragment length is [`LEGACY_FRAGMENT_LEN`]: the profile cap clamped to 570 B, so it is
+//! 570 B on `limits/luckyfox.toml` and 200 B on the host profile. Product carousels instead use
+//! the frozen density mapping in [`crate::qr_controls`]: D1/D2/D3 fragment at 22/107/580 B and
+//! render every frame at exact v5/v10/v25 with native 3/2/1 px modules. Every product tier
+//! uppercases the completed UR frame in the carrier buffer so `encode_text` can use QR
+//! alphanumeric mode, including D3 at the maximum legal payload. Legacy output keeps forms'
+//! original case. UR decoding is case-insensitive, and the forms encoder's wire output and
+//! reassembled payload are unchanged.
 //!
 //! # Single frame, or a set? The non-product rule and its product exception
 //!
@@ -38,7 +44,9 @@
 //! [`Carousel::new_product`] is the product exception: it always uses the multipart shape,
 //! even when there is only one fragment, so a small artifact still goes out as
 //! `ur:<type>/1-1/<body>`. Cake's scan page only recognizes fountain progress; the single-frame
-//! shape leaves its `estimatedPercentComplete` at 0.
+//! shape leaves its `estimatedPercentComplete` at 0. Product output defaults to D3; callers
+//! that need another tier use [`Carousel::new_product_with_density`] or change a live set with
+//! [`Carousel::set_density`]. The legacy constructor keeps its 1 px/module behavior.
 //!
 //! # One pass = one full set, every pass
 //!
@@ -65,20 +73,40 @@ use zeroize::Zeroizing;
 
 use crate::panel::Panel;
 use crate::qr::{QrError, QrFrame};
+use crate::qr_controls::{density_spec, DensityLevel, D3_FRAGMENT_LEN};
 
 /// Slack added to the fragment-sized part-CBOR scratch, for the CBOR wrapper of one part
 /// (array header, four small integers, a byte-string header). Generous on purpose, and the
 /// same number `flux/desktop` uses: a too-small scratch fails deep inside the codec.
 const PART_CBOR_SLACK: usize = 512;
 
+/// Legacy byte-mode fragments stay at the historical 570 B ceiling when the profile cap is
+/// higher. Product D3 still uses its frozen 580 B fragment from `qr_controls`.
+const LEGACY_FRAGMENT_LEN: usize = if UR_ENCODE_FRAGMENT_LEN > 570 {
+    570
+} else {
+    UR_ENCODE_FRAGMENT_LEN
+};
+
+/// Buffers must fit the larger of the profile fragment and the frozen product D3 fragment.
+const MAX_FRAGMENT_LEN: usize = if UR_ENCODE_FRAGMENT_LEN > D3_FRAGMENT_LEN {
+    UR_ENCODE_FRAGMENT_LEN
+} else {
+    D3_FRAGMENT_LEN
+};
+
+/// Conservative fragment-frame probe: bytewords plus wrapper/CBOR overhead. The measured
+/// widest legal frame is 1228 chars, so the 96-char slack keeps this bound above it.
+const FRAGMENT_FRAME: usize = 2 * MAX_FRAGMENT_LEN + 96;
+const _: () = assert!(FRAGMENT_FRAME >= 1228);
+
 /// The longest frame text this carrier will ever build.
 ///
-/// Two shapes compete for it: a fragment frame (`2 x fragment` chars plus the wrapper) and a
-/// single-frame artifact, which is the *larger* one -- at 1 px/module a 1367-character frame is
-/// still a v26 symbol (121 modules, 3-module quiet zone = the most 128 px can show), so that is
-/// the widest text worth holding. Sized for the bigger of the two.
+/// This is a conservative probe upper bound, not a claim that every buffered string is
+/// drawable. It covers fragment frames with wrapper/CBOR overhead and the legacy single-frame
+/// probe; actual drawability is decided by [`QrFrame::encode`] (or `encode_scaled` for product
+/// tiers), which can reject a symbol that does not fit the glass and quiet zone.
 const FRAME_TEXT_MAX: usize = {
-    const FRAGMENT_FRAME: usize = 2 * UR_ENCODE_FRAGMENT_LEN + 64;
     const SINGLE_FRAME: usize = 1408;
     if FRAGMENT_FRAME > SINGLE_FRAME {
         FRAGMENT_FRAME
@@ -88,7 +116,7 @@ const FRAME_TEXT_MAX: usize = {
 };
 
 /// The part-CBOR scratch one frame needs.
-const SCRATCH_LEN: usize = UR_ENCODE_FRAGMENT_LEN + PART_CBOR_SLACK;
+const SCRATCH_LEN: usize = MAX_FRAGMENT_LEN + PART_CBOR_SLACK;
 
 /// Why the artifact could not be put on the glass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +129,9 @@ pub enum CarouselError {
     /// The encoder wrote bytes that are not UTF-8 (never: bytewords is ASCII, and this is
     /// refused rather than guessed).
     Text,
+    /// A product-only operation was requested on a legacy carousel.
+    #[allow(dead_code)] // Constructed by the Task 5 density-control seam.
+    InvariantViolation,
 }
 
 impl CarouselError {
@@ -118,6 +149,9 @@ impl CarouselError {
             }
             CarouselError::Glass(error) => error.message(),
             CarouselError::Text => String::from("ur: the frame text is not valid UTF-8"),
+            CarouselError::InvariantViolation => {
+                String::from("carousel: density controls require a product carousel")
+            }
         }
     }
 }
@@ -141,7 +175,9 @@ pub struct Drawn {
     pub version: u8,
     /// That version's module count (4 x version + 17).
     pub modules: usize,
-    /// The symbol's drawn size in pixels, at 1 px/module.
+    /// Native pixels per module used for this frame.
+    pub module_px: usize,
+    /// The symbol's drawn size in pixels.
     pub px: usize,
 }
 
@@ -153,6 +189,8 @@ pub struct Carousel<'a> {
     /// Frames in one pass, i.e. forms' fragment count for this payload.
     frames: usize,
     fragment_len: usize,
+    /// Product density, or `None` for the legacy single-frame-first path.
+    density: Option<DensityLevel>,
     /// The artifact fits one fragment: frame it single-frame (`ur:<type>/<body>`), not as a
     /// one-part fountain set. See the module docs on which shape a wallet expects.
     single: bool,
@@ -166,32 +204,49 @@ pub struct Carousel<'a> {
 }
 
 impl<'a> Carousel<'a> {
-    /// Frame `payload` under `type_name` with the platform profile's fragment length.
+    /// Frame `payload` under `type_name` with the legacy fragment cap.
     ///
     /// This is the non-product/legacy shape: a drawable artifact may go out as a single frame.
+    /// The fragment length is [`LEGACY_FRAGMENT_LEN`], independent of the higher product D3 cap.
     /// Fails without framing anything when forms refuses the artifact (over
     /// `UR_PAYLOAD_MAX`, or a type name the UR grammar does not allow).
     pub fn new(type_name: &'a str, payload: &'a [u8]) -> Result<Carousel<'a>, CarouselError> {
-        Self::new_with(type_name, payload, false)
+        Self::new_with(type_name, payload, None)
     }
 
     /// Frame a product artifact as multipart even when it fits in one fragment.
     ///
     /// Product scan progress is driven by the UR set's declared frame count, so a one-part
     /// fountain set must still use `ur:<type>/1-1/<body>` rather than the single-frame shape.
+    /// Product output defaults to density [`DensityLevel::L3`].
     pub fn new_product(
         type_name: &'a str,
         payload: &'a [u8],
     ) -> Result<Carousel<'a>, CarouselError> {
-        Self::new_with(type_name, payload, true)
+        Self::new_product_with_density(type_name, payload, DensityLevel::L3)
+    }
+
+    /// Frame a product artifact at one frozen density level.
+    ///
+    /// Every frame in the set, including the tail, uses the density's exact QR version and
+    /// native module scale. The fragment length comes from the same mapping.
+    pub fn new_product_with_density(
+        type_name: &'a str,
+        payload: &'a [u8],
+        density: DensityLevel,
+    ) -> Result<Carousel<'a>, CarouselError> {
+        Self::new_with(type_name, payload, Some(density))
     }
 
     fn new_with(
         type_name: &'a str,
         payload: &'a [u8],
-        force_multipart: bool,
+        density: Option<DensityLevel>,
     ) -> Result<Carousel<'a>, CarouselError> {
-        let encoder = UrMultipartEncoder::new(type_name, payload, UR_ENCODE_FRAGMENT_LEN)
+        let fragment_len = density.map_or(LEGACY_FRAGMENT_LEN, |level| {
+            density_spec(level).fragment_len
+        });
+        let encoder = UrMultipartEncoder::new(type_name, payload, fragment_len)
             .map_err(|error| CarouselError::Encode(error.kind))?;
         // Which shape? For non-product/legacy callers, ask the glass. An artifact whose
         // single-frame text still encodes at 1 px/module goes out as ONE symbol: it is the
@@ -199,11 +254,9 @@ impl<'a> Carousel<'a> {
         // fragmented 551 B artifact would shrink to 85 px where the single frame is 113 px), it
         // is the shape `flux/desktop` emits for the same bytes, and there is nothing for the
         // wallet to reassemble. Only an artifact that cannot be drawn as one symbol is
-        // fragmented. `force_multipart` is the product exception: it skips this probe so even
-        // one fragment uses `ur:<type>/1-1/<body>`, which Cake's fountain-progress scan requires.
-        let single = if force_multipart {
-            false
-        } else {
+        // fragmented. Product callers skip this probe so even one fragment uses
+        // `ur:<type>/1-1/<body>`, which Cake's fountain-progress scan requires.
+        let single = if density.is_none() {
             let mut probe = Zeroizing::new([0u8; FRAME_TEXT_MAX]);
             match ur_encode::encode_into(UrTypeTag::from_name(type_name), payload, &mut probe[..]) {
                 Ok(len) => core::str::from_utf8(&probe[..len])
@@ -211,6 +264,8 @@ impl<'a> Carousel<'a> {
                     .unwrap_or(false),
                 Err(_) => false,
             }
+        } else {
+            false
         };
         // A single-frame artifact is one frame whatever the fragment length would have split it
         // into: the fountain count only describes the fragmented shape.
@@ -219,7 +274,8 @@ impl<'a> Carousel<'a> {
             payload,
             type_name,
             frames,
-            fragment_len: UR_ENCODE_FRAGMENT_LEN,
+            fragment_len,
+            density,
             single,
             encoder,
             produced: 0,
@@ -234,9 +290,40 @@ impl<'a> Carousel<'a> {
         self.frames
     }
 
-    /// Payload bytes per frame: the platform profile's `UR_ENCODE_FRAGMENT_LEN`.
+    /// Payload bytes per frame: the product density's fragment length, or the independent
+    /// [`LEGACY_FRAGMENT_LEN`] cap on the legacy path.
     pub fn fragment_len(&self) -> usize {
         self.fragment_len
+    }
+
+    /// The product density, or `None` for a legacy carousel.
+    #[allow(dead_code)] // Task 5 reads this through the carrier control seam.
+    pub fn density(&self) -> Option<DensityLevel> {
+        self.density
+    }
+
+    /// Change a product carousel's density and restart it at frame one.
+    ///
+    /// Rebuilds the fountain encoder and frame count from the same payload. Every call,
+    /// including one that selects the current density, restarts the set at frame one.
+    /// Legacy carousels refuse the operation with [`CarouselError::InvariantViolation`]
+    /// and remain usable.
+    #[allow(dead_code)] // Task 5 wires this method into the carrier controls.
+    pub fn set_density(&mut self, level: DensityLevel) -> Result<(), CarouselError> {
+        if self.density.is_none() {
+            return Err(CarouselError::InvariantViolation);
+        }
+        let spec = density_spec(level);
+        let encoder = UrMultipartEncoder::new(self.type_name, self.payload, spec.fragment_len)
+            .map_err(|error| CarouselError::Encode(error.kind))?;
+        let frames = encoder.fragment_count();
+        self.encoder = encoder;
+        self.frames = frames;
+        self.fragment_len = spec.fragment_len;
+        self.density = Some(level);
+        self.produced = 0;
+        self.text_len = 0;
+        Ok(())
     }
 
     /// Produce the next frame -- text and the symbol it becomes -- without a panel.
@@ -286,6 +373,15 @@ impl<'a> Carousel<'a> {
                 .next_frame_into(&mut self.scratch[..], &mut self.text[..])
                 .map_err(|error| CarouselError::Encode(error.kind))?
         };
+        // Every product tier uses QR alphanumeric mode so the frozen fragment sizes fit
+        // their exact versions, including D3 at the maximum legal payload. UR text is
+        // case-insensitive, so uppercase only the carrier's completed frame buffer after
+        // forms has produced its wire bytes; the forms encoder and payload are unchanged.
+        if self.density.is_some() {
+            for byte in &mut self.text[..written] {
+                byte.make_ascii_uppercase();
+            }
+        }
         self.text_len = written;
         self.produced += 1;
         Ok(())
@@ -294,13 +390,21 @@ impl<'a> Carousel<'a> {
     /// Encode the current frame text for the glass, and say what it became.
     fn encode_current(&self) -> Result<(QrFrame, Drawn), CarouselError> {
         let text = self.current_text()?;
-        let frame = QrFrame::encode(text).map_err(CarouselError::Glass)?;
+        let frame = match self.density {
+            Some(level) => {
+                let spec = density_spec(level);
+                QrFrame::encode_scaled(text, spec.version, spec.module_px)
+            }
+            None => QrFrame::encode(text),
+        }
+        .map_err(CarouselError::Glass)?;
         let drawn = Drawn {
             index: self.produced,
             frames: self.frames,
             chars: text.chars().count(),
             version: frame.version(),
             modules: frame.modules(),
+            module_px: frame.module_px(),
             px: frame.drawn_px(),
         };
         Ok((frame, drawn))
@@ -328,6 +432,10 @@ impl<'a> Carousel<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::qr::QUIET_MIN_PX;
+    use crate::qr_controls::{density_spec, DensityLevel};
+    use shlosilo::limits::{UR_FRAME_CHARS, UR_FRAME_WRAPPER_CHARS, UR_INBOUND_FRAGMENT_MAX};
+    use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
     use shlosilo::ur::ur_decode;
     use shlosilo::ur::ur_multipart::UrMultipartDecoder;
 
@@ -350,13 +458,13 @@ mod tests {
     /// nothing would be worse than a test that says so.
     fn un_drawable_payload() -> Option<Vec<u8>> {
         let len = FRAME_TEXT_MAX.min(shlosilo::limits::UR_PAYLOAD_MAX);
-        let frames = (len + 9).div_ceil(UR_ENCODE_FRAGMENT_LEN);
+        let frames = (len + 9).div_ceil(LEGACY_FRAGMENT_LEN);
         (frames <= shlosilo::limits::UR_WS_DECODED_SLOTS).then(|| payload(len))
     }
 
     #[test]
     fn the_frame_count_is_consistent_with_the_fragment_length_and_payload_size() {
-        let fragment = UR_ENCODE_FRAGMENT_LEN;
+        let fragment = LEGACY_FRAGMENT_LEN;
         // The message forms fragments is the payload plus a CBOR byte-string shell of at most
         // 9 bytes (0x5b + 8 length bytes), and fragments are whole: ceil(message / frag).
         // That formula describes the FRAGMENTED shape; a single-symbol artifact is one frame
@@ -457,8 +565,8 @@ mod tests {
         // frames -- so a version nobody can read is a part the wallet never receives: this has
         // to be a build-time failure, not a mystery on the glass.
         //
-        // Which side of the hole to sit on is a product call and stays open (v20 at a 380 B
-        // fragment, v24 at 570); what is not open is landing on v22.
+        // The historical 1 px/module ladder had a hole at v22. Product tiers now pin exact
+        // versions; this legacy pin remains to ensure the diagnostic path never lands there.
         let len = 12_544.min(shlosilo::limits::UR_PAYLOAD_MAX);
         let bytes: Vec<u8> = (0..len).map(|index| (index % 251) as u8).collect();
         let mut carousel = Carousel::new("crypto-psbt", &bytes).expect("a framable payload");
@@ -486,15 +594,38 @@ mod tests {
 
     #[test]
     fn a_full_fragment_frame_still_fits_the_glass() {
-        // The ceiling that actually matters on this carrier: a frame carrying a whole fragment
-        // (the widest a frame can ever be) must still be drawable at 1 px/module. If a profile
-        // raises `ur_encode_fragment_len` past what the panel can show, this is where it shows
-        // up -- not as a truncated symbol on the board.
-        let bytes = payload(UR_ENCODE_FRAGMENT_LEN * 2 + 9);
+        // The ceiling that actually matters on this carrier: a frame carrying a whole legacy
+        // fragment (the widest a legacy frame can ever be) must still be drawable at 1 px/module.
+        // If the legacy cap rises past what the panel can show, this is where it shows up --
+        // not as a truncated symbol on the board.
+        let full_fragment_text_floor = if UR_ENCODE_FRAGMENT_LEN == 580 {
+            2 * LEGACY_FRAGMENT_LEN + UR_FRAME_WRAPPER_CHARS
+        } else {
+            // The fixed wrapper budget is conservative for short host fragments; bytewords for
+            // the whole payload plus its CBOR head are enough to distinguish a full part.
+            2 * LEGACY_FRAGMENT_LEN + 2
+        };
+        let (bytes, expected_full_frames) = if UR_ENCODE_FRAGMENT_LEN == 580 {
+            (payload(LEGACY_FRAGMENT_LEN * 2 - 3), Some(2usize))
+        } else {
+            // On host/tiny, two legacy fragments can still fit one single-frame QR. Use a
+            // larger fragmented artifact there and require at least one whole fragment.
+            (
+                un_drawable_payload().expect("host legacy fountain path is reachable"),
+                None,
+            )
+        };
         let mut carousel = Carousel::new("crypto-psbt", &bytes).expect("a framable payload");
+        if let Some(expected) = expected_full_frames {
+            assert_eq!(carousel.frames(), expected, "two full legacy fragments");
+        }
         let mut widest = 0usize;
+        let mut full_frames = 0usize;
         for _ in 0..carousel.frames() {
             let (text, drawn) = carousel.next_frame().expect("a frame fits the glass");
+            if text.len() > full_fragment_text_floor {
+                full_frames += 1;
+            }
             widest = widest.max(text.len());
             assert!(
                 drawn.px <= crate::panel::WIDTH,
@@ -505,6 +636,18 @@ mod tests {
             );
             assert_eq!(drawn.px, drawn.modules, "1 px/module, never scaled");
         }
+        if let Some(expected) = expected_full_frames {
+            assert_eq!(
+                full_frames, expected,
+                "every frame carries a full legacy fragment"
+            );
+        } else {
+            assert!(full_frames > 0, "no whole legacy fragment was exercised");
+        }
+        assert!(
+            widest > full_fragment_text_floor,
+            "widest frame {widest} chars did not carry a full fragment (floor {full_fragment_text_floor})"
+        );
         assert!(
             widest <= FRAME_TEXT_MAX,
             "widest frame {widest} chars over the buffer"
@@ -517,9 +660,14 @@ mod tests {
         let mut product = Carousel::new_product("crypto-psbt", &bytes)
             .expect("a small product artifact is framable");
         assert_eq!(product.frames(), 1, "one fragment is still one frame");
+        assert_eq!(product.density(), Some(DensityLevel::L3));
         let (text, drawn) = product.next_frame().expect("a product frame");
-        assert!(text.starts_with("ur:crypto-psbt/1-1/"), "{text}");
+        assert!(text.starts_with("UR:CRYPTO-PSBT/1-1/"), "{text}");
         assert_eq!(drawn.frames, 1);
+        assert_eq!(drawn.version, 25);
+        assert_eq!(drawn.modules, 117);
+        assert_eq!(drawn.module_px, 1);
+        assert_eq!(drawn.px, 117);
 
         let single = ur_encode::encode(UrTypeTag::CryptoPsbt, &bytes).expect("forms encodes it");
         assert_ne!(
@@ -531,8 +679,11 @@ mod tests {
         let mut legacy =
             Carousel::new("crypto-psbt", &bytes).expect("a legacy artifact is framable");
         assert_eq!(legacy.frames(), 1);
-        let (legacy_text, _) = legacy.next_frame().expect("a legacy frame");
+        assert_eq!(legacy.density(), None);
+        let (legacy_text, legacy_drawn) = legacy.next_frame().expect("a legacy frame");
         assert_eq!(legacy_text, single.as_str());
+        assert_eq!(legacy_drawn.module_px, 1);
+        assert_eq!(legacy_drawn.px, legacy_drawn.modules);
         assert!(
             !legacy_text.contains("/1-1/"),
             "single-frame form: {legacy_text}"
@@ -544,7 +695,7 @@ mod tests {
         // The shape a wallet scans without reassembling anything: no `/seq-count/` segment,
         // and byte-for-byte what forms' own single-frame encoder produces (that is the byte
         // sequence `flux/desktop` writes for the same artifact).
-        let bytes = payload(UR_ENCODE_FRAGMENT_LEN / 2);
+        let bytes = payload(LEGACY_FRAGMENT_LEN / 2);
         let mut carousel = Carousel::new("crypto-psbt", &bytes).expect("a framable payload");
         assert_eq!(carousel.frames(), 1, "one fragment is one frame");
         let (text, drawn) = carousel.next_frame().expect("a frame");
@@ -561,6 +712,257 @@ mod tests {
         let decoded = ur_decode::decode(&text).expect("a single-frame URI decodes");
         assert_eq!(decoded.as_ref(), &bytes[..]);
         assert_eq!(drawn.px, drawn.modules, "1 px/module");
+    }
+
+    #[test]
+    fn product_density_matrix_pins_every_frame_for_all_outbound_types() {
+        let type_names = [
+            "psbt",
+            "crypto-psbt",
+            "eth-signature",
+            "xmr-txsigned",
+            "xmr-keyimage",
+            "xmr-output",
+            "crypto-hdkey",
+            "crypto-account",
+        ];
+        let bytes = payload(12_544.min(shlosilo::limits::UR_PAYLOAD_MAX));
+        let luckyfox_profile = UR_ENCODE_FRAGMENT_LEN == 580;
+        for level in [DensityLevel::L3, DensityLevel::L2, DensityLevel::L1] {
+            for type_name in type_names {
+                let spec = density_spec(level);
+                let mut carousel = Carousel::new_product_with_density(type_name, &bytes, level)
+                    .expect("the product artifact is framable at every frozen density");
+                assert_eq!(carousel.density(), Some(level), "{type_name} {level:?}");
+                assert_eq!(carousel.fragment_len(), spec.fragment_len);
+                let frames = carousel.frames();
+                assert!(frames >= 2, "{type_name} {level:?}: {frames} frame(s)");
+                let expected_prefix = format!("UR:{}/", type_name.to_ascii_uppercase());
+                for index in 0..frames {
+                    let (text, drawn) = carousel.next_frame().unwrap_or_else(|error| {
+                        panic!(
+                            "{type_name} {level:?} frame {} of {frames}: {error:?}",
+                            index + 1
+                        )
+                    });
+                    assert_eq!(drawn.index, index + 1);
+                    assert_eq!(drawn.frames, frames);
+                    assert_eq!(drawn.version, spec.version, "{type_name} {level:?}");
+                    assert_eq!(drawn.modules, 4 * spec.version as usize + 17);
+                    assert_eq!(drawn.module_px, spec.module_px);
+                    assert_eq!(drawn.px, drawn.modules * spec.module_px);
+                    assert_ne!(drawn.version, 22, "{type_name} {level:?}");
+                    assert!(drawn.px <= crate::panel::WIDTH);
+                    assert!(
+                        (crate::panel::WIDTH - drawn.px) / 2 >= QUIET_MIN_PX,
+                        "{type_name} {level:?} frame {} has too little quiet zone",
+                        index + 1
+                    );
+                    assert_eq!(drawn.chars, text.len());
+                    assert!(text.starts_with(&expected_prefix), "{text}");
+                    assert!(text.len() <= FRAME_TEXT_MAX, "frame text overflow");
+                    if luckyfox_profile {
+                        assert!(text.len() <= UR_FRAME_CHARS, "profile frame text overflow");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uppercase_product_frames_reassemble_through_forms() {
+        let type_names = [
+            "psbt",
+            "crypto-psbt",
+            "eth-signature",
+            "xmr-txsigned",
+            "xmr-keyimage",
+            "xmr-output",
+            "crypto-hdkey",
+            "crypto-account",
+        ];
+        let bytes = payload(1_024.min(shlosilo::limits::UR_PAYLOAD_MAX));
+        for level in [DensityLevel::L1, DensityLevel::L2, DensityLevel::L3] {
+            let spec = density_spec(level);
+            // The host/tiny decoder arenas intentionally stay narrower than LuckyFox. Their
+            // product QR geometry is covered above; only round-trip tiers their decoder accepts.
+            if spec.fragment_len > UR_INBOUND_FRAGMENT_MAX {
+                continue;
+            }
+            for type_name in type_names {
+                let mut carousel = Carousel::new_product_with_density(type_name, &bytes, level)
+                    .expect("the uppercase product artifact is framable");
+                let frames = carousel.frames();
+                assert!(frames >= 2, "{type_name} {level:?}: {frames} frame(s)");
+                let expected_prefix = format!("UR:{}/", type_name.to_ascii_uppercase());
+                let mut texts = Vec::with_capacity(frames);
+                for _ in 0..frames {
+                    let (text, _) = carousel.next_frame().expect("an uppercase frame");
+                    assert!(text.starts_with(&expected_prefix), "{text}");
+                    texts.push(text.to_owned());
+                }
+                let mut decoder = UrMultipartDecoder::new();
+                let mut scratch = vec![0u8; DECODE_SCRATCH];
+                for text in &texts {
+                    decoder
+                        .receive_frame_with(text, &mut scratch)
+                        .expect("uppercase product frames decode through forms");
+                }
+                assert!(decoder.complete(), "{type_name} {level:?}");
+                assert_eq!(decoder.ur_type(), Some(type_name));
+                let mut out = vec![0u8; frames * spec.fragment_len + 64];
+                let written = decoder
+                    .payload_into(&mut out)
+                    .expect("the uppercase payload is readable")
+                    .expect("the uppercase session is complete");
+                assert_eq!(&out[..written], &bytes[..], "{type_name} {level:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn changing_product_density_rebuilds_the_set_and_restarts_at_frame_one() {
+        let bytes = payload(2_000.min(shlosilo::limits::UR_PAYLOAD_MAX));
+        let mut carousel =
+            Carousel::new_product("crypto-psbt", &bytes).expect("a product artifact is framable");
+        let old_fragment_len = carousel.fragment_len();
+        let old_frames = carousel.frames();
+        for expected in 1..=2 {
+            let (_, drawn) = carousel.next_frame().expect("a default product frame");
+            assert_eq!(drawn.index, expected);
+        }
+
+        carousel
+            .set_density(DensityLevel::L1)
+            .expect("product density changes are supported");
+        assert_eq!(carousel.density(), Some(DensityLevel::L1));
+        assert_eq!(carousel.fragment_len(), 22);
+        assert_ne!(carousel.fragment_len(), old_fragment_len);
+        assert!(carousel.frames() > old_frames);
+        let frames = carousel.frames();
+        let (text, drawn) = carousel.next_frame().expect("the rebuilt first frame");
+        assert_eq!(drawn.index, 1);
+        assert_eq!(drawn.frames, frames);
+        assert_eq!(drawn.version, 5);
+        assert_eq!(drawn.module_px, 3);
+        assert!(text.starts_with(&format!("UR:CRYPTO-PSBT/1-{frames}/")));
+
+        carousel
+            .set_density(DensityLevel::L1)
+            .expect("setting the same density rebuilds the set");
+        let (_, drawn) = carousel
+            .next_frame()
+            .expect("the first frame after the same-density rebuild");
+        assert_eq!(
+            drawn.index, 1,
+            "same-density set must also restart the pass"
+        );
+    }
+
+    #[test]
+    fn legacy_carousels_refuse_density_changes_without_panicking() {
+        let bytes = payload(8);
+        let mut carousel = Carousel::new("crypto-psbt", &bytes).expect("a legacy carousel");
+        let error = carousel
+            .set_density(DensityLevel::L1)
+            .expect_err("legacy density changes are refused");
+        assert_eq!(error, CarouselError::InvariantViolation);
+        assert_eq!(
+            error.message(),
+            "carousel: density controls require a product carousel"
+        );
+        assert!(error.message().is_ascii());
+        assert_eq!(carousel.density(), None);
+        let (_, drawn) = carousel.next_frame().expect("legacy still produces frames");
+        assert_eq!(drawn.index, 1);
+        assert_eq!(drawn.module_px, 1);
+    }
+
+    #[test]
+    fn d3_boundary_payloads_fit_the_profile_buffer_and_exact_v25() {
+        let type_names = [
+            "psbt",
+            "crypto-psbt",
+            "eth-signature",
+            "xmr-txsigned",
+            "xmr-keyimage",
+            "xmr-output",
+            "crypto-hdkey",
+            "crypto-account",
+        ];
+        let luckyfox_profile = UR_ENCODE_FRAGMENT_LEN == 580;
+        if luckyfox_profile {
+            assert_eq!(UR_FRAME_CHARS, 1248);
+        }
+        let fragment = density_spec(DensityLevel::L3).fragment_len;
+        assert_eq!(fragment, D3_FRAGMENT_LEN);
+        if luckyfox_profile {
+            assert!(UR_INBOUND_FRAGMENT_MAX >= fragment);
+        }
+        let mut widest = 0usize;
+        for payload_len in [65_533usize, SIGN_OUTPUT_BUF_MAX_LEN] {
+            let bytes = payload(payload_len);
+            for type_name in type_names {
+                let mut carousel =
+                    Carousel::new_product_with_density(type_name, &bytes, DensityLevel::L3)
+                        .expect("the boundary payload is framable");
+                let expected_prefix = format!("UR:{}/", type_name.to_ascii_uppercase());
+                for _ in 0..carousel.frames() {
+                    let (text, drawn) = carousel
+                        .next_frame()
+                        .expect("every D3 boundary frame fits exact v25");
+                    assert!(text.starts_with(&expected_prefix), "{text}");
+                    assert_eq!(drawn.version, 25, "{type_name} {payload_len}");
+                    assert!(text.len() <= FRAME_TEXT_MAX, "{type_name} {payload_len}");
+                    if luckyfox_profile {
+                        assert!(text.len() <= UR_FRAME_CHARS, "{type_name} {payload_len}");
+                    }
+                    widest = widest.max(text.len());
+                }
+            }
+        }
+        assert!(widest >= 1228, "measured widest frame was {widest}");
+    }
+
+    #[test]
+    fn legacy_boundary_payloads_stay_within_the_drawable_byte_mode_ceiling() {
+        let type_names = [
+            "psbt",
+            "crypto-psbt",
+            "eth-signature",
+            "xmr-txsigned",
+            "xmr-keyimage",
+            "xmr-output",
+            "crypto-hdkey",
+            "crypto-account",
+        ];
+        let mut widest = 0usize;
+        for payload_len in [65_533usize, SIGN_OUTPUT_BUF_MAX_LEN] {
+            let bytes = payload(payload_len);
+            for type_name in type_names {
+                let mut carousel =
+                    Carousel::new(type_name, &bytes).expect("the legacy payload is framable");
+                assert_eq!(
+                    carousel.fragment_len(),
+                    LEGACY_FRAGMENT_LEN,
+                    "{type_name} {payload_len}"
+                );
+                for _ in 0..carousel.frames() {
+                    let (text, drawn) = carousel
+                        .next_frame()
+                        .unwrap_or_else(|error| panic!("{type_name} {payload_len}: {error:?}"));
+                    assert!(
+                        drawn.version <= 25,
+                        "{type_name} {payload_len}: {} chars landed on v{}",
+                        text.len(),
+                        drawn.version
+                    );
+                    assert!(text.len() <= FRAME_TEXT_MAX, "{type_name} {payload_len}");
+                    widest = widest.max(text.len());
+                }
+            }
+        }
+        assert!(widest > 0, "the boundary matrix produced no frames");
     }
 
     #[test]
@@ -614,7 +1016,7 @@ mod tests {
             return;
         };
         let mut carousel = Carousel::new("crypto-psbt", &bytes).expect("a framable payload");
-        assert_eq!(carousel.fragment_len(), UR_ENCODE_FRAGMENT_LEN);
+        assert_eq!(carousel.fragment_len(), LEGACY_FRAGMENT_LEN);
         let (text, planned) = carousel.next_frame().expect("a frame");
         let chars = text.len();
         // The carousel wraps at the end of a pass, so this is still frame 1 of the set.

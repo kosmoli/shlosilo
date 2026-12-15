@@ -22,14 +22,17 @@ c_header = 0  # 1 = also emit the C projection header (only the C-driven carrier
 psram_budget_bytes = 67108864  # heap the workspaces may use at peak
 stack_budget_bytes = 8388608  # task/thread stack the carrier grants
 xmr_inputs_max = 16  # XMR inputs the signer's fixed tables hold (stack-sized until phase 4a lands)
-ur_frame_chars = 1216  # chars a rendered frame may occupy. The SSD1327 glass could hold 592 B of
-# fragment (v26, 121 modules, 3 px quiet); the fragment is pinned lower on purpose -- see below.
-ur_encode_fragment_len = 570  # outbound UR fragment (bytes of payload per frame) -- the CAP on a
-# fragmented frame's size. Artifacts the glass can draw whole are sent single-frame instead
-# (nothing to reassemble, and the larger symbol samples better through a phone camera).
+ur_frame_chars = 1248  # chars a rendered frame may occupy. Measured widest legal D3 frame is
+# 1228 chars (65,533 B xmr-txsigned/xmr-keyimage); 1248 leaves 20 chars of headroom for wrapper
+# and CBOR overhead. Boundary tests exercise 65,533 B and SIGN_OUTPUT_BUF_MAX_LEN.
+ur_encode_fragment_len = 580  # outbound UR fragment cap (payload bytes per frame). 580 B is the
+# product D3 ceiling; product D1/D2 use runtime fragment lengths 22/107 B from qr_controls.
+# Legacy carousels independently cap fragments at min(ur_encode_fragment_len, 570) so their
+# 1 px/module byte-mode QR stays at v25 or below; LuckyFox legacy therefore uses 570 B while
+# product D3 keeps the full 580 B cap.
 # Sized from the panel's measured decode ladder (receipts:
 # ~/works/shlosilo-acceptance/luckyfox-bringup-2026-11-29, README 2.2.3/2.2.5/2.5).
-# Constant-size round at 1 px/module, phone camera, raw decode -> with the rescue ladder:
+# Historical constant-size 1 px/module, phone-camera raw decode -> with the rescue ladder:
 #   v20  97 modules  779 chars  67% raw (cv2 38 / zbar 3)  -> 100% rescued
 #   v22 105 modules  910 chars   0% raw  (both dead)       ->   0%   the hole
 #   v24 113 modules 1062 chars  64% raw (cv2 9 / zbar 30)  -> 100% rescued
@@ -37,23 +40,17 @@ ur_encode_fragment_len = 570  # outbound UR fragment (bytes of payload per frame
 # The 64% on v24 was a CONTINUOUS-VIDEO figure; a still photo of a v24 frame from this panel
 # (1131 chars, the 551 B artifact) decoded first try with zbar, no preprocessing, so the video
 # rate is a lower bound and not a verdict on the version.
-# A QR at 1 px/module costs a pixel per module, so a frame's character count picks the version.
-# Measured mapping for a 12,544 B artifact (the fountain codec divides evenly, so the fragment is
-# an upper bound on the part size, not a knob that sets the version):
+# Historical 1 px/module mapping for a 12,544 B artifact:
 #   frag 200 -> 63 frames, 459 chars, v14   | frag 400 -> 32 frames, 847 chars, v20
 #   frag 380 -> 34 frames, 801 chars, v20   | frag 480 -> 27 frames, 991 chars, v22  <-- dead
-#   frag 360 -> 35 frames, 779 chars, v19   | frag 570 -> 23 frames, 1149 chars, v24  <-- chosen
-# 570 buys 11 fewer frames per pass (23 vs 34, about a third less scan time) at v24, the version
-# this panel was verified to deliver statically. What the carrier must NOT do is land on v22 --
-# that is the one version measured unreadable by both decoders, and the carousel emits source
-# parts only (no redundancy), so a frame nobody can read is a part the wallet never gets.
-# `no_frame_lands_on_the_version_that_measured_unreadable` is the pin that refuses that slide,
-# and it is the only version constraint -- 380 (v20) stays a valid alternative if a real wallet
-# turns out to read v20 better.
-ur_inbound_fragment_max = 570  # arena slot width; must cover our own outbound fragment (the same
+#   frag 360 -> 35 frames, 779 chars, v19   | frag 570 -> 23 frames, 1149 chars, v24  <-- old cap
+# Product density now pins exact versions instead of inferring them from frame length: D1 is
+# v5@3 px/module, D2 is v10@2 px/module, and D3 is v25@1 px/module. The carousel test matrix
+# refuses v22 and checks every source frame, including the tail, against the selected tier.
+ur_inbound_fragment_max = 580  # arena slot width; must cover our own outbound fragment (the same
 # `Part` wire type carries both directions, and build.rs enforces inbound >= outbound). Measured
 # peer values stay small (Sparrow 80 B, Keystone 200), so this ceiling only ever widens what we
-# accept; it costs 256 slots x (570-256) B ~= 80 KiB of equation arena, trivial on this board.
+# accept; it costs 256 slots x (580-256) B ~= 80 KiB of equation arena, trivial on this board.
 ur_source_fragments_max = 1024  # source fragments per session (u16 domain)
 review_lines_max = 48  # review-page rows (paging budget; a 43-input PSBT needs > 16)
 eip712_types_max = 8  # EIP-712 type-table entries a request may declare (measured peak 4, Seaport)

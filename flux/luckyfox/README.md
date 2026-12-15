@@ -197,7 +197,7 @@ is not a claim of real-wallet acceptance, radio/camera behaviour, or on-device t
   carrier: layout::compose    ->  repeated 2x title + wrapped body rows + two footer rows
    draw (panel) or --dump-pages (stdout)      K2 = next, K1 = prev, both = confirm, K1 held = cancel
    confirm -> forms sign_reviewed_ws -> carrier emit: receipt line
-                                    -> carousel: forms' UR frames -> QR at 1 px/module, n times
+                                    -> carousel: product density tier or legacy 1 px QR
 ```
 
 ### Direct diagnostic safety prerequisite
@@ -409,76 +409,96 @@ page overflow: cancelled
 ## The outbound leg (M3a): UR frames as a QR carousel
 
 Before M3a the artifact left as a receipt line and a two-line "signed" page — nothing a wallet
-could scan. It now leaves as a QR carousel:
-
-```text
-stdout  emit: crypto-psbt 551 bytes sha256=ec4f4329b2369b91
-stderr  carousel: 2 frame(s) of <= 480 B (ur:crypto-psbt), dwell 120 ms, 3 cycles
-stdout  frame 1/2 chars=609 version=17 modules=85 px=85
-stdout  frame 2/2 chars=609 version=17 modules=85 px=85
-stdout  frame 1/2 chars=609 version=17 modules=85 px=85     <- cycle 2: same frames, same order
-stdout  frame 2/2 chars=609 version=17 modules=85 px=85
-...
-```
-
-(The `frame` lines are the frames the luckyfox profile produces for that fixture — measured by
-running the same carousel headlessly, which encodes every frame exactly as the board does and
-reports the same numbers; on the board each one is followed by `Panel::show()` and a
-`--dwell-ms` pause. The host profile's 200 B fragment splits the same artifact into three
-423-char frames at v13/69 modules instead.)
+could scan. It now leaves as a QR carousel. Product output always uses the multipart UR shape,
+including `ur:<type>/1-1/<body>` for a one-fragment artifact, and renders at the selected density
+tier. Legacy/diagnostic carousels keep their single-frame-first behavior and 1 px/module renderer.
 
 Three pieces, each in its own file:
 
 | file | owns | never does |
 |---|---|---|
 | `src/carousel.rs` | how many frames there are, their order, how long each is shown | the UR wire format (forms frames it) |
-| `src/qr.rs` | text -> 128x128 pixels at 1 px/module: version, quiet zone, polarity | the QR algorithm (Nayuki's `qrcodegen-no-heap` encodes it) |
+| `src/qr.rs` | text -> 128x128 pixels: exact version, native module blocks, quiet zone, polarity | the QR algorithm (Nayuki's `qrcodegen-no-heap` encodes it) |
 | `carrier.rs::emit` | running the carousel (dwell, cycles, the log line) | anything about framing or pixels |
 
 **Framing** is `shlosilo::ur::ur_multipart::UrMultipartEncoder::new(type_name, bytes,
 fragment_len)` + `next_frame_into(scratch, out)`: forms' own encoder, bytewords, CBOR part
 wrapper and fountain codec, so the peer decodes exactly the stream it was written to decode.
-The fragment length is **not** a number in this carrier — it is
-`shlosilo::limits::UR_ENCODE_FRAGMENT_LEN`, i.e. whatever the limits profile compiled in
-(**380 B** on `limits/luckyfox.toml`, **200 B** on the host profile), so a frame can never be
-wider than the buffer that carries it without a build-time error saying so. Both buffers are
-caller-owned fields of `Carousel`: the device path allocates nothing.
+Legacy carousels use `LEGACY_FRAGMENT_LEN = min(UR_ENCODE_FRAGMENT_LEN, 570)` (**570 B** on
+`limits/luckyfox.toml`, **200 B** on the host profile), keeping their 1 px/module byte-mode QR
+at v25 or below. Product carousels use the frozen density mapping below, so D1/D2 are runtime
+22/107 B and D3 keeps its frozen **580 B** fragment. Both buffers are caller-owned fields of
+`Carousel`: the device path allocates nothing. Scratch and text are sized from
+`MAX_FRAGMENT_LEN = max(UR_ENCODE_FRAGMENT_LEN, D3_FRAGMENT_LEN)`, so host/tiny profiles also
+have enough room for product D3's 580 B fragments.
 
-**One frame or a set?** The glass decides. An artifact whose single-frame text still encodes at
-1 px/module goes out as one symbol (`ur:<type>/<body>`), and only an artifact that cannot be
-drawn whole is fragmented into a fountain set. Drawing it whole is worth it because the phone
-camera samples the panel at a fixed resolution: fewer pixels of symbol means fewer sensor samples
-per module, so the 551-byte fixture as one 113 px symbol (v24) measures better than the same
-bytes split into two 85 px ones (v17) — and the frame stream for it is then character-identical
-to `flux/desktop`'s, which is how the two carriers are compared. The payload is the same either
-way: forms' decoder reassembles `--dump-frames` output into the byte-identical artifact (sha256
-`ec4f4329…` for the fixture).
+**One frame or a set?** For legacy/diagnostic carousels the glass decides. An artifact whose
+single-frame text still encodes at 1 px/module goes out as one symbol (`ur:<type>/<body>`), and
+only an artifact that cannot be drawn whole is fragmented into a fountain set. Drawing it whole
+is worth it because the phone camera samples the panel at a fixed resolution: fewer pixels of
+symbol means fewer sensor samples per module, so the 551-byte fixture as one 113 px symbol (v24)
+measured better than the same bytes split into two 85 px ones (v17) — and the frame stream for it
+is then character-identical to `flux/desktop`'s, which is how the two carriers are compared.
+
+Product carousels always take the other branch: multipart even for one fragment, so a small
+artifact is `ur:<type>/1-1/<body>`. Cake's scan page only recognizes fountain progress; the
+single-frame shape leaves its `estimatedPercentComplete` at 0. Product density defaults to D3,
+and every frame in a set uses that tier's exact QR version and native module scale.
 
 A carousel has to be **repeatable**: a fountain encoder asked for more frames than it has
 fragments keeps going with *redundancy* parts, so cycle 2 would show different text than cycle
 1. `Carousel` rebuilds the encoder at the start of every pass instead, which is why the log's
 frame texts match across cycles.
 
-### 1 px/module, positive polarity, and why both are hard rules
+### Product density tiers
 
-- **1 px/module, no scaling ever.** The camera reads this panel at one pixel per module. The
-  bring-up measured it: a v25 (117-module) frame at 1 px/module decoded 100% of 48 recorded
-  frames (though only zbar could, cv2 0/48), while the same symbol rendered at 2 px/module and
-  resampled down decoded nothing.
-  `qr::MODULE_PX` is therefore 1 and there is no scale parameter to get wrong.
-- **Positive polarity.** The glass is an emissive monochrome panel, so "a dark module" means
-  "that pixel is off": the background, the quiet zone and the light modules are *lit*, only the
-  dark modules are cleared. An inverted symbol is not decoded by standard scanners — which is
-  also why the frame fills the whole 128x128 glass with light instead of drawing a dark card
-  with a light square on it.
-- **The quiet zone is the margin.** The symbol is centred in the lit glass, so its distance to
-  the glass edge *is* the quiet zone: 4 modules is what the spec prefers, **3 is the measured
-  acceptable floor** (v26 = 121 modules leaves exactly 3), and a symbol that would leave fewer
-  than 3 is refused with an error naming its version and module count — never squeezed.
+Product UR carousels use `qr_controls::density_spec` and `QrFrame::encode_scaled`. The version is
+exact for every frame, including the tail; there is no clamp, promotion, interpolation or
+resampling.
+
+| density | label | fragment | exact QR | px/module | modules | drawn | quiet |
+|---|---|---|---|---|---|---|---|
+| L1 | D1 | 22 B | v5 | 3 | 37 | 111 px | 8 px |
+| L2 | D2 | 107 B | v10 | 2 | 57 | 114 px | 7 px |
+| L3 | D3 (default) | 580 B | v25 | 1 | 117 | 117 px | 5 px |
+
+Every product tier (D1/D2/D3) ASCII-uppercases the completed UR frame in the carrier buffer
+before QR encoding. This lets `QrCode::encode_text` select QR alphanumeric mode, so the frozen
+22/107/580 B fragments fit exact v5/v10/v25, including D3 at the maximum legal payload. The
+forms encoder's wire output is not changed, and UR decoding is case-insensitive: the forms
+decoder reassembles uppercase product frames to the byte-identical payload, and Cake's
+bc-ur-dart decoder accepts uppercase `/1-1/` and uppercase multipart frames.
+
+Static text currently continues through the legacy `QrFrame::encode` / `QrCode::encode_binary`
+path, and its input bytes are not rewritten. Task 6 will implement static-text density through
+`QrFrame::encode_scaled`; that static-text path is future work, not current behavior.
+
+The scaled product path requires at least **5 px** of lit quiet zone on every side. D1 and D2
+leave less than four *modules* of margin; that is the approved product exception, not a change
+to the legacy rule. `set_density` rebuilds a product carousel's encoder and frame count on every
+call, including the current density, and restarts it at frame 1. Legacy carousels reject density
+changes without panicking.
+
+Speed levels map to fixed dwell times: S1 = 400 ms, S2 = 120 ms, S3 = 80 ms. The mapping is pure
+policy in `qr_controls`; physical key adaptation and transient feedback remain carrier concerns.
+
+### Legacy/diagnostic 1 px/module rule
+
+`QrFrame::encode` and `QrFrame::encode_version` retain the original **1 px/module** behavior and
+four-module quiet-zone floor. The bring-up measured a v25 (117-module) frame at 1 px/module
+decoding 100% of 48 recorded frames (though only zbar could, cv2 0/48), while the same symbol
+rendered at 2 px/module and resampled down decoded nothing. That historical rule is why the
+legacy entry points have no scale parameter; it does not describe the product tiers above.
+
+Positive polarity is shared by both paths. The glass is an emissive monochrome panel, so "a dark
+module" means "that pixel is off": the background, the quiet zone and the light modules are
+*lit*, only the dark modules are cleared. An inverted symbol is not decoded by standard scanners
+— which is also why the frame fills the whole 128x128 glass with light instead of drawing a dark
+card with a light square on it.
 
 ### The version is printed because legibility is not monotonic in it
 
-Measured on this panel through a phone camera at a constant 1 px/module, one clip per version
+The historical 1 px/module ladder was measured through a phone camera, one clip per version
 (receipts: `~/works/shlosilo-acceptance/luckyfox-bringup-2026-11-29`, README 2.2.5):
 
 | version | modules | chars | raw decode | decoder split |
@@ -488,18 +508,16 @@ Measured on this panel through a phone camera at a constant 1 px/module, one cli
 | v24 | 113 | 1062 | 64% | cv2 9 / zbar 30 |
 | v25 | 117 | 1164 | 100% | zbar 48 / cv2 0 — **one decoder only** |
 
-So a frame that is "only" 8 modules wider can go from usable to unreadable, and the widest
-symbol is not the most robust one. The frame log line therefore reports `version=`, `modules=`
-and `px=` for every frame — the log says what actually went to the glass, and a frame landing on
-a bad module count is visible there instead of being a mystery on the screen.
+Product tiers avoid inferred versions altogether: D1/D2/D3 are pinned to v5/v10/v25, and the
+carousel matrix rejects v22 for every frame of every outbound UR type. The frame log still
+reports `version=`, `modules=` and `px=` so the actual geometry remains visible.
 
-### Why the fragment is 380 B (and not the largest that fits)
+### Fragment cap history
 
-At 1 px/module the module count is decided by the frame's character count, and the fountain codec
-divides the message evenly, so the fragment is an **upper bound on every frame's size**. Measured
-mapping for a 12,544 B artifact on this panel:
+The current product D3 cap is **580 B**. The earlier 380 B and 570 B values were historical
+1 px/module experiments, not the product density contract:
 
-| fragment | frames/pass | widest frame | version |
+| historical fragment | frames/pass | widest frame | version |
 |---|---|---|---|
 | 300 B | 42 | 659 chars | v18 |
 | 360 B | 35 | 779 chars | v19 |
@@ -508,23 +526,11 @@ mapping for a 12,544 B artifact on this panel:
 | 480 B | 27 | 991 chars | **v22 — the dead version** |
 | 570 B | 23 | 1149 chars | v24 |
 
-**570 B, and the constraint is "not v22"** — not "as small as possible". 570 B puts every frame
-of a 12.5 KB artifact at v24 (23 frames, widest 1149 chars), which is 11 frames fewer per pass than
-the 380 B alternative and about a third less scan time. Two things make that the right side of the
-table above: v22 is the one version that measured unreadable (both decoders dead, 0% of frames), and
-the 64% recorded for v24 was a *continuous-video* figure — a still photo of a v24 frame from this
-panel decoded first try with zbar, no preprocessing, so the video rate is a lower bound rather than a
-verdict. The carousel emits source parts only, never redundancy frames, so a version nobody can read
-is a part the wallet never receives; that is why the pin is
-`no_frame_lands_on_the_version_that_measured_unreadable` and why landing on v22 is a build error
-instead of a mystery on the glass. 380 B (v20, the version both decoders read in the video round)
-remains a valid alternative if a real wallet turns out to prefer it: one constant.
-
-The cap is an upper bound on a frame, so it is not a floor: an artifact the glass cannot show
-whole (anything past ~660 B) is cut into the fewest whole fragments, and a mid-sized one — say
-800 B into three 270 B parts — lands on *smaller* symbols (v17, 85 px) than the cap allows. Both
-sit under v20, which is the property the test pins; the measurement that says larger symbols
-sample better is about preferring the single-symbol shape, not about fragmenting more finely.
+Those numbers explain why v22 is forbidden, but product fragment sizes now come from the frozen
+density table rather than from this ladder. The measured widest legal D3 frame is **1228 chars**
+at a 65,533 B payload; `ur_frame_chars = 1248` leaves 20 chars of headroom, and the boundary tests
+also exercise `SIGN_OUTPUT_BUF_MAX_LEN`. `ur_inbound_fragment_max = 580` keeps the inbound arena
+at least as wide as the outbound cap.
 
 ### `--dump-frames`: the same artifact, headless
 
@@ -535,49 +541,16 @@ cargo run --offline -p shlosilo-flux-luckyfox -- --dump-frames \
 
 It walks request -> review -> sign exactly like `--review` (auto-confirm, because its subject is
 the artifact and not the pages), opens **no panel and no key device**, and prints the frame
-texts one per line, then `frames: N`. Nothing else reaches stdout — the receipt line goes to
-stderr in this mode — so the stream can be diffed against another carrier's frames on the same
-request and the same seed.
+texts one per line, then `frames: N`. Nothing else reaches stdout — the receipt and per-frame
+geometry lines go to stderr — so the stream can be diffed against another carrier's frames on
+the same request and the same seed.
 
-```text
-ur:crypto-psbt/hkaodijojkidjyzmadaejsaoaeaeaeadronncxdschdstlclvyimrehnpehyuyzemk...
-frames: 1
-```
-
-and on stderr, what that frame became on this glass (`luckyfox` profile, 380 B fragment):
-
-```text
-dump-frames: tests/fixtures/sparrow_frames.txt (6 rows/page, ur fragment 380 B from the limits profile, no panel opened)
-emit: crypto-psbt 551 bytes sha256=ec4f4329b2369b91
-frame 1/1 chars=1131 version=24 modules=113 px=113
-```
-
-That line is character-identical to `flux/desktop --out` for the same fixture and seed. An
-artifact too big to draw whole comes out as `/1-N/` … `/N-N/` frames instead, and then the
-fragment cap decides their size.
-
-and on stderr, the same per-frame line the board prints, so a dump also says which QR version
-each frame became (`--dump-frames` on the host profile):
-
-```text
-dump-frames: tests/fixtures/sparrow_frames.txt (6 rows/page, ur fragment 200 B from the limits profile, no panel opened)
-emit: crypto-psbt 551 bytes sha256=ec4f4329b2369b91
-frame 1/3 chars=423 version=13 modules=69 px=69
-frame 2/3 chars=423 version=13 modules=69 px=69
-frame 3/3 chars=423 version=13 modules=69 px=69
-```
-
-On `tests/fixtures/sparrow_frames.txt` with the seed used in the M3a run, both carriers sign the
-**same 551-byte artifact** (`sha256=ec4f4329b2369b9138d28959cce065e97693954a8aaee7dd4ee8a9aea38aa50c`
-either way; `flux/desktop --decode-only` reads this carrier's three frames back to exactly that
-payload). The **frame text is not identical** to `flux/desktop --out`, and the reason is a
-choice on the other side: desktop writes a *single-frame* URI for any artifact up to
-`ur_encode::UR_PAYLOAD_MAX_LEN` (2176 B, one 1131-character line here) and only falls back to
-multipart above it, while this carrier always frames through the multipart encoder (three
-423-character frames here). Same payload, same encoder, same bytewords — one frame shape apart.
-That single 1131-character frame would still be drawable here (v24, 113 modules, a 7-module
-quiet zone, i.e. inside the measured-readable band), so the difference is about keeping every
-frame's length bounded by a build-time constant, not about readability.
+`--dump-frames` is a legacy/diagnostic path: a small artifact may still use the single-frame
+`ur:<type>/<body>` shape and the legacy 1 px/module renderer. The product dry-run and board
+product path use `Carousel::new_product`, so the same small artifact is emitted as
+`ur:<type>/1-1/<body>` and rendered at the selected product density (D3 by default). Both paths
+print the real `version=`, `modules=` and `px=` values produced by the renderer; this document
+does not maintain a hand-written copy of those measurements.
 
 ### `--dwell-ms` and `--cycles`
 
@@ -593,8 +566,8 @@ three-cycle run prints three times "frame 1/3 ... frame 3/3".
 ### Memory
 
 The carousel is a stack-resident struct in `emit`: two fixed buffers (`fragment + 512` bytes of
-part-CBOR scratch and `2 x fragment + 64` bytes of frame text — 892 B + 824 B on the luckyfox
-profile) plus, per frame, `qr::QrFrame`'s 2048-byte 1bpp frame and the encoder's two
+part-CBOR scratch and a 1408-byte frame-text buffer — 1092 B + 1408 B on the luckyfox profile)
+plus, per frame, `qr::QrFrame`'s 2048-byte 1bpp frame and the encoder's two
 `Version::MAX.buffer_len()` scratch arrays (3918 B each). Nothing is allocated on the heap: the
 whole outbound leg runs inside the `emit` call.
 
@@ -607,10 +580,10 @@ whole outbound leg runs inside the `emit` call.
   frame is a QR no standard scanner reads, so nothing in this carrier inverts.
 - 4-wire SPI, mode 0, 8 bits/word, **8 MHz**. CS is the controller's hardware CS0; DC and
   RST are the only CPU-driven pins. Frame transfer is chunked at 1024 B per ioctl.
-- QR is blitted **1 pixel per module, no scaling and no interpolation**: the bring-up
-  measured a v25 (117 module) frame at 1 px/module decoding 100 % of 48 recorded frames,
-  while resampling a 2 px/module frame destroyed it. Anything that smooths or scales a QR
-  is a bug.
+- QR modules are blitted as **native square blocks with no interpolation**. Legacy/diagnostic
+  frames use 1 px/module; product D1/D2/D3 use 3/2/1 px/module at exact v5/v10/v25. The bring-up
+  measured a v25 frame at 1 px/module decoding 100% of 48 recorded frames, while resampling a
+  2 px/module frame destroyed it. Anything that smooths or resamples a QR is a bug.
 - Text is the bundled 6x8 face (`src/font.rs`) at 1x and 2x only; non-ASCII characters
   render as a blank cell. Row 0/127 and column 0/127 are kept dark on every text page and
   a page that lights them is reported, not drawn.

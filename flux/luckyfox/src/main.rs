@@ -175,6 +175,7 @@ mod panel;
 mod preview;
 mod product;
 mod qr;
+mod qr_controls;
 mod request;
 mod rkaiq;
 mod scan;
@@ -1929,11 +1930,12 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
 
     let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(input.clone()));
     let mut memory = ShellMemory::new();
-    // The framing numbers on stderr, before any frame is printed: which fragment length the
-    // platform profile compiled in decided the frame count, and a reader of the stream needs
-    // that number to make sense of it.
+    // The framing numbers on stderr, before any frame is printed: the platform profile's
+    // outbound cap and the reader needs that number to make sense of the stream. Legacy
+    // carousels may clamp this cap further; product tiers publish their actual fragment size
+    // in the per-carousel line.
     eprintln!(
-        "dump-frames: {} ({} rows/page, ur fragment {} B from the limits profile, no panel \
+        "dump-frames: {} ({} rows/page, ur profile outbound cap {} B, no panel \
          opened, pairing retention pool {} records)",
         input.display(),
         options.rows,
