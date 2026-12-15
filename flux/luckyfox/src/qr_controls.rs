@@ -1,9 +1,36 @@
 //! Pure LuckyFox QR density and speed mappings.
 //!
-//! Physical input adaptation belongs to the carrier's control-policy task; this
-//! module only maps the shared shell levels to renderer and timing constants.
+//! This module adapts the board's physical key events to the shared shell control
+//! policy and maps the selected levels to renderer and timing constants. Rendering
+//! and transient feedback stay in the carrier; QR pages have no persistent key hints.
 
-pub use shlosilo_flux_shell::qr_controls::{DensityLevel, SpeedLevel};
+use crate::keys::{Input, KeyEdge, KeyId, CANCEL_HOLD_MS};
+
+pub use shlosilo_flux_shell::qr_controls::{
+    DensityLevel, QrControlEvent, QrControlInput, QrControls, QrScreenKind, SpeedLevel,
+};
+
+/// Map one physical key event to a QR control input.
+///
+/// Short actions are recognized only on a released key below the hold threshold.
+/// The key state machine owns and swallows releases after a chord or hold, so one
+/// physical gesture cannot produce both a tap and a mode/exit action.
+pub fn map_input(input: Input) -> Option<QrControlInput> {
+    match input {
+        Input::Edge(event) => match (event.key, event.edge, event.hold_ms) {
+            (KeyId::K1, KeyEdge::Released, Some(ms)) if ms < CANCEL_HOLD_MS => {
+                Some(QrControlInput::Decrease)
+            }
+            (KeyId::K2, KeyEdge::Released, Some(ms)) if ms < CANCEL_HOLD_MS => {
+                Some(QrControlInput::Increase)
+            }
+            _ => None,
+        },
+        Input::Chord { .. } => Some(QrControlInput::ToggleMode),
+        Input::K1Hold { .. } => Some(QrControlInput::Home),
+        Input::K2Hold { .. } => Some(QrControlInput::Continue),
+    }
+}
 
 /// Frozen LuckyFox product geometry for one density level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +68,6 @@ pub fn density_spec(level: DensityLevel) -> DensitySpec {
 }
 
 /// Return the product dwell time in milliseconds for `level`.
-#[allow(dead_code)] // Task 5 wires this pure mapping into the carrier controls.
 pub fn speed_dwell_ms(level: SpeedLevel) -> u64 {
     match level {
         SpeedLevel::L1 => 400,
@@ -51,7 +77,7 @@ pub fn speed_dwell_ms(level: SpeedLevel) -> u64 {
 }
 
 /// Return the fixed density label for `level`.
-#[allow(dead_code)] // Task 5 wires this pure mapping into the carrier controls.
+#[allow(dead_code)] // Reserved for carrier-owned transient feedback.
 pub fn density_label(level: DensityLevel) -> &'static str {
     match level {
         DensityLevel::L1 => "D1",
@@ -61,7 +87,7 @@ pub fn density_label(level: DensityLevel) -> &'static str {
 }
 
 /// Return the fixed speed label for `level`.
-#[allow(dead_code)] // Task 5 wires this pure mapping into the carrier controls.
+#[allow(dead_code)] // Reserved for carrier-owned transient feedback.
 pub fn speed_label(level: SpeedLevel) -> &'static str {
     match level {
         SpeedLevel::L1 => "S1",
@@ -134,5 +160,108 @@ mod tests {
         ] {
             assert_eq!(speed_dwell_ms(level), expected, "{level:?}");
         }
+    }
+
+    #[test]
+    fn physical_input_mapping_uses_only_short_releases_for_density_taps() {
+        use crate::keys::{Input, KeyEdge, KeyEvent, KeyId, CANCEL_HOLD_MS};
+        use shlosilo_flux_shell::qr_controls::QrControlInput;
+
+        for (key, expected) in [
+            (KeyId::K1, QrControlInput::Decrease),
+            (KeyId::K2, QrControlInput::Increase),
+        ] {
+            assert_eq!(
+                map_input(Input::Edge(KeyEvent {
+                    key,
+                    edge: KeyEdge::Pressed,
+                    hold_ms: None,
+                })),
+                None,
+                "a press edge must never adjust a level"
+            );
+            assert_eq!(
+                map_input(Input::Edge(KeyEvent {
+                    key,
+                    edge: KeyEdge::Released,
+                    hold_ms: Some(CANCEL_HOLD_MS - 1),
+                })),
+                Some(expected),
+                "a short release is the tap"
+            );
+            assert_eq!(
+                map_input(Input::Edge(KeyEvent {
+                    key,
+                    edge: KeyEdge::Released,
+                    hold_ms: Some(CANCEL_HOLD_MS),
+                })),
+                None,
+                "the hold threshold is not a tap"
+            );
+            assert_eq!(
+                map_input(Input::Edge(KeyEvent {
+                    key,
+                    edge: KeyEdge::Released,
+                    hold_ms: None,
+                })),
+                None,
+                "a release without a duration is not a tap"
+            );
+        }
+    }
+
+    #[test]
+    fn physical_input_mapping_covers_chord_and_both_holds() {
+        use crate::keys::Input;
+        use shlosilo_flux_shell::qr_controls::QrControlInput;
+
+        assert_eq!(
+            map_input(Input::Chord { spread_ms: 31 }),
+            Some(QrControlInput::ToggleMode)
+        );
+        assert_eq!(
+            map_input(Input::K1Hold { ms: 2000 }),
+            Some(QrControlInput::Home)
+        );
+        assert_eq!(
+            map_input(Input::K2Hold { ms: 2000 }),
+            Some(QrControlInput::Continue)
+        );
+    }
+
+    #[test]
+    fn real_key_hold_never_produces_a_tap_before_home() {
+        use crate::keys::{Input, KeyState, Keys, CANCEL_HOLD_MS};
+        use shlosilo_flux_shell::qr_controls::{QrControlEvent, QrScreenKind};
+
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let mut keys = Keys::detached_scripted(vec![k1, k1, KeyState::default()]);
+        keys.sample().expect("the first K1 sample");
+        assert_eq!(map_input(keys.pending().expect("the press edge")), None);
+
+        std::thread::sleep(std::time::Duration::from_millis(CANCEL_HOLD_MS as u64 + 20));
+        keys.sample().expect("the held K1 sample");
+        let hold = keys.pending().expect("the hold event");
+        assert!(matches!(hold, Input::K1Hold { .. }), "{hold:?}");
+        let mut controls = QrControls::default();
+        assert_eq!(
+            controls.apply(
+                QrScreenKind::SignedTx,
+                map_input(hold).expect("the hold maps to Home")
+            ),
+            QrControlEvent::Home
+        );
+        assert_eq!(
+            controls.density(),
+            DensityLevel::L3,
+            "a hold must not tap first"
+        );
+
+        keys.sample().expect("the release sample");
+        assert!(keys.pending().is_none(), "the hold owns the release");
+        assert_eq!(controls.density(), DensityLevel::L3);
     }
 }

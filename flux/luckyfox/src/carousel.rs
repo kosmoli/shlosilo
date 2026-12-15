@@ -130,7 +130,6 @@ pub enum CarouselError {
     /// refused rather than guessed).
     Text,
     /// A product-only operation was requested on a legacy carousel.
-    #[allow(dead_code)] // Constructed by the Task 5 density-control seam.
     InvariantViolation,
 }
 
@@ -297,7 +296,7 @@ impl<'a> Carousel<'a> {
     }
 
     /// The product density, or `None` for a legacy carousel.
-    #[allow(dead_code)] // Task 5 reads this through the carrier control seam.
+    #[allow(dead_code)] // Regression tests assert the selected tier through this accessor.
     pub fn density(&self) -> Option<DensityLevel> {
         self.density
     }
@@ -308,7 +307,6 @@ impl<'a> Carousel<'a> {
     /// including one that selects the current density, restarts the set at frame one.
     /// Legacy carousels refuse the operation with [`CarouselError::InvariantViolation`]
     /// and remain usable.
-    #[allow(dead_code)] // Task 5 wires this method into the carrier controls.
     pub fn set_density(&mut self, level: DensityLevel) -> Result<(), CarouselError> {
         if self.density.is_none() {
             return Err(CarouselError::InvariantViolation);

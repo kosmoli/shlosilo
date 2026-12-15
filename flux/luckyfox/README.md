@@ -124,9 +124,10 @@ K1 opens export. With a live session it goes straight to the five-format list; o
 camera first scans a seed plate. K1/K2 move the clamped selection, the key chord selects, and
 holding K1 returns home. Selecting a format builds the real forms payload, then drops the seed,
 key images, count and history before presentation. `crypto-account` and `crypto-hdkey` use the
-UR carousel; the Bitcoin xpub URI and the two Monero JSON shapes use one static QR. The
-two-key chord dismisses either export presentation; a single key does not, and a long K1
-cancels it.
+UR carousel; the Bitcoin xpub URI and the two Monero JSON shapes use one static QR. UR exports
+use the product controls below: short keys adjust the selected density/speed level, the chord
+switches mode, and long K1 returns home. A single key never dismisses them. Static text keeps
+its legacy chord-only dismissal until Task 6; long K1 still cancels it.
 
 ## Host product dry-run (T7)
 
@@ -479,8 +480,38 @@ to the legacy rule. `set_density` rebuilds a product carousel's encoder and fram
 call, including the current density, and restarts it at frame 1. Legacy carousels reject density
 changes without panicking.
 
-Speed levels map to fixed dwell times: S1 = 400 ms, S2 = 120 ms, S3 = 80 ms. The mapping is pure
-policy in `qr_controls`; physical key adaptation and transient feedback remain carrier concerns.
+Speed levels map to fixed dwell times: S1 = 400 ms, S2 = 120 ms, S3 = 80 ms. The product
+carousel reads the selected speed for each dwell; `--dwell-ms` remains the legacy/diagnostic
+and static-text timing knob.
+
+### Product UR controls
+
+The three product UR screens start at **D3 / S2 / Density** and share one runtime selection.
+Short actions are recognized on `Released` below the 2000 ms hold threshold, never on
+`Pressed`; chord/hold events own and swallow their releases. QR pages have no persistent key
+hints.
+
+| product screen | short K1 | short K2 | chord | long K1 | long K2 |
+|---|---|---|---|---|---|
+| `SignedTx` (deferred signed artifact and other product emits) | decrease | increase | Density/Speed | Home | no-op |
+| `ExportUr` (`crypto-account`, `crypto-hdkey`) | decrease | increase | Density/Speed | Home | no-op |
+| `KeyImages` (`xmr-keyimage`) | decrease | increase | Density/Speed | Home | Continue |
+
+A density change rebuilds the product carousel with `Carousel::new_product_with_density` /
+`Carousel::set_density` semantics and redraws frame 1. A speed change does not rebuild the
+carousel; it affects only later dwells. A mode change only selects what the short keys adjust.
+Product board playback never uses the legacy `AnyKey` or chord-dismissal exit: long K1 returns
+`CarouselExit::Cancel`, and long K2 on `KeyImages` returns `CarouselExit::Next`. Product
+carousels settle both keys before drawing, draining stale single-key releases and holds with
+a 2500 ms deadline; an unsettled start returns presentation failure before any frame is drawn.
+`present_export_ur` therefore reports `false`, `flush_deferred_emit` returns `None`, and the
+product loop enters its error path with zero frames and an untouched panel. The same settle
+runs after a product exit, and an unsafe `Next` handoff is downgraded to `Cancel`. Legacy
+`settle_keys` is unchanged. Density/speed/mode changes log the live levels and frame count.
+
+Legacy/diagnostic carousels keep their existing `CarouselPolicy` mapping unchanged:
+`xmr-keyimage` uses `Pairing`, other signed artifacts use `AnyKey`, and static text uses the
+chord-only policy. `DryRun` and `DumpFrames` remain headless and non-interactive.
 
 ### Legacy/diagnostic 1 px/module rule
 
@@ -547,17 +578,17 @@ the same request and the same seed.
 
 `--dump-frames` is a legacy/diagnostic path: a small artifact may still use the single-frame
 `ur:<type>/<body>` shape and the legacy 1 px/module renderer. The product dry-run and board
-product path use `Carousel::new_product`, so the same small artifact is emitted as
-`ur:<type>/1-1/<body>` and rendered at the selected product density (D3 by default). Both paths
-print the real `version=`, `modules=` and `px=` values produced by the renderer; this document
-does not maintain a hand-written copy of those measurements.
+product path use `Carousel::new_product_with_density` (D3 by default), so the same small
+artifact is emitted as `ur:<type>/1-1/<body>` and rendered at the selected product density.
+Both paths print the real `version=`, `modules=` and `px=` values produced by the renderer;
+this document does not maintain a hand-written copy of those measurements.
 
 ### `--dwell-ms` and `--cycles`
 
 | flag | default | meaning |
 |---|---|---|
-| `--dwell-ms MS` | 120 | how long one frame stays on the glass. 0 is refused (a frame no camera can catch); the ceiling is 60000 |
-| `--cycles N` | 0 | passes over the frame set; **0 = until a key is pressed** (any key; a key device that fails also stops the run) |
+| `--dwell-ms MS` | 120 | legacy/diagnostic and static-text frame dwell. 0 is refused (a frame no camera can catch); the ceiling is 60000. Product UR carousels use the selected S1/S2/S3 dwell instead |
+| `--cycles N` | 0 | passes over the frame set; **0 = until an exit gesture**. Legacy uses its policy's dismissing key; product UR uses long K1 Home, plus long K2 Continue on `KeyImages`. A fixed count completes without interaction |
 
 The last frame stays on the glass when the run ends, so what the operator is left looking at is
 the artifact itself rather than a status page. Every frame line is printed once per pass, so a
@@ -590,7 +621,8 @@ whole outbound leg runs inside the `emit` call.
 
 ## Key mapping
 
-K1 and K2 are plain buttons; the mapping is `carrier.rs::action`.
+K1 and K2 are plain buttons; the general page mapping is `carrier.rs::action`. The three
+product UR screens use the control table above instead.
 
 | gesture | action | why |
 |---|---|---|
@@ -598,7 +630,7 @@ K1 and K2 are plain buttons; the mapping is `carrier.rs::action`.
 | K2 tap | `Next` | forward |
 | both keys down within **80 ms** | `Confirm` | confirming must not be reachable by one stray press; a human two-finger press measured 31 ms apart |
 | K1 held **>= 2000 ms** | `Cancel` | above the measured tap (433–447 ms) and deliberate hold (1288–1717 ms); reported at the threshold, not on release |
-| K2 held **>= 2000 ms** | no-op | `K2Hold` is reported and owns the release, but no product action is wired yet |
+| K2 held **>= 2000 ms** | `KeyImages` QR Continue; no-op elsewhere | `K2Hold` is reported and owns the release |
 
 A chord, K1Hold, or K2Hold owns its release, so one gesture can never produce two actions.
 A chord keeps ownership through partial releases and re-presses until both keys are up.

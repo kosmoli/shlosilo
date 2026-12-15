@@ -39,12 +39,13 @@
 //!
 //! [`Carrier::emit`] still says what arrived (type, byte count, digest of the payload), and
 //! then hands the artifact over: [`crate::carousel::Carousel`] has forms frame it into a UR
-//! frame set, each frame becomes a QR at 1 px/module (positive polarity, lit quiet zone) and
-//! goes on the glass for `dwell_ms`, the set repeated `cycles` times (0 = until a key is
-//! pressed). One line per frame says exactly what went to the glass, **including the QR
-//! version and module count the frame landed on**: legibility on this panel is not monotonic
-//! in version (measured: v20 reads, v22 does not, v24/v25 read again), so that number must be
-//! in the log rather than hidden behind "a QR was drawn".
+//! frame set. Legacy/diagnostic frames use 1 px/module; product UR frames use the selected
+//! frozen density tier. Each frame stays on the glass for its dwell (`--dwell-ms` on legacy
+//! paths, the selected S1/S2/S3 speed on product UR), the set repeats `cycles` times (0 =
+//! until the applicable exit gesture). One line per frame says exactly what went to the
+//! glass, **including the QR version and module count the frame landed on**: legibility on
+//! this panel is not monotonic in version (measured: v20 reads, v22 does not, v24/v25 read
+//! again), so that number must be in the log rather than hidden behind "a QR was drawn".
 //!
 //! # The inbound leg (M3b)
 //!
@@ -109,7 +110,7 @@ use crate::camera::{Camera, SensorControls};
 use crate::carousel::{Carousel, CarouselError};
 use crate::decode_worker::{DecodeWorker, WorkerStopped};
 use crate::dry_run::ScriptedScan;
-use crate::keys::{Input, KeyEdge, KeyId, Keys};
+use crate::keys::{Input, KeyEdge, KeyId, Keys, CANCEL_HOLD_MS};
 use crate::layout::{self, Composed, BODY_SCALE};
 #[cfg(test)]
 use crate::layout::{review_row_cost, REVIEW_BODY_ROWS};
@@ -119,22 +120,23 @@ use crate::product::{
     handle_text, request_type_allowed, ProductInput, ProductPage, ProductUiState,
 };
 use crate::qr::{QrError, QrFrame};
+use crate::qr_controls::{map_input, speed_dwell_ms, QrControlEvent, QrControls, QrScreenKind};
 use crate::request::RequestSource;
 use crate::scan::{self, Frames, Outcome, Pools, Progress, Step, TextAction};
 use shlosilo::types::key_session::KeySession;
 
 /// How the panel carousel runs.
 ///
-/// The two numbers are the operator's, not the protocol's: `--dwell-ms` is how long one frame
-/// stays on the glass (a phone camera needs a moment to lock on, and a frame that changes
-/// faster than the camera's frame time is a frame nobody scans), and `--cycles` is how many
-/// times the set is repeated (0 = until a key is pressed, for an operator who wants to scan at
-/// their own pace).
+/// The two numbers are the operator's, not the protocol's: `--dwell-ms` is how long one
+/// legacy/diagnostic or static-text frame stays on the glass (a phone camera needs a moment
+/// to lock on, and a frame that changes faster than the camera's frame time is a frame nobody
+/// scans), and `--cycles` is how many times the set is repeated (0 = until the applicable
+/// exit gesture). Product UR carousels derive dwell from the selected speed level instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Playback {
-    /// Milliseconds each frame stays on the glass.
+    /// Legacy/diagnostic and static-text milliseconds each frame stays on the glass.
     pub dwell_ms: u64,
-    /// Repeats of the whole frame set; 0 = until a key is pressed.
+    /// Repeats of the whole frame set; 0 = until the applicable exit gesture.
     pub cycles: usize,
 }
 
@@ -162,27 +164,46 @@ pub enum CarouselExit {
     Completed,
 }
 
-/// Which operator gesture dismisses an artifact carousel.
+/// What one product-carousel dwell changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProductDwell {
+    None,
+    DensityChanged,
+    Exit(CarouselExit),
+}
+
+/// Which operator gesture dismisses a legacy/diagnostic artifact carousel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CarouselPolicy {
-    /// Either key down is enough (signed artifacts).
+    /// Either key down is enough (legacy signed artifacts).
     AnyKey,
-    /// K2 continues scanning; the two-key chord also confirms (pairing replies).
+    /// K2 continues scanning; the two-key chord also confirms (legacy pairing replies).
     Pairing,
-    /// Only the deliberate two-key chord is enough (account exports).
+    /// Only the deliberate two-key chord is enough (static-text exports).
     Chord,
 }
 
-/// Account exports are watched while another party copies them: one key cannot dismiss them.
+/// Static-text exports are watched while another party copies them: one key cannot dismiss them.
 const EXPORT_CAROUSEL_POLICY: CarouselPolicy = CarouselPolicy::Chord;
 
-/// Pairing replies keep the scan page's records alive until the operator continues with K2 or
-/// confirms with a chord; other signed artifacts may be dismissed with either key. Account
-/// exports bypass this helper and use [`CarouselPolicy::Chord`] directly.
+/// Legacy pairing replies keep the scan page's records alive until the operator continues with
+/// K2 or confirms with a chord; other legacy signed artifacts may be dismissed with either key.
+/// Product UR screens bypass this policy and use [`product_qr_screen`].
 fn carousel_policy(type_name: &str) -> CarouselPolicy {
     match type_name {
         "xmr-keyimage" => CarouselPolicy::Pairing,
         _ => CarouselPolicy::AnyKey,
+    }
+}
+
+/// Select the control-policy screen for an immediate product UR artifact.
+///
+/// This is product-only. Legacy/diagnostic carousels continue to use
+/// [`carousel_policy`] unchanged.
+fn product_qr_screen(type_name: &str) -> QrScreenKind {
+    match type_name {
+        "xmr-keyimage" => QrScreenKind::KeyImages,
+        _ => QrScreenKind::SignedTx,
     }
 }
 
@@ -212,7 +233,7 @@ fn carousel_exit(
 
 /// Default dwell per frame: 120 ms.
 pub const DEFAULT_DWELL_MS: u64 = 120;
-/// Default number of passes over the frame set: until a key is pressed.
+/// Default number of passes over the frame set: until the applicable exit gesture.
 ///
 /// The artifact on the glass exists to be **scanned by the other party**, so the set has to stay
 /// up until the operator says otherwise. A fixed number of passes is a measurement run's
@@ -1328,6 +1349,8 @@ pub struct LuckyFoxCarrier {
     last_carousel_exit: Option<CarouselExit>,
     /// How the panel carousel runs (`--dwell-ms` / `--cycles`).
     playback: Playback,
+    /// Runtime density/speed selection for the three product UR screens.
+    qr_controls: QrControls,
 }
 
 impl LuckyFoxCarrier {
@@ -1356,6 +1379,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            qr_controls: QrControls::default(),
         }
     }
 
@@ -1453,6 +1477,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            qr_controls: QrControls::default(),
         })
     }
 
@@ -1505,6 +1530,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            qr_controls: QrControls::default(),
         }
     }
 
@@ -1533,6 +1559,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            qr_controls: QrControls::default(),
         }
     }
 
@@ -1562,6 +1589,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            qr_controls: QrControls::default(),
         }
     }
 
@@ -1646,21 +1674,21 @@ impl LuckyFoxCarrier {
 
     /// Present a signed artifact retained by [`Carrier::sign_finished`], if there is one.
     ///
-    /// The caller invokes this only after dropping its key session. Signed artifacts always
-    /// use the any-key policy, even when their UR type would have selected another policy.
-    /// The retained payload remains inside [`Zeroizing`] until presentation returns, then is
-    /// wiped on drop; a second call without a new deferred artifact does nothing. Returns the
-    /// presented type name only when presentation produced frames.
+    /// The caller invokes this only after dropping its key session. Deferred signed
+    /// artifacts use the `SignedTx` QR controls even when their UR type would have
+    /// selected another immediate-product screen. The retained payload remains inside
+    /// [`Zeroizing`] until presentation returns, then is wiped on drop; a second call
+    /// without a new deferred artifact does nothing. Returns the presented type name
+    /// only when presentation produced frames.
     pub fn flush_deferred_emit(&mut self) -> Option<String> {
         self.defer_next_emit = false;
         let (type_name, bytes) = self.deferred.take()?;
-        self.present_out_with(
+        self.present_product_out(
             &OutPiece {
                 type_name: &type_name,
                 bytes: bytes.as_slice(),
             },
-            CarouselPolicy::AnyKey,
-            true,
+            QrScreenKind::SignedTx,
         );
         self.frames.is_some().then_some(type_name)
     }
@@ -1754,20 +1782,20 @@ impl LuckyFoxCarrier {
         frames.is_some()
     }
 
-    /// Present a raw account-export payload through the existing UR carousel.
+    /// Present a raw account-export payload through the product UR carousel.
     ///
-    /// Account exports are operator-paced and dismissible only by the two-key chord, regardless
-    /// of their UR type. Returns false when framing or rendering fails.
+    /// Account exports use the `ExportUr` QR controls: short keys adjust the selected
+    /// density/speed level, the chord changes mode, and long K1 returns home. Returns
+    /// false when framing or rendering fails.
     pub fn present_export_ur(&mut self, type_name: &str, payload: &[u8]) -> bool {
         self.frames = None;
         self.last_carousel_exit = None;
-        self.present_out_with(
+        self.present_product_out(
             &OutPiece {
                 type_name,
                 bytes: payload,
             },
-            EXPORT_CAROUSEL_POLICY,
-            true,
+            QrScreenKind::ExportUr,
         );
         self.frames.is_some()
     }
@@ -2253,6 +2281,42 @@ impl LuckyFoxCarrier {
         self.last_carousel_exit = last_carousel_exit;
     }
 
+    /// Present one product UR artifact with its screen-specific controls.
+    ///
+    /// Headless platforms keep their existing non-interactive behavior. Only the board
+    /// path consumes keys, and it never uses the legacy any-key/chord dismissal policy.
+    fn present_product_out(&mut self, out: &OutPiece<'_>, screen: QrScreenKind) {
+        let playback = self.playback;
+        let (frames, last_carousel_exit) = match &mut self.platform {
+            Platform::Dump { .. } => {
+                eprintln!("emit: no panel here (--dump-pages never signs, so this is a bug)");
+                (None, None)
+            }
+            Platform::DumpFrames => (Self::print_frames_with(out, true), None),
+            Platform::DryRun { .. } => {
+                let frames = Self::print_frames_with(out, true);
+                let exit = frames.is_some().then_some(CarouselExit::Chord);
+                (frames, exit)
+            }
+            Platform::Board { panel, keys } => {
+                let result = Self::run_product_carousel(
+                    panel,
+                    keys,
+                    out,
+                    playback,
+                    screen,
+                    &mut self.qr_controls,
+                );
+                match result {
+                    Some((frames, exit)) => (Some(frames), Some(exit)),
+                    None => (None, None),
+                }
+            }
+        };
+        self.frames = frames;
+        self.last_carousel_exit = last_carousel_exit;
+    }
+
     /// Run the frame set on the glass: each frame drawn for `playback.dwell_ms`, the set
     /// repeated `playback.cycles` times (0 = until the policy's dismissing gesture), one log
     /// line per frame.
@@ -2367,6 +2431,192 @@ impl LuckyFoxCarrier {
         }
     }
 
+    /// Run a product frame set with runtime density/speed controls.
+    ///
+    /// Product playback keeps [`Playback::cycles`] semantics: zero watches fresh key
+    /// events until Home/Continue (or a key failure), while a fixed cycle count sleeps
+    /// each speed-selected dwell and completes without interaction. Density changes
+    /// rebuild the carousel and redraw frame one; speed changes affect later dwells only.
+    fn run_product_carousel(
+        panel: &mut Panel,
+        keys: &mut Keys,
+        out: &OutPiece<'_>,
+        playback: Playback,
+        screen: QrScreenKind,
+        controls: &mut QrControls,
+    ) -> Option<(usize, CarouselExit)> {
+        let started = Instant::now();
+        let mut carousel = match Carousel::new_product_with_density(
+            out.type_name,
+            out.bytes,
+            controls.density(),
+        ) {
+            Ok(carousel) => carousel,
+            Err(error) => {
+                eprintln!("{}", error.message());
+                return None;
+            }
+        };
+        let mut frames = carousel.frames();
+        if !Self::settle_product_keys(keys) {
+            eprintln!("carousel: keys did not settle before product presentation");
+            return None;
+        }
+        let until = match screen {
+            QrScreenKind::KeyImages => "until Home/Continue",
+            QrScreenKind::SignedTx | QrScreenKind::ExportUr | QrScreenKind::ExportText => {
+                "until Home"
+            }
+        };
+        eprintln!(
+            "carousel: {frames} frame(s) of <= {} B (ur:{}), dwell {} ms, {}",
+            carousel.fragment_len(),
+            out.type_name,
+            speed_dwell_ms(controls.speed()),
+            match playback.cycles {
+                0 => until.to_owned(),
+                1 => String::from("1 cycle"),
+                cycles => format!("{cycles} cycles"),
+            }
+        );
+
+        let mut passes = 0usize;
+        let mut force_repaint = false;
+        'passes: loop {
+            let first_pass = passes == 0;
+            let repaint = first_pass || frames > 1;
+            let mut frame_index = 0;
+            while frame_index < frames {
+                if repaint || force_repaint {
+                    force_repaint = false;
+                    let drawn = match carousel.draw(panel) {
+                        Ok(drawn) => drawn,
+                        Err(error) => {
+                            eprintln!("{}", error.message());
+                            return None;
+                        }
+                    };
+                    if first_pass {
+                        println!(
+                            "frame {}/{frames} chars={} version={} modules={} px={}",
+                            drawn.index, drawn.chars, drawn.version, drawn.modules, drawn.px
+                        );
+                    }
+                    if let Err(error) = panel.show() {
+                        eprintln!("panel: {error}");
+                        return None;
+                    }
+                }
+                let watch = match playback.cycles {
+                    0 => Some(&mut *keys),
+                    _ => None,
+                };
+                match Self::product_dwell(
+                    speed_dwell_ms(controls.speed()),
+                    watch,
+                    screen,
+                    controls,
+                    &mut carousel,
+                ) {
+                    ProductDwell::None => {}
+                    ProductDwell::DensityChanged => {
+                        frames = carousel.frames();
+                        force_repaint = true;
+                        continue 'passes;
+                    }
+                    ProductDwell::Exit(exit) => {
+                        let exit = Self::settle_product_exit(keys, exit);
+                        eprintln!(
+                            "carousel: exit={exit:?} elapsed_ms={}",
+                            started.elapsed().as_millis()
+                        );
+                        return Some((frames, exit));
+                    }
+                }
+                frame_index += 1;
+            }
+            passes += 1;
+            if playback.cycles != 0 && passes >= playback.cycles {
+                let exit = Self::settle_product_exit(keys, CarouselExit::Completed);
+                eprintln!(
+                    "carousel: exit={exit:?} elapsed_ms={}",
+                    started.elapsed().as_millis()
+                );
+                return Some((frames, exit));
+            }
+        }
+    }
+
+    /// Log the live product control state after a density/speed/mode change.
+    fn log_product_controls(event: QrControlEvent, controls: &QrControls, carousel: &Carousel<'_>) {
+        eprintln!(
+            "carousel: {event:?} density={:?} speed={:?} mode={:?} frames={}",
+            controls.density(),
+            controls.speed(),
+            controls.mode(),
+            carousel.frames()
+        );
+    }
+
+    /// Spend one product frame's dwell consuming only fresh key events.
+    fn product_dwell(
+        dwell_ms: u64,
+        watch: Option<&mut Keys>,
+        screen: QrScreenKind,
+        controls: &mut QrControls,
+        carousel: &mut Carousel<'_>,
+    ) -> ProductDwell {
+        let Some(keys) = watch else {
+            thread::sleep(Duration::from_millis(dwell_ms));
+            return ProductDwell::None;
+        };
+        let deadline = Instant::now() + Duration::from_millis(dwell_ms);
+        while Instant::now() < deadline {
+            match keys.sample() {
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("keys: {error}");
+                    return ProductDwell::Exit(CarouselExit::Cancel);
+                }
+            }
+            let mut density_changed = false;
+            while let Some(input) = keys.pending() {
+                let Some(control) = map_input(input) else {
+                    continue;
+                };
+                let event = controls.apply(screen, control);
+                match event {
+                    QrControlEvent::None => {}
+                    QrControlEvent::DensityChanged(level) => {
+                        if let Err(error) = carousel.set_density(level) {
+                            eprintln!("{}", error.message());
+                            return ProductDwell::Exit(CarouselExit::Cancel);
+                        }
+                        Self::log_product_controls(
+                            QrControlEvent::DensityChanged(level),
+                            controls,
+                            carousel,
+                        );
+                        density_changed = true;
+                    }
+                    QrControlEvent::SpeedChanged(_) => {
+                        Self::log_product_controls(event, controls, carousel);
+                    }
+                    QrControlEvent::ModeChanged(_) => {
+                        Self::log_product_controls(event, controls, carousel);
+                    }
+                    QrControlEvent::Home => return ProductDwell::Exit(CarouselExit::Cancel),
+                    QrControlEvent::Continue => return ProductDwell::Exit(CarouselExit::Next),
+                }
+            }
+            if density_changed {
+                return ProductDwell::DensityChanged;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        ProductDwell::None
+    }
+
     /// Spend one frame's dwell on the glass.
     ///
     /// With `watch` the wait is sampled every 10 ms. Pending gesture events are drained on
@@ -2447,6 +2697,46 @@ impl LuckyFoxCarrier {
             thread::sleep(Duration::from_millis(10));
         }
         while keys.pending().is_some() {}
+    }
+
+    /// Settle product-page keys without letting a stale single-key gesture leak forward.
+    ///
+    /// The longer deadline covers a real hold threshold plus the ordinary settle window.
+    /// Pending events are drained on every sample, and success requires an observed sample
+    /// with both keys released. Timeout or I/O failure is fail-closed.
+    fn settle_product_keys(keys: &mut Keys) -> bool {
+        let deadline =
+            Instant::now() + Duration::from_millis(CANCEL_HOLD_MS as u64 + SETTLE_KEYS_MS);
+        loop {
+            match keys.sample() {
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("keys: {error}");
+                    while keys.pending().is_some() {}
+                    return false;
+                }
+            }
+            while keys.pending().is_some() {}
+            let state = keys.state();
+            if !state.k1_down && !state.k2_down {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Settle keys after a product exit, downgrading Continue when the handoff is unsafe.
+    fn settle_product_exit(keys: &mut Keys, exit: CarouselExit) -> CarouselExit {
+        if Self::settle_product_keys(keys) {
+            exit
+        } else if exit == CarouselExit::Next {
+            CarouselExit::Cancel
+        } else {
+            exit
+        }
     }
 
     /// The headless answer: turn the page while there is one, then `then`.
@@ -2718,9 +3008,9 @@ impl Carrier for LuckyFoxCarrier {
     /// Then the artifact leaves as what a wallet can actually scan:
     ///
     /// * [`Platform::Board`] runs [`crate::carousel::Carousel`] on the panel -- every frame
-    ///   drawn for `dwell_ms`, the set repeated `cycles` times (0 = until a key is pressed),
-    ///   one log line per frame. The last frame stays on the glass, so what the operator is
-    ///   left looking at is the artifact itself.
+    ///   drawn for its legacy or speed-selected dwell, the set repeated `cycles` times (0 =
+    ///   until the applicable exit gesture), one log line per frame. The last frame stays on
+    ///   the glass, so what the operator is left looking at is the artifact itself.
     /// * [`Platform::DumpFrames`] prints the frame texts, one per line, then `frames: N`.
     /// * [`Platform::Dump`] has no panel to run anything on, and `--dump-pages` stops before
     ///   signing, so this cannot be reached by construction; it says so instead of inventing
@@ -2737,7 +3027,7 @@ impl Carrier for LuckyFoxCarrier {
         }
         let product = self.product_mode;
         if product {
-            self.present_out_with(out, carousel_policy(out.type_name), true);
+            self.present_product_out(out, product_qr_screen(out.type_name));
         } else {
             self.present_out(out, carousel_policy(out.type_name));
         }
@@ -2753,6 +3043,10 @@ mod tests {
     use crate::product::ProductUiState;
     use crate::scan::TextAction;
     use shlosilo::types::key_session::KeySession;
+    use shlosilo_flux_shell::qr_controls::{
+        AdjustMode, DensityLevel, QrControlEvent, QrControlInput, QrControls, QrScreenKind,
+        SpeedLevel,
+    };
 
     #[test]
     fn scan_repaint_throttle_waits_for_the_interval() {
@@ -2916,7 +3210,12 @@ mod tests {
 
     /// A board carousel that draws one complete pass and cannot wait for input forever.
     fn one_cycle() -> LuckyFoxCarrier {
-        detached().with_playback(Playback {
+        LuckyFoxCarrier::new(
+            Panel::detached(),
+            Keys::detached_scripted(vec![KeyState::default(); 2]),
+            RequestSource::none(),
+        )
+        .with_playback(Playback {
             dwell_ms: 0,
             cycles: 1,
         })
@@ -2944,7 +3243,7 @@ mod tests {
             ] {
                 let mut carrier = LuckyFoxCarrier::new(
                     Panel::detached_ok(),
-                    Keys::detached(),
+                    Keys::detached_scripted(vec![KeyState::default(); 2]),
                     RequestSource::none(),
                 )
                 .with_playback(Playback {
@@ -2973,7 +3272,7 @@ mod tests {
     fn product_export_ur_uses_multipart_shape() {
         let mut carrier = LuckyFoxCarrier::new(
             Panel::detached_ok(),
-            Keys::detached(),
+            Keys::detached_scripted(vec![KeyState::default(); 2]),
             RequestSource::none(),
         )
         .with_playback(Playback {
@@ -3141,6 +3440,521 @@ mod tests {
             "stale held levels dismissed the pairing carousel with {} scripted samples left",
             keys.scripted_remaining()
         );
+    }
+
+    #[test]
+    fn product_qr_screen_dispatch_and_key_table_match_d5() {
+        assert_eq!(product_qr_screen("xmr-keyimage"), QrScreenKind::KeyImages);
+        for type_name in ["xmr-txsigned", "crypto-psbt", "eth-signature", "xmr-output"] {
+            assert_eq!(
+                product_qr_screen(type_name),
+                QrScreenKind::SignedTx,
+                "{type_name}"
+            );
+        }
+
+        for kind in [
+            QrScreenKind::SignedTx,
+            QrScreenKind::ExportUr,
+            QrScreenKind::KeyImages,
+        ] {
+            let mut controls = QrControls::default();
+            assert_eq!(
+                controls.apply(kind, QrControlInput::Decrease),
+                QrControlEvent::DensityChanged(DensityLevel::L2),
+                "{kind:?} short K1"
+            );
+            assert_eq!(
+                controls.apply(kind, QrControlInput::Increase),
+                QrControlEvent::DensityChanged(DensityLevel::L3),
+                "{kind:?} short K2"
+            );
+            assert_eq!(
+                controls.apply(kind, QrControlInput::ToggleMode),
+                QrControlEvent::ModeChanged(AdjustMode::Speed),
+                "{kind:?} chord"
+            );
+            assert_eq!(
+                controls.apply(kind, QrControlInput::Home),
+                QrControlEvent::Home,
+                "{kind:?} long K1"
+            );
+            assert_eq!(
+                controls.apply(kind, QrControlInput::Continue),
+                if kind == QrScreenKind::KeyImages {
+                    QrControlEvent::Continue
+                } else {
+                    QrControlEvent::None
+                },
+                "{kind:?} long K2"
+            );
+        }
+    }
+
+    fn product_payload(len: usize) -> Vec<u8> {
+        (0..len).map(|index| (index % 251) as u8).collect()
+    }
+
+    fn expected_product_frame(payload: &[u8], density: DensityLevel, index: usize) -> Vec<u8> {
+        let mut carousel = Carousel::new_product_with_density("xmr-txsigned", payload, density)
+            .expect("the expected product artifact is framable");
+        for _ in 1..index {
+            carousel.next_frame().expect("the expected prior frame");
+        }
+        let mut panel = Panel::detached();
+        carousel.draw(&mut panel).expect("the expected frame draws");
+        panel.frame().to_vec()
+    }
+
+    #[test]
+    fn product_carousel_real_keys_ignore_stale_chord_and_restart_density_at_frame_one() {
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(vec![both, idle, idle, k1, idle]);
+        let payload = product_payload(2_000);
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: &payload,
+        };
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+
+        let (frames, exit) = LuckyFoxCarrier::run_product_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::SignedTx,
+            &mut controls,
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(exit, CarouselExit::Cancel, "the scripted key stream ended");
+        assert_ne!(
+            exit,
+            CarouselExit::Chord,
+            "a product chord must not dismiss"
+        );
+        assert_ne!(exit, CarouselExit::AnyKey, "a product tap must not dismiss");
+        assert!(
+            frames > 1,
+            "the density change must rebuild a multi-frame set"
+        );
+        assert_eq!(controls.density(), DensityLevel::L2);
+        assert_eq!(controls.mode(), AdjustMode::Density);
+        assert_eq!(
+            panel.frame(),
+            expected_product_frame(&payload, DensityLevel::L2, 1).as_slice(),
+            "a density change must redraw frame one of the rebuilt set"
+        );
+    }
+
+    #[test]
+    fn product_dwell_speed_change_does_not_rebuild_the_carousel() {
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut samples = vec![both, idle, k2, idle];
+        samples.extend(vec![idle; 20]);
+        let mut keys = Keys::detached_scripted(samples);
+        let payload = product_payload(2_000);
+        let mut carousel =
+            Carousel::new_product_with_density("xmr-txsigned", &payload, DensityLevel::L3)
+                .expect("the product artifact is framable");
+        let (_, first) = carousel.next_frame().expect("the first frame");
+        assert_eq!(first.index, 1);
+        let mut controls = QrControls::default();
+
+        assert_eq!(
+            LuckyFoxCarrier::product_dwell(
+                120,
+                Some(&mut keys),
+                QrScreenKind::SignedTx,
+                &mut controls,
+                &mut carousel,
+            ),
+            ProductDwell::None
+        );
+        assert_eq!(controls.mode(), AdjustMode::Speed);
+        assert_eq!(controls.speed(), SpeedLevel::L3);
+        assert_eq!(controls.density(), DensityLevel::L3);
+        let (_, second) = carousel.next_frame().expect("the second frame");
+        assert_eq!(
+            second.index, 2,
+            "a speed change must not rebuild the carousel at frame one"
+        );
+    }
+
+    #[test]
+    fn product_key_settle_drains_stale_press_and_release() {
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(vec![k1, idle]);
+
+        assert!(LuckyFoxCarrier::settle_product_keys(&mut keys));
+        assert_eq!(keys.state(), idle);
+        assert!(keys.pending().is_none());
+    }
+
+    #[test]
+    fn product_key_settle_times_out_on_a_stuck_key() {
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let mut keys = Keys::detached_scripted(vec![k1; 300]);
+        let started = Instant::now();
+
+        assert!(!LuckyFoxCarrier::settle_product_keys(&mut keys));
+        assert!(started.elapsed() >= Duration::from_millis(CANCEL_HOLD_MS as u64 + SETTLE_KEYS_MS));
+        assert!(keys.pending().is_none());
+    }
+
+    #[test]
+    fn product_exit_settle_downgrades_next_when_keys_do_not_settle() {
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(vec![idle]);
+        assert_eq!(
+            LuckyFoxCarrier::settle_product_exit(&mut keys, CarouselExit::Next),
+            CarouselExit::Next
+        );
+
+        let mut keys = Keys::detached_scripted(Vec::new());
+        assert_eq!(
+            LuckyFoxCarrier::settle_product_exit(&mut keys, CarouselExit::Next),
+            CarouselExit::Cancel
+        );
+    }
+
+    #[test]
+    fn product_carousel_unsettled_start_fails_closed_without_drawing() {
+        for cycles in [0, 1] {
+            let mut panel = Panel::detached_ok();
+            let before = panel.frame().to_vec();
+            let mut keys = Keys::detached_scripted(Vec::new());
+            let out = OutPiece {
+                type_name: "xmr-txsigned",
+                bytes: b"signed artifact",
+            };
+            let mut controls = QrControls::default();
+
+            let result = LuckyFoxCarrier::run_product_carousel(
+                &mut panel,
+                &mut keys,
+                &out,
+                Playback {
+                    dwell_ms: 120,
+                    cycles,
+                },
+                QrScreenKind::SignedTx,
+                &mut controls,
+            );
+
+            assert!(
+                result.is_none(),
+                "cycles={cycles}: startup must report failure"
+            );
+            assert_eq!(panel.frame(), before.as_slice());
+            assert_eq!(controls.density(), DensityLevel::L3);
+        }
+    }
+
+    #[test]
+    fn product_export_ur_unsettled_start_reports_failure_without_drawing() {
+        let mut carrier = LuckyFoxCarrier::new(
+            Panel::detached_ok(),
+            Keys::detached_scripted(Vec::new()),
+            RequestSource::none(),
+        );
+        carrier.product_mode = true;
+        let before = {
+            let Platform::Board { panel, .. } = &carrier.platform else {
+                unreachable!("this test constructed a board carrier")
+            };
+            panel.frame().to_vec()
+        };
+
+        assert!(!carrier.present_export_ur("xmr-output", b"account export"));
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert_eq!(panel.frame(), before.as_slice());
+    }
+
+    #[test]
+    fn deferred_flush_unsettled_start_reports_failure_without_drawing() {
+        let mut carrier = LuckyFoxCarrier::new(
+            Panel::detached_ok(),
+            Keys::detached_scripted(Vec::new()),
+            RequestSource::none(),
+        );
+        carrier.product_mode = true;
+        Carrier::sign_finished(&mut carrier);
+        carrier.emit(&OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: b"signed artifact",
+        });
+        assert!(carrier.has_deferred_emit());
+        assert_eq!(carrier.frames(), None);
+        let before = {
+            let Platform::Board { panel, .. } = &carrier.platform else {
+                unreachable!("this test constructed a board carrier")
+            };
+            panel.frame().to_vec()
+        };
+
+        assert_eq!(carrier.flush_deferred_emit(), None);
+        assert!(!carrier.has_deferred_emit());
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+        assert_eq!(carrier.emits(), 1);
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert_eq!(panel.frame(), before.as_slice());
+    }
+
+    #[test]
+    fn product_carousel_settles_stale_k1_release_before_fresh_tap() {
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(vec![k1, idle, idle, k1, idle]);
+        keys.sample().expect("the stale K1 press");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let payload = product_payload(2_000);
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: &payload,
+        };
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+
+        let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::SignedTx,
+            &mut controls,
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(exit, CarouselExit::Cancel);
+        assert_eq!(
+            controls.density(),
+            DensityLevel::L2,
+            "only the fresh tap adjusts"
+        );
+        assert_eq!(controls.mode(), AdjustMode::Density);
+        assert_eq!(keys.state(), idle);
+        assert!(keys.pending().is_none());
+    }
+
+    #[test]
+    fn product_carousel_settles_stale_k2_hold_before_fresh_tap() {
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(vec![k2, k2, idle, k1, idle]);
+        keys.sample().expect("the stale K2 press");
+        std::thread::sleep(std::time::Duration::from_millis(
+            CANCEL_HOLD_MS as u64 + 100,
+        ));
+        keys.sample().expect("the stale K2 hold");
+        let payload = product_payload(2_000);
+        let out = OutPiece {
+            type_name: "xmr-keyimage",
+            bytes: &payload,
+        };
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+
+        let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::KeyImages,
+            &mut controls,
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(
+            exit,
+            CarouselExit::Cancel,
+            "the stale K2Hold must not Continue"
+        );
+        assert_eq!(
+            controls.density(),
+            DensityLevel::L2,
+            "only the fresh tap adjusts"
+        );
+        assert_eq!(controls.mode(), AdjustMode::Density);
+        assert_eq!(keys.state(), idle);
+        assert!(keys.pending().is_none());
+    }
+
+    fn product_hold_samples(key: KeyState) -> Vec<KeyState> {
+        let mut samples = Vec::with_capacity(212);
+        samples.push(KeyState::default());
+        samples.extend(vec![key; 210]);
+        samples.push(KeyState::default());
+        samples
+    }
+
+    #[test]
+    fn product_carousel_k1_hold_cancels_and_settles_keys() {
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(product_hold_samples(k1));
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: b"signed artifact",
+        };
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+
+        let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::SignedTx,
+            &mut controls,
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(exit, CarouselExit::Cancel);
+        assert_eq!(
+            controls.density(),
+            DensityLevel::L3,
+            "a hold must not tap first"
+        );
+        assert_eq!(keys.state(), idle);
+        assert!(keys.pending().is_none());
+        assert_eq!(keys.scripted_remaining(), 0);
+    }
+
+    #[test]
+    fn product_carousel_keyimages_k2_hold_continues_and_settles_keys() {
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(product_hold_samples(k2));
+        let out = OutPiece {
+            type_name: "xmr-keyimage",
+            bytes: b"pairing reply",
+        };
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+
+        let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::KeyImages,
+            &mut controls,
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(exit, CarouselExit::Next);
+        assert_eq!(
+            controls.density(),
+            DensityLevel::L3,
+            "a hold must not tap first"
+        );
+        assert_eq!(keys.state(), idle);
+        assert!(keys.pending().is_none());
+        assert_eq!(keys.scripted_remaining(), 0);
+    }
+
+    #[test]
+    fn product_carousel_signedtx_k2_hold_is_noop_until_script_exhaustion() {
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(product_hold_samples(k2));
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: b"signed artifact",
+        };
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+
+        let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::SignedTx,
+            &mut controls,
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(exit, CarouselExit::Cancel, "the scripted key stream ended");
+        assert_eq!(
+            controls.density(),
+            DensityLevel::L3,
+            "a hold must not tap first"
+        );
+        assert_eq!(controls.speed(), SpeedLevel::L2);
+        assert_eq!(controls.mode(), AdjustMode::Density);
+        assert_eq!(keys.state(), idle);
+        assert!(keys.pending().is_none());
+        assert_eq!(keys.scripted_remaining(), 0);
     }
 
     #[test]
