@@ -11,10 +11,14 @@
 //!   by its own bytes rather than by where it sat in the cycle;
 //! * a rung is the **largest payload that still fits that version at ECC=L**, found by asking the
 //!   encoder itself rather than from a capacity table (a table drifts, the encoder cannot);
-//! * px/module stays 1 (`qr::MODULE_PX`), so the one variable is the version — the glass decides
-//!   how big the symbol is, which is the question being measured.
+//! * the legacy [`plan`] keeps px/module at 1 (`qr::MODULE_PX`), so its only variable is the
+//!   version. [`density_rungs`] instead uses the production D1/D2/D3 geometry and
+//!   [`QrFrame::encode_scaled`] for the controls demo.
+
+use qrcodegen_no_heap::Version;
 
 use crate::qr::QrFrame;
+use crate::qr_controls::{density_label, density_spec, DensityLevel};
 
 /// One rung: a symbol version, the module count it lands on, and the payload that fills it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +26,104 @@ pub struct Rung {
     pub version: u8,
     pub modules: usize,
     pub chars: usize,
+}
+
+/// One product density rung: the frozen D1/D2/D3 geometry plus the text that fills it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DensityRung {
+    pub level: DensityLevel,
+    pub version: u8,
+    pub modules: usize,
+    pub module_px: usize,
+    pub chars: usize,
+}
+
+impl DensityRung {
+    /// The labelled, capacity-filling payload carried by this rung.
+    pub fn text(&self) -> String {
+        density_text(self.level, self.version, self.chars)
+    }
+
+    /// Re-encode this rung through the production scaled path.
+    pub fn frame(&self) -> QrFrame {
+        QrFrame::encode_scaled(&self.text(), self.version, self.module_px)
+            .expect("a planned density rung re-encodes")
+    }
+}
+
+/// The payload head that makes a decoded controls-demo frame self-identifying.
+fn density_head(level: DensityLevel, version: u8) -> String {
+    let rung_id = match level {
+        DensityLevel::L1 => 1,
+        DensityLevel::L2 => 2,
+        DensityLevel::L3 => 3,
+    };
+    format!(
+        "ur:crypto-psbt/1-1/{}V{version:02}-{rung_id}/",
+        density_label(level)
+    )
+}
+
+/// The payload a density rung carries: a UR-shaped head padded with bytewords alphabet.
+fn density_text(level: DensityLevel, version: u8, chars: usize) -> String {
+    let mut text = density_head(level, version);
+    while text.len() < chars {
+        text.push('a');
+    }
+    text.truncate(chars);
+    text
+}
+
+/// Plan the production D1/D2/D3 geometry at its exact encoder-derived capacity.
+///
+/// The geometry comes from `qr_controls::density_spec`; the capacity comes from binary-searching
+/// `QrFrame::encode_scaled`. The search ceiling is the encoder's own maximum text buffer, not a
+/// hand-maintained per-version capacity table.
+pub fn density_rungs() -> Vec<DensityRung> {
+    let max_chars = Version::MAX.buffer_len();
+    let mut rungs = Vec::new();
+    for level in [DensityLevel::L1, DensityLevel::L2, DensityLevel::L3] {
+        let spec = density_spec(level);
+        let head = density_head(level, spec.version).len();
+        let mut lo = head;
+        let mut hi = max_chars;
+        let mut best: Option<usize> = None;
+        while lo <= hi {
+            let mid = (lo + hi) / 2;
+            match QrFrame::encode_scaled(
+                &density_text(level, spec.version, mid),
+                spec.version,
+                spec.module_px,
+            ) {
+                Ok(_) => {
+                    best = Some(mid);
+                    lo = mid + 1;
+                }
+                Err(_) => {
+                    if mid == 0 {
+                        break;
+                    }
+                    hi = mid - 1;
+                }
+            }
+        }
+        if let Some(chars) = best {
+            if let Ok(frame) = QrFrame::encode_scaled(
+                &density_text(level, spec.version, chars),
+                spec.version,
+                spec.module_px,
+            ) {
+                rungs.push(DensityRung {
+                    level,
+                    version: frame.version(),
+                    modules: frame.modules(),
+                    module_px: frame.module_px(),
+                    chars,
+                });
+            }
+        }
+    }
+    rungs
 }
 
 /// The payload a rung carries: a UR-shaped head that names its version, padded to `chars`.
@@ -128,6 +230,88 @@ mod tests {
         assert_eq!(text.len(), rung.chars);
         // One character more must overflow v25 at ECC=L: this is what "fills it" means.
         assert!(QrFrame::encode_version(&text_for(25, rung.chars + 1), 25).is_err());
+    }
+
+    /// The product geometry is owned by `qr_controls::density_spec`; the ladder only
+    /// asks the production scaled encoder to fill each exact version.
+    #[test]
+    fn density_rungs_match_the_production_geometry() {
+        use crate::qr_controls::{density_spec, DensityLevel};
+
+        let rungs = density_rungs();
+        let expected = [
+            (DensityLevel::L1, 5, 3),
+            (DensityLevel::L2, 10, 2),
+            (DensityLevel::L3, 25, 1),
+        ];
+        assert_eq!(rungs.len(), expected.len(), "{rungs:?}");
+        for (rung, (level, version, module_px)) in rungs.iter().zip(expected) {
+            let spec = density_spec(level);
+            assert_eq!(rung.level, level);
+            assert_eq!(rung.version, version, "{rung:?}");
+            assert_eq!(rung.version, spec.version, "{rung:?}");
+            assert_eq!(rung.module_px, module_px, "{rung:?}");
+            assert_eq!(rung.module_px, spec.module_px, "{rung:?}");
+            assert_eq!(rung.modules, 4 * usize::from(version) + 17);
+
+            let frame = rung.frame();
+            assert_eq!(frame.version(), rung.version);
+            assert_eq!(frame.modules(), rung.modules);
+            assert_eq!(frame.module_px(), rung.module_px);
+            assert!(frame.drawn_px() <= 128, "{rung:?}");
+        }
+    }
+
+    /// Capacity is measured through `QrFrame::encode_scaled`, not copied from a
+    /// hand-maintained table: the planned text fits and one more character does not.
+    #[test]
+    fn density_rungs_fill_the_exact_encoder_capacity() {
+        for rung in density_rungs() {
+            let text = rung.text();
+            assert_eq!(text.len(), rung.chars);
+            assert!(QrFrame::encode_scaled(&text, rung.version, rung.module_px).is_ok());
+
+            let mut longer = text;
+            longer.push('a');
+            assert!(
+                QrFrame::encode_scaled(&longer, rung.version, rung.module_px).is_err(),
+                "{} V{:02} must be full",
+                crate::qr_controls::density_label(rung.level),
+                rung.version
+            );
+        }
+    }
+
+    /// A decoded frame identifies its own density rung, exact version and stable numeric id.
+    #[test]
+    fn density_rungs_name_their_density_version_and_numeric_id() {
+        for (rung, tag) in density_rungs()
+            .iter()
+            .zip(["D1V05-1", "D2V10-2", "D3V25-3"])
+        {
+            let text = rung.text();
+            assert!(text.starts_with("ur:crypto-psbt/1-1/"), "{text}");
+            let start = text
+                .find(tag)
+                .unwrap_or_else(|| panic!("missing {tag}: {text}"));
+            assert_eq!(text.as_bytes()[start - 1], b'/', "{text}");
+            assert_eq!(text.as_bytes()[start + tag.len()], b'/', "{text}");
+            assert_eq!(text.len(), rung.chars);
+        }
+    }
+
+    /// Keep payload lengths distinct as a secondary attribution anchor; the skill analyzer
+    /// primarily cuts scenes and groups decodes by the slash-delimited tag.
+    #[test]
+    fn density_rungs_have_distinct_payload_lengths_as_secondary_anchor() {
+        let rungs = density_rungs();
+        let lengths: Vec<_> = rungs.iter().map(|rung| rung.chars).collect();
+        assert_eq!(lengths.len(), 3, "{rungs:?}");
+        for (index, left) in lengths.iter().enumerate() {
+            for right in &lengths[index + 1..] {
+                assert_ne!(left, right, "payload lengths must be distinct: {lengths:?}");
+            }
+        }
     }
 
     /// Versions the glass cannot draw are dropped rather than panicking the run.

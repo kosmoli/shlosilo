@@ -18,6 +18,9 @@
 //! shlosilo-flux-luckyfox --identity         # diagnostic identity page
 //! shlosilo-flux-luckyfox --panel-test       # white / black / checkerboard / border, 1 s each
 //! shlosilo-flux-luckyfox --keys                # live K1/K2 page + every key event with hold time
+//! shlosilo-flux-luckyfox --qr-ladder            # legacy 1 px/module version ladder
+//! shlosilo-flux-luckyfox --qr-controls-demo     # D1/D2/D3 product-density geometry ladder
+//!                       [--wait-key] [--hold-ms MS] [--gap-ms MS] [--cycles N]
 //! shlosilo-flux-luckyfox --carrier-demo        # one synthetic Page through the Carrier seam
 //! shlosilo-flux-luckyfox --capture-frame PATH  # N frames of raw NV12 luma from the camera
 //!                        [--frames N] [--device P] [--width W] [--height H]
@@ -181,7 +184,7 @@ mod rkaiq;
 mod scan;
 
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
@@ -207,6 +210,7 @@ use crate::memory::ShellMemory;
 use crate::panel::{chars_fit, clip_chars, text_width, Panel, CELL_H, HEIGHT, TEXT_MARGIN, WIDTH};
 use crate::preview::{ExposureControl, Preview, Sampling, Shutter};
 use crate::product::{ProductInput, ProductPage, ProductUiState};
+use crate::qr_controls::density_label;
 use crate::request::RequestSource;
 
 // The benchmark build times `draw` and `show` separately, so `paint` has no caller there.
@@ -225,6 +229,10 @@ const USAGE: &str =
        shlosilo-flux-luckyfox --product-dry-run SCRIPT [--rows N] [--network X] [--mfp M]
                               [--wire-view indexed|keyed]
        shlosilo-flux-luckyfox [--identity|--panel-test|--keys|--carrier-demo]
+       shlosilo-flux-luckyfox --qr-ladder [--rungs LIST] [--wait-key] [--hold-ms MS]
+                              [--gap-ms MS] [--cycles N]
+       shlosilo-flux-luckyfox --qr-controls-demo [--wait-key] [--hold-ms MS]
+                              [--gap-ms MS] [--cycles N]
        shlosilo-flux-luckyfox --capture-frame PATH [--frames N] [--device /dev/video11]
                               [--width W] [--height H]
        shlosilo-flux-luckyfox --preview [--device /dev/video11] [--sensor /dev/v4l-subdev2]
@@ -238,6 +246,9 @@ const USAGE: &str =
                               [--wire-view indexed|keyed]
        shlosilo-flux-luckyfox --dump-frames --in F --seed-hex H [--rows N] [--network X] [--mfp M]
                               [--wire-view indexed|keyed]
+
+cycles: diagnostic ladders use 0 = two-pass default; product/review carousels use
+        0 = until an exit gesture.
 
 networks: mainnet|testnet|regtest|monero-mainnet|monero-stagenet|monero-testnet
 
@@ -264,6 +275,11 @@ const DEFAULT_FRAMES: usize = 1;
 /// loop, and a run that quietly filled the board's flash would be the wrong default.
 const FRAMES_MAX: usize = 600;
 
+/// Controls-demo video defaults: two passes, four seconds per rung, 600 ms blank cuts.
+const QR_CONTROLS_DEMO_HOLD_MS: u64 = 4_000;
+const QR_CONTROLS_DEMO_GAP_MS: u64 = 600;
+const QR_CONTROLS_DEMO_CYCLES: usize = 2;
+
 /// LuckyFox's Unified review pagination is part of its presentation contract.
 const UNIFIED_REVIEW_ROWS: usize = 6;
 const UNIFIED_REVIEW_ROWS_ERROR: &str = "misconfigured: Unified review requires --rows 6";
@@ -288,6 +304,8 @@ enum Mode {
     /// The QR density ladder: one symbol version per rung, held for `--hold-ms`, so an operator
     /// video can measure which densities this glass actually delivers to a phone camera.
     QrLadder,
+    /// The production D1/D2/D3 geometry ladder, held for `--hold-ms`, for video attribution.
+    QrControlsDemo,
     /// The same pages, printed instead of drawn; no hardware, no signing.
     DumpPages,
     /// The signed artifact's UR frames, printed instead of shown; no hardware, no keys.
@@ -310,6 +328,7 @@ impl Mode {
             "--carrier-demo" => Mode::CarrierDemo,
             "--review" => Mode::Review,
             "--qr-ladder" => Mode::QrLadder,
+            "--qr-controls-demo" => Mode::QrControlsDemo,
             "--dump-pages" => Mode::DumpPages,
             "--dump-frames" => Mode::DumpFrames,
             "--preview" => Mode::Preview,
@@ -369,26 +388,27 @@ struct Options {
     master_fingerprint: Option<[u8; 4]>,
     /// `--dwell-ms`: how long one carousel frame stays on the glass.
     dwell_ms: u64,
-    /// `--cycles`: passes over the frame set; 0 = until a key is pressed.
+    /// `--cycles`: passes over the frame set. Diagnostic ladders map 0 to their two-pass
+    /// default; product/review carousels keep 0 = until an exit gesture.
     cycles: usize,
     /// `--rungs`: the symbol versions `--qr-ladder` shows (comma separated).
     rungs: Vec<u8>,
-    /// `--wait-key`: hold the ladder until a key is pressed.
+    /// `--wait-key`: hold a diagnostic ladder until a key is pressed.
     ///
     /// The operator has to be recording before the first rung appears, and a run that starts the
     /// moment the command returns is a race the operator loses (measured: the first run finished
     /// while the phone was still being pointed). With this, the protocol is "start recording,
     /// then press".
     wait_key: bool,
-    /// `--gap-ms`: blank glass between `--qr-ladder` rungs.
+    /// `--gap-ms`: blank glass between diagnostic-ladder rungs.
     ///
     /// A dark frame between rungs is what makes the recording segmentable: with no gap, the only
     /// signal for "the screen changed" is the symbol itself changing, and panel refresh noise
     /// splits the video into fragments that cannot be attributed (measured: a scene-cut pass
     /// produced 1-3 frame slivers and mislabelled whole rungs).
     gap_ms: Option<u64>,
-    /// `--hold-ms`: how long `--qr-ladder` holds one rung. The measurement protocol wants the
-    /// frame up long enough for a phone's autofocus hunting not to eat it, so the default is
+    /// `--hold-ms`: how long a diagnostic ladder holds one rung. The measurement protocol wants
+    /// the frame up long enough for a phone's autofocus hunting not to eat it, so the default is
     /// seconds rather than the carousel's 120 ms.
     hold_ms: Option<u64>,
     /// `--capture-frame`: the file the raw Y planes are appended to.
@@ -497,6 +517,7 @@ fn main() -> ExitCode {
         Mode::CarrierDemo => carrier_demo(),
         Mode::Review => review(&options),
         Mode::QrLadder => qr_ladder(&options),
+        Mode::QrControlsDemo => qr_controls_demo(&options),
         Mode::DumpPages => dump_pages(&options),
         Mode::DumpFrames => dump_frames(&options),
         Mode::CaptureFrame => capture_frame(&options),
@@ -725,7 +746,7 @@ fn parse<I: Iterator<Item = String>>(argv: I) -> Result<Options, ParseError> {
                 let raw = value(&mut arguments, "--cycles")?;
                 cycles = raw.parse::<usize>().map_err(|_| {
                     ParseError::Message(format!(
-                        "--cycles: {raw:?} is not a count (0 = until a key is pressed)"
+                        "--cycles: {raw:?} is not a count (0 is mode-dependent)"
                     ))
                 })?;
             }
@@ -968,7 +989,7 @@ fn panel_test() -> Result<ExitCode, String> {
 /// The report attributes decodes by the version tag inside each payload, so what this prints is
 /// the rung table a reader needs in order to map `V26P1` back to "121 modules, 1367 characters".
 /// Cycles default to 2 (the protocol wants >= 2 passes: phone autofocus hunts in bursts and can
-/// eat a whole pass), and `--cycles 0` means "until a key is pressed", like the carousel.
+/// eat a whole pass), and `--cycles 0` selects that same two-pass diagnostic default.
 fn qr_ladder(options: &Options) -> Result<ExitCode, String> {
     let requested: Vec<u8> = if options.rungs.is_empty() {
         // The versions this panel's decision actually turns on: what the pairing reply lands on
@@ -991,6 +1012,13 @@ fn qr_ladder(options: &Options) -> Result<ExitCode, String> {
     } else {
         options.cycles
     };
+    // Preflight before Panel::open or --wait-key: a bad count must not touch hardware.
+    let last_rung = cycles.checked_mul(rungs.len()).ok_or_else(|| {
+        format!(
+            "--qr-ladder: cycles {cycles} * {} rungs overflows usize",
+            rungs.len()
+        )
+    })?;
     println!(
         "qr-ladder: {} rung(s), hold {hold} ms, {cycles} cycle(s)",
         rungs.len()
@@ -1015,7 +1043,6 @@ fn qr_ladder(options: &Options) -> Result<ExitCode, String> {
         keys.next().map_err(|e| format!("keys: {e}"))?;
     }
     let started = Instant::now();
-    let last_rung = cycles * rungs.len();
     let mut shown = 0usize;
     for cycle in 0..cycles {
         for rung in &rungs {
@@ -1044,6 +1071,128 @@ fn qr_ladder(options: &Options) -> Result<ExitCode, String> {
         }
     }
     println!("qr-ladder: done ({cycles} cycle(s), nothing was signed)");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Resolve the controls demo's video timing, including its two-pass zero sentinel.
+fn qr_controls_demo_timing(options: &Options) -> (u64, u64, usize) {
+    (
+        options.hold_ms.unwrap_or(QR_CONTROLS_DEMO_HOLD_MS),
+        options.gap_ms.unwrap_or(QR_CONTROLS_DEMO_GAP_MS),
+        if options.cycles == 0 {
+            QR_CONTROLS_DEMO_CYCLES
+        } else {
+            options.cycles
+        },
+    )
+}
+
+/// Check the frame count before opening hardware or waiting for a key.
+fn qr_controls_demo_last_rung(cycles: usize, rung_count: usize) -> io::Result<usize> {
+    cycles.checked_mul(rung_count).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("--qr-controls-demo: cycles {cycles} * {rung_count} rungs overflows usize"),
+        )
+    })
+}
+
+/// Play the density ladder with injectable sleep and logging for exact host tests.
+fn run_qr_controls_demo(
+    panel: &mut Panel,
+    rungs: &[ladder::DensityRung],
+    hold: Duration,
+    gap: Duration,
+    cycles: usize,
+    mut sleep: impl FnMut(Duration),
+    mut log: impl FnMut(String),
+) -> io::Result<()> {
+    let last_rung = qr_controls_demo_last_rung(cycles, rungs.len())?;
+    let started = Instant::now();
+    let mut shown = 0usize;
+    for cycle in 0..cycles {
+        for rung in rungs {
+            let frame = rung.frame();
+            frame.blit(panel);
+            panel.show()?;
+            log(format!(
+                "shown: {}V{:02} modules={} module_px={} drawn_px={} chars={} cycle={}/{} t_ms={}",
+                density_label(rung.level),
+                rung.version,
+                rung.modules,
+                rung.module_px,
+                rung.modules * rung.module_px,
+                rung.chars,
+                cycle + 1,
+                cycles,
+                started.elapsed().as_millis()
+            ));
+            sleep(hold);
+            shown += 1;
+            // Blank cuts make rung boundaries unambiguous in the recording. The final frame
+            // stays on the glass so a completed run does not look like a dead panel.
+            if shown < last_rung {
+                panel.clear();
+                panel.show()?;
+                sleep(gap);
+            }
+        }
+    }
+    log(format!(
+        "qr-controls-demo: done ({cycles} cycle(s), nothing was signed)"
+    ));
+    Ok(())
+}
+
+/// The production D1/D2/D3 geometry ladder, held long enough for a phone video.
+///
+/// Each payload names its own density and exact version. The run only exercises density
+/// geometry: product speed remains a key-gesture and dwell-log check on the real QR pages.
+fn qr_controls_demo(options: &Options) -> Result<ExitCode, String> {
+    let rungs = ladder::density_rungs();
+    if rungs.is_empty() {
+        return Err(String::from(
+            "--qr-controls-demo: no product density fits this glass",
+        ));
+    }
+    let (hold, gap, cycles) = qr_controls_demo_timing(options);
+    // Preflight before Panel::open or --wait-key: a bad count must not touch hardware.
+    qr_controls_demo_last_rung(cycles, rungs.len()).map_err(|error| error.to_string())?;
+    println!(
+        "qr-controls-demo: {} rung(s), hold {hold} ms, gap {gap} ms, {cycles} cycle(s)",
+        rungs.len()
+    );
+    for (index, rung) in rungs.iter().enumerate() {
+        println!(
+            "rung {}/{}: {}V{:02} modules={} module_px={} drawn_px={} chars={}",
+            index + 1,
+            rungs.len(),
+            density_label(rung.level),
+            rung.version,
+            rung.modules,
+            rung.module_px,
+            rung.modules * rung.module_px,
+            rung.chars
+        );
+    }
+
+    let mut panel = Panel::open().map_err(|e| format!("panel: {e}"))?;
+    if options.wait_key {
+        let mut keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
+        println!("waiting: start recording, then press a key");
+        keys.next().map_err(|e| format!("keys: {e}"))?;
+    }
+
+    run_qr_controls_demo(
+        &mut panel,
+        &rungs,
+        Duration::from_millis(hold),
+        Duration::from_millis(gap),
+        cycles,
+        thread::sleep,
+        |line| println!("{line}"),
+    )
+    .map_err(|error| error.to_string())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -2658,6 +2807,140 @@ mod tests {
     /// The mode a flag selects, for the table above.
     fn flag_mode(flag: &str) -> Mode {
         Mode::from_flag(flag).expect("a mode flag")
+    }
+
+    #[test]
+    fn qr_controls_demo_reuses_ladder_timing_flags_with_video_defaults() {
+        let plain = parse_args(&["--qr-controls-demo"]).expect("a density geometry demo");
+        assert_eq!(plain.mode, Mode::QrControlsDemo);
+        assert!(!plain.wait_key);
+        assert_eq!(qr_controls_demo_timing(&plain), (4000, 600, 2));
+
+        let tuned = parse_args(&[
+            "--qr-controls-demo",
+            "--wait-key",
+            "--hold-ms",
+            "4500",
+            "--gap-ms",
+            "750",
+            "--cycles",
+            "3",
+        ])
+        .expect("a tuned density geometry demo");
+        assert!(tuned.wait_key);
+        assert_eq!(qr_controls_demo_timing(&tuned), (4500, 750, 3));
+
+        // The diagnostic ladder has always treated an explicit zero as its two-pass
+        // measurement default; the controls demo keeps that contract.
+        let zero = parse_args(&["--qr-controls-demo", "--cycles", "0"])
+            .expect("zero is the ladder's default sentinel");
+        assert_eq!(qr_controls_demo_timing(&zero), (4000, 600, 2));
+        assert!(USAGE.contains("--qr-controls-demo"));
+        assert!(USAGE.contains("diagnostic ladders use 0 = two-pass default"));
+        assert!(USAGE.contains("product/review carousels"));
+    }
+
+    #[test]
+    fn qr_ladder_rejects_cycles_overflow_before_opening_panel() {
+        let options = parse_args(&["--qr-ladder", "--cycles", &usize::MAX.to_string()])
+            .expect("usize::MAX is a valid parsed cycle count");
+        let error = qr_ladder(&options).expect_err("the legacy ladder must overflow");
+        assert!(error.contains("overflows usize"), "{error}");
+        assert!(
+            !error.contains("panel:"),
+            "preflight must precede Panel::open: {error}"
+        );
+    }
+
+    #[test]
+    fn qr_controls_demo_rejects_cycles_overflow_before_opening_panel() {
+        let options = parse_args(&["--qr-controls-demo", "--cycles", &usize::MAX.to_string()])
+            .expect("usize::MAX is a valid parsed cycle count");
+        let error = qr_controls_demo(&options).expect_err("three rungs must overflow");
+        assert!(error.contains("overflows usize"), "{error}");
+        assert!(
+            !error.contains("panel:"),
+            "preflight must precede Panel::open: {error}"
+        );
+    }
+
+    #[test]
+    fn qr_controls_demo_plays_density_rungs_with_blank_cuts_and_keeps_last_frame() {
+        let rungs = ladder::density_rungs();
+        let frame_for = |rung: &ladder::DensityRung| {
+            let mut panel = Panel::detached_ok();
+            rung.frame().blit(&mut panel);
+            panel.show().expect("detached expected frame");
+            panel.show_history().pop().expect("one expected frame")
+        };
+        let d1 = frame_for(&rungs[0]);
+        let d2 = frame_for(&rungs[1]);
+        let d3 = frame_for(&rungs[2]);
+        let blank = [0u8; panel::FRAME_BYTES];
+
+        let hold = Duration::from_millis(4000);
+        let gap = Duration::from_millis(600);
+        let mut sleeps = Vec::new();
+        let mut logs = Vec::new();
+        let mut panel = Panel::detached_ok();
+        run_qr_controls_demo(
+            &mut panel,
+            &rungs,
+            hold,
+            gap,
+            1,
+            |duration| sleeps.push(duration),
+            |line| logs.push(line),
+        )
+        .expect("one detached controls-demo pass");
+
+        assert_eq!(panel.show_history(), vec![d1, blank, d2, blank, d3]);
+        assert_eq!(sleeps, vec![hold, gap, hold, gap, hold]);
+        assert_eq!(
+            logs.iter()
+                .filter(|line| line.starts_with("shown:"))
+                .count(),
+            3
+        );
+        assert!(logs.last().is_some_and(|line| line.contains("done")));
+        for rung in &rungs {
+            let geometry = format!(
+                "modules={} module_px={} drawn_px={}",
+                rung.modules,
+                rung.module_px,
+                rung.modules * rung.module_px
+            );
+            assert!(logs.iter().any(|line| line.contains(&geometry)), "{logs:?}");
+        }
+        assert!(logs.iter().all(|line| !line.contains(" px=")));
+    }
+
+    #[test]
+    fn qr_controls_demo_show_failure_does_not_log_done() {
+        let rungs = ladder::density_rungs();
+        let mut logs = Vec::new();
+        let mut panel = Panel::detached_with_show_fail_at(2);
+        let error = run_qr_controls_demo(
+            &mut panel,
+            &rungs,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            1,
+            |_| {},
+            |line| logs.push(line),
+        )
+        .expect_err("the blank cut is the second show");
+
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(error.to_string().contains("injected show failure at 2"));
+        assert_eq!(panel.show_history().len(), 1);
+        assert_eq!(
+            logs.iter()
+                .filter(|line| line.starts_with("shown:"))
+                .count(),
+            1
+        );
+        assert!(!logs.iter().any(|line| line.contains("done")), "{logs:?}");
     }
 
     #[test]

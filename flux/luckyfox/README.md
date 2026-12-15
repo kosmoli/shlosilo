@@ -535,6 +535,39 @@ Legacy/diagnostic carousels keep their existing `CarouselPolicy` mapping unchang
 static text keeps the chord-only policy. `DryRun` and `DumpFrames` remain headless and
 non-interactive.
 
+### `--qr-controls-demo`: product density geometry
+
+`--qr-ladder` remains the legacy 1 px/module version probe. `--qr-controls-demo` is the
+D1/D2/D3 product-geometry probe for a phone recording:
+
+```bash
+adb shell "/root/shlosilo-flux-luckyfox --qr-controls-demo --wait-key"
+```
+
+It reuses `--wait-key`, `--hold-ms`, `--gap-ms` and `--cycles`. Defaults are **4000 ms** per
+rung, **600 ms** of blank glass between rungs, and **2 cycles**; `--cycles 0` selects the same
+two-pass diagnostic default. Start recording before pressing the key when `--wait-key` is
+used. The mode prints the rung table, then one `shown: ... t_ms=...` line for every displayed
+rung frame; blank cuts emit no `shown` line. Blank cuts make rung boundaries unambiguous, and
+the final frame stays on the glass. It reads no request or seed and ends with
+`nothing was signed`.
+
+The payloads are capacity-filling synthetic UR-shaped labels:
+`ur:crypto-psbt/1-1/D1V05-1/...`, `ur:crypto-psbt/1-1/D2V10-2/...` and
+`ur:crypto-psbt/1-1/D3V25-3/...`. Their lowercase scheme and padding make `encode_text` select
+**byte mode**. Geometry comes from the production `qr_controls::density_spec`; maximum text
+length is found with `QrFrame::encode_scaled`, not a hand-maintained capacity table. The LuckFox
+skill analyzer at
+`~/.hermes/skills/embedded/luckfox-pico-dev/scripts/analyze_qr_video.py` cuts the video into
+scenes from frame-to-frame changes and attributes decodes by the slash-delimited tag matched by
+`/([A-Z0-9]{3,12}-\d{1,3})/`. The three payload lengths remain distinct only as a second
+attribution anchor. This demo validates **synthetic byte-mode density geometry and readability
+only**. Product UR frames are ASCII-uppercased in the carrier buffer and use **alphanumeric
+mode**, so a passing demo does not prove that the product's maximum-payload frames are readable.
+Speed is a separate product-page check: operate the real QR page keys and read the S1/S2/S3 dwell
+logs (400/120/80 ms); the demo's `--hold-ms` is a camera-measurement interval, not a product speed
+setting.
+
 ### Legacy/diagnostic 1 px/module rule
 
 `QrFrame::encode` and `QrFrame::encode_version` retain the original **1 px/module** behavior and
@@ -610,7 +643,7 @@ this document does not maintain a hand-written copy of those measurements.
 | flag | default | meaning |
 |---|---|---|
 | `--dwell-ms MS` | 120 | legacy/diagnostic and static-text frame dwell. 0 is refused (a frame no camera can catch); the ceiling is 60000. Product UR carousels use the selected S1/S2/S3 dwell instead |
-| `--cycles N` | 0 | passes over the frame set; **0 = until an exit gesture**. Legacy uses its policy's dismissing key; product UR uses long K1 Home, plus long K2 Continue on `KeyImages`. A fixed count completes without interaction |
+| `--cycles N` | 0 | passes over the frame set. **Mode-dependent zero:** diagnostic `--qr-ladder` / `--qr-controls-demo` use their two-pass default; product/review carousels repeat until an exit gesture. Legacy uses its policy's dismissing key; product UR uses long K1 Home, plus long K2 Continue on `KeyImages`. A fixed count completes without interaction |
 
 The last frame stays on the glass when the run ends, so what the operator is left looking at is
 the artifact itself rather than a status page. Legacy/diagnostic carousels print every frame line
