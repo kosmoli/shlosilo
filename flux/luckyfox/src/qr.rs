@@ -260,9 +260,8 @@ impl QrFrame {
     /// [`QUIET_MIN_PX`] pixels on every side.
     ///
     /// Text is passed unchanged to [`QrCode::encode_text`], which selects numeric,
-    /// alphanumeric or byte mode from the actual characters. Static text currently uses
-    /// the legacy [`QrFrame::encode`] path; wiring it through this scaled entry point is
-    /// future Task 6 work.
+    /// alphanumeric or byte mode from the actual characters. Product static-text exports
+    /// use this same scaled entry point after requested-to-higher density fallback.
     pub fn encode_scaled(text: &str, version: u8, module_px: usize) -> Result<QrFrame, QrError> {
         if !(Version::MIN.value()..=Version::MAX.value()).contains(&version) {
             return Err(QrError::InvalidVersion);

@@ -126,8 +126,9 @@ holding K1 returns home. Selecting a format builds the real forms payload, then 
 key images, count and history before presentation. `crypto-account` and `crypto-hdkey` use the
 UR carousel; the Bitcoin xpub URI and the two Monero JSON shapes use one static QR. UR exports
 use the product controls below: short keys adjust the selected density/speed level, the chord
-switches mode, and long K1 returns home. A single key never dismisses them. Static text keeps
-its legacy chord-only dismissal until Task 6; long K1 still cancels it.
+switches mode, and long K1 returns home. A single key never dismisses them. Static text exports
+use density-only controls: short K1/K2 adjust density, chord and K2Hold are no-ops, and long K1
+returns home.
 
 ## Host product dry-run (T7)
 
@@ -470,9 +471,12 @@ forms encoder's wire output is not changed, and UR decoding is case-insensitive:
 decoder reassembles uppercase product frames to the byte-identical payload, and Cake's
 bc-ur-dart decoder accepts uppercase `/1-1/` and uppercase multipart frames.
 
-Static text currently continues through the legacy `QrFrame::encode` / `QrCode::encode_binary`
-path, and its input bytes are not rewritten. Task 6 will implement static-text density through
-`QrFrame::encode_scaled`; that static-text path is future work, not current behavior.
+Static text exports now use `encode_static_text` / `QrFrame::encode_scaled`. The helper tries the
+requested density first, then only higher tiers (D1→D2→D3); the first success is the effective
+density, and D3 failure is returned. Text bytes are passed through unchanged: no uppercase,
+no UR wrapper, and stdout remains the original text followed by `frames: 1`. Logs report the
+effective tier and actual QR geometry. `DumpFrames` and `DryRun` use the current selected
+density plus the same fallback without opening keys or a panel.
 
 The scaled product path requires at least **5 px** of lit quiet zone on every side. D1 and D2
 leave less than four *modules* of margin; that is the approved product exception, not a change
@@ -484,9 +488,9 @@ Speed levels map to fixed dwell times: S1 = 400 ms, S2 = 120 ms, S3 = 80 ms. The
 carousel reads the selected speed for each dwell; `--dwell-ms` remains the legacy/diagnostic
 and static-text timing knob.
 
-### Product UR controls
+### Product QR controls
 
-The three product UR screens start at **D3 / S2 / Density** and share one runtime selection.
+The product QR screens start at **D3 / S2 / Density** and share one runtime selection.
 Short actions are recognized on `Released` below the 2000 ms hold threshold, never on
 `Pressed`; chord/hold events own and swallow their releases. QR pages have no persistent key
 hints.
@@ -496,11 +500,14 @@ hints.
 | `SignedTx` (deferred signed artifact and other product emits) | decrease | increase | Density/Speed | Home | no-op |
 | `ExportUr` (`crypto-account`, `crypto-hdkey`) | decrease | increase | Density/Speed | Home | no-op |
 | `KeyImages` (`xmr-keyimage`) | decrease | increase | Density/Speed | Home | Continue |
+| `ExportText` (xpub URI / Monero JSON) | density down | density up | no-op | Home | no-op |
 
 A density change rebuilds the product carousel with `Carousel::new_product_with_density` /
 `Carousel::set_density` semantics and redraws frame 1. A speed change does not rebuild the
 carousel; it affects only later dwells. A mode change only selects what the short keys adjust.
-Product board playback never uses the legacy `AnyKey` or chord-dismissal exit: long K1 returns
+For `ExportText`, a density change redraws the single static frame through the same fallback
+helper; speed and mode are no-ops on the static page. Product board playback never uses the
+legacy `AnyKey` or chord-dismissal exit: long K1 returns
 `CarouselExit::Cancel`, and long K2 on `KeyImages` returns `CarouselExit::Next`. Product
 carousels settle both keys before drawing, draining stale single-key releases and holds with
 a 2500 ms deadline; an unsettled start returns presentation failure before any frame is drawn.
@@ -510,8 +517,9 @@ runs after a product exit, and an unsafe `Next` handoff is downgraded to `Cancel
 `settle_keys` is unchanged. Density/speed/mode changes log the live levels and frame count.
 
 Legacy/diagnostic carousels keep their existing `CarouselPolicy` mapping unchanged:
-`xmr-keyimage` uses `Pairing`, other signed artifacts use `AnyKey`, and static text uses the
-chord-only policy. `DryRun` and `DumpFrames` remain headless and non-interactive.
+`xmr-keyimage` uses `Pairing`, other signed artifacts use `AnyKey`, and non-product board
+static text keeps the chord-only policy. `DryRun` and `DumpFrames` remain headless and
+non-interactive.
 
 ### Legacy/diagnostic 1 px/module rule
 

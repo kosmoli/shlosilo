@@ -120,7 +120,9 @@ use crate::product::{
     handle_text, request_type_allowed, ProductInput, ProductPage, ProductUiState,
 };
 use crate::qr::{QrError, QrFrame};
-use crate::qr_controls::{map_input, speed_dwell_ms, QrControlEvent, QrControls, QrScreenKind};
+use crate::qr_controls::{
+    density_spec, map_input, speed_dwell_ms, DensityLevel, QrControlEvent, QrControls, QrScreenKind,
+};
 use crate::request::RequestSource;
 use crate::scan::{self, Frames, Outcome, Pools, Progress, Step, TextAction};
 use shlosilo::types::key_session::KeySession;
@@ -167,6 +169,14 @@ pub enum CarouselExit {
 /// What one product-carousel dwell changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProductDwell {
+    None,
+    DensityChanged,
+    Exit(CarouselExit),
+}
+
+/// What one static-text product dwell changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StaticTextDwell {
     None,
     DensityChanged,
     Exit(CarouselExit),
@@ -1695,86 +1705,88 @@ impl LuckyFoxCarrier {
 
     /// Present one plain-text export as a single static QR.
     ///
-    /// Text shapes are already their wire representation, so there is no UR framing step. The
-    /// board holds the symbol until the two-key chord dismisses it; a single key cannot dismiss
-    /// it and a long K1 remains a cancel. `DumpFrames` validates that the text is drawable, then
-    /// prints it as the one-frame artifact stream. Returns false when encoding, painting or
-    /// dumping fails.
+    /// Text shapes are already their wire representation, so there is no UR framing step and
+    /// the bytes are never rewritten. Product board playback uses density-only `ExportText`
+    /// controls with requested-to-higher fallback; non-product board playback keeps the legacy
+    /// chord-only policy. `DumpFrames` and `DryRun` validate the selected density plus fallback,
+    /// then print the original text as the one-frame artifact stream. Returns false when
+    /// encoding, painting or dumping fails.
     pub fn present_static_text(&mut self, text: &str) -> bool {
         self.frames = None;
         self.last_carousel_exit = None;
         let playback = self.playback;
+        let product = self.product_mode;
         let (frames, last_carousel_exit) = match &mut self.platform {
             Platform::Dump { .. } => {
                 eprintln!("static qr: no panel here (--dump-pages never exports)");
                 (None, None)
             }
             Platform::DumpFrames => {
-                let frame = match QrFrame::encode(text) {
-                    Ok(frame) => frame,
+                let encoding = match encode_static_text(text, self.qr_controls.density()) {
+                    Ok(encoding) => encoding,
                     Err(error) => {
                         eprintln!("{error}");
                         return false;
                     }
                 };
-                eprintln!(
-                    "static qr: chars={} version={} modules={} px={}",
-                    text.len(),
-                    frame.version(),
-                    frame.modules(),
-                    frame.drawn_px()
-                );
+                log_static_text(text, encoding.drawn());
                 let stdout = io::stdout();
                 let mut sink = stdout.lock();
-                let printed = writeln!(sink, "{text}\nframes: 1").and_then(|()| sink.flush());
-                if let Err(error) = printed {
+                if let Err(error) = write_static_text_output(&mut sink, text) {
                     eprintln!("dump-frames: {error}");
                     return false;
                 }
                 (Some(1), None)
             }
             Platform::DryRun { .. } => {
-                let frame = match QrFrame::encode(text) {
-                    Ok(frame) => frame,
+                let encoding = match encode_static_text(text, self.qr_controls.density()) {
+                    Ok(encoding) => encoding,
                     Err(error) => {
                         eprintln!("{error}");
                         return false;
                     }
                 };
-                eprintln!(
-                    "static qr: chars={} version={} modules={} px={}",
-                    text.len(),
-                    frame.version(),
-                    frame.modules(),
-                    frame.drawn_px()
-                );
+                log_static_text(text, encoding.drawn());
                 let stdout = io::stdout();
                 let mut sink = stdout.lock();
-                let printed = writeln!(sink, "{text}\nframes: 1").and_then(|()| sink.flush());
-                if let Err(error) = printed {
+                if let Err(error) = write_static_text_output(&mut sink, text) {
                     eprintln!("product-dry-run: {error}");
                     return false;
                 }
                 (Some(1), Some(CarouselExit::Chord))
             }
             Platform::Board { panel, keys } => {
-                let (version, modules) = match draw_static_text(panel, text) {
-                    Ok(drawn) => drawn,
-                    Err(error) => {
-                        eprintln!("{error}");
+                if product {
+                    let result = Self::run_static_text_carousel(
+                        panel,
+                        keys,
+                        text,
+                        playback,
+                        &mut self.qr_controls,
+                    );
+                    match result {
+                        Some((frames, exit)) => (Some(frames), Some(exit)),
+                        None => (None, None),
+                    }
+                } else {
+                    let (version, modules) = match draw_legacy_static_text(panel, text) {
+                        Ok(drawn) => drawn,
+                        Err(error) => {
+                            eprintln!("{error}");
+                            return false;
+                        }
+                    };
+                    eprintln!(
+                        "static qr: chars={} version={version} modules={modules} px={modules}",
+                        text.len()
+                    );
+                    if let Err(error) = panel.show() {
+                        eprintln!("panel: {error}");
                         return false;
                     }
-                };
-                eprintln!(
-                    "static qr: chars={} version={version} modules={modules} px={modules}",
-                    text.len()
-                );
-                if let Err(error) = panel.show() {
-                    eprintln!("panel: {error}");
-                    return false;
+                    let exit = Self::wait_for_key(keys, playback.dwell_ms, EXPORT_CAROUSEL_POLICY);
+                    (Some(1), Some(exit))
                 }
-                let exit = Self::wait_for_key(keys, playback.dwell_ms, EXPORT_CAROUSEL_POLICY);
-                (Some(1), Some(exit))
             }
         };
         self.frames = frames;
@@ -2547,6 +2559,100 @@ impl LuckyFoxCarrier {
         }
     }
 
+    /// Run a static-text product export with density-only controls.
+    ///
+    /// The text is never rewritten. A density change redraws the single symbol through
+    /// the same requested-to-higher fallback helper; chord and K2Hold are policy no-ops.
+    fn run_static_text_carousel(
+        panel: &mut Panel,
+        keys: &mut Keys,
+        text: &str,
+        playback: Playback,
+        controls: &mut QrControls,
+    ) -> Option<(usize, CarouselExit)> {
+        if !Self::settle_product_keys(keys) {
+            eprintln!("static qr: keys did not settle before product presentation");
+            return None;
+        }
+        let drawn = match draw_static_text(panel, text, controls.density()) {
+            Ok(drawn) => drawn,
+            Err(error) => {
+                eprintln!("{error}");
+                return None;
+            }
+        };
+        log_static_text(text, drawn);
+        if let Err(error) = panel.show() {
+            eprintln!("panel: {error}");
+            return None;
+        }
+
+        loop {
+            match Self::static_text_dwell(playback.dwell_ms.max(1), Some(keys), controls) {
+                StaticTextDwell::None => {}
+                StaticTextDwell::DensityChanged => {
+                    let drawn = match draw_static_text(panel, text, controls.density()) {
+                        Ok(drawn) => drawn,
+                        Err(error) => {
+                            eprintln!("{error}");
+                            return None;
+                        }
+                    };
+                    log_static_text(text, drawn);
+                    if let Err(error) = panel.show() {
+                        eprintln!("panel: {error}");
+                        return None;
+                    }
+                }
+                StaticTextDwell::Exit(exit) => {
+                    let exit = Self::settle_product_exit(keys, exit);
+                    eprintln!("static qr: exit={exit:?}");
+                    return Some((1, exit));
+                }
+            }
+        }
+    }
+
+    /// Spend one static-text dwell consuming only fresh product key events.
+    fn static_text_dwell(
+        dwell_ms: u64,
+        watch: Option<&mut Keys>,
+        controls: &mut QrControls,
+    ) -> StaticTextDwell {
+        let Some(keys) = watch else {
+            thread::sleep(Duration::from_millis(dwell_ms));
+            return StaticTextDwell::None;
+        };
+        let deadline = Instant::now() + Duration::from_millis(dwell_ms);
+        while Instant::now() < deadline {
+            match keys.sample() {
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!("keys: {error}");
+                    return StaticTextDwell::Exit(CarouselExit::Cancel);
+                }
+            }
+            let mut density_changed = false;
+            while let Some(input) = keys.pending() {
+                let Some(control) = map_input(input) else {
+                    continue;
+                };
+                match controls.apply(QrScreenKind::ExportText, control) {
+                    QrControlEvent::None => {}
+                    QrControlEvent::DensityChanged(_) => density_changed = true,
+                    QrControlEvent::SpeedChanged(_) | QrControlEvent::ModeChanged(_) => {}
+                    QrControlEvent::Home => return StaticTextDwell::Exit(CarouselExit::Cancel),
+                    QrControlEvent::Continue => {}
+                }
+            }
+            if density_changed {
+                return StaticTextDwell::DensityChanged;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        StaticTextDwell::None
+    }
+
     /// Log the live product control state after a density/speed/mode change.
     fn log_product_controls(event: QrControlEvent, controls: &QrControls, carousel: &Carousel<'_>) {
         eprintln!(
@@ -2818,14 +2924,99 @@ impl LuckyFoxCarrier {
     }
 }
 
-/// Encode one static text export and blit its whole 128x128 frame.
+/// One static-text QR encoding plus the density tier that actually fit.
+pub struct StaticTextEncoding {
+    pub frame: QrFrame,
+    pub effective_density: DensityLevel,
+}
+
+/// Geometry of the static-text frame that was actually encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaticTextDrawn {
+    pub effective_density: DensityLevel,
+    pub version: u8,
+    pub modules: usize,
+    pub module_px: usize,
+    pub drawn_px: usize,
+}
+
+/// Encode static text at the requested density, falling forward to higher tiers.
 ///
-/// The caller still owns [`Panel::show`] and the key wait; keeping the bus out of this
-/// helper lets a detached panel prove the exact QR geometry and pixels on a host.
-fn draw_static_text(panel: &mut Panel, text: &str) -> Result<(u8, usize), QrError> {
+/// The text bytes are passed unchanged to [`QrFrame::encode_scaled`]. The first
+/// successful tier is the effective density; if D3 fails, its error is returned.
+pub fn encode_static_text(
+    text: &str,
+    requested: DensityLevel,
+) -> Result<StaticTextEncoding, QrError> {
+    let mut level = requested;
+    loop {
+        let spec = density_spec(level);
+        match QrFrame::encode_scaled(text, spec.version, spec.module_px) {
+            Ok(frame) => {
+                return Ok(StaticTextEncoding {
+                    frame,
+                    effective_density: level,
+                })
+            }
+            Err(error) if level == DensityLevel::L3 => return Err(error),
+            Err(_) => {
+                level = match level {
+                    DensityLevel::L1 => DensityLevel::L2,
+                    DensityLevel::L2 => DensityLevel::L3,
+                    DensityLevel::L3 => unreachable!("D3 errors return above"),
+                };
+            }
+        }
+    }
+}
+
+impl StaticTextEncoding {
+    fn drawn(&self) -> StaticTextDrawn {
+        StaticTextDrawn {
+            effective_density: self.effective_density,
+            version: self.frame.version(),
+            modules: self.frame.modules(),
+            module_px: self.frame.module_px(),
+            drawn_px: self.frame.drawn_px(),
+        }
+    }
+}
+
+fn log_static_text(text: &str, drawn: StaticTextDrawn) {
+    eprintln!(
+        "static qr: chars={} density={:?} version={} modules={} px={} module_px={}",
+        text.len(),
+        drawn.effective_density,
+        drawn.version,
+        drawn.modules,
+        drawn.drawn_px,
+        drawn.module_px
+    );
+}
+
+/// Draw static text with density fallback and report the tier that actually fit.
+fn draw_static_text(
+    panel: &mut Panel,
+    text: &str,
+    requested: DensityLevel,
+) -> Result<StaticTextDrawn, QrError> {
+    let encoding = encode_static_text(text, requested)?;
+    let drawn = encoding.drawn();
+    encoding.frame.blit(panel);
+    Ok(drawn)
+}
+
+/// Draw static text through the unchanged legacy/diagnostic encoder.
+fn draw_legacy_static_text(panel: &mut Panel, text: &str) -> Result<(u8, usize), QrError> {
     let frame = QrFrame::encode(text)?;
     frame.blit(panel);
     Ok((frame.version(), frame.modules()))
+}
+
+/// Write the one-frame static-text artifact stream without rewriting its bytes.
+fn write_static_text_output(sink: &mut impl Write, text: &str) -> io::Result<()> {
+    writeln!(sink, "{text}\nframes: 1")?;
+    sink.flush()
 }
 
 /// One fixed ASCII line on stderr when a page needed more rows than the glass holds.
@@ -3958,31 +4149,314 @@ mod tests {
     }
 
     #[test]
-    fn detached_static_text_draw_returns_qr_geometry_and_fills_the_frame() {
+    fn detached_static_text_draw_uses_the_requested_scaled_density() {
         let text = "bitcoin:?xpub=test&label=shlosilo";
-        let frame = crate::qr::QrFrame::encode(text).expect("the static export fits the glass");
         let mut expected = Panel::detached();
-        frame.blit(&mut expected);
+        QrFrame::encode_scaled(text, 5, 3)
+            .expect("the static export fits D1")
+            .blit(&mut expected);
 
         let mut panel = Panel::detached();
-        let (version, modules) =
-            draw_static_text(&mut panel, text).expect("the static export draws");
+        let drawn =
+            draw_static_text(&mut panel, text, DensityLevel::L1).expect("the static export draws");
 
-        assert_eq!(version, frame.version());
-        assert_eq!(modules, frame.modules());
-        assert_eq!((version, modules), (crate::qr::WORKING_VERSION, 113));
+        assert_eq!(drawn.effective_density, DensityLevel::L1);
+        assert_eq!(drawn.version, 5);
+        assert_eq!(drawn.modules, 37);
+        assert_eq!(drawn.module_px, 3);
+        assert_eq!(drawn.drawn_px, 111);
         assert!(panel.frame().iter().any(|byte| *byte != 0));
         assert_eq!(panel.frame(), expected.frame());
     }
 
     #[test]
+    fn legacy_static_text_draw_keeps_the_diagnostic_encoding() {
+        let text = "bitcoin:?xpub=test&label=shlosilo";
+        let frame = QrFrame::encode(text).expect("the legacy static export fits the glass");
+        let mut expected = Panel::detached();
+        frame.blit(&mut expected);
+
+        let mut panel = Panel::detached();
+        let (version, modules) =
+            draw_legacy_static_text(&mut panel, text).expect("the legacy static export draws");
+
+        assert_eq!(version, frame.version());
+        assert_eq!(modules, frame.modules());
+        assert_eq!(panel.frame(), expected.frame());
+    }
+
+    #[test]
+    fn static_text_fallback_matrix_uses_the_first_fitting_higher_density() {
+        for (len, expected) in [
+            (1, DensityLevel::L1),
+            (200, DensityLevel::L2),
+            (400, DensityLevel::L3),
+        ] {
+            let text = "a".repeat(len);
+            let encoding =
+                encode_static_text(&text, DensityLevel::L1).expect("the text fits a product tier");
+            assert_eq!(encoding.effective_density, expected, "{len} bytes");
+            let spec = density_spec(expected);
+            assert_eq!(encoding.frame.version(), spec.version);
+            assert_eq!(encoding.frame.module_px(), spec.module_px);
+        }
+        assert!(encode_static_text(&"a".repeat(3000), DensityLevel::L1).is_err());
+    }
+
+    #[test]
+    fn static_text_l2_request_falls_forward_to_l3() {
+        let text = "a".repeat(400);
+        let encoding = encode_static_text(&text, DensityLevel::L2).expect("the text fits D3");
+        assert_eq!(encoding.effective_density, DensityLevel::L3);
+        assert_eq!(encoding.frame.version(), 25);
+        assert_eq!(encoding.frame.module_px(), 1);
+    }
+
+    #[test]
+    fn static_text_dwell_chord_and_k2_hold_do_not_exit_before_a_fresh_k1_tap() {
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut samples = vec![both, idle];
+        samples.extend(vec![k2; 210]);
+        samples.push(idle);
+        samples.extend([k1, idle]);
+        let mut keys = Keys::detached_scripted(samples);
+        let mut controls = QrControls::default();
+
+        let result = LuckyFoxCarrier::static_text_dwell(4000, Some(&mut keys), &mut controls);
+
+        assert_eq!(result, StaticTextDwell::DensityChanged);
+        assert_eq!(controls.density(), DensityLevel::L2);
+        assert_eq!(controls.mode(), AdjustMode::Density);
+        assert_eq!(controls.speed(), SpeedLevel::L2);
+        assert_eq!(
+            keys.scripted_remaining(),
+            0,
+            "the fresh K1 tap was consumed"
+        );
+    }
+
+    #[test]
+    fn static_text_dwell_k1_hold_exits_before_the_sentinel_k2_tap() {
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut samples = vec![k1; 210];
+        samples.extend([idle, k2, idle]);
+        let mut keys = Keys::detached_scripted(samples);
+        let mut controls = QrControls::default();
+
+        let result = LuckyFoxCarrier::static_text_dwell(4000, Some(&mut keys), &mut controls);
+
+        assert_eq!(result, StaticTextDwell::Exit(CarouselExit::Cancel));
+        assert_eq!(keys.state(), k1, "Home fires while K1 is still held");
+        assert!(
+            keys.scripted_contains(k2),
+            "Home must leave the sentinel K2 sample untouched"
+        );
+        assert_eq!(controls.density(), DensityLevel::L3);
+        assert_eq!(controls.mode(), AdjustMode::Density);
+        assert_eq!(controls.speed(), SpeedLevel::L2);
+    }
+
+    #[test]
+    fn static_text_real_export_bytes_and_stdout_are_unchanged() {
+        use shlosilo::business::export_format::ExportFormat;
+
+        let session = KeySession::from_entropy(&[0x11u8; 16], b"").expect("fixture session");
+        for (format, expected_density) in [
+            (ExportFormat::BitcoinXpubUri, DensityLevel::L2),
+            (ExportFormat::MoneroViewOnlyJsonUnlabelled, DensityLevel::L2),
+            (ExportFormat::MoneroViewOnlyJsonLabelled, DensityLevel::L2),
+        ] {
+            let payload = crate::export::build_export(&session, format).expect("build export");
+            let text = payload.text().expect("text export");
+            let encoding =
+                encode_static_text(text, DensityLevel::L1).expect("the real export fits");
+            assert_eq!(
+                encoding.effective_density, expected_density,
+                "{format:?} must visibly fall back from D1 to D2"
+            );
+            let spec = density_spec(expected_density);
+            let mut actual = Panel::detached();
+            encoding.frame.blit(&mut actual);
+            let mut expected = Panel::detached();
+            QrFrame::encode_scaled(text, spec.version, spec.module_px)
+                .expect("direct scaled encoding")
+                .blit(&mut expected);
+            assert_eq!(actual.frame(), expected.frame(), "{format:?} bytes changed");
+
+            let mut stdout = Vec::new();
+            write_static_text_output(&mut stdout, text).expect("write static output");
+            assert_eq!(
+                stdout.as_slice(),
+                format!("{text}\nframes: 1\n").as_bytes(),
+                "{format:?} stdout changed"
+            );
+        }
+    }
+
+    fn expected_scaled_static_panel(text: &str, density: DensityLevel) -> Vec<u8> {
+        let spec = density_spec(density);
+        let mut panel = Panel::detached();
+        QrFrame::encode_scaled(text, spec.version, spec.module_px)
+            .expect("the expected static frame fits")
+            .blit(&mut panel);
+        panel.frame().to_vec()
+    }
+
+    fn static_text_board_with_keys(samples: Vec<KeyState>) -> LuckyFoxCarrier {
+        let mut carrier = LuckyFoxCarrier::new(
+            Panel::detached_ok(),
+            Keys::detached_scripted(samples),
+            RequestSource::none(),
+        );
+        carrier.product_mode = true;
+        carrier
+    }
+
+    #[test]
+    fn static_text_board_unsettled_start_fails_without_drawing() {
+        let mut carrier = static_text_board_with_keys(Vec::new());
+        let before = {
+            let Platform::Board { panel, .. } = &carrier.platform else {
+                unreachable!("this test constructed a board carrier")
+            };
+            panel.frame().to_vec()
+        };
+
+        assert!(!carrier.present_static_text("bitcoin:?xpub=test&label=shlosilo"));
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert_eq!(panel.frame(), before.as_slice());
+    }
+
+    #[test]
+    fn static_text_board_selected_l1_falls_back_to_l2() {
+        let text = "a".repeat(200);
+        let mut carrier = static_text_board_with_keys(vec![KeyState::default()]);
+        carrier
+            .qr_controls
+            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
+        carrier
+            .qr_controls
+            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L1);
+
+        assert!(carrier.present_static_text(&text));
+        assert_eq!(carrier.frames(), Some(1));
+        assert_eq!(carrier.last_carousel_exit(), Some(CarouselExit::Cancel));
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert_eq!(
+            panel.frame(),
+            expected_scaled_static_panel(&text, DensityLevel::L2).as_slice()
+        );
+    }
+
+    #[test]
+    fn static_text_board_default_d3_uses_v25_at_one_pixel_per_module() {
+        let text = "bitcoin:?xpub=test&label=shlosilo";
+        let mut carrier = static_text_board_with_keys(vec![KeyState::default()]);
+        let encoding = encode_static_text(text, DensityLevel::L3).expect("D3 fits");
+        assert_eq!(encoding.frame.version(), 25);
+        assert_eq!(encoding.frame.module_px(), 1);
+
+        assert!(carrier.present_static_text(text));
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert_eq!(
+            panel.frame(),
+            expected_scaled_static_panel(text, DensityLevel::L3).as_slice()
+        );
+    }
+
+    #[test]
+    fn static_text_board_density_change_redraws_the_static_frame() {
+        let text = "bitcoin:?xpub=test&label=shlosilo";
+        let idle = KeyState::default();
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let mut carrier = static_text_board_with_keys(vec![idle, idle, k1, idle]);
+        carrier
+            .qr_controls
+            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
+
+        assert!(carrier.present_static_text(text));
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L1);
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert_eq!(
+            panel.frame(),
+            expected_scaled_static_panel(text, DensityLevel::L1).as_slice()
+        );
+    }
+
+    #[test]
+    fn static_text_board_k2_increase_redraws_at_d3() {
+        let text = "bitcoin:?xpub=test&label=shlosilo";
+        let idle = KeyState::default();
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let mut carrier = static_text_board_with_keys(vec![idle, idle, k2, idle]);
+        carrier
+            .qr_controls
+            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
+
+        assert!(carrier.present_static_text(text));
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L3);
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert_eq!(
+            panel.frame(),
+            expected_scaled_static_panel(text, DensityLevel::L3).as_slice()
+        );
+    }
+
+    #[test]
     fn dump_frames_static_text_reports_one_frame_and_refuses_an_undrawable_one() {
         let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::none());
-        assert!(carrier.present_static_text("bitcoin:?xpub=test&label=shlosilo"));
+        carrier
+            .qr_controls
+            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
+        carrier
+            .qr_controls
+            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
+        assert!(carrier.present_static_text(&"a".repeat(200)));
         assert_eq!(carrier.frames(), Some(1));
         assert_eq!(carrier.last_carousel_exit(), None);
 
-        assert!(!carrier.present_static_text(&"x".repeat(3000)));
+        assert!(!carrier.present_static_text(&"a".repeat(3000)));
         assert_eq!(carrier.frames(), None);
         assert_eq!(carrier.last_carousel_exit(), None);
     }

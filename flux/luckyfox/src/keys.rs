@@ -372,6 +372,14 @@ impl Keys {
         self.scripted_samples.as_ref().map_or(0, VecDeque::len)
     }
 
+    /// Whether a scripted reader still contains the exact sample. Test builds only.
+    #[cfg(test)]
+    pub fn scripted_contains(&self, state: KeyState) -> bool {
+        self.scripted_samples
+            .as_ref()
+            .is_some_and(|samples| samples.contains(&state))
+    }
+
     /// Read both pins once (no sleep) and fold the sample into the gesture rules.
     ///
     /// This is the non-blocking half of the reader: a display loop can call it, redraw if
