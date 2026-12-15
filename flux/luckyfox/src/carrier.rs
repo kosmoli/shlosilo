@@ -103,6 +103,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 use shlosilo_flux_shell::flow::ReviewLayout;
+use shlosilo_flux_shell::qr_controls::AdjustMode;
 use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
 use zeroize::Zeroizing;
 
@@ -121,7 +122,8 @@ use crate::product::{
 };
 use crate::qr::{QrError, QrFrame};
 use crate::qr_controls::{
-    density_spec, map_input, speed_dwell_ms, DensityLevel, QrControlEvent, QrControls, QrScreenKind,
+    density_label, density_spec, map_input, speed_dwell_ms, speed_label, DensityLevel,
+    QrControlEvent, QrControls, QrScreenKind, SpeedLevel,
 };
 use crate::request::RequestSource;
 use crate::scan::{self, Frames, Outcome, Pools, Progress, Step, TextAction};
@@ -171,6 +173,8 @@ pub enum CarouselExit {
 enum ProductDwell {
     None,
     DensityChanged,
+    SpeedChanged,
+    ModeChanged,
     Exit(CarouselExit),
 }
 
@@ -243,6 +247,8 @@ fn carousel_exit(
 
 /// Default dwell per frame: 120 ms.
 pub const DEFAULT_DWELL_MS: u64 = 120;
+/// How long a transient QR control feedback page stays on the glass.
+pub const QR_FEEDBACK_MS: u64 = 400;
 /// Default number of passes over the frame set: until the applicable exit gesture.
 ///
 /// The artifact on the glass exists to be **scanned by the other party**, so the set has to stay
@@ -2457,6 +2463,28 @@ impl LuckyFoxCarrier {
         screen: QrScreenKind,
         controls: &mut QrControls,
     ) -> Option<(usize, CarouselExit)> {
+        Self::run_product_carousel_with_logger(
+            panel,
+            keys,
+            out,
+            playback,
+            screen,
+            controls,
+            |line| {
+                println!("{line}");
+            },
+        )
+    }
+
+    fn run_product_carousel_with_logger(
+        panel: &mut Panel,
+        keys: &mut Keys,
+        out: &OutPiece<'_>,
+        playback: Playback,
+        screen: QrScreenKind,
+        controls: &mut QrControls,
+        mut log: impl FnMut(String),
+    ) -> Option<(usize, CarouselExit)> {
         let started = Instant::now();
         let mut carousel = match Carousel::new_product_with_density(
             out.type_name,
@@ -2493,6 +2521,7 @@ impl LuckyFoxCarrier {
         );
 
         let mut passes = 0usize;
+        let mut logged_initial_pass = false;
         let mut force_repaint = false;
         'passes: loop {
             let first_pass = passes == 0;
@@ -2508,11 +2537,11 @@ impl LuckyFoxCarrier {
                             return None;
                         }
                     };
-                    if first_pass {
-                        println!(
+                    if !logged_initial_pass {
+                        log(format!(
                             "frame {}/{frames} chars={} version={} modules={} px={}",
                             drawn.index, drawn.chars, drawn.version, drawn.modules, drawn.px
-                        );
+                        ));
                     }
                     if let Err(error) = panel.show() {
                         eprintln!("panel: {error}");
@@ -2533,8 +2562,34 @@ impl LuckyFoxCarrier {
                     ProductDwell::None => {}
                     ProductDwell::DensityChanged => {
                         frames = carousel.frames();
+                        if let Err(error) = show_qr_feedback(
+                            panel,
+                            QrControlEvent::DensityChanged(controls.density()),
+                        ) {
+                            eprintln!("panel: {error}");
+                            return None;
+                        }
                         force_repaint = true;
+                        logged_initial_pass = true;
                         continue 'passes;
+                    }
+                    ProductDwell::SpeedChanged => {
+                        if let Err(error) =
+                            show_qr_feedback(panel, QrControlEvent::SpeedChanged(controls.speed()))
+                        {
+                            eprintln!("panel: {error}");
+                            return None;
+                        }
+                        force_repaint = true;
+                    }
+                    ProductDwell::ModeChanged => {
+                        if let Err(error) =
+                            show_qr_feedback(panel, QrControlEvent::ModeChanged(controls.mode()))
+                        {
+                            eprintln!("panel: {error}");
+                            return None;
+                        }
+                        force_repaint = true;
                     }
                     ProductDwell::Exit(exit) => {
                         let exit = Self::settle_product_exit(keys, exit);
@@ -2547,6 +2602,7 @@ impl LuckyFoxCarrier {
                 }
                 frame_index += 1;
             }
+            logged_initial_pass = true;
             passes += 1;
             if playback.cycles != 0 && passes >= playback.cycles {
                 let exit = Self::settle_product_exit(keys, CarouselExit::Completed);
@@ -2591,13 +2647,20 @@ impl LuckyFoxCarrier {
             match Self::static_text_dwell(playback.dwell_ms.max(1), Some(keys), controls) {
                 StaticTextDwell::None => {}
                 StaticTextDwell::DensityChanged => {
-                    let drawn = match draw_static_text(panel, text, controls.density()) {
-                        Ok(drawn) => drawn,
-                        Err(error) => {
-                            eprintln!("{error}");
-                            return None;
-                        }
-                    };
+                    let (encoding, event) =
+                        match encode_static_text_with_feedback(text, controls.density()) {
+                            Ok(result) => result,
+                            Err(error) => {
+                                eprintln!("{error}");
+                                return None;
+                            }
+                        };
+                    if let Err(error) = show_qr_feedback(panel, event) {
+                        eprintln!("panel: {error}");
+                        return None;
+                    }
+                    let drawn = encoding.drawn();
+                    encoding.frame.blit(panel);
                     log_static_text(text, drawn);
                     if let Err(error) = panel.show() {
                         eprintln!("panel: {error}");
@@ -2685,7 +2748,6 @@ impl LuckyFoxCarrier {
                     return ProductDwell::Exit(CarouselExit::Cancel);
                 }
             }
-            let mut density_changed = false;
             while let Some(input) = keys.pending() {
                 let Some(control) = map_input(input) else {
                     continue;
@@ -2698,25 +2760,20 @@ impl LuckyFoxCarrier {
                             eprintln!("{}", error.message());
                             return ProductDwell::Exit(CarouselExit::Cancel);
                         }
-                        Self::log_product_controls(
-                            QrControlEvent::DensityChanged(level),
-                            controls,
-                            carousel,
-                        );
-                        density_changed = true;
+                        Self::log_product_controls(event, controls, carousel);
+                        return ProductDwell::DensityChanged;
                     }
                     QrControlEvent::SpeedChanged(_) => {
                         Self::log_product_controls(event, controls, carousel);
+                        return ProductDwell::SpeedChanged;
                     }
                     QrControlEvent::ModeChanged(_) => {
                         Self::log_product_controls(event, controls, carousel);
+                        return ProductDwell::ModeChanged;
                     }
                     QrControlEvent::Home => return ProductDwell::Exit(CarouselExit::Cancel),
                     QrControlEvent::Continue => return ProductDwell::Exit(CarouselExit::Next),
                 }
-            }
-            if density_changed {
-                return ProductDwell::DensityChanged;
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -2980,6 +3037,64 @@ impl StaticTextEncoding {
             drawn_px: self.frame.drawn_px(),
         }
     }
+}
+
+/// Encode static text and select feedback from the density that actually fit.
+fn encode_static_text_with_feedback(
+    text: &str,
+    requested: DensityLevel,
+) -> Result<(StaticTextEncoding, QrControlEvent), QrError> {
+    let encoding = encode_static_text(text, requested)?;
+    let event = QrControlEvent::DensityChanged(encoding.effective_density);
+    Ok((encoding, event))
+}
+
+/// Fixed transient feedback lines for a QR control event.
+///
+/// `None`, Home and Continue deliberately have no feedback page.
+pub fn feedback_lines(event: QrControlEvent) -> Option<&'static [&'static str]> {
+    static D1_FEEDBACK: [&str; 2] = [density_label(DensityLevel::L1), "RESCAN"];
+    static D2_FEEDBACK: [&str; 2] = [density_label(DensityLevel::L2), "RESCAN"];
+    static D3_FEEDBACK: [&str; 2] = [density_label(DensityLevel::L3), "RESCAN"];
+    static S1_FEEDBACK: [&str; 1] = [speed_label(SpeedLevel::L1)];
+    static S2_FEEDBACK: [&str; 1] = [speed_label(SpeedLevel::L2)];
+    static S3_FEEDBACK: [&str; 1] = [speed_label(SpeedLevel::L3)];
+
+    match event {
+        QrControlEvent::DensityChanged(level) => Some(match level {
+            DensityLevel::L1 => &D1_FEEDBACK,
+            DensityLevel::L2 => &D2_FEEDBACK,
+            DensityLevel::L3 => &D3_FEEDBACK,
+        }),
+        QrControlEvent::SpeedChanged(level) => Some(match level {
+            SpeedLevel::L1 => &S1_FEEDBACK,
+            SpeedLevel::L2 => &S2_FEEDBACK,
+            SpeedLevel::L3 => &S3_FEEDBACK,
+        }),
+        QrControlEvent::ModeChanged(AdjustMode::Density) => Some(&["DENSITY"]),
+        QrControlEvent::ModeChanged(AdjustMode::Speed) => Some(&["SPEED"]),
+        QrControlEvent::None | QrControlEvent::Home | QrControlEvent::Continue => None,
+    }
+}
+
+/// Replace the QR with a full-screen transient feedback page for 400 ms.
+pub fn show_qr_feedback(panel: &mut Panel, event: QrControlEvent) -> io::Result<()> {
+    show_qr_feedback_with_sleep(panel, event, thread::sleep)
+}
+
+fn show_qr_feedback_with_sleep(
+    panel: &mut Panel,
+    event: QrControlEvent,
+    mut sleep: impl FnMut(Duration),
+) -> io::Result<()> {
+    let Some(lines) = feedback_lines(event) else {
+        return Ok(());
+    };
+    panel.clear();
+    panel.draw_block_centred(lines, BODY_SCALE);
+    panel.show()?;
+    sleep(Duration::from_millis(QR_FEEDBACK_MS));
+    Ok(())
 }
 
 fn log_static_text(text: &str, drawn: StaticTextDrawn) {
@@ -3687,7 +3802,16 @@ mod tests {
     }
 
     fn expected_product_frame(payload: &[u8], density: DensityLevel, index: usize) -> Vec<u8> {
-        let mut carousel = Carousel::new_product_with_density("xmr-txsigned", payload, density)
+        expected_product_frame_for("xmr-txsigned", payload, density, index)
+    }
+
+    fn expected_product_frame_for(
+        type_name: &str,
+        payload: &[u8],
+        density: DensityLevel,
+        index: usize,
+    ) -> Vec<u8> {
+        let mut carousel = Carousel::new_product_with_density(type_name, payload, density)
             .expect("the expected product artifact is framable");
         for _ in 1..index {
             carousel.next_frame().expect("the expected prior frame");
@@ -3695,6 +3819,93 @@ mod tests {
         let mut panel = Panel::detached();
         carousel.draw(&mut panel).expect("the expected frame draws");
         panel.frame().to_vec()
+    }
+
+    fn expected_feedback_frame(lines: &[&str]) -> Vec<u8> {
+        let mut panel = Panel::detached();
+        panel.clear();
+        panel.draw_block_centred(lines, BODY_SCALE);
+        panel.frame().to_vec()
+    }
+
+    #[test]
+    fn qr_feedback_lines_match_the_fixed_labels() {
+        assert_eq!(
+            feedback_lines(QrControlEvent::DensityChanged(DensityLevel::L1)),
+            Some(&["D1", "RESCAN"][..])
+        );
+        assert_eq!(
+            feedback_lines(QrControlEvent::DensityChanged(DensityLevel::L2)),
+            Some(&["D2", "RESCAN"][..])
+        );
+        assert_eq!(
+            feedback_lines(QrControlEvent::DensityChanged(DensityLevel::L3)),
+            Some(&["D3", "RESCAN"][..])
+        );
+        assert_eq!(
+            feedback_lines(QrControlEvent::SpeedChanged(SpeedLevel::L1)),
+            Some(&["S1"][..])
+        );
+        assert_eq!(
+            feedback_lines(QrControlEvent::SpeedChanged(SpeedLevel::L2)),
+            Some(&["S2"][..])
+        );
+        assert_eq!(
+            feedback_lines(QrControlEvent::SpeedChanged(SpeedLevel::L3)),
+            Some(&["S3"][..])
+        );
+        assert_eq!(
+            feedback_lines(QrControlEvent::ModeChanged(AdjustMode::Density)),
+            Some(&["DENSITY"][..])
+        );
+        assert_eq!(
+            feedback_lines(QrControlEvent::ModeChanged(AdjustMode::Speed)),
+            Some(&["SPEED"][..])
+        );
+        for event in [
+            QrControlEvent::None,
+            QrControlEvent::Home,
+            QrControlEvent::Continue,
+        ] {
+            assert_eq!(feedback_lines(event), None, "{event:?}");
+        }
+    }
+
+    #[test]
+    fn show_qr_feedback_replaces_the_qr_with_a_full_screen_text_frame() {
+        let mut panel = Panel::detached_ok();
+        QrFrame::encode_scaled("feedback oracle", 25, 1)
+            .expect("the QR frame fits")
+            .blit(&mut panel);
+        let qr = panel.frame().to_vec();
+
+        let mut sleeps = Vec::new();
+        show_qr_feedback_with_sleep(
+            &mut panel,
+            QrControlEvent::DensityChanged(DensityLevel::L2),
+            |duration| sleeps.push(duration),
+        )
+        .expect("feedback renders");
+
+        let mut expected = Panel::detached();
+        expected.clear();
+        expected.draw_block_centred(&["D2", "RESCAN"], BODY_SCALE);
+        assert_eq!(sleeps, vec![Duration::from_millis(400)]);
+        assert_eq!(panel.frame(), expected.frame());
+        assert_ne!(panel.frame(), qr.as_slice());
+
+        for event in [
+            QrControlEvent::None,
+            QrControlEvent::Home,
+            QrControlEvent::Continue,
+        ] {
+            let mut panel = Panel::detached_ok();
+            let mut sleeps = Vec::new();
+            show_qr_feedback_with_sleep(&mut panel, event, |duration| sleeps.push(duration))
+                .expect("no-op feedback succeeds");
+            assert!(sleeps.is_empty(), "{event:?} must not sleep");
+            assert!(panel.show_history().is_empty(), "{event:?} must not show");
+        }
     }
 
     #[test]
@@ -3716,6 +3927,7 @@ mod tests {
         };
         let mut controls = QrControls::default();
         let mut panel = Panel::detached_ok();
+        let started = Instant::now();
 
         let (frames, exit) = LuckyFoxCarrier::run_product_carousel(
             &mut panel,
@@ -3731,6 +3943,7 @@ mod tests {
         .expect("the product carousel renders");
 
         assert_eq!(exit, CarouselExit::Cancel, "the scripted key stream ended");
+        assert!(started.elapsed() >= Duration::from_millis(QR_FEEDBACK_MS));
         assert_ne!(
             exit,
             CarouselExit::Chord,
@@ -3747,6 +3960,148 @@ mod tests {
             panel.frame(),
             expected_product_frame(&payload, DensityLevel::L2, 1).as_slice(),
             "a density change must redraw frame one of the rebuilt set"
+        );
+        let history = panel.show_history();
+        assert_eq!(history.len(), 3, "initial QR, feedback, rebuilt frame one");
+        assert_eq!(
+            history[0].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L3, 1).as_slice()
+        );
+        assert_eq!(
+            history[1].as_slice(),
+            expected_feedback_frame(&["D2", "RESCAN"]).as_slice()
+        );
+        assert_eq!(
+            history[2].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L2, 1).as_slice()
+        );
+    }
+
+    #[test]
+    fn product_carousel_single_frame_logs_only_initial_pass_and_idle_does_not_repaint() {
+        let idle = KeyState::default();
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let mut samples = vec![idle, idle, k1, idle, k1, idle];
+        samples.extend(vec![idle; 20]);
+        let mut keys = Keys::detached_scripted(samples);
+        let payload = product_payload(8);
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: &payload,
+        };
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+        let mut logs = Vec::new();
+
+        let (frames, exit) = LuckyFoxCarrier::run_product_carousel_with_logger(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::SignedTx,
+            &mut controls,
+            |line| logs.push(line),
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(frames, 1);
+        assert_eq!(exit, CarouselExit::Cancel);
+        assert_eq!(controls.density(), DensityLevel::L1);
+        let mut initial =
+            Carousel::new_product_with_density("xmr-txsigned", &payload, DensityLevel::L3)
+                .expect("the initial frame is framable");
+        let drawn = initial
+            .draw(&mut Panel::detached())
+            .expect("the initial frame draws");
+        assert_eq!(
+            logs,
+            vec![format!(
+                "frame {}/1 chars={} version={} modules={} px={}",
+                drawn.index, drawn.chars, drawn.version, drawn.modules, drawn.px
+            )],
+            "density restarts must not repeat initial-pass frame geometry"
+        );
+
+        let history = panel.show_history();
+        assert_eq!(
+            history.len(),
+            5,
+            "initial QR plus two feedback/redraw pairs"
+        );
+        assert_eq!(
+            history[0].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L3, 1).as_slice()
+        );
+        assert_eq!(
+            history[1].as_slice(),
+            expected_feedback_frame(&["D2", "RESCAN"]).as_slice()
+        );
+        assert_eq!(
+            history[2].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L2, 1).as_slice()
+        );
+        assert_eq!(
+            history[3].as_slice(),
+            expected_feedback_frame(&["D1", "RESCAN"]).as_slice()
+        );
+        assert_eq!(
+            history[4].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L1, 1).as_slice(),
+            "later idle passes must not redraw the one-frame set"
+        );
+    }
+
+    #[test]
+    fn product_carousel_logs_every_frame_of_the_initial_multi_frame_pass() {
+        let payload = product_payload(2_000);
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: &payload,
+        };
+        let mut expected_carousel =
+            Carousel::new_product_with_density("xmr-txsigned", &payload, DensityLevel::L3)
+                .expect("the initial frame set is framable");
+        let expected_frames = expected_carousel.frames();
+        let mut expected_logs = Vec::new();
+        for _ in 0..expected_frames {
+            let drawn = expected_carousel
+                .draw(&mut Panel::detached())
+                .expect("the expected frame draws");
+            expected_logs.push(format!(
+                "frame {}/{expected_frames} chars={} version={} modules={} px={}",
+                drawn.index, drawn.chars, drawn.version, drawn.modules, drawn.px
+            ));
+        }
+        let mut keys = Keys::detached_scripted(vec![KeyState::default()]);
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+        let mut logs = Vec::new();
+
+        let (frames, exit) = LuckyFoxCarrier::run_product_carousel_with_logger(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 1,
+                cycles: 1,
+            },
+            QrScreenKind::SignedTx,
+            &mut controls,
+            |line| logs.push(line),
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(frames, expected_frames);
+        assert_eq!(exit, CarouselExit::Completed);
+        assert_eq!(
+            logs, expected_logs,
+            "the whole initial pass keeps its stdout"
         );
     }
 
@@ -3780,15 +4135,135 @@ mod tests {
                 &mut controls,
                 &mut carousel,
             ),
-            ProductDwell::None
+            ProductDwell::ModeChanged
         );
         assert_eq!(controls.mode(), AdjustMode::Speed);
+        assert_eq!(
+            LuckyFoxCarrier::product_dwell(
+                120,
+                Some(&mut keys),
+                QrScreenKind::SignedTx,
+                &mut controls,
+                &mut carousel,
+            ),
+            ProductDwell::SpeedChanged
+        );
         assert_eq!(controls.speed(), SpeedLevel::L3);
         assert_eq!(controls.density(), DensityLevel::L3);
         let (_, second) = carousel.next_frame().expect("the second frame");
         assert_eq!(
             second.index, 2,
             "a speed change must not rebuild the carousel at frame one"
+        );
+    }
+
+    #[test]
+    fn product_carousel_speed_feedback_restores_the_next_qr_frame() {
+        let idle = KeyState::default();
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let mut keys = Keys::detached_scripted(vec![idle, idle, k2, idle]);
+        let payload = product_payload(4_000);
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: &payload,
+        };
+        let mut controls = QrControls::default();
+        assert_eq!(
+            controls.apply(QrScreenKind::SignedTx, QrControlInput::ToggleMode),
+            QrControlEvent::ModeChanged(AdjustMode::Speed)
+        );
+        let mut panel = Panel::detached_ok();
+        let started = Instant::now();
+
+        let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::SignedTx,
+            &mut controls,
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(exit, CarouselExit::Cancel);
+        assert!(started.elapsed() >= Duration::from_millis(QR_FEEDBACK_MS));
+        assert_eq!(controls.speed(), SpeedLevel::L3);
+        assert_eq!(
+            panel.frame(),
+            expected_product_frame(&payload, DensityLevel::L3, 2).as_slice()
+        );
+        let history = panel.show_history();
+        assert_eq!(history.len(), 3, "initial QR, speed feedback, next QR");
+        assert_eq!(
+            history[0].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L3, 1).as_slice()
+        );
+        assert_eq!(
+            history[1].as_slice(),
+            expected_feedback_frame(&["S3"]).as_slice()
+        );
+        assert_eq!(
+            history[2].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L3, 2).as_slice()
+        );
+    }
+
+    #[test]
+    fn product_carousel_mode_feedback_restores_the_next_qr_frame() {
+        let both = KeyState {
+            k1_down: true,
+            k2_down: true,
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(vec![idle, both, idle]);
+        let payload = product_payload(4_000);
+        let out = OutPiece {
+            type_name: "xmr-txsigned",
+            bytes: &payload,
+        };
+        let mut controls = QrControls::default();
+        let mut panel = Panel::detached_ok();
+        let started = Instant::now();
+
+        let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+            &mut panel,
+            &mut keys,
+            &out,
+            Playback {
+                dwell_ms: 120,
+                cycles: 0,
+            },
+            QrScreenKind::SignedTx,
+            &mut controls,
+        )
+        .expect("the product carousel renders");
+
+        assert_eq!(exit, CarouselExit::Cancel);
+        assert!(started.elapsed() >= Duration::from_millis(QR_FEEDBACK_MS));
+        assert_eq!(controls.mode(), AdjustMode::Speed);
+        assert_eq!(
+            panel.frame(),
+            expected_product_frame(&payload, DensityLevel::L3, 2).as_slice()
+        );
+        let history = panel.show_history();
+        assert_eq!(history.len(), 3, "initial QR, mode feedback, next QR");
+        assert_eq!(
+            history[0].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L3, 1).as_slice()
+        );
+        assert_eq!(
+            history[1].as_slice(),
+            expected_feedback_frame(&["SPEED"]).as_slice()
+        );
+        assert_eq!(
+            history[2].as_slice(),
+            expected_product_frame(&payload, DensityLevel::L3, 2).as_slice()
         );
     }
 
@@ -3891,6 +4366,44 @@ mod tests {
             unreachable!("this test constructed a board carrier")
         };
         assert_eq!(panel.frame(), before.as_slice());
+    }
+
+    #[test]
+    fn product_export_ur_feedback_show_failure_reports_no_presentation() {
+        let idle = KeyState::default();
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let mut carrier = LuckyFoxCarrier::new(
+            Panel::detached_with_show_fail_at(2),
+            Keys::detached_scripted(vec![idle, idle, k1, idle]),
+            RequestSource::none(),
+        );
+        carrier.product_mode = true;
+        let payload = b"account export";
+
+        assert!(!carrier.present_export_ur("xmr-output", payload));
+        assert_eq!(carrier.frames(), None);
+        assert_eq!(carrier.last_carousel_exit(), None);
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        let history = panel.show_history();
+        assert_eq!(
+            history.len(),
+            1,
+            "only the initial QR was successfully shown"
+        );
+        assert_eq!(
+            history[0].as_slice(),
+            expected_product_frame_for("xmr-output", payload, DensityLevel::L3, 1).as_slice()
+        );
+        assert_eq!(
+            panel.frame(),
+            expected_feedback_frame(&["D2", "RESCAN"]).as_slice(),
+            "the failed second show is the density feedback page"
+        );
     }
 
     #[test]
@@ -4288,12 +4801,20 @@ mod tests {
         ] {
             let payload = crate::export::build_export(&session, format).expect("build export");
             let text = payload.text().expect("text export");
-            let encoding =
-                encode_static_text(text, DensityLevel::L1).expect("the real export fits");
+            let (encoding, event) = encode_static_text_with_feedback(text, DensityLevel::L1)
+                .expect("the real export fits");
             assert_eq!(
                 encoding.effective_density, expected_density,
                 "{format:?} must visibly fall back from D1 to D2"
             );
+            let mut feedback_panel = Panel::detached_ok();
+            let mut feedback_sleeps = Vec::new();
+            show_qr_feedback_with_sleep(&mut feedback_panel, event, |duration| {
+                feedback_sleeps.push(duration)
+            })
+            .expect("feedback renders before the stdout assertion");
+            assert_eq!(feedback_sleeps, vec![Duration::from_millis(400)]);
+            assert_eq!(feedback_panel.show_history().len(), 1);
             let spec = density_spec(expected_density);
             let mut actual = Panel::detached();
             encoding.frame.blit(&mut actual);
@@ -4373,6 +4894,51 @@ mod tests {
             panel.frame(),
             expected_scaled_static_panel(&text, DensityLevel::L2).as_slice()
         );
+    }
+
+    #[test]
+    fn static_text_board_fallback_feedback_uses_effective_l2_and_restores_qr() {
+        let text = "a".repeat(200);
+        let (encoding, event) =
+            encode_static_text_with_feedback(&text, DensityLevel::L1).expect("D2 fits");
+        assert_eq!(encoding.effective_density, DensityLevel::L2);
+        assert_eq!(feedback_lines(event), Some(&["D2", "RESCAN"][..]));
+
+        let idle = KeyState::default();
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let mut carrier = static_text_board_with_keys(vec![idle, idle, k1, idle]);
+        carrier
+            .qr_controls
+            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
+        let started = Instant::now();
+
+        assert!(carrier.present_static_text(&text));
+        assert!(started.elapsed() >= Duration::from_millis(QR_FEEDBACK_MS));
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L1);
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert_eq!(
+            panel.frame(),
+            expected_scaled_static_panel(&text, DensityLevel::L2).as_slice()
+        );
+        let history = panel.show_history();
+        assert_eq!(
+            history.len(),
+            3,
+            "initial static QR, effective feedback, redrawn QR"
+        );
+        let initial_l2 = expected_scaled_static_panel(&text, DensityLevel::L2);
+        assert_eq!(history[0].as_slice(), initial_l2.as_slice());
+        assert_eq!(
+            history[1].as_slice(),
+            expected_feedback_frame(&["D2", "RESCAN"]).as_slice()
+        );
+        assert_eq!(history[2].as_slice(), initial_l2.as_slice());
     }
 
     #[test]

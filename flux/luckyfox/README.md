@@ -493,7 +493,7 @@ and static-text timing knob.
 The product QR screens start at **D3 / S2 / Density** and share one runtime selection.
 Short actions are recognized on `Released` below the 2000 ms hold threshold, never on
 `Pressed`; chord/hold events own and swallow their releases. QR pages have no persistent key
-hints.
+hints; control changes briefly replace the QR with a full-screen transient text page.
 
 | product screen | short K1 | short K2 | chord | long K1 | long K2 |
 |---|---|---|---|---|---|
@@ -515,6 +515,20 @@ a 2500 ms deadline; an unsettled start returns presentation failure before any f
 product loop enters its error path with zero frames and an untouched panel. The same settle
 runs after a product exit, and an unsafe `Next` handoff is downgraded to `Cancel`. Legacy
 `settle_keys` is unchanged. Density/speed/mode changes log the live levels and frame count.
+Frame geometry is written to stdout only on the initial pass; density restarts do not repeat it.
+
+### Transient QR feedback
+
+After a density, speed or mode change, the panel is cleared and a fixed ASCII text page is
+shown for **400 ms**; the QR is not overlaid. Density feedback is two lines, `D1`/`D2`/`D3`
+plus `RESCAN`; speed feedback is `S1`/`S2`/`S3`; mode feedback is `DENSITY` or `SPEED`.
+`ExportText` fallback feedback reports the **effective** density that actually fit, not the
+requested tier. After the feedback dwell, UR density changes redraw frame 1 of the rebuilt
+set, while speed/mode changes force the next QR frame to repaint (a one-frame set repaints
+the same frame). `ExportText` redraws its static QR. `None`, Home and Continue show no
+feedback. The 400 ms feedback page is a **modal lockout**: the dwell does not sample keys while
+feedback is displayed, and key sampling resumes only after the QR is restored. Feedback never
+writes stdout or changes payload bytes.
 
 Legacy/diagnostic carousels keep their existing `CarouselPolicy` mapping unchanged:
 `xmr-keyimage` uses `Pairing`, other signed artifacts use `AnyKey`, and non-product board
@@ -599,8 +613,9 @@ this document does not maintain a hand-written copy of those measurements.
 | `--cycles N` | 0 | passes over the frame set; **0 = until an exit gesture**. Legacy uses its policy's dismissing key; product UR uses long K1 Home, plus long K2 Continue on `KeyImages`. A fixed count completes without interaction |
 
 The last frame stays on the glass when the run ends, so what the operator is left looking at is
-the artifact itself rather than a status page. Every frame line is printed once per pass, so a
-three-cycle run prints three times "frame 1/3 ... frame 3/3".
+the artifact itself rather than a status page. Legacy/diagnostic carousels print every frame line
+once per pass, so a three-cycle run prints three times "frame 1/3 ... frame 3/3". Product UR
+carousels print frame geometry only on their initial pass; density restarts do not repeat it.
 
 ### Memory
 

@@ -77,8 +77,7 @@ pub fn speed_dwell_ms(level: SpeedLevel) -> u64 {
 }
 
 /// Return the fixed density label for `level`.
-#[allow(dead_code)] // Reserved for carrier-owned transient feedback.
-pub fn density_label(level: DensityLevel) -> &'static str {
+pub const fn density_label(level: DensityLevel) -> &'static str {
     match level {
         DensityLevel::L1 => "D1",
         DensityLevel::L2 => "D2",
@@ -87,8 +86,7 @@ pub fn density_label(level: DensityLevel) -> &'static str {
 }
 
 /// Return the fixed speed label for `level`.
-#[allow(dead_code)] // Reserved for carrier-owned transient feedback.
-pub fn speed_label(level: SpeedLevel) -> &'static str {
+pub const fn speed_label(level: SpeedLevel) -> &'static str {
     match level {
         SpeedLevel::L1 => "S1",
         SpeedLevel::L2 => "S2",

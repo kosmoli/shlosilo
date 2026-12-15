@@ -33,6 +33,8 @@
 //! showing an overflowing page as if it were fine. Image screens (the panel test) are
 //! allowed to light it — that is how the ring gets proven addressable at all.
 
+#[cfg(test)]
+use std::cell::{Cell, RefCell};
 use std::fs::OpenOptions;
 use std::io;
 use std::os::raw::{c_int, c_ulong, c_void};
@@ -185,6 +187,12 @@ pub struct Panel {
     fb: [u8; FRAME_BYTES],
     #[cfg(test)]
     show_ok: bool,
+    #[cfg(test)]
+    show_attempts: Cell<usize>,
+    #[cfg(test)]
+    show_fail_at: Option<usize>,
+    #[cfg(test)]
+    show_history: RefCell<Vec<[u8; FRAME_BYTES]>>,
 }
 
 impl Panel {
@@ -214,6 +222,12 @@ impl Panel {
             fb: [0u8; FRAME_BYTES],
             #[cfg(test)]
             show_ok: false,
+            #[cfg(test)]
+            show_attempts: Cell::new(0),
+            #[cfg(test)]
+            show_fail_at: None,
+            #[cfg(test)]
+            show_history: RefCell::new(Vec::new()),
         };
         panel.reset()?;
         for command in INIT_SEQUENCE {
@@ -239,6 +253,9 @@ impl Panel {
             rst: SysfsGpio::detached(RST_PIN),
             fb: [0u8; FRAME_BYTES],
             show_ok: false,
+            show_attempts: Cell::new(0),
+            show_fail_at: None,
+            show_history: RefCell::new(Vec::new()),
         }
     }
 
@@ -248,6 +265,20 @@ impl Panel {
         let mut panel = Panel::detached();
         panel.show_ok = true;
         panel
+    }
+
+    /// A detached panel that fails the 1-based `index`-th successful-path show.
+    #[cfg(test)]
+    pub fn detached_with_show_fail_at(index: usize) -> Panel {
+        let mut panel = Panel::detached_ok();
+        panel.show_fail_at = Some(index);
+        panel
+    }
+
+    /// Framebuffers recorded by successful detached shows. Test builds only.
+    #[cfg(test)]
+    pub fn show_history(&self) -> Vec<[u8; FRAME_BYTES]> {
+        self.show_history.borrow().clone()
     }
 
     /// RST low for [`RESET_PULSE`], then high for the same, then a moment for the
@@ -350,6 +381,14 @@ impl Panel {
         }
         #[cfg(test)]
         if self.show_ok {
+            let attempt = self.show_attempts.get() + 1;
+            self.show_attempts.set(attempt);
+            if self.show_fail_at == Some(attempt) {
+                return Err(io::Error::other(format!(
+                    "panel: injected show failure at {attempt}"
+                )));
+            }
+            self.show_history.borrow_mut().push(self.fb);
             return Ok(());
         }
         // Column address in byte units, row address in rows: start at (0,0), end at
@@ -706,6 +745,9 @@ mod tests {
             rst: SysfsGpio::detached(RST_PIN),
             fb: [0u8; FRAME_BYTES],
             show_ok: false,
+            show_attempts: Cell::new(0),
+            show_fail_at: None,
+            show_history: RefCell::new(Vec::new()),
         }
     }
 
@@ -715,6 +757,33 @@ mod tests {
             .show_chunks(0)
             .expect_err("zero-sized chunks must be refused");
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn detached_show_history_records_success_and_injects_failure() {
+        let mut panel = Panel::detached_ok();
+        panel.fill(true);
+        panel.show().expect("the first detached show succeeds");
+        panel.fill(false);
+        panel.show().expect("the second detached show succeeds");
+        let history = panel.show_history();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0], [0xFF; FRAME_BYTES]);
+        assert_eq!(history[1], [0x00; FRAME_BYTES]);
+
+        let panel = Panel::detached_with_show_fail_at(2);
+        panel
+            .show()
+            .expect("the first show before injection succeeds");
+        let error = panel
+            .show()
+            .expect_err("the second show must fail at the injected index");
+        assert!(error.to_string().contains("injected show failure at 2"));
+        assert_eq!(
+            panel.show_history().len(),
+            1,
+            "failed shows are not recorded"
+        );
     }
 
     #[cfg(feature = "render-bench")]
