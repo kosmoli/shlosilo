@@ -33,10 +33,27 @@ name = "shlosilo-flux-luckyfox"
 path = "src/main.rs"
 
 [features]
+# The plain `cargo test/build` face stays on all three chains. LuckyFox products
+# currently require that full set because flux/shell is not chain-neutral yet;
+# build_declared.sh and build.rs reject declared subsets.
+default = ["chain-btc", "chain-eth", "chain-xmr"]
 render-bench = []
 
+# These switches only give the unified declared-build wrapper the same bare
+# feature names as the root package. They do not make LuckyFox subset-capable:
+# flux/shell still forces all three chains, so only the all-on set is valid.
+chain-btc = ["shlosilo/chain-btc"]
+chain-eth = ["shlosilo/chain-eth"]
+chain-xmr = ["shlosilo/chain-xmr"]
+
+# The declared-build wrapper names the host base face explicitly. Forward those
+# names so `--no-default-features --features std,alloc-fallback,...` works for
+# this workspace member exactly as it does for the root package.
+std = ["shlosilo/std"]
+alloc-fallback = ["shlosilo/alloc-fallback"]
+
 [dependencies]
-shlosilo = { path = "../..", features = ["profile-keystone"] }
+shlosilo = { path = "../..", default-features = false, features = ["profile-keystone"] }
 shlosilo-flux-shell = { path = "../shell" }
 # Decoded QR text is plaintext until classified (seed plates are key material).
 zeroize = { version = "1.7", default-features = false, features = ["zeroize_derive"] }

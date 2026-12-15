@@ -422,10 +422,12 @@ fn product_dry_run_large_value_uses_three_complete_physical_pages() {
         1,
         "the product loop must emit exactly one signed artifact:\n{stdout}"
     );
+    // Both QR profiles are valid: cake-d2d3 emits lowercase byte-mode UR,
+    // while alphanumeric-d2d3 emits uppercase alphanumeric-mode UR.
     assert_eq!(
         stdout
             .lines()
-            .filter(|line| line.starts_with("ur:eth-signature/"))
+            .filter(|line| line.to_ascii_uppercase().starts_with("UR:ETH-SIGNATURE/"))
             .count(),
         1,
         "the product loop must print exactly one signed UR frame:\n{stdout}"

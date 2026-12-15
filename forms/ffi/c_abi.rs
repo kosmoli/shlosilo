@@ -463,9 +463,11 @@ pub extern "C" fn shlosilo_build_chain_mask_ffi() -> c_uint {
 /// read the compile-time constant `BUILD_FINGERPRINT_SHA256` (Rust) or
 /// `SHLOSILO_BUILD_FINGERPRINT_SHA256` (C header).
 ///
-/// What it commits to (versioned canonical encoding, `schema_version = 2`): the
-/// normalized limits content, the ACTUAL chain set, the target triple, `HEAD`,
-/// `Cargo.lock`'s digest, the rustc version, the build role and `build.rs`'s own digest.
+/// What it commits to (versioned canonical encoding, `schema_version = 3`): the
+/// normalized limits content; the ACTUAL chain and primitive sets; the capabilities
+/// SHA-256; the QR profile name and profile-file SHA-256; the target triple; `HEAD`;
+/// the working-tree state; `Cargo.lock`'s digest; the rustc version; the build role;
+/// and the digests of `build.rs` and the declared-build wrapper.
 /// It does NOT contain the FNV limits fingerprint.
 #[no_mangle]
 pub extern "C" fn shlosilo_build_fingerprint_ffi() -> u64 {

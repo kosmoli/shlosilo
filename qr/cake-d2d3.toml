@@ -1,0 +1,23 @@
+schema_version = 1
+text_mode = "byte"
+default_density = "d3"
+default_speed = "s2"
+
+[density.d2]
+fragment_len = 99
+version = 10
+module_px = 2
+
+[density.d3]
+fragment_len = 570
+version = 25
+module_px = 1
+
+[speed.s1]
+dwell_ms = 400
+
+[speed.s2]
+dwell_ms = 120
+
+[speed.s3]
+dwell_ms = 80

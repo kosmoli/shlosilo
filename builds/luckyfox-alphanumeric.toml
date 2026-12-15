@@ -1,0 +1,10 @@
+# LuckyFox production target with the alphanumeric QR text mode.
+limits = "luckyfox"
+target = "armv7-unknown-linux-musleabihf"
+role = "development"
+qr = "alphanumeric-d2d3"
+
+[chains]
+btc = true
+eth = true
+xmr = true

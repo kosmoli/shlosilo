@@ -43,8 +43,9 @@
 //!   accidental-mismatch tripwire; not cryptographic, not an attestation.
 //! - `BUILD_FINGERPRINT` (SHA-256 over a versioned canonical encoding, see
 //!   [`canonical_build_encoding`]): the whole build identity - limits content, the
-//!   ACTUAL chain set, target, HEAD, Cargo.lock digest, rustc version, role and this
-//!   script's own digest. Projected into Rust AND into the C header, and queryable
+//!   ACTUAL chain set, target, HEAD, Cargo.lock digest, rustc version, role, QR
+//!   policy profile name/digest and this script's own digest. Projected into Rust
+//!   AND into the C header, and queryable
 //!   over the C ABI, so the C side can check "the chains I think I compiled against"
 //!   against "the chains inside the library I just linked".
 //!   It does NOT take the FNV value as input (L4: a non-cryptographic digest must not
@@ -67,9 +68,14 @@ const WATCH_PATHS: &[&str] = &[
     "flux/pico2/src", // Rust-native appearance
     "flux/pico2/Cargo.toml",
     "flux/pico2/build.rs",
+    "flux/luckyfox/src",      // LuckyFox carrier source
+    "flux/luckyfox/build",    // LuckyFox build script + shared QR parser
+    "flux/luckyfox/build.rs", // LuckyFox generated QR policy
+    "flux/luckyfox/Cargo.toml",
     "flux/forgebox/staticlib",   // C-host staticlib shim
     "flux/host-sim/staticlib",   // POSIX simulator shim
     "limits",                    // platform resource profiles (generated consts)
+    "qr",                        // named QR policy profiles (identity input)
     "builds",                    // build manifests (declarations; digest goes in the receipt)
     "capabilities",              // chain capability declarations (digest goes in the identity)
     "scripts/build_declared.sh", // the wrapper's digest is a BUILD_FINGERPRINT input
@@ -92,10 +98,11 @@ const ROLES: &[&str] = &["delivery", "development", "test", "benchmark"];
 /// set or its order changes: a fingerprint is only comparable inside one schema.
 ///
 /// History: 1 = the original field set. 2 = `prims` and `capabilities_sha256` added (S9 batch C).
+/// 3 = `qr_profile` and `qr_profile_sha256` added (QR policy axis).
 /// The bump was missed when those fields landed, which left fingerprints from either side of that
 /// batch claiming the same schema while being incomparable - the exact failure this constant
 /// exists to prevent. See `shlosilo-设计-版本号体系-2026-11-29`.
-const BUILD_FINGERPRINT_SCHEMA: u32 = 2;
+const BUILD_FINGERPRINT_SCHEMA: u32 = 3;
 
 fn main() {
     let git_hash =
@@ -144,6 +151,32 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Digest of a file as lowercase hex, or `None` when it cannot be read.
 fn sha256_file(path: &str) -> Option<String> {
     std::fs::read(path).ok().map(|bytes| sha256_hex(&bytes))
+}
+
+/// The selected QR policy name and file digest. `none` and an absent declaration
+/// both mean no QR policy and therefore carry `absent` as their digest.
+fn qr_profile_identity() -> (String, String) {
+    println!("cargo:rerun-if-env-changed=SHLOSILO_QR_PROFILE");
+    match std::env::var("SHLOSILO_QR_PROFILE") {
+        Err(_) => ("none".to_string(), "absent".to_string()),
+        Ok(name) if name == "none" => ("none".to_string(), "absent".to_string()),
+        Ok(name) => {
+            assert!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || byte == b'-'),
+                "illegal SHLOSILO_QR_PROFILE name {name:?}; expected lowercase letters, digits and '-'"
+            );
+            let path = format!("qr/{name}.toml");
+            println!("cargo:rerun-if-changed={path}");
+            let sha = sha256_file(&path)
+                .unwrap_or_else(|| panic!("cannot read selected QR profile {path}"));
+            (name, sha)
+        }
+    }
 }
 
 /// SHA-256 over a directory of declarations, in one canonical form.
@@ -345,11 +378,15 @@ fn push_field(out: &mut String, name: &str, value: &str) {
 /// contain a newline):
 ///
 /// ```text
-/// shlosilo-build-fingerprint/1        <- schema/domain tag, always the first line
-/// schema_version=1
+/// shlosilo-build-fingerprint/3        <- schema/domain tag, always the first line
+/// schema_version=3
 /// limits_profile=<profile>
 /// limits.<KEY>=<value>                <- one line per limits key, ASCII-sorted by key
 /// chains=<canonical csv>              <- the ACTUAL compiled set ("none" if empty)
+/// prims=<canonical csv>
+/// capabilities_sha256=<64 hex | absent | empty>
+/// qr_profile=<name | none>
+/// qr_profile_sha256=<64 hex | absent>
 /// target=<TARGET triple>
 /// git_head=<40 hex | unknown>
 /// tree_state=<clean | dirty>
@@ -379,6 +416,8 @@ fn canonical_build_encoding(
     wrapper_sha: &str,
     prims: &str,
     capabilities_sha: &str,
+    qr_profile: &str,
+    qr_profile_sha: &str,
 ) -> String {
     // Fixed order: sorted by key, never the file's own line order (a profile rewrite
     // that only moves lines must not move the fingerprint).
@@ -406,6 +445,8 @@ fn canonical_build_encoding(
     // re-pointed at a different source module is such a change).
     push_field(&mut out, "prims", prims);
     push_field(&mut out, "capabilities_sha256", capabilities_sha);
+    push_field(&mut out, "qr_profile", qr_profile);
+    push_field(&mut out, "qr_profile_sha256", qr_profile_sha);
     push_field(&mut out, "target", target);
     push_field(&mut out, "git_head", git_head);
     push_field(&mut out, "tree_state", tree_state);
@@ -849,6 +890,7 @@ fn emit_limits(identity: &str, dirty_list: &str) {
     let wrapper_sha =
         sha256_file("scripts/build_declared.sh").unwrap_or_else(|| "absent".to_string());
     let capabilities_sha = sha256_dir("capabilities");
+    let (qr_profile, qr_profile_sha) = qr_profile_identity();
     let rustc_version = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
         .arg("--version")
         .output()
@@ -876,6 +918,8 @@ fn emit_limits(identity: &str, dirty_list: &str) {
         &wrapper_sha,
         &prims.join(","),
         &capabilities_sha,
+        &qr_profile,
+        &qr_profile_sha,
     );
     let build_fingerprint_sha = sha256_hex(canonical.as_bytes());
     // The 64-bit projection (Rust constant + C macro + FFI return): the first 8 bytes
@@ -962,7 +1006,11 @@ fn emit_limits(identity: &str, dirty_list: &str) {
          /// The declared build role ({ROLES:?}); only `delivery` may produce a receipt.\n\
          pub const BUILD_ROLE: &str = \"{role}\";\n\
          /// The target triple the fingerprint was computed for.\n\
-         pub const BUILD_TARGET: &str = \"{target_field}\";\n",
+         pub const BUILD_TARGET: &str = \"{target_field}\";\n\
+         /// The selected named QR policy, or `none` when no policy was declared.\n\
+         pub const BUILD_QR_PROFILE: &str = \"{qr_profile}\";\n\
+         /// SHA-256 of the selected QR profile file, or `absent` for no policy.\n\
+         pub const BUILD_QR_PROFILE_SHA256: &str = \"{qr_profile_sha}\";\n",
         csv(&compiled)
     ));
 
@@ -981,8 +1029,8 @@ fn emit_limits(identity: &str, dirty_list: &str) {
     let mut id = String::from(
         "/* @generated by build.rs - do not edit.\n\
          * Build identity: the chain set this library ACTUALLY compiled, and the\n\
-         * BUILD_FINGERPRINT over (schema, limits, chains, target, HEAD, Cargo.lock,\n\
-         * rustc, role). Compare it against the linked library with\n\
+         * BUILD_FINGERPRINT over (schema, limits, chains, primitives, capabilities,\n\
+         * QR profile, target, HEAD, Cargo.lock, rustc, role). Compare it against\n\
          *   shlosilo_build_fingerprint_ffi()   -> SHLOSILO_BUILD_FINGERPRINT\n\
          *   shlosilo_build_chain_mask_ffi()    -> SHLOSILO_BUILD_CHAIN_MASK\n\
          * A mismatch means the header and the library came from different builds.\n */\n\
@@ -993,6 +1041,12 @@ fn emit_limits(identity: &str, dirty_list: &str) {
     id.push_str(&format!("#define SHLOSILO_BUILD_ROLE \"{role}\"\n"));
     id.push_str(&format!(
         "#define SHLOSILO_BUILD_TARGET \"{target_field}\"\n"
+    ));
+    id.push_str(&format!(
+        "#define SHLOSILO_BUILD_QR_PROFILE \"{qr_profile}\"\n"
+    ));
+    id.push_str(&format!(
+        "#define SHLOSILO_BUILD_QR_PROFILE_SHA256 \"{qr_profile_sha}\"\n"
     ));
     id.push_str(&format!(
         "#define SHLOSILO_BUILD_CHAINS \"{}\"\n",
@@ -1037,6 +1091,8 @@ fn emit_limits(identity: &str, dirty_list: &str) {
     let identity_txt = format!(
         "version_string=v{}-poc4+{identity}\n\
          limits_profile={profile}\n\
+         qr_profile={qr_profile}\n\
+         qr_profile_sha256={qr_profile_sha}\n\
          build_role={role}\n\
          build_target={target_field}\n\
          chains={}\n\
@@ -1098,9 +1154,8 @@ fn emit_limits(identity: &str, dirty_list: &str) {
     }
 
     println!(
-        "cargo:warning=build identity: limits profile {profile}, chains [{}], role {role}, \
-         BUILD_FINGERPRINT {}",
+        "cargo:warning=build identity: limits profile {profile}, qr profile {qr_profile}, chains [{}], role {role}, \
+         BUILD_FINGERPRINT {build_fingerprint_sha:.16}",
         csv(&compiled),
-        &build_fingerprint_sha[..16]
     );
 }

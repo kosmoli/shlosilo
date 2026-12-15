@@ -183,6 +183,16 @@ mod request;
 mod rkaiq;
 mod scan;
 
+#[allow(dead_code)] // QR policy constants are consumed by the follow-up carrier wiring.
+mod qr_generated {
+    // A `path` attribute requires a literal, so include! keeps OUT_DIR dynamic.
+    include!(concat!(env!("OUT_DIR"), "/qr_generated.rs"));
+}
+
+#[cfg(test)]
+#[path = "../build/qr_profile.rs"]
+mod qr_profile;
+
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -3290,6 +3300,38 @@ mod tests {
         // And no gesture ever means both things at once: every input maps to one action.
         assert_eq!(CANCEL_HOLD_MS, 2000);
         assert_eq!(PREVIEW_SHOT_LIMIT_MS, CANCEL_HOLD_MS);
+    }
+}
+
+#[cfg(test)]
+mod qr_profile_identity_tests {
+    use super::qr_generated;
+    use crate::qr_profile;
+
+    #[test]
+    fn qr_profile_generated_identity_matches_environment() {
+        assert_eq!(qr_generated::QR_PROFILE, env!("SHLOSILO_QR_PROFILE"));
+        assert_eq!(
+            qr_generated::QR_PROFILE_SHA256,
+            env!("SHLOSILO_QR_PROFILE_SHA256")
+        );
+    }
+
+    #[test]
+    fn qr_profile_root_identity_matches_generated_identity() {
+        // A bare LuckyFox build defaults to cake-d2d3, while the root library
+        // deliberately records an undeclared QR axis as none/absent. Declared
+        // builds must match byte-for-byte; the bare default is checked separately.
+        if shlosilo::limits::BUILD_QR_PROFILE == "none" {
+            assert_eq!(qr_generated::QR_PROFILE, qr_profile::DEFAULT_PROFILE);
+            assert_eq!(shlosilo::limits::BUILD_QR_PROFILE_SHA256, "absent");
+        } else {
+            assert_eq!(qr_generated::QR_PROFILE, shlosilo::limits::BUILD_QR_PROFILE);
+            assert_eq!(
+                qr_generated::QR_PROFILE_SHA256,
+                shlosilo::limits::BUILD_QR_PROFILE_SHA256
+            );
+        }
     }
 }
 

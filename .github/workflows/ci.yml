@@ -53,6 +53,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: XMR review destination capacity (all limits profiles)
         run: bash scripts/check_xmr_review_profiles.sh
+      - name: QR profiles (LuckyFox schema, identity, and negative cases)
+        run: bash scripts/check_qr_profiles.sh
       - name: Format
         run: cargo fmt --all -- --check
       # Audit #15 P1-01/P1-02: the previous gate only built the default feature

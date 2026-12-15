@@ -21,6 +21,9 @@ bash scripts/check_ffi_raw_len.sh > /tmp/g_ffilen.log 2>&1; echo "FFILEN=$?"
 bash scripts/limits_report.sh host > /tmp/g_limitsreport.log 2>&1; echo "LIMITSREPORT=$?"
 # The XMR review itemization cap is profile-derived; exercise the capacity and style tests on every profile.
 bash scripts/check_xmr_review_profiles.sh > /tmp/g_xmrreviewprofiles.log 2>&1; echo "XMRREVIEWPROFILES=$?"
+# Named QR policy profiles are a build axis: both must compile, carry distinct
+# identities, and reject malformed schema input.
+bash scripts/check_qr_profiles.sh > /tmp/g_qrprofiles.log 2>&1; echo "QRPROFILES=$?"
 # Pool #58: fp-chain coverage manifest (fingerprint binding + visible-failure
 # word chain pins) must stay intact — a renamed/removed/ignored pin is red.
 bash scripts/check_fp_chain.sh > /tmp/g_fpchain.log 2>&1; echo "FPCOV=$?"

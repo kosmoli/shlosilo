@@ -88,12 +88,14 @@ Validation rules:
 - All three speed entries are required.
 - `fragment_len > 0`, `1 <= version <= 40`, `module_px > 0`, `dwell_ms > 0`.
 - Unknown keys or sections are rejected.
-- Generated compile-time assertions require each fragment to fit `UR_ENCODE_FRAGMENT_LEN` and each geometry to fit the 128×128 glass with `QUIET_MIN_PX`.
+- The file is a strict ASCII subset: non-ASCII bytes and control characters are rejected, including inside comments; only ASCII space and tab are accepted as inline whitespace.
+- Integers are plain non-negative ASCII digits with no leading zeros (`01` is rejected).
+- Generated compile-time assertions always require each fragment to fit `UR_ENCODE_FRAGMENT_LEN` and each geometry to fit the 128×128 glass with `QUIET_MIN_PX`.
 - Static text exports never apply `text_mode`; only UR carousel frames are case-folded.
 
 ## Build Declaration
 
-`builds/<name>.toml` gains an optional top-level `qr` string. Omitting it means `qr_profile=none`, which is valid for non-QR builds. LuckyFox requires a named profile for declared builds; bare development builds default to `cake-d2d3`.
+`builds/<name>.toml` gains an optional top-level `qr` string. Omitting it means `qr_profile=none`, which is valid for non-QR builds. LuckyFox requires a named profile for declared builds and always requires an explicit `SHLOSILO_LIMITS=luckyfox`; a missing or different limits profile fails closed. Bare development builds default the QR profile to `cake-d2d3` but must still name the LuckyFox limits profile.
 
 New manifests:
 
@@ -101,6 +103,12 @@ New manifests:
 - `builds/luckyfox-alphanumeric.toml` → `qr = "alphanumeric-d2d3"`.
 
 The wrapper rejects an unknown QR profile name or missing `qr/<name>.toml` before cargo starts.
+
+### LuckyFox chain scope
+
+LuckyFox manifests currently enable all three chains (`btc,eth,xmr`). `flux/shell` still enables that full set, so LuckyFox is not chain-subset capable in this batch: `flux/luckyfox/build.rs` rejects any present `SHLOSILO_CHAINS` value other than `btc,eth,xmr`, and the declared-build wrapper fails closed with the same carrier-specific message before cargo starts.
+
+Making `flux/shell` chain-neutral is an independent follow-up, not part of Task 8.2. The QR profile axis remains orthogonal to limits and chains.
 
 ## Build Identity
 
@@ -174,7 +182,7 @@ The generated Rust constants and C identity macros expose the same values. `buil
 5. Consumer regression runs Cake's pinned Dart decoder against lowercase multipart output. Alphanumeric output is checked with the same decoder, which is case-insensitive.
 6. `size_of::<Weighted<N>>()` and encoder workspace size are recorded for inbound and outbound caps.
 7. Root budget tests run with LuckyFox limits and must remain green without raising the inbound pool.
-8. `scripts/check_qr_profiles.sh` builds/tests LuckyFox under both QR profiles and verifies that the generated identity names the selected profile.
+8. `scripts/check_qr_profiles.sh` builds/tests LuckyFox under both QR profiles, exercises the declared-build wrapper for both profiles, verifies that the generated identity names the selected profile, and rejects malformed schema input, missing/non-LuckyFox limits, over-cap fragments, and chain subsets.
 9. The QR profile gate runs in `scripts/gates_run.sh` and CI.
 
 ## Non-Goals

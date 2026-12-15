@@ -13,17 +13,19 @@
 #        -- build -p shlosilo --release --target thumbv8m.main-none-eabihf
 #
 # WHAT IT DOES
-#   1. reads the manifest (`builds/<name>.toml`: limits / target / role / [chains]) and
+#   1. reads the manifest (`builds/<name>.toml`: limits / target / role / [chains] / qr) and
 #      exports the declaration into the build environment:
 #        SHLOSILO_LIMITS=<limits>            (a NAME — limits files are referenced, never copied)
+#        SHLOSILO_QR_PROFILE=<name|none>     (named qr/<name>.toml policy, or no QR policy)
 #        SHLOSILO_CHAINS=<btc,eth,xmr subset> (canonical order)
 #        SHLOSILO_BUILD_ROLE=<role>
 #        SHLOSILO_BUILD_MANIFEST{,_SHA256}    (receipt breadcrumbs; not fingerprint inputs)
 #   2. projects the chain set onto cargo features: ALWAYS `--no-default-features`
-#      (this crate's `default` carries all three chains, so keeping it would re-add every
-#      chain a manifest switched off) plus an explicit `--features` list. The base half of
-#      that list follows the target, not the manifest: `std,alloc-fallback` on a host
-#      target, nothing on `*-none-eabi*` (std cannot be enabled there).
+#      (defaults must never silently re-add a chain or capability the manifest
+#      switched off) plus an explicit bare `--features` list. Workspace carriers
+#      expose matching forwarding features. The base half of the list follows the
+#      target, not the manifest: `std,alloc-fallback` on a host target, nothing on
+#      `*-none-eabi*` (std cannot be enabled there).
 #      (additive; any `--features` the caller passed is UNIONED in, never replaced, so a
 #      caller cannot accidentally drop a declared chain — and cannot sneak an undeclared
 #      one past the check either, see 3).
@@ -105,13 +107,16 @@ CARGO_ARGV=("$@")
 # declaration that is silently mis-parsed is worse than no declaration (same reason
 # scripts/check_ffi_decls.py parses instead of greps).
 MANIFEST_FIELDS="$(python3 - "$MANIFEST" <<'PY'
-import sys, tomllib
+import re
+import sys
+import tomllib
+from pathlib import Path
 
 path = sys.argv[1]
 with open(path, "rb") as fh:
     doc = tomllib.load(fh)
 
-KNOWN = {"limits", "target", "role", "chains"}
+KNOWN = {"limits", "target", "role", "chains", "qr"}
 unknown = sorted(set(doc) - KNOWN)
 if unknown:
     sys.exit(f"{path}: unknown manifest keys {unknown} (schema: {sorted(KNOWN)})")
@@ -125,6 +130,15 @@ if not isinstance(role, str) or not role:
 target = doc.get("target", "")
 if not isinstance(target, str):
     sys.exit(f"{path}: `target` must be a string (omit it for the host triple)")
+
+qr = doc.get("qr", "none")
+if not isinstance(qr, str) or not qr:
+    sys.exit(f"{path}: `qr` must be a non-empty profile name or 'none'")
+if qr != "none":
+    if re.fullmatch(r"[a-z0-9-]+", qr) is None:
+        sys.exit(f"{path}: illegal QR profile name {qr!r}")
+    if not Path(f"qr/{qr}.toml").is_file():
+        sys.exit(f"{path}: no such QR profile: qr/{qr}.toml")
 
 chains = doc.get("chains")
 if not isinstance(chains, dict):
@@ -145,6 +159,7 @@ if not on:
 print(f"LIMITS={limits}")
 print(f"ROLE={role}")
 print(f"TARGET={target}")
+print(f"QR={qr}")
 print(f"CHAINS={','.join(on)}")
 PY
 )" || { echo "ERROR: cannot parse $MANIFEST" >&2; exit 2; }
@@ -152,6 +167,7 @@ PY
 LIMITS="$(printf '%s\n' "$MANIFEST_FIELDS" | sed -n 's/^LIMITS=//p')"
 ROLE="$(printf '%s\n' "$MANIFEST_FIELDS" | sed -n 's/^ROLE=//p')"
 MF_TARGET="$(printf '%s\n' "$MANIFEST_FIELDS" | sed -n 's/^TARGET=//p')"
+QR_PROFILE="$(printf '%s\n' "$MANIFEST_FIELDS" | sed -n 's/^QR=//p')"
 CHAINS="$(printf '%s\n' "$MANIFEST_FIELDS" | sed -n 's/^CHAINS=//p')"
 
 case "$ROLE" in
@@ -164,6 +180,41 @@ case "$LIMITS" in
     *[!a-z0-9-]*|"") echo "ERROR: $MANIFEST: illegal limits profile name '$LIMITS'" >&2; exit 2 ;;
 esac
 [ -f "limits/$LIMITS.toml" ] || { echo "ERROR: $MANIFEST: no such limits profile: limits/$LIMITS.toml" >&2; exit 2; }
+if [ "$QR_PROFILE" != "none" ]; then
+    case "$QR_PROFILE" in
+        *[!a-z0-9-]*|"") echo "ERROR: $MANIFEST: illegal QR profile name '$QR_PROFILE'" >&2; exit 2 ;;
+    esac
+    [ -f "qr/$QR_PROFILE.toml" ] || { echo "ERROR: $MANIFEST: no such QR profile: qr/$QR_PROFILE.toml" >&2; exit 2; }
+fi
+
+# LuckyFox's shell dependency still enables all three chains. Reject a subset
+# before cargo starts, both to fail closed and to avoid the root dependency's
+# generic chain-mismatch check preempting LuckyFox's carrier-specific message.
+# flux/luckyfox/build.rs enforces the same invariant for direct build-script use.
+LUCKYFOX_SELECTED=0
+for i in "${!CARGO_ARGV[@]}"; do
+    case "${CARGO_ARGV[$i]}" in
+        -p|--package)
+            [ "${CARGO_ARGV[$((i + 1))]:-}" = "shlosilo-flux-luckyfox" ] && LUCKYFOX_SELECTED=1 ;;
+        -p*)
+            [ "${CARGO_ARGV[$i]#-p}" = "shlosilo-flux-luckyfox" ] && LUCKYFOX_SELECTED=1 ;;
+        --package=*)
+            [ "${CARGO_ARGV[$i]#--package=}" = "shlosilo-flux-luckyfox" ] && LUCKYFOX_SELECTED=1 ;;
+        --manifest-path)
+            case "${CARGO_ARGV[$((i + 1))]:-}" in
+                flux/luckyfox/Cargo.toml|*/flux/luckyfox/Cargo.toml) LUCKYFOX_SELECTED=1 ;;
+            esac ;;
+        --manifest-path=*)
+            case "${CARGO_ARGV[$i]#--manifest-path=}" in
+                flux/luckyfox/Cargo.toml|*/flux/luckyfox/Cargo.toml) LUCKYFOX_SELECTED=1 ;;
+            esac ;;
+        --workspace) LUCKYFOX_SELECTED=1 ;;
+    esac
+done
+if [ "$LUCKYFOX_SELECTED" -eq 1 ] && [ "$CHAINS" != "btc,eth,xmr" ]; then
+    echo "ERROR: LuckyFox currently requires all three chains; flux/shell is not chain-neutral yet" >&2
+    exit 2
+fi
 
 MANIFEST_NAME="$(basename "$MANIFEST" .toml)"
 
@@ -211,6 +262,11 @@ if [ -n "$MF_TARGET" ] && [ -z "$CALLER_TARGET" ]; then
 fi
 
 # ── 4. feature projection: base + declared chains + whatever the caller added ─
+# The wrapper always disables the selected package's defaults and names the full
+# feature set explicitly. Carriers forward their own `chain-*` features to forms,
+# so the same bare feature spelling works for the root package and workspace
+# members without a root/member fork.
+
 # Caller features are UNIONED (never replaced) and removed from the passthrough so
 # exactly one --features flag reaches cargo. `--features=...` and `--features ...`
 # are the same flag; both are absorbed here.
@@ -245,10 +301,10 @@ for c in ${CHAINS//,/ }; do CHAIN_FEATURES="${CHAIN_FEATURES:+$CHAIN_FEATURES,}c
 # build wants std + the alloc-fallback generator path. This mirrors what the carriers and
 # the embedded gate steps already do by hand (`--no-default-features --features chain-*`
 # for thumb*, `std,alloc-fallback` for host), so a manifest never has to spell it out.
-# `--no-default-features` is ALWAYS passed: this crate's `default` carries all three
-# `chain-*` features, so leaving it on would silently re-add every chain the manifest
-# switched off and the declaration would be a decoration. The wrapper names the whole
-# feature set explicitly instead - that is the point of a manifest.
+# `--no-default-features` is ALWAYS passed: defaults must never silently re-add a chain or
+# capability that the manifest switched off. Workspace carriers expose matching forwarding
+# features, so the wrapper keeps one bare-feature projection for every package.
+BASE_FLAGS=(--no-default-features)
 case "${EFFECTIVE_TARGET:-host}" in
     *none-eabi*)
         BASE_FEATURES=""
@@ -257,7 +313,6 @@ case "${EFFECTIVE_TARGET:-host}" in
         BASE_FEATURES="std,alloc-fallback"
         BASE_NOTE="std,alloc-fallback (== --no-default-features)" ;;
 esac
-BASE_FLAGS=(--no-default-features)
 FEATURES="${BASE_FEATURES:+$BASE_FEATURES,}$CHAIN_FEATURES"
 if [ -n "$CALLER_FEATURES" ]; then
     FEATURES="$FEATURES,$CALLER_FEATURES"
@@ -365,6 +420,7 @@ SHLOSILO_PRIM_CLOSURE="$(printf '%s\n' "$PRIMS_DECL" | sed -n '2p')"
 [ -n "$SHLOSILO_PRIMS" ] || { echo "ERROR: the declared chains map to no primitive feature" >&2; exit 2; }
 
 export SHLOSILO_LIMITS="$LIMITS"
+export SHLOSILO_QR_PROFILE="$QR_PROFILE"
 export SHLOSILO_CHAINS="$CHAINS"
 export SHLOSILO_PRIMS
 export SHLOSILO_PRIM_CLOSURE
@@ -376,7 +432,7 @@ CMD=(cargo "$SUBCOMMAND" ${PASSTHRU[@]+"${PASSTHRU[@]}"} ${TARGET_ARGS[@]+"${TAR
     ${BASE_FLAGS[@]+"${BASE_FLAGS[@]}"} --features "$FEATURES")
 
 echo "== declared build: $MANIFEST"
-echo "   limits=$LIMITS  chains=$CHAINS  role=$ROLE  target=${EFFECTIVE_TARGET:-<host>}"
+echo "   limits=$LIMITS  qr=$QR_PROFILE  chains=$CHAINS  role=$ROLE  target=${EFFECTIVE_TARGET:-<host>}"
 echo "   prims (declared roots): $SHLOSILO_PRIMS"
 echo "   base features: $BASE_NOTE"
 echo "   ${CMD[*]}"
@@ -445,6 +501,22 @@ if [ "$BUILT_CHAINS" != "$CHAINS" ]; then
     exit 5
 fi
 
+BUILT_QR_PROFILE="$(field qr_profile)"
+BUILT_QR_PROFILE_SHA256="$(field qr_profile_sha256)"
+if [ "$BUILT_QR_PROFILE" != "$QR_PROFILE" ]; then
+    echo "ERROR: declared QR profile '$QR_PROFILE' != built QR profile '$BUILT_QR_PROFILE'" >&2
+    exit 5
+fi
+if [ "$QR_PROFILE" = "none" ]; then
+    if [ "$BUILT_QR_PROFILE_SHA256" != "absent" ]; then
+        echo "ERROR: QR profile 'none' must carry qr_profile_sha256=absent (got '$BUILT_QR_PROFILE_SHA256')" >&2
+        exit 5
+    fi
+elif [[ ! "$BUILT_QR_PROFILE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "ERROR: QR profile '$QR_PROFILE' must carry a 64-digit SHA-256 (got '$BUILT_QR_PROFILE_SHA256')" >&2
+    exit 5
+fi
+
 RECEIPT_BODY="$(mktemp /tmp/build_declared.XXXXXX.receipt)"
 trap 'rm -f "$RECEIPT_BODY"; [ -n "${JSON_LOG:-}" ] && rm -f "$JSON_LOG"' EXIT
 {
@@ -457,6 +529,8 @@ trap 'rm -f "$RECEIPT_BODY"; [ -n "${JSON_LOG:-}" ] && rm -f "$JSON_LOG"' EXIT
     echo "manifest       $MANIFEST"
     echo "manifest_sha256 $MANIFEST_SHA"
     echo "limits_profile $LIMITS"
+    echo "qr_profile     $QR_PROFILE"
+    echo "qr_profile_sha256 $BUILT_QR_PROFILE_SHA256"
     echo "role           $ROLE"
     echo "target         ${EFFECTIVE_TARGET:-<host>}"
     echo "chains_declared $CHAINS"
