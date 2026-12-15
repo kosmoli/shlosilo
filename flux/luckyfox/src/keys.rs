@@ -26,12 +26,13 @@
 //! | K2 down, then up | [`Input::Edge`] `K2 Released` with the hold duration |
 //! | both keys down within [`CHORD_WINDOW_MS`] | [`Input::Chord`] (measured spread in ms) |
 //! | K1 held for [`CANCEL_HOLD_MS`] | [`Input::K1Hold`], reported *while still held* |
+//! | K2 held for [`CANCEL_HOLD_MS`] | [`Input::K2Hold`], reported *while still held* |
 //!
 //! The press edge is reported too ([`KeyEdge::Pressed`], no duration yet) because a
 //! diagnostic page wants to see the press the moment it happens. A press that a chord or a
-//! cancel hold already accounted for does **not** also report a release: otherwise one
-//! deliberate two-key press would end up as "confirm, then a page turn" as soon as the
-//! carrier asked for the next action.
+//! hold already accounted for does **not** also report a release: otherwise one deliberate
+//! two-key press would end up as "confirm, then a page turn" as soon as the carrier asked
+//! for the next action, and one long press would report both its hold and its release.
 //!
 //! Nothing here decides what a gesture *means*. `Prev`/`Next`/`Confirm`/`Cancel` is
 //! [`crate::carrier`]'s mapping — this module knows key identity and time, no semantics.
@@ -59,10 +60,12 @@ const SAMPLE_SLEEP: Duration = Duration::from_micros(500);
 /// something only a machine can do.
 pub const CHORD_WINDOW_MS: u32 = 80;
 
-/// How long K1 must be held to mean home/cancel, in milliseconds.
+/// How long either key must be held to report its hold gesture, in milliseconds.
 ///
 /// 2000 ms is the product's deliberate long-press threshold, beyond the measured taps
-/// (K1 433-447 ms, K2 434-587 ms) and the earlier 1288-1717 ms holds.
+/// (K1 433-447 ms, K2 434-587 ms) and the earlier 1288-1717 ms holds. K1's hold means
+/// home/cancel; K2's hold is reported separately so its action can be wired without changing
+/// the key state machine again.
 pub const CANCEL_HOLD_MS: u32 = 2000;
 
 /// Which key.
@@ -139,6 +142,11 @@ pub enum Input {
         /// How long it had been held when the threshold was crossed, in ms.
         ms: u32,
     },
+    /// K2 has been held for at least [`CANCEL_HOLD_MS`], reported before it is released.
+    K2Hold {
+        /// How long it had been held when the threshold was crossed, in ms.
+        ms: u32,
+    },
 }
 
 impl Input {
@@ -150,6 +158,7 @@ impl Input {
                 format!("both keys down within {spread_ms} ms (chord)")
             }
             Input::K1Hold { ms } => format!("K1 held {ms} ms (cancel hold)"),
+            Input::K2Hold { ms } => format!("K2 held {ms} ms (hold)"),
         }
     }
 }
@@ -185,7 +194,11 @@ struct Gestures {
     /// swallowed (and no tap or hold is reported for them).
     chord_fired: bool,
     /// K1's current press was already reported as a cancel hold; its release is swallowed.
+    /// Consuming that release clears the latch even if K2 remains down.
     k1_hold_fired: bool,
+    /// K2's current press was already reported as a hold; its release is swallowed.
+    /// Consuming that release clears the latch even if K1 remains down.
+    k2_hold_fired: bool,
     /// Inputs produced by this sample, in the order they happened.
     pending: VecDeque<Input>,
 }
@@ -196,14 +209,19 @@ impl Gestures {
         let k1_was = self.k1_down_since.is_some();
         let k2_was = self.k2_down_since.is_some();
 
-        // 1. Presses.
+        // 1. Presses. While a chord is already active it owns re-presses until both keys are
+        //    up, so those presses update timing state but do not emit new edges.
         if state.k1_down && !k1_was {
             self.k1_down_since = Some(now);
-            self.queue_edge(KeyId::K1, KeyEdge::Pressed, None);
+            if !self.chord_fired {
+                self.queue_edge(KeyId::K1, KeyEdge::Pressed, None);
+            }
         }
         if state.k2_down && !k2_was {
             self.k2_down_since = Some(now);
-            self.queue_edge(KeyId::K2, KeyEdge::Pressed, None);
+            if !self.chord_fired {
+                self.queue_edge(KeyId::K2, KeyEdge::Pressed, None);
+            }
         }
 
         // 2. Chord: both down, and the two presses close enough together in time. Checked
@@ -224,35 +242,54 @@ impl Gestures {
             }
         }
 
-        // 3. Cancel hold: reported the moment the threshold is crossed, not on release, so
-        //    an operator who holds K1 and waits sees the screen react.
-        if !self.chord_fired && !self.k1_hold_fired {
-            if let Some(since) = self.k1_down_since {
-                let held = now.saturating_duration_since(since);
-                if held >= Duration::from_millis(CANCEL_HOLD_MS as u64) {
-                    self.k1_hold_fired = true;
-                    self.pending.push_back(Input::K1Hold {
-                        ms: held.as_millis() as u32,
-                    });
+        // 3. Holds: reported the moment each threshold is crossed, not on release, so an
+        //    operator who holds a key and waits sees the screen react. A chord owns both
+        //    presses and therefore suppresses both hold events.
+        if !self.chord_fired {
+            if !self.k1_hold_fired {
+                if let Some(since) = self.k1_down_since {
+                    let held = now.saturating_duration_since(since);
+                    if held >= Duration::from_millis(CANCEL_HOLD_MS as u64) {
+                        self.k1_hold_fired = true;
+                        self.pending.push_back(Input::K1Hold {
+                            ms: held.as_millis() as u32,
+                        });
+                    }
+                }
+            }
+            if !self.k2_hold_fired {
+                if let Some(since) = self.k2_down_since {
+                    let held = now.saturating_duration_since(since);
+                    if held >= Duration::from_millis(CANCEL_HOLD_MS as u64) {
+                        self.k2_hold_fired = true;
+                        self.pending.push_back(Input::K2Hold {
+                            ms: held.as_millis() as u32,
+                        });
+                    }
                 }
             }
         }
 
-        // 4. Releases. A release that a chord or a cancel hold owns says nothing.
+        // 4. Releases. A release that a chord or its key's hold owns says nothing. Consuming
+        //    the release clears that key's hold latch, so re-pressing it while the other key
+        //    remains down starts an independent gesture. The chord latch is deliberately not
+        //    cleared here: it owns both keys until both are up.
         if !state.k1_down {
             if let Some(since) = self.k1_down_since.take() {
                 if !self.chord_fired && !self.k1_hold_fired {
                     let held = now.saturating_duration_since(since);
                     self.queue_edge(KeyId::K1, KeyEdge::Released, Some(held.as_millis() as u32));
                 }
+                self.k1_hold_fired = false;
             }
         }
         if !state.k2_down {
             if let Some(since) = self.k2_down_since.take() {
-                if !self.chord_fired {
+                if !self.chord_fired && !self.k2_hold_fired {
                     let held = now.saturating_duration_since(since);
                     self.queue_edge(KeyId::K2, KeyEdge::Released, Some(held.as_millis() as u32));
                 }
+                self.k2_hold_fired = false;
             }
         }
 
@@ -260,6 +297,7 @@ impl Gestures {
         if !state.k1_down && !state.k2_down {
             self.chord_fired = false;
             self.k1_hold_fired = false;
+            self.k2_hold_fired = false;
         }
     }
 
@@ -427,6 +465,26 @@ mod tests {
             .collect()
     }
 
+    fn k1_holds(inputs: &[Input]) -> Vec<u32> {
+        inputs
+            .iter()
+            .filter_map(|input| match input {
+                Input::K1Hold { ms } => Some(*ms),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn k2_holds(inputs: &[Input]) -> Vec<u32> {
+        inputs
+            .iter()
+            .filter_map(|input| match input {
+                Input::K2Hold { ms } => Some(*ms),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn a_short_k1_tap_is_a_prev_gesture_with_its_duration() {
         let mut driver = Driver::new();
@@ -461,7 +519,7 @@ mod tests {
         assert!(edges(&produced).is_empty(), "{produced:?}");
         assert!(!produced
             .iter()
-            .any(|input| matches!(input, Input::K1Hold { .. })));
+            .any(|input| matches!(input, Input::K1Hold { .. } | Input::K2Hold { .. })));
     }
 
     #[test]
@@ -500,15 +558,221 @@ mod tests {
     }
 
     #[test]
+    fn k2_hold_describe_is_fixed_ascii() {
+        assert_eq!(
+            Input::K2Hold { ms: 2000 }.describe(),
+            "K2 held 2000 ms (hold)"
+        );
+    }
+
+    #[test]
+    fn k2_hold_fires_at_the_threshold_before_release() {
+        let mut driver = Driver::new();
+        driver.sample(0, false, true);
+        // One millisecond before the threshold is still a tap; the threshold itself is not.
+        assert!(driver
+            .sample(CANCEL_HOLD_MS as u64 - 1, false, true)
+            .is_empty());
+        let produced = driver.sample(CANCEL_HOLD_MS as u64, false, true);
+        assert_eq!(k2_holds(&produced), vec![CANCEL_HOLD_MS]);
+        assert!(edges(&produced).is_empty(), "{produced:?}");
+        assert!(!produced
+            .iter()
+            .any(|input| { matches!(input, Input::Chord { .. } | Input::K1Hold { .. }) }));
+    }
+
+    #[test]
+    fn k2_hold_swallows_release_and_does_not_repeat_while_held() {
+        let mut driver = Driver::new();
+        driver.sample(0, false, true);
+        assert_eq!(
+            k2_holds(&driver.sample(CANCEL_HOLD_MS as u64, false, true)),
+            vec![CANCEL_HOLD_MS]
+        );
+        // Later samples while K2 stays down must not report the same hold again.
+        for ms in [CANCEL_HOLD_MS as u64 + 1, 2500, 4000] {
+            assert!(driver.sample(ms, false, true).is_empty(), "at {ms} ms");
+        }
+        // The release belongs to the hold, so it must not also become a Next tap.
+        assert!(
+            driver.sample(4100, false, false).is_empty(),
+            "release was not swallowed"
+        );
+    }
+
+    #[test]
+    fn a_short_k2_tap_is_still_a_next_gesture() {
+        let mut driver = Driver::new();
+        driver.sample(0, false, true);
+        // 450 ms is inside the measured tap range (434-587 ms) and below the hold.
+        let produced = driver.sample(450, false, false);
+        assert_eq!(
+            edges(&produced),
+            vec![(KeyId::K2, KeyEdge::Released, Some(450))]
+        );
+        assert!(k2_holds(&produced).is_empty(), "{produced:?}");
+    }
+
+    #[test]
+    fn a_chord_owns_k2_hold_and_both_releases() {
+        let mut driver = Driver::new();
+        driver.sample(0, false, true);
+        let produced = driver.sample(31, true, true);
+        assert!(produced
+            .iter()
+            .any(|input| matches!(input, Input::Chord { spread_ms } if *spread_ms == 31)));
+        // K2 crosses 2000 ms while the chord still owns both presses: no hold may follow it.
+        assert!(driver.sample(2031, true, true).is_empty());
+        // The chord owns both releases as well as both potential holds.
+        assert!(driver.sample(2100, false, false).is_empty());
+    }
+
+    #[test]
+    fn a_new_k2_press_does_not_inherit_the_previous_hold_flag() {
+        let mut driver = Driver::new();
+        driver.sample(0, false, true);
+        assert_eq!(
+            k2_holds(&driver.sample(CANCEL_HOLD_MS as u64, false, true)),
+            vec![CANCEL_HOLD_MS]
+        );
+        assert!(driver.sample(2100, false, false).is_empty());
+
+        // A fresh short press must report its release rather than inherit the old hold latch.
+        assert_eq!(
+            edges(&driver.sample(2200, false, true)),
+            vec![(KeyId::K2, KeyEdge::Pressed, None)]
+        );
+        let produced = driver.sample(2300, false, false);
+        assert_eq!(
+            edges(&produced),
+            vec![(KeyId::K2, KeyEdge::Released, Some(100))]
+        );
+        assert!(k2_holds(&produced).is_empty(), "{produced:?}");
+
+        // The reset also permits a later long press to report its own hold exactly once.
+        assert_eq!(
+            edges(&driver.sample(2400, false, true)),
+            vec![(KeyId::K2, KeyEdge::Pressed, None)]
+        );
+        assert_eq!(
+            k2_holds(&driver.sample(4400, false, true)),
+            vec![CANCEL_HOLD_MS]
+        );
+        assert!(driver.sample(4500, false, false).is_empty());
+    }
+
+    #[test]
+    fn k2_release_resets_hold_latch_while_k1_remains_down() {
+        let mut driver = Driver::new();
+        driver.sample(0, true, false);
+        // 100 ms is outside the chord window, so K2 starts an independent press.
+        let produced = driver.sample(100, true, true);
+        assert!(!produced
+            .iter()
+            .any(|input| matches!(input, Input::Chord { .. })));
+        // K1 remains held and reports its own hold before K2 reaches the threshold.
+        assert_eq!(k1_holds(&driver.sample(2000, true, true)), vec![2000]);
+        assert_eq!(k2_holds(&driver.sample(2100, true, true)), vec![2000]);
+        // The first K2 release is swallowed, but must clear K2's latch even though K1 is down.
+        assert!(driver.sample(2200, true, false).is_empty());
+
+        assert_eq!(
+            edges(&driver.sample(2300, true, true)),
+            vec![(KeyId::K2, KeyEdge::Pressed, None)]
+        );
+        // A second independent K2 hold must report again rather than inherit the first latch.
+        assert_eq!(k2_holds(&driver.sample(4300, true, true)), vec![2000]);
+        assert!(driver.sample(4400, true, false).is_empty());
+        // K1's own hold still owns its release when the board finally returns to both-up.
+        assert!(driver.sample(4500, false, false).is_empty());
+    }
+
+    #[test]
+    fn k1_release_resets_hold_latch_while_k2_remains_down() {
+        let mut driver = Driver::new();
+        driver.sample(0, false, true);
+        let produced = driver.sample(100, true, true);
+        assert!(!produced
+            .iter()
+            .any(|input| matches!(input, Input::Chord { .. })));
+        assert_eq!(k2_holds(&driver.sample(2000, true, true)), vec![2000]);
+        assert_eq!(k1_holds(&driver.sample(2100, true, true)), vec![2000]);
+        assert!(driver.sample(2200, false, true).is_empty());
+
+        assert_eq!(
+            edges(&driver.sample(2300, true, true)),
+            vec![(KeyId::K1, KeyEdge::Pressed, None)]
+        );
+        assert_eq!(k1_holds(&driver.sample(4300, true, true)), vec![2000]);
+        assert!(driver.sample(4400, false, true).is_empty());
+        assert!(driver.sample(4500, false, false).is_empty());
+    }
+
+    #[test]
+    fn production_hold_sequences_map_to_preview_without_synthetic_releases() {
+        let mut driver = Driver::new();
+
+        driver.sample(0, false, true);
+        let produced = driver.sample(CANCEL_HOLD_MS as u64, false, true);
+        assert_eq!(produced.len(), 1, "{produced:?}");
+        assert_eq!(k2_holds(&produced), vec![CANCEL_HOLD_MS]);
+        assert_eq!(crate::preview_action(&produced[0]), None);
+        assert!(driver.sample(2100, false, false).is_empty());
+
+        driver.sample(2200, true, false);
+        let produced = driver.sample(4200, true, false);
+        assert_eq!(produced.len(), 1, "{produced:?}");
+        assert_eq!(k1_holds(&produced), vec![CANCEL_HOLD_MS]);
+        assert_eq!(
+            crate::preview_action(&produced[0]),
+            Some(crate::PreviewAction::Exit("K1 held"))
+        );
+        assert!(driver.sample(4300, false, false).is_empty());
+    }
+
+    #[test]
+    fn a_chord_owns_partial_releases_and_represses_until_both_up() {
+        let mut driver = Driver::new();
+        driver.sample(0, true, false);
+        let produced = driver.sample(31, true, true);
+        assert_eq!(
+            produced
+                .iter()
+                .filter(|input| matches!(input, Input::Chord { .. }))
+                .count(),
+            1
+        );
+
+        // The chord still owns K1 after K2 releases, so a K2 re-press is not a new edge.
+        assert!(driver.sample(100, true, false).is_empty());
+        assert!(driver.sample(200, true, true).is_empty());
+        assert!(driver.sample(300, true, false).is_empty());
+        // K1 crossing its hold threshold remains owned by the chord as well.
+        assert!(driver.sample(2000, true, false).is_empty());
+        assert!(driver.sample(2100, false, false).is_empty());
+
+        // Only both-up restores ordinary single-key gestures.
+        assert_eq!(
+            edges(&driver.sample(2200, false, true)),
+            vec![(KeyId::K2, KeyEdge::Pressed, None)]
+        );
+        assert_eq!(
+            edges(&driver.sample(2300, false, false)),
+            vec![(KeyId::K2, KeyEdge::Released, Some(100))]
+        );
+    }
+
+    #[test]
     fn a_held_k2_stays_a_tap_and_a_new_press_starts_a_new_gesture() {
         let mut driver = Driver::new();
         driver.sample(0, false, true);
+        // 1500 ms remains below the 2000 ms hold threshold, so this is still a tap.
         let produced = driver.sample(1500, false, false);
         assert_eq!(
             edges(&produced),
             vec![(KeyId::K2, KeyEdge::Released, Some(1500))]
         );
-        // After both keys were up, a fresh K1 tap must not inherit the old chord flag.
+        // After both keys were up, a fresh K1 tap starts a new gesture.
         assert!(edges(&driver.sample(2000, true, false)).contains(&(
             KeyId::K1,
             KeyEdge::Pressed,

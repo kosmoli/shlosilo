@@ -127,11 +127,12 @@
 //!   what a host reads to find the file. **A failed shutter changes nothing else**: the slot
 //!   number does not advance and the file the slot held is left alone, because the one behaviour
 //!   an operator must never get is a receipt for a frame that was not saved
-//!   ([`preview::Shutter`] says how). Exiting takes a deliberate gesture instead — either key
-//!   held past `keys::CANCEL_HOLD_MS` (2000 ms; the measured taps are 433-587 ms and the measured
+//!   ([`preview::Shutter`] says how). Exiting takes a deliberate gesture instead — K1 held
+//!   past `keys::CANCEL_HOLD_MS` (2000 ms; the measured taps are 433-587 ms and the measured
 //!   deliberate holds 1288-1717 ms) or both keys inside the 80 ms chord window — since a stray
-//!   touch during aiming must not end the run ([`preview_action`] is the whole mapping). The
-//!   panel, the camera and the sensor node are opened **once**, not per frame.
+//!   touch during aiming must not end the run. K2Hold is currently ignored by preview
+//!   ([`preview_action`] is the whole mapping). The panel, the camera and the sensor node are
+//!   opened **once**, not per frame.
 //!
 //! `--rows` is `rows_per_page` for the shell's paginator: review *lines* per page, default 6,
 //! at most 11 (the 128 px glass holds 11 wrapped body rows above two footer rows). LuckyFox
@@ -146,7 +147,7 @@
 //!
 //! | code | meaning |
 //! |------|---------|
-//! | 0 | the mode did what it says (`--dump-pages`: the pages were printed; `--dump-frames`: the artifact was signed and its frames printed; `--preview`: a hold or the key chord ended the loop) |
+//! | 0 | the mode did what it says (`--dump-pages`: the pages were printed; `--dump-frames`: the artifact was signed and its frames printed; `--preview`: a K1 hold or the key chord ended the loop) |
 //! | 1 | bad arguments, or a device was unavailable (no `/dev/spidev0.0`, an unexportable GPIO, a refused ioctl) |
 //! | 2 | unknown argument, a second mode, or a `--review` without exactly one of `--in`/`--scan` |
 //! | 3 | cancelled (K1 held, a dead key device) |
@@ -293,7 +294,7 @@ enum Mode {
     /// N frames straight off the camera, Y plane appended to a file; panel and keys unused.
     CaptureFrame,
     /// Live binarized camera view with the exposure status under it: a short key press saves the
-    /// current frame, a hold or the key chord ends the loop.
+    /// current frame, a K1 hold or the key chord ends the loop.
     Preview,
 }
 
@@ -2076,18 +2077,19 @@ const PREVIEW_SHOT_LIMIT_MS: u32 = 2000;
 /// either key is the **shutter**, saving the frame on the glass. What ends the run is therefore the
 /// two gestures a stray touch cannot produce —
 ///
-/// * **either key held past [`PREVIEW_SHOT_LIMIT_MS`] (2000 ms)**: beyond even the measured
-///   1288-1717 ms deliberate hold, so nothing a hand does while the eyes are on the subject can
-///   end an aiming session by accident (the earlier 800 ms review threshold did exactly that,
+/// * **K1Hold**: `keys` reports it before release when K1 crosses
+///   [`crate::keys::CANCEL_HOLD_MS`] (2000 ms), beyond even the measured 1288-1717 ms
+///   deliberate hold, so nothing a hand does while the eyes are on the subject can end an
+///   aiming session by accident (the earlier 800 ms review threshold did exactly that,
 ///   twice);
 /// * **both keys inside the 80 ms chord window**: a two-finger press is what it takes to reach it
 ///   (a measured human chord landed 31 ms apart).
 ///
-/// Both keys hold. `keys` reports K1's hold *while it is still held*, so the glass reacts at the
-/// threshold, and K2's only on release, because its state machine tracks a cancel hold for K1
-/// alone; the threshold applied here is the same constant for both, so the gesture is symmetric
-/// even though its reporting is not. A press whose release a chord or a K1 hold already owns never
-/// arrives here as a tap, which is what keeps one deliberate gesture from doing two things.
+/// Both keys have hold events. K1Hold ends the preview at the threshold; K2Hold is
+/// intentionally ignored until its product action is wired. The hold event owns the release,
+/// so an over-threshold `Released` is not produced by the production state machine and maps to
+/// no action here. A press whose release a chord already owns never arrives as a tap either,
+/// which keeps one deliberate gesture from doing two things.
 fn preview_action(input: &Input) -> Option<PreviewAction> {
     match *input {
         Input::Edge(event) => match (event.edge, event.hold_ms) {
@@ -2099,18 +2101,19 @@ fn preview_action(input: &Input) -> Option<PreviewAction> {
             (KeyEdge::Released, Some(ms)) if ms < PREVIEW_SHOT_LIMIT_MS => {
                 Some(PreviewAction::Shot)
             }
-            (KeyEdge::Released, Some(_)) => Some(PreviewAction::Exit("long press")),
-            // A press edge alone decides nothing: shot or exit is settled by how it ends.
+            // An over-threshold release is not a production input: `keys` reports the hold
+            // before release and swallows the release it owns.
             _ => None,
         },
         Input::K1Hold { .. } => Some(PreviewAction::Exit("K1 held")),
+        Input::K2Hold { .. } => None,
         Input::Chord { .. } => Some(PreviewAction::Exit("both keys")),
     }
 }
 
 /// The aiming aid: a live binarized view of the **whole** field — the native 16:9 frame shrunk to
 /// 128x72 and centred on the glass — with the exposure loop running over the sensor's own
-/// controls, a short key press saving the current frame, and a hold or the key chord ending the
+/// controls, a short key press saving the current frame, and a K1 hold or the key chord ending the
 /// run.
 ///
 /// The three devices are opened once and reused for every frame — a loop that re-opened the
@@ -2163,7 +2166,7 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
     eprintln!(
         "preview: {} driver {:?} card {:?} ({}x{} full field -> {vw}x{vh} 1bpp) \
          sensor {} exposure {exposure} gain {gain} ae {:?} shots {} ({slots} slots, {bytes} B each; \
-         short press = shot, hold or both keys = stop)",
+         short press = shot, K1 hold or both keys = stop; K2Hold ignored)",
         options.device,
         camera.driver(),
         camera.card(),
@@ -2883,10 +2886,10 @@ mod tests {
     }
 
     /// The preview's key mapping, as the table it is documented as: a short tap of either key is
-    /// the shutter, a hold past the 2000 ms threshold or the two-key chord ends the run, and a
-    /// press on its own decides nothing.
+    /// the shutter, a K1 hold past the 2000 ms threshold or the two-key chord ends the run, and a
+    /// press on its own decides nothing. K2Hold remains a no-op until its product action is wired.
     #[test]
-    fn a_tap_is_the_shutter_and_a_hold_or_the_chord_stops_the_preview() {
+    fn a_tap_is_the_shutter_and_k1_hold_or_the_chord_stops_the_preview() {
         let released = |key: KeyId, ms: u32| {
             Input::Edge(keys::KeyEvent {
                 key,
@@ -2917,7 +2920,8 @@ mod tests {
                 key.label()
             );
         }
-        // One millisecond under the threshold is still a shot; the threshold itself is not.
+        // One millisecond under the threshold is still a shot. Over-threshold releases are not
+        // production inputs: the hold event is reported first and owns the release.
         assert_eq!(
             preview_action(&released(KeyId::K2, PREVIEW_SHOT_LIMIT_MS - 1)),
             Some(PreviewAction::Shot)
@@ -2932,20 +2936,14 @@ mod tests {
                 "K2 released after {ms} ms"
             );
         }
-        // Past the preview's own limit the run ends.
-        for ms in [PREVIEW_SHOT_LIMIT_MS, PREVIEW_SHOT_LIMIT_MS + 1, 3000] {
-            assert_eq!(
-                preview_action(&released(KeyId::K2, ms)),
-                Some(PreviewAction::Exit("long press")),
-                "K2 released after {ms} ms"
-            );
-        }
         // K1's hold is reported while it is still held, which is what lets the screen react at
         // the threshold instead of waiting for the release.
         assert_eq!(
             preview_action(&Input::K1Hold { ms: 2000 }),
             Some(PreviewAction::Exit("K1 held"))
         );
+        // K2's new hold event is intentionally inert in preview until its action is wired.
+        assert_eq!(preview_action(&Input::K2Hold { ms: 2000 }), None);
         // Both keys: exit whatever their hold durations turn out to be, including a chord whose
         // presses landed in the same sample.
         for spread_ms in [0u32, 31] {
@@ -2965,6 +2963,7 @@ mod tests {
         }
         // And no gesture ever means both things at once: every input maps to one action.
         assert_eq!(CANCEL_HOLD_MS, 2000);
+        assert_eq!(PREVIEW_SHOT_LIMIT_MS, CANCEL_HOLD_MS);
     }
 }
 

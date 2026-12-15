@@ -625,9 +625,10 @@ K1 and K2 are plain buttons; the mapping is `carrier.rs::action`.
 | K2 tap | `Next` | forward |
 | both keys down within **80 ms** | `Confirm` | confirming must not be reachable by one stray press; a human two-finger press measured 31 ms apart |
 | K1 held **>= 2000 ms** | `Cancel` | above the measured tap (433–447 ms) and deliberate hold (1288–1717 ms); reported at the threshold, not on release |
+| K2 held **>= 2000 ms** | no-op | `K2Hold` is reported and owns the release, but no product action is wired yet |
 
-A press already owned by a chord or a cancel hold reports no release, so one gesture can
-never produce two actions.
+A chord, K1Hold, or K2Hold owns its release, so one gesture can never produce two actions.
+A chord keeps ownership through partial releases and re-presses until both keys are up.
 
 ## Memory
 
@@ -933,7 +934,8 @@ fee. Txid:
 | gesture | what happens | why |
 |---|---|---|
 | **K1 or K2 tap** (under 2000 ms) | writes the current frame's **bare Y plane** to the next slot and shows `shot N ok` for two seconds | aiming takes both hands, so the press an operator makes without looking has to be the one they want most often |
-| **K1 or K2 held >= 2000 ms** | the preview ends (exit 0) | above the measured 433-587 ms tap and the measured 1288-1717 ms deliberate hold, so neither a tap nor a firm press ends an aiming session |
+| **K1 held >= 2000 ms** | the preview ends (exit 0) | above the measured 433-587 ms tap and the measured 1288-1717 ms deliberate hold, so neither a tap nor a firm press ends an aiming session |
+| **K2 held >= 2000 ms** | complete no-op: `K2Hold` is ignored and its release is swallowed | K2's long-hold action is not wired, so it must neither take a shot nor end preview |
 | **both keys within 80 ms** | the preview ends (exit 0) | a two-finger press is what it takes to reach the chord window, so a stray touch cannot |
 
 The files are a ring of eight under `--shots` (default `/root/lfx-bringup/shots`, created if it is

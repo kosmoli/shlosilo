@@ -2400,6 +2400,7 @@ impl LuckyFoxCarrier {
                 match input {
                     Input::Chord { .. } => chord = true,
                     Input::K1Hold { .. } => hold = true,
+                    Input::K2Hold { .. } => {}
                     Input::Edge(event) if event.edge == KeyEdge::Pressed => match event.key {
                         KeyId::K1 => k1_pressed = true,
                         KeyId::K2 => k2_pressed = true,
@@ -2614,14 +2615,16 @@ impl Carrier for LuckyFoxCarrier {
     /// | K2 down and up (tap) | [`Action::Next`] |
     /// | both keys down within 80 ms | [`Action::Confirm`] |
     /// | K1 held for 2000 ms | [`Action::Cancel`] |
+    /// | K2 held for 2000 ms | no action (temporary; [`crate::keys::Input::K2Hold`] is ignored) |
     ///
     /// K1 is the back/abort key and K2 the forward/confirm key; the chord exists because
     /// confirming is the one action that must not be reachable by a single stray press, and
     /// a deliberate two-finger press was measured to land within 31 ms.
     ///
     /// A press edge carries no action on its own (it is reported so a diagnostic page can
-    /// see it), and a press already owned by a chord or a cancel hold reports no release —
-    /// one gesture must never produce two actions.
+    /// see it). A chord, K1Hold, or K2Hold owns its release, so that release reports no second
+    /// action. A chord keeps ownership through partial releases and re-presses until both keys
+    /// are up; one gesture must never produce two actions.
     ///
     /// This blocks while it waits: an operator may look at a page for a minute. A key device
     /// that *fails* is the case the seam's "make progress" rule is about, so a read error
@@ -2672,6 +2675,7 @@ impl Carrier for LuckyFoxCarrier {
                     };
                 }
                 Ok(Input::K1Hold { .. }) => return Action::Cancel,
+                Ok(Input::K2Hold { .. }) => continue,
                 Ok(Input::Edge(event)) => match (event.key, event.edge) {
                     (crate::keys::KeyId::K1, KeyEdge::Released) => {
                         return if overflow {

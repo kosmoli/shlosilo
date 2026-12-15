@@ -317,6 +317,7 @@ pub fn map_product_input(page: ProductPage, input: Input) -> ProductInput {
             ProductInput::Home
         }
         (ProductPage::Error, Input::Chord { .. } | Input::K1Hold { .. }) => ProductInput::Home,
+        (_, Input::K2Hold { .. }) => ProductInput::None,
         _ => ProductInput::None,
     }
 }
@@ -658,6 +659,10 @@ mod tests {
         Input::K1Hold { ms: 2000 }
     }
 
+    fn k2_hold() -> Input {
+        Input::K2Hold { ms: 2000 }
+    }
+
     fn expected_session(plate: &str) -> KeySession {
         KeySession::from_entropy(plate.as_bytes(), b"").expect("fixture session")
     }
@@ -686,7 +691,7 @@ mod tests {
             map_product_input(ProductPage::Main, chord()),
             ProductInput::ToggleWireView
         );
-        for input in [press(KeyId::K1), press(KeyId::K2), hold()] {
+        for input in [press(KeyId::K1), press(KeyId::K2), hold(), k2_hold()] {
             assert_eq!(
                 map_product_input(ProductPage::Main, input),
                 ProductInput::None
@@ -741,7 +746,7 @@ mod tests {
             map_product_input(ProductPage::ExportList, hold()),
             ProductInput::Home
         );
-        for input in [press(KeyId::K1), press(KeyId::K2)] {
+        for input in [press(KeyId::K1), press(KeyId::K2), k2_hold()] {
             assert_eq!(
                 map_product_input(ProductPage::ExportList, input),
                 ProductInput::None
@@ -750,14 +755,14 @@ mod tests {
     }
 
     #[test]
-    fn error_key_mapping_goes_home_on_any_key() {
+    fn error_key_mapping_goes_home_on_supported_keys() {
         for input in [tap(KeyId::K1), tap(KeyId::K2), chord(), hold()] {
             assert_eq!(
                 map_product_input(ProductPage::Error, input),
                 ProductInput::Home
             );
         }
-        for input in [press(KeyId::K1), press(KeyId::K2)] {
+        for input in [press(KeyId::K1), press(KeyId::K2), k2_hold()] {
             assert_eq!(
                 map_product_input(ProductPage::Error, input),
                 ProductInput::None
@@ -781,6 +786,7 @@ mod tests {
                 tap(KeyId::K2),
                 chord(),
                 hold(),
+                k2_hold(),
             ] {
                 assert_eq!(
                     map_product_input(page, input),
