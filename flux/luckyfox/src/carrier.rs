@@ -122,8 +122,8 @@ use crate::product::{
 };
 use crate::qr::{QrError, QrFrame};
 use crate::qr_controls::{
-    density_label, density_spec, map_input, speed_dwell_ms, speed_label, DensityLevel,
-    QrControlEvent, QrControls, QrScreenKind, SpeedLevel,
+    default_controls, density_label, density_spec, map_input, speed_dwell_ms, speed_label,
+    DensityLevel, QrControlEvent, QrControls, QrScreenKind, SpeedLevel,
 };
 use crate::request::RequestSource;
 use crate::scan::{self, Frames, Outcome, Pools, Progress, Step, TextAction};
@@ -1395,7 +1395,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
-            qr_controls: QrControls::default(),
+            qr_controls: default_controls(),
         }
     }
 
@@ -1463,12 +1463,10 @@ impl LuckyFoxCarrier {
         // looking at a dark screen cannot tell "starting" from "crashed".
         paint_scan(&mut panel, Some(&mut preview), None, 0)?;
 
-        Ok(LuckyFoxCarrier {
-            platform: Platform::Board {
-                panel: Box::new(panel),
-                keys,
-            },
-            transport: Transport::Camera {
+        Ok(Self::scanning_from_transport(
+            panel,
+            keys,
+            Transport::Camera {
                 camera,
                 sensor: controls,
                 preview: Box::new(preview),
@@ -1476,6 +1474,20 @@ impl LuckyFoxCarrier {
                 page: ScanPage::default(),
                 decode_every: options.decode_every.max(1),
             },
+        ))
+    }
+
+    /// Assemble the scanning carrier after its camera transport is open.
+    ///
+    /// Kept separate from device I/O so the production constructor's policy
+    /// initialization is testable without a camera or sensor node.
+    fn scanning_from_transport(panel: Panel, keys: Keys, transport: Transport) -> LuckyFoxCarrier {
+        LuckyFoxCarrier {
+            platform: Platform::Board {
+                panel: Box::new(panel),
+                keys,
+            },
+            transport,
             staged: None,
             staged_ready: false,
             scan_failed: false,
@@ -1493,8 +1505,8 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
-            qr_controls: QrControls::default(),
-        })
+            qr_controls: default_controls(),
+        }
     }
 
     /// The same camera transport in product mode: plate classification and review status text.
@@ -1546,7 +1558,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
-            qr_controls: QrControls::default(),
+            qr_controls: default_controls(),
         }
     }
 
@@ -1575,7 +1587,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
-            qr_controls: QrControls::default(),
+            qr_controls: default_controls(),
         }
     }
 
@@ -1605,7 +1617,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
-            qr_controls: QrControls::default(),
+            qr_controls: default_controls(),
         }
     }
 
@@ -3016,13 +3028,7 @@ pub fn encode_static_text(
                 })
             }
             Err(error) if level == DensityLevel::L3 => return Err(error),
-            Err(_) => {
-                level = match level {
-                    DensityLevel::L1 => DensityLevel::L2,
-                    DensityLevel::L2 => DensityLevel::L3,
-                    DensityLevel::L3 => unreachable!("D3 errors return above"),
-                };
-            }
+            Err(_) => level = DensityLevel::L3,
         }
     }
 }
@@ -3053,7 +3059,6 @@ fn encode_static_text_with_feedback(
 ///
 /// `None`, Home and Continue deliberately have no feedback page.
 pub fn feedback_lines(event: QrControlEvent) -> Option<&'static [&'static str]> {
-    static D1_FEEDBACK: [&str; 2] = [density_label(DensityLevel::L1), "RESCAN"];
     static D2_FEEDBACK: [&str; 2] = [density_label(DensityLevel::L2), "RESCAN"];
     static D3_FEEDBACK: [&str; 2] = [density_label(DensityLevel::L3), "RESCAN"];
     static S1_FEEDBACK: [&str; 1] = [speed_label(SpeedLevel::L1)];
@@ -3062,7 +3067,6 @@ pub fn feedback_lines(event: QrControlEvent) -> Option<&'static [&'static str]> 
 
     match event {
         QrControlEvent::DensityChanged(level) => Some(match level {
-            DensityLevel::L1 => &D1_FEEDBACK,
             DensityLevel::L2 => &D2_FEEDBACK,
             DensityLevel::L3 => &D3_FEEDBACK,
         }),
@@ -3350,8 +3354,7 @@ mod tests {
     use crate::scan::TextAction;
     use shlosilo::types::key_session::KeySession;
     use shlosilo_flux_shell::qr_controls::{
-        AdjustMode, DensityLevel, QrControlEvent, QrControlInput, QrControls, QrScreenKind,
-        SpeedLevel,
+        AdjustMode, DensityLevel, QrControlEvent, QrControlInput, QrScreenKind, SpeedLevel,
     };
 
     #[test]
@@ -3512,6 +3515,33 @@ mod tests {
     /// without a bus, a camera or a request.
     fn detached() -> LuckyFoxCarrier {
         LuckyFoxCarrier::new(Panel::detached(), Keys::detached(), RequestSource::none())
+    }
+
+    #[test]
+    fn production_carrier_constructors_use_generated_qr_defaults() {
+        let carriers = [
+            LuckyFoxCarrier::new(Panel::detached(), Keys::detached(), RequestSource::none()),
+            LuckyFoxCarrier::scanning_from_transport(
+                Panel::detached(),
+                Keys::detached(),
+                Transport::File(RequestSource::none()),
+            ),
+            LuckyFoxCarrier::dump(6, RequestSource::none()),
+            LuckyFoxCarrier::dump_frames(RequestSource::none()),
+            LuckyFoxCarrier::product_dry_run(6, VecDeque::new(), VecDeque::new()),
+        ];
+        for (index, carrier) in carriers.iter().enumerate() {
+            assert_eq!(
+                carrier.qr_controls.density(),
+                crate::qr_controls::default_density(),
+                "constructor {index} density"
+            );
+            assert_eq!(
+                carrier.qr_controls.speed(),
+                crate::qr_controls::default_speed(),
+                "constructor {index} speed"
+            );
+        }
     }
 
     /// A board carousel that draws one complete pass and cannot wait for input forever.
@@ -3764,7 +3794,7 @@ mod tests {
             QrScreenKind::ExportUr,
             QrScreenKind::KeyImages,
         ] {
-            let mut controls = QrControls::default();
+            let mut controls = default_controls();
             assert_eq!(
                 controls.apply(kind, QrControlInput::Decrease),
                 QrControlEvent::DensityChanged(DensityLevel::L2),
@@ -3830,10 +3860,6 @@ mod tests {
 
     #[test]
     fn qr_feedback_lines_match_the_fixed_labels() {
-        assert_eq!(
-            feedback_lines(QrControlEvent::DensityChanged(DensityLevel::L1)),
-            Some(&["D1", "RESCAN"][..])
-        );
         assert_eq!(
             feedback_lines(QrControlEvent::DensityChanged(DensityLevel::L2)),
             Some(&["D2", "RESCAN"][..])
@@ -3925,7 +3951,7 @@ mod tests {
             type_name: "xmr-txsigned",
             bytes: &payload,
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
         let started = Instant::now();
 
@@ -3992,7 +4018,7 @@ mod tests {
             type_name: "xmr-txsigned",
             bytes: &payload,
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
         let mut logs = Vec::new();
 
@@ -4012,10 +4038,13 @@ mod tests {
 
         assert_eq!(frames, 1);
         assert_eq!(exit, CarouselExit::Cancel);
-        assert_eq!(controls.density(), DensityLevel::L1);
-        let mut initial =
-            Carousel::new_product_with_density("xmr-txsigned", &payload, DensityLevel::L3)
-                .expect("the initial frame is framable");
+        assert_eq!(controls.density(), DensityLevel::L2);
+        let mut initial = Carousel::new_product_with_density(
+            "xmr-txsigned",
+            &payload,
+            crate::qr_controls::default_density(),
+        )
+        .expect("the initial frame is framable");
         let drawn = initial
             .draw(&mut Panel::detached())
             .expect("the initial frame draws");
@@ -4031,12 +4060,12 @@ mod tests {
         let history = panel.show_history();
         assert_eq!(
             history.len(),
-            5,
-            "initial QR plus two feedback/redraw pairs"
+            3,
+            "initial QR plus one feedback/redraw pair; the boundary tap is a no-op"
         );
         assert_eq!(
             history[0].as_slice(),
-            expected_product_frame(&payload, DensityLevel::L3, 1).as_slice()
+            expected_product_frame(&payload, crate::qr_controls::default_density(), 1).as_slice()
         );
         assert_eq!(
             history[1].as_slice(),
@@ -4044,15 +4073,7 @@ mod tests {
         );
         assert_eq!(
             history[2].as_slice(),
-            expected_product_frame(&payload, DensityLevel::L2, 1).as_slice()
-        );
-        assert_eq!(
-            history[3].as_slice(),
-            expected_feedback_frame(&["D1", "RESCAN"]).as_slice()
-        );
-        assert_eq!(
-            history[4].as_slice(),
-            expected_product_frame(&payload, DensityLevel::L1, 1).as_slice(),
+            expected_product_frame(&payload, DensityLevel::L2, 1).as_slice(),
             "later idle passes must not redraw the one-frame set"
         );
     }
@@ -4079,7 +4100,7 @@ mod tests {
             ));
         }
         let mut keys = Keys::detached_scripted(vec![KeyState::default()]);
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
         let mut logs = Vec::new();
 
@@ -4125,7 +4146,7 @@ mod tests {
                 .expect("the product artifact is framable");
         let (_, first) = carousel.next_frame().expect("the first frame");
         assert_eq!(first.index, 1);
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
 
         assert_eq!(
             LuckyFoxCarrier::product_dwell(
@@ -4170,7 +4191,7 @@ mod tests {
             type_name: "xmr-txsigned",
             bytes: &payload,
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         assert_eq!(
             controls.apply(QrScreenKind::SignedTx, QrControlInput::ToggleMode),
             QrControlEvent::ModeChanged(AdjustMode::Speed)
@@ -4227,7 +4248,7 @@ mod tests {
             type_name: "xmr-txsigned",
             bytes: &payload,
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
         let started = Instant::now();
 
@@ -4321,7 +4342,7 @@ mod tests {
                 type_name: "xmr-txsigned",
                 bytes: b"signed artifact",
             };
-            let mut controls = QrControls::default();
+            let mut controls = default_controls();
 
             let result = LuckyFoxCarrier::run_product_carousel(
                 &mut panel,
@@ -4454,7 +4475,7 @@ mod tests {
             type_name: "xmr-txsigned",
             bytes: &payload,
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
 
         let (_, exit) = LuckyFoxCarrier::run_product_carousel(
@@ -4503,7 +4524,7 @@ mod tests {
             type_name: "xmr-keyimage",
             bytes: &payload,
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
 
         let (_, exit) = LuckyFoxCarrier::run_product_carousel(
@@ -4554,7 +4575,7 @@ mod tests {
             type_name: "xmr-txsigned",
             bytes: b"signed artifact",
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
 
         let (_, exit) = LuckyFoxCarrier::run_product_carousel(
@@ -4593,7 +4614,7 @@ mod tests {
             type_name: "xmr-keyimage",
             bytes: b"pairing reply",
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
 
         let (_, exit) = LuckyFoxCarrier::run_product_carousel(
@@ -4632,7 +4653,7 @@ mod tests {
             type_name: "xmr-txsigned",
             bytes: b"signed artifact",
         };
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
         let mut panel = Panel::detached_ok();
 
         let (_, exit) = LuckyFoxCarrier::run_product_carousel(
@@ -4664,20 +4685,21 @@ mod tests {
     #[test]
     fn detached_static_text_draw_uses_the_requested_scaled_density() {
         let text = "bitcoin:?xpub=test&label=shlosilo";
+        let spec = density_spec(DensityLevel::L2);
         let mut expected = Panel::detached();
-        QrFrame::encode_scaled(text, 5, 3)
-            .expect("the static export fits D1")
+        QrFrame::encode_scaled(text, spec.version, spec.module_px)
+            .expect("the static export fits D2")
             .blit(&mut expected);
 
         let mut panel = Panel::detached();
         let drawn =
-            draw_static_text(&mut panel, text, DensityLevel::L1).expect("the static export draws");
+            draw_static_text(&mut panel, text, DensityLevel::L2).expect("the static export draws");
 
-        assert_eq!(drawn.effective_density, DensityLevel::L1);
-        assert_eq!(drawn.version, 5);
-        assert_eq!(drawn.modules, 37);
-        assert_eq!(drawn.module_px, 3);
-        assert_eq!(drawn.drawn_px, 111);
+        assert_eq!(drawn.effective_density, DensityLevel::L2);
+        assert_eq!(drawn.version, spec.version);
+        assert_eq!(drawn.modules, 4 * spec.version as usize + 17);
+        assert_eq!(drawn.module_px, spec.module_px);
+        assert_eq!(drawn.drawn_px, drawn.modules * spec.module_px);
         assert!(panel.frame().iter().any(|byte| *byte != 0));
         assert_eq!(panel.frame(), expected.frame());
     }
@@ -4701,19 +4723,19 @@ mod tests {
     #[test]
     fn static_text_fallback_matrix_uses_the_first_fitting_higher_density() {
         for (len, expected) in [
-            (1, DensityLevel::L1),
+            (1, DensityLevel::L2),
             (200, DensityLevel::L2),
             (400, DensityLevel::L3),
         ] {
             let text = "a".repeat(len);
             let encoding =
-                encode_static_text(&text, DensityLevel::L1).expect("the text fits a product tier");
+                encode_static_text(&text, DensityLevel::L2).expect("the text fits a product tier");
             assert_eq!(encoding.effective_density, expected, "{len} bytes");
             let spec = density_spec(expected);
             assert_eq!(encoding.frame.version(), spec.version);
             assert_eq!(encoding.frame.module_px(), spec.module_px);
         }
-        assert!(encode_static_text(&"a".repeat(3000), DensityLevel::L1).is_err());
+        assert!(encode_static_text(&"a".repeat(3000), DensityLevel::L2).is_err());
     }
 
     #[test]
@@ -4721,8 +4743,9 @@ mod tests {
         let text = "a".repeat(400);
         let encoding = encode_static_text(&text, DensityLevel::L2).expect("the text fits D3");
         assert_eq!(encoding.effective_density, DensityLevel::L3);
-        assert_eq!(encoding.frame.version(), 25);
-        assert_eq!(encoding.frame.module_px(), 1);
+        let spec = density_spec(DensityLevel::L3);
+        assert_eq!(encoding.frame.version(), spec.version);
+        assert_eq!(encoding.frame.module_px(), spec.module_px);
     }
 
     #[test]
@@ -4745,7 +4768,7 @@ mod tests {
         samples.push(idle);
         samples.extend([k1, idle]);
         let mut keys = Keys::detached_scripted(samples);
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
 
         let result = LuckyFoxCarrier::static_text_dwell(4000, Some(&mut keys), &mut controls);
 
@@ -4774,7 +4797,7 @@ mod tests {
         let mut samples = vec![k1; 210];
         samples.extend([idle, k2, idle]);
         let mut keys = Keys::detached_scripted(samples);
-        let mut controls = QrControls::default();
+        let mut controls = default_controls();
 
         let result = LuckyFoxCarrier::static_text_dwell(4000, Some(&mut keys), &mut controls);
 
@@ -4801,11 +4824,14 @@ mod tests {
         ] {
             let payload = crate::export::build_export(&session, format).expect("build export");
             let text = payload.text().expect("text export");
-            let (encoding, event) = encode_static_text_with_feedback(text, DensityLevel::L1)
+            let d2 = density_spec(DensityLevel::L2);
+            QrFrame::encode_scaled(text, d2.version, d2.module_px)
+                .expect("the real export independently fits the D2 capacity");
+            let (encoding, event) = encode_static_text_with_feedback(text, DensityLevel::L2)
                 .expect("the real export fits");
             assert_eq!(
                 encoding.effective_density, expected_density,
-                "{format:?} must visibly fall back from D1 to D2"
+                "{format:?} must remain at its independently measured D2 capacity"
             );
             let mut feedback_panel = Panel::detached_ok();
             let mut feedback_sleeps = Vec::new();
@@ -4873,16 +4899,13 @@ mod tests {
     }
 
     #[test]
-    fn static_text_board_selected_l1_falls_back_to_l2() {
-        let text = "a".repeat(200);
+    fn static_text_board_selected_l2_falls_back_to_l3() {
+        let text = "a".repeat(400);
         let mut carrier = static_text_board_with_keys(vec![KeyState::default()]);
         carrier
             .qr_controls
             .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
-        carrier
-            .qr_controls
-            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
-        assert_eq!(carrier.qr_controls.density(), DensityLevel::L1);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
 
         assert!(carrier.present_static_text(&text));
         assert_eq!(carrier.frames(), Some(1));
@@ -4892,17 +4915,17 @@ mod tests {
         };
         assert_eq!(
             panel.frame(),
-            expected_scaled_static_panel(&text, DensityLevel::L2).as_slice()
+            expected_scaled_static_panel(&text, DensityLevel::L3).as_slice()
         );
     }
 
     #[test]
-    fn static_text_board_fallback_feedback_uses_effective_l2_and_restores_qr() {
-        let text = "a".repeat(200);
+    fn static_text_board_fallback_feedback_uses_effective_l3_and_restores_qr() {
+        let text = "a".repeat(400);
         let (encoding, event) =
-            encode_static_text_with_feedback(&text, DensityLevel::L1).expect("D2 fits");
-        assert_eq!(encoding.effective_density, DensityLevel::L2);
-        assert_eq!(feedback_lines(event), Some(&["D2", "RESCAN"][..]));
+            encode_static_text_with_feedback(&text, DensityLevel::L2).expect("D3 fits");
+        assert_eq!(encoding.effective_density, DensityLevel::L3);
+        assert_eq!(feedback_lines(event), Some(&["D3", "RESCAN"][..]));
 
         let idle = KeyState::default();
         let k1 = KeyState {
@@ -4910,21 +4933,18 @@ mod tests {
             ..KeyState::default()
         };
         let mut carrier = static_text_board_with_keys(vec![idle, idle, k1, idle]);
-        carrier
-            .qr_controls
-            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
-        assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L3);
         let started = Instant::now();
 
         assert!(carrier.present_static_text(&text));
         assert!(started.elapsed() >= Duration::from_millis(QR_FEEDBACK_MS));
-        assert_eq!(carrier.qr_controls.density(), DensityLevel::L1);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
         let Platform::Board { panel, .. } = &carrier.platform else {
             unreachable!("this test constructed a board carrier")
         };
         assert_eq!(
             panel.frame(),
-            expected_scaled_static_panel(&text, DensityLevel::L2).as_slice()
+            expected_scaled_static_panel(&text, DensityLevel::L3).as_slice()
         );
         let history = panel.show_history();
         assert_eq!(
@@ -4932,22 +4952,23 @@ mod tests {
             3,
             "initial static QR, effective feedback, redrawn QR"
         );
-        let initial_l2 = expected_scaled_static_panel(&text, DensityLevel::L2);
-        assert_eq!(history[0].as_slice(), initial_l2.as_slice());
+        let initial_l3 = expected_scaled_static_panel(&text, DensityLevel::L3);
+        assert_eq!(history[0].as_slice(), initial_l3.as_slice());
         assert_eq!(
             history[1].as_slice(),
-            expected_feedback_frame(&["D2", "RESCAN"]).as_slice()
+            expected_feedback_frame(&["D3", "RESCAN"]).as_slice()
         );
-        assert_eq!(history[2].as_slice(), initial_l2.as_slice());
+        assert_eq!(history[2].as_slice(), initial_l3.as_slice());
     }
 
     #[test]
-    fn static_text_board_default_d3_uses_v25_at_one_pixel_per_module() {
+    fn static_text_board_default_d3_uses_generated_geometry() {
         let text = "bitcoin:?xpub=test&label=shlosilo";
         let mut carrier = static_text_board_with_keys(vec![KeyState::default()]);
+        let spec = density_spec(DensityLevel::L3);
         let encoding = encode_static_text(text, DensityLevel::L3).expect("D3 fits");
-        assert_eq!(encoding.frame.version(), 25);
-        assert_eq!(encoding.frame.module_px(), 1);
+        assert_eq!(encoding.frame.version(), spec.version);
+        assert_eq!(encoding.frame.module_px(), spec.module_px);
 
         assert!(carrier.present_static_text(text));
         let Platform::Board { panel, .. } = &carrier.platform else {
@@ -4974,13 +4995,13 @@ mod tests {
         assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
 
         assert!(carrier.present_static_text(text));
-        assert_eq!(carrier.qr_controls.density(), DensityLevel::L1);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
         let Platform::Board { panel, .. } = &carrier.platform else {
             unreachable!("this test constructed a board carrier")
         };
         assert_eq!(
             panel.frame(),
-            expected_scaled_static_panel(text, DensityLevel::L1).as_slice()
+            expected_scaled_static_panel(text, DensityLevel::L2).as_slice()
         );
     }
 
@@ -5015,9 +5036,7 @@ mod tests {
         carrier
             .qr_controls
             .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
-        carrier
-            .qr_controls
-            .apply(QrScreenKind::ExportText, QrControlInput::Decrease);
+        assert_eq!(carrier.qr_controls.density(), DensityLevel::L2);
         assert!(carrier.present_static_text(&"a".repeat(200)));
         assert_eq!(carrier.frames(), Some(1));
         assert_eq!(carrier.last_carousel_exit(), None);

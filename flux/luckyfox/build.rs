@@ -49,6 +49,10 @@ fn main() {
     println!("cargo:rustc-env=SHLOSILO_QR_PROFILE={name}");
     println!("cargo:rustc-env=SHLOSILO_QR_PROFILE_SHA256={sha256}");
     println!(
+        "cargo:rustc-env=SHLOSILO_QR_D3_FRAGMENT_LEN={}",
+        profile.d3.fragment_len
+    );
+    println!(
         "cargo:warning=qr profile: {name} sha256={sha256} mode={:?} default=D{}/S{}",
         profile.text_mode, profile.default_density, profile.default_speed
     );

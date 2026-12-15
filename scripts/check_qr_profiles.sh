@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Prove both LuckyFox QR profiles build, carry distinct identities, and reject
-# malformed schema input. Pass a directory to retain every command log there;
-# without one, logs are printed to stdout.
+# Prove both LuckyFox QR profiles run the full behavior suite, carry distinct
+# identities, wire non-shell defaults, and reject malformed schema input. Pass a
+# directory to retain every command log there; without one, logs print to stdout.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT="$PWD"
@@ -74,12 +74,14 @@ declare -A FINGERPRINTS=()
 for profile in cake-d2d3 alphanumeric-d2d3; do
     run_step "${profile}-test" env \
         SHLOSILO_LIMITS=luckyfox SHLOSILO_QR_PROFILE="$profile" \
-        cargo test --offline --locked -p shlosilo-flux-luckyfox \
-        --bin shlosilo-flux-luckyfox qr_profile
-    if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed;' "$STEP_LOG"; then
-        echo "ERROR: ${profile} did not execute a non-zero qr_profile test set" >&2
+        cargo test --offline --locked -p shlosilo-flux-luckyfox
+    passed="$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed;.*/\1/p' "$STEP_LOG" \
+        | awk '{ total += $1 } END { print total + 0 }')"
+    if [ "$passed" -eq 0 ]; then
+        echo "ERROR: ${profile} did not execute a non-zero LuckyFox test set" >&2
         exit 1
     fi
+    echo "PASS: ${profile} full LuckyFox suite (${passed} passed)"
 
     run_step "${profile}-check" env \
         SHLOSILO_LIMITS=luckyfox SHLOSILO_QR_PROFILE="$profile" \
@@ -113,6 +115,52 @@ TMP_REPO="$TMP_ROOT/repo"
 mkdir -p "$TMP_REPO"
 tar -C "$ROOT" --exclude='./target' --exclude='./.git' --exclude='./build' -cf - . \
     | tar -C "$TMP_REPO" -xf -
+
+# The approved profiles both default to D3/S2, which cannot distinguish generated
+# carrier defaults from the shell's historical Default. Derive a disposable profile
+# that changes only those defaults and run the production-constructor wiring pin.
+python3 - "$TMP_REPO/qr/cake-d2d3.toml" "$TMP_REPO/qr/test-d2s1.toml" <<'PY'
+import sys
+from pathlib import Path
+
+source, target = map(Path, sys.argv[1:])
+text = source.read_text()
+for old, new in [
+    ('default_density = "d3"', 'default_density = "d2"'),
+    ('default_speed = "s2"', 'default_speed = "s1"'),
+]:
+    assert text.count(old) == 1, (old, text.count(old))
+    text = text.replace(old, new, 1)
+assert 'default_density = "d2"' in text
+assert 'default_speed = "s1"' in text
+target.write_text(text)
+PY
+
+temp_default_profile_test() {
+    (
+        cd "$TMP_REPO"
+        touch build.rs flux/luckyfox/build.rs
+        CARGO_TARGET_DIR="$TMP_ROOT/target" SHLOSILO_LIMITS=luckyfox \
+            SHLOSILO_QR_PROFILE=test-d2s1 \
+            cargo test --offline --locked -p shlosilo-flux-luckyfox \
+            --bin shlosilo-flux-luckyfox -- --list \
+            > "$TMP_ROOT/default-profile-test-list.log" 2>&1
+        grep -F 'carrier::tests::production_carrier_constructors_use_generated_qr_defaults' \
+            "$TMP_ROOT/default-profile-test-list.log"
+        CARGO_TARGET_DIR="$TMP_ROOT/target" SHLOSILO_LIMITS=luckyfox \
+            SHLOSILO_QR_PROFILE=test-d2s1 \
+            cargo test --offline --locked -p shlosilo-flux-luckyfox \
+            --bin shlosilo-flux-luckyfox \
+            production_carrier_constructors_use_generated_qr_defaults
+    )
+}
+
+run_step default-profile-wiring temp_default_profile_test
+grep -Eq 'test result: ok\. 1 passed; 0 failed;' "$STEP_LOG" || {
+    echo "ERROR: default-profile wiring test did not execute exactly one passing test" >&2
+    exit 1
+}
+echo "PASS: production carriers use generated D2/S1 defaults"
 
 temp_wrapper_check() {
     (
@@ -318,4 +366,4 @@ expect_failure reject-luckyfox-btc-only-workspace \
     'LuckyFox currently requires all three chains; flux/shell is not chain-neutral yet' \
     temp_wrapper_btc check --workspace
 
-echo "QRPROFILES: PASS (2 profiles, identity mutation, ${NEGATIVE_CASES} negative cases)"
+echo "QRPROFILES: PASS (2 profiles, default-profile wiring, identity mutation, ${NEGATIVE_CASES} negative cases)"

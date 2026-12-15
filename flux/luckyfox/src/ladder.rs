@@ -12,7 +12,7 @@
 //! * a rung is the **largest payload that still fits that version at ECC=L**, found by asking the
 //!   encoder itself rather than from a capacity table (a table drifts, the encoder cannot);
 //! * the legacy [`plan`] keeps px/module at 1 (`qr::MODULE_PX`), so its only variable is the
-//!   version. [`density_rungs`] instead uses the production D1/D2/D3 geometry and
+//!   version. [`density_rungs`] instead uses the production D2/D3 geometry and
 //!   [`QrFrame::encode_scaled`] for the controls demo.
 
 use qrcodegen_no_heap::Version;
@@ -28,7 +28,7 @@ pub struct Rung {
     pub chars: usize,
 }
 
-/// One product density rung: the frozen D1/D2/D3 geometry plus the text that fills it.
+/// One product density rung: the generated D2/D3 geometry plus the text that fills it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DensityRung {
     pub level: DensityLevel,
@@ -54,7 +54,6 @@ impl DensityRung {
 /// The payload head that makes a decoded controls-demo frame self-identifying.
 fn density_head(level: DensityLevel, version: u8) -> String {
     let rung_id = match level {
-        DensityLevel::L1 => 1,
         DensityLevel::L2 => 2,
         DensityLevel::L3 => 3,
     };
@@ -74,15 +73,16 @@ fn density_text(level: DensityLevel, version: u8, chars: usize) -> String {
     text
 }
 
-/// Plan the production D1/D2/D3 geometry at its exact encoder-derived capacity.
+/// Plan the production D2/D3 geometry at its exact encoder-derived capacity.
 ///
 /// The geometry comes from `qr_controls::density_spec`; the capacity comes from binary-searching
 /// `QrFrame::encode_scaled`. The search ceiling is the encoder's own maximum text buffer, not a
-/// hand-maintained per-version capacity table.
+/// hand-maintained per-version capacity table. Both required rungs are pushed or the function
+/// fails closed; a density is never silently dropped.
 pub fn density_rungs() -> Vec<DensityRung> {
     let max_chars = Version::MAX.buffer_len();
-    let mut rungs = Vec::new();
-    for level in [DensityLevel::L1, DensityLevel::L2, DensityLevel::L3] {
+    let mut rungs = Vec::with_capacity(2);
+    for level in [DensityLevel::L2, DensityLevel::L3] {
         let spec = density_spec(level);
         let head = density_head(level, spec.version).len();
         let mut lo = head;
@@ -107,21 +107,30 @@ pub fn density_rungs() -> Vec<DensityRung> {
                 }
             }
         }
-        if let Some(chars) = best {
-            if let Ok(frame) = QrFrame::encode_scaled(
-                &density_text(level, spec.version, chars),
-                spec.version,
-                spec.module_px,
-            ) {
-                rungs.push(DensityRung {
-                    level,
-                    version: frame.version(),
-                    modules: frame.modules(),
-                    module_px: frame.module_px(),
-                    chars,
-                });
-            }
-        }
+        let chars = best.unwrap_or_else(|| {
+            panic!(
+                "{} density rung does not fit the generated geometry",
+                density_label(level)
+            )
+        });
+        let frame = QrFrame::encode_scaled(
+            &density_text(level, spec.version, chars),
+            spec.version,
+            spec.module_px,
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{} density rung failed to re-encode: {error}",
+                density_label(level)
+            )
+        });
+        rungs.push(DensityRung {
+            level,
+            version: frame.version(),
+            modules: frame.modules(),
+            module_px: frame.module_px(),
+            chars,
+        });
     }
     rungs
 }
@@ -240,11 +249,18 @@ mod tests {
 
         let rungs = density_rungs();
         let expected = [
-            (DensityLevel::L1, 5, 3),
-            (DensityLevel::L2, 10, 2),
-            (DensityLevel::L3, 25, 1),
+            (
+                DensityLevel::L2,
+                crate::qr_generated::QR_D2_VERSION,
+                crate::qr_generated::QR_D2_MODULE_PX,
+            ),
+            (
+                DensityLevel::L3,
+                crate::qr_generated::QR_D3_VERSION,
+                crate::qr_generated::QR_D3_MODULE_PX,
+            ),
         ];
-        assert_eq!(rungs.len(), expected.len(), "{rungs:?}");
+        assert_eq!(rungs.len(), 2, "exactly two product densities: {rungs:?}");
         for (rung, (level, version, module_px)) in rungs.iter().zip(expected) {
             let spec = density_spec(level);
             assert_eq!(rung.level, level);
@@ -285,14 +301,15 @@ mod tests {
     /// A decoded frame identifies its own density rung, exact version and stable numeric id.
     #[test]
     fn density_rungs_name_their_density_version_and_numeric_id() {
-        for (rung, tag) in density_rungs()
-            .iter()
-            .zip(["D1V05-1", "D2V10-2", "D3V25-3"])
-        {
+        let expected = [
+            format!("D2V{:02}-2", crate::qr_generated::QR_D2_VERSION),
+            format!("D3V{:02}-3", crate::qr_generated::QR_D3_VERSION),
+        ];
+        for (rung, tag) in density_rungs().iter().zip(expected) {
             let text = rung.text();
             assert!(text.starts_with("ur:crypto-psbt/1-1/"), "{text}");
             let start = text
-                .find(tag)
+                .find(&tag)
                 .unwrap_or_else(|| panic!("missing {tag}: {text}"));
             assert_eq!(text.as_bytes()[start - 1], b'/', "{text}");
             assert_eq!(text.as_bytes()[start + tag.len()], b'/', "{text}");
@@ -306,7 +323,7 @@ mod tests {
     fn density_rungs_have_distinct_payload_lengths_as_secondary_anchor() {
         let rungs = density_rungs();
         let lengths: Vec<_> = rungs.iter().map(|rung| rung.chars).collect();
-        assert_eq!(lengths.len(), 3, "{rungs:?}");
+        assert_eq!(lengths.len(), 2, "{rungs:?}");
         for (index, left) in lengths.iter().enumerate() {
             for right in &lengths[index + 1..] {
                 assert_ne!(left, right, "payload lengths must be distinct: {lengths:?}");

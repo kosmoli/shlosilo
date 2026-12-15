@@ -7,8 +7,8 @@
 //! path: they always use [`MODULE_PX`] and retain the original four-module quiet
 //! zone. The product path uses [`QrFrame::encode_scaled`] at an exact version and
 //! an integer native scale; it never interpolates or resamples. Its quiet-zone
-//! floor is [`QUIET_MIN_PX`] pixels, which permits the approved D1/D2 geometries
-//! whose quiet zones are narrower than four modules.
+//! floor is [`QUIET_MIN_PX`] pixels, which permits the approved D2 geometry
+//! whose quiet zone is narrower than four modules.
 //!
 //! # Invariants shared by both paths
 //!
@@ -50,8 +50,8 @@ pub const FRAME_BYTES: usize = FRAME_ROW_BYTES * HEIGHT;
 pub const QUIET_PREFERRED: usize = 4;
 /// The quiet zone the legacy/diagnostic path requires, in modules.
 ///
-/// The product scaled path uses [`QUIET_MIN_PX`] instead, which permits the approved D1/D2
-/// geometries whose margin is below four modules.
+/// The product scaled path uses [`QUIET_MIN_PX`] instead, which permits the approved D2
+/// geometry whose margin is below four modules.
 ///
 /// It used to accept 3 "as still decodable", and a density ladder measured on this panel
 /// (2026-12-01, six versions, 18 frames each, phone camera) showed what that costs: the two
@@ -62,7 +62,7 @@ pub const QUIET_MIN: usize = 4;
 
 /// The symbol version every legacy/diagnostic frame targets: v24, 113 modules, 7 px quiet zone.
 ///
-/// This constant does not apply to product tiers, which pin v5/v10/v25 through
+/// This constant does not apply to product tiers, which pin the generated D2/D3 versions through
 /// [`crate::qr_controls::density_spec`].
 ///
 /// The measured sweet spot of the same ladder (98.1% raw decode, the best of the six). Smaller
@@ -587,14 +587,10 @@ mod tests {
 
     #[test]
     fn scaled_product_tiers_have_exact_version_scale_and_quiet_zone() {
-        for (level, quiet) in [
-            (DensityLevel::L1, 8),
-            (DensityLevel::L2, 7),
-            (DensityLevel::L3, 5),
-        ] {
+        for level in [DensityLevel::L2, DensityLevel::L3] {
             let spec = density_spec(level);
             let frame = QrFrame::encode_scaled(&payload(32), spec.version, spec.module_px)
-                .expect("the frozen product tier fits the glass");
+                .expect("the generated product tier fits the glass");
             assert_eq!(frame.version(), spec.version, "{level:?}");
             assert_eq!(frame.modules(), 4 * spec.version as usize + 17, "{level:?}");
             assert_eq!(frame.module_px(), spec.module_px, "{level:?}");
@@ -603,7 +599,16 @@ mod tests {
                 frame.modules() * spec.module_px,
                 "{level:?}"
             );
-            assert_eq!(frame.quiet_px(), quiet, "{level:?}");
+            assert!(
+                frame.quiet_px() >= QUIET_MIN_PX,
+                "{level:?} quiet zone {} px is below {QUIET_MIN_PX} px",
+                frame.quiet_px()
+            );
+            assert_eq!(
+                frame.quiet_px(),
+                (WIDTH - frame.drawn_px()) / 2,
+                "{level:?}"
+            );
         }
     }
 
@@ -617,7 +622,8 @@ mod tests {
             assert_eq!(error.message(), "qr: version must be in 1..=40");
             assert!(error.message().is_ascii());
         }
-        let error = QrFrame::encode_scaled("A", 5, 0)
+        let d2_version = density_spec(DensityLevel::L2).version;
+        let error = QrFrame::encode_scaled("A", d2_version, 0)
             .err()
             .expect("a zero module scale is refused");
         assert_eq!(error, QrError::InvalidScale);
@@ -627,7 +633,7 @@ mod tests {
         );
         assert!(error.message().is_ascii());
 
-        let overflow = QrFrame::encode_scaled("A", 5, usize::MAX)
+        let overflow = QrFrame::encode_scaled("A", d2_version, usize::MAX)
             .err()
             .expect("an overflowing module scale is refused");
         assert_eq!(overflow, QrError::ScaleOverflow);
@@ -640,38 +646,43 @@ mod tests {
 
     #[test]
     fn scaled_text_uses_alphanumeric_mode_only_for_uppercase_text() {
-        let upper = "A".repeat(107);
-        let frame = QrFrame::encode_scaled(&upper, 5, 1)
-            .expect("uppercase text uses QR alphanumeric mode and fits exact v5");
-        assert_eq!(frame.version(), 5);
+        let spec = density_spec(DensityLevel::L2);
+        let upper = "A".repeat(300);
+        let frame = QrFrame::encode_scaled(&upper, spec.version, spec.module_px)
+            .expect("uppercase text uses QR alphanumeric mode and fits the generated D2 version");
+        assert_eq!(frame.version(), spec.version);
 
-        let lower = "a".repeat(107);
-        let error = QrFrame::encode_scaled(&lower, 5, 1)
+        let lower = "a".repeat(300);
+        let error = QrFrame::encode_scaled(&lower, spec.version, spec.module_px)
             .err()
-            .expect("lowercase text stays in byte mode and exceeds exact v5");
+            .expect("lowercase text stays in byte mode and exceeds the generated D2 version");
         assert_eq!(
             error,
             QrError::TooLongAtVersion {
-                version: 5,
-                bytes: 107
+                version: spec.version,
+                bytes: 300
             }
         );
         assert_eq!(
             error.message(),
-            "qr: 107 bytes do not fit the requested exact version 5 at EC level L"
+            format!(
+                "qr: 300 bytes do not fit the requested exact version {} at EC level L",
+                spec.version
+            )
         );
     }
 
     #[test]
     fn scaled_encoding_refuses_exact_version_overflow_and_quiet_zone_violations() {
-        let too_long = QrFrame::encode_scaled(&payload(200), 5, 1)
+        let d2 = density_spec(DensityLevel::L2);
+        let too_long = QrFrame::encode_scaled(&payload(400), d2.version, d2.module_px)
             .err()
-            .expect("200 bytes do not fit exact version 5");
+            .expect("400 bytes do not fit the generated D2 version");
         assert_eq!(
             too_long,
             QrError::TooLongAtVersion {
-                version: 5,
-                bytes: 200
+                version: d2.version,
+                bytes: 400
             }
         );
 
@@ -724,10 +735,10 @@ mod tests {
 
     #[test]
     fn scaled_modules_are_native_square_blocks_without_resampling() {
-        for level in [DensityLevel::L1, DensityLevel::L2] {
+        for level in [DensityLevel::L2, DensityLevel::L3] {
             let spec = density_spec(level);
             let frame = QrFrame::encode_scaled(&payload(32), spec.version, spec.module_px)
-                .expect("the frozen product tier fits the glass");
+                .expect("the generated product tier fits the glass");
             let drawn = frame.drawn_px();
             let (origin_x, origin_y) = ((WIDTH - drawn) / 2, (HEIGHT - drawn) / 2);
 

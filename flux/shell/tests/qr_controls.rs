@@ -38,7 +38,22 @@ fn defaults_are_density_l3_speed_l2_and_density_mode() {
 }
 
 #[test]
-fn density_changes_clamp_and_report_exact_levels_on_every_screen() {
+fn configured_defaults_preserve_the_requested_density_and_speed() {
+    for (density, speed) in [
+        (DensityLevel::L2, SpeedLevel::L1),
+        (DensityLevel::L2, SpeedLevel::L3),
+        (DensityLevel::L3, SpeedLevel::L1),
+        (DensityLevel::L3, SpeedLevel::L2),
+    ] {
+        let controls = QrControls::with_defaults(density, speed);
+        assert_eq!(controls.density(), density);
+        assert_eq!(controls.speed(), speed);
+        assert_eq!(controls.mode(), AdjustMode::Density);
+    }
+}
+
+#[test]
+fn density_changes_toggle_l2_and_l3_and_report_exact_levels_on_every_screen() {
     for kind in ALL_SCREENS {
         let mut controls = QrControls::default();
 
@@ -49,20 +64,10 @@ fn density_changes_clamp_and_report_exact_levels_on_every_screen() {
         assert_eq!(controls.density(), DensityLevel::L2);
         assert_eq!(
             controls.apply(kind, QrControlInput::Decrease),
-            QrControlEvent::DensityChanged(DensityLevel::L1)
-        );
-        assert_eq!(controls.density(), DensityLevel::L1);
-        assert_eq!(
-            controls.apply(kind, QrControlInput::Decrease),
             QrControlEvent::None
         );
-        assert_eq!(controls.density(), DensityLevel::L1);
-
-        assert_eq!(
-            controls.apply(kind, QrControlInput::Increase),
-            QrControlEvent::DensityChanged(DensityLevel::L2)
-        );
         assert_eq!(controls.density(), DensityLevel::L2);
+
         assert_eq!(
             controls.apply(kind, QrControlInput::Increase),
             QrControlEvent::DensityChanged(DensityLevel::L3)
@@ -208,18 +213,15 @@ fn export_text_density_boundary_is_noop_without_touching_speed() {
         controls.apply(QrScreenKind::SignedTx, QrControlInput::Increase),
         QrControlEvent::SpeedChanged(SpeedLevel::L3)
     );
-    for expected in [DensityLevel::L2, DensityLevel::L1] {
-        assert_eq!(
-            controls.apply(QrScreenKind::ExportText, QrControlInput::Decrease),
-            QrControlEvent::DensityChanged(expected)
-        );
-    }
-
+    assert_eq!(
+        controls.apply(QrScreenKind::ExportText, QrControlInput::Decrease),
+        QrControlEvent::DensityChanged(DensityLevel::L2)
+    );
     assert_eq!(
         controls.apply(QrScreenKind::ExportText, QrControlInput::Decrease),
         QrControlEvent::None
     );
-    assert_eq!(controls.density(), DensityLevel::L1);
+    assert_eq!(controls.density(), DensityLevel::L2);
     assert_eq!(controls.speed(), SpeedLevel::L3);
     assert_eq!(controls.mode(), AdjustMode::Speed);
 }

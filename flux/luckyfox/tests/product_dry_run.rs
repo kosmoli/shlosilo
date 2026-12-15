@@ -5,12 +5,14 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use shlosilo::business::export_format::{self, ExportFormat, ExportLabels};
 use shlosilo::chain::xmr::signed_txset::{
     decrypt_signed_txset, deserialize_signed_plain, PendingTx, SignedTxSetPools, TxKeyImageEntry,
 };
 use shlosilo::chain::xmr::unsigned_txset::{TxDestinationEntry, TxSourceEntry};
 use shlosilo::entropy::bip39_words::get_word_by_index;
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_multipart::{ur_decode_ws_place, UrDecodeWsLayout};
 
@@ -142,6 +144,87 @@ fn review_rows(block: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Independently build the static text the product export must print byte-for-byte.
+fn static_export_expected_text(format: ExportFormat) -> String {
+    let session = KeySession::from_entropy(&[0u8; 16], b"").expect("zero-entropy export session");
+    let network = match format {
+        ExportFormat::BitcoinXpubUri => Network::BitcoinMainnet,
+        ExportFormat::MoneroViewOnlyJsonUnlabelled | ExportFormat::MoneroViewOnlyJsonLabelled => {
+            Network::MoneroMainnet
+        }
+        _ => panic!("{format:?} is not a static text export"),
+    };
+    let labels = ExportLabels {
+        label: Some("shlosilo"),
+        key_name: Some("shlosilo"),
+        device: Some("shlosilo"),
+        device_id: Some("shlosilo"),
+        device_version: Some("shlosilo"),
+        restore_height: 0,
+    };
+    let mut bytes = vec![0u8; export_format::max_len()];
+    let len = export_format::payload(
+        format,
+        session.seed().expose(),
+        network,
+        &labels,
+        &mut bytes,
+    )
+    .unwrap_or_else(|error| panic!("{format:?} expected payload failed: {error:?}"));
+    String::from_utf8(bytes[..len].to_vec()).expect("static export text is UTF-8")
+}
+
+fn assert_static_export_exact(format: ExportFormat, network: &str) {
+    let expected = static_export_expected_text(format);
+    let index = ExportFormat::ALL
+        .iter()
+        .position(|candidate| *candidate == format)
+        .expect("static format is in the product list");
+    let script = format!(
+        "input export\nscan plate {ABANDON_PLATE}\n{}input select\n",
+        "input next\n".repeat(index)
+    );
+    let output = run_dry_run_with_options(&script, None, network);
+    let stdout = String::from_utf8(output.stdout).expect("product dry-run stdout is UTF-8");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{format:?} static export dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+
+    let exact_lines = stdout
+        .split('\n')
+        .filter(|line| *line == expected.as_str())
+        .count();
+    assert_eq!(
+        exact_lines, 1,
+        "{format:?} must print the original static text exactly once\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        stdout
+            .split('\n')
+            .filter(|line| *line == "frames: 1")
+            .count(),
+        1,
+        "{format:?} static export must report one frame\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn product_dry_run_bitcoin_xpub_static_text_is_byte_exact() {
+    assert_static_export_exact(ExportFormat::BitcoinXpubUri, "mainnet");
+}
+
+#[test]
+fn product_dry_run_monero_unlabelled_static_text_is_byte_exact() {
+    assert_static_export_exact(ExportFormat::MoneroViewOnlyJsonUnlabelled, "monero-mainnet");
+}
+
+#[test]
+fn product_dry_run_monero_labelled_static_text_is_byte_exact() {
+    assert_static_export_exact(ExportFormat::MoneroViewOnlyJsonLabelled, "monero-mainnet");
+}
+
 #[test]
 fn export_success_clears_the_session_before_the_next_export() {
     let script = format!(
@@ -240,7 +323,9 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
         "frames:",
     ] {
         assert!(
-            stdout.contains(wanted),
+            stdout
+                .to_ascii_lowercase()
+                .contains(&wanted.to_ascii_lowercase()),
             "stdout is missing {wanted:?}\nstderr:\n{stderr}"
         );
     }
@@ -512,7 +597,7 @@ fn product_dry_run_one_plate_request_reports_real_progress_and_keeps_the_session
     }
     assert_eq!(stdout.matches("DRY-SCAN plate").count(), 1);
     assert!(
-        stdout.contains("UR:CRYPTO-PSBT"),
+        stdout.to_ascii_lowercase().contains("ur:crypto-psbt"),
         "the request must reach signing after one plate import"
     );
     assert!(
@@ -641,7 +726,7 @@ fn product_dry_run_invalid_plate_is_consumed_and_the_request_keeps_the_session()
     );
     assert_eq!(stdout.matches("DRY-SCAN plate").count(), 2);
     assert!(
-        stdout.contains("UR:CRYPTO-PSBT"),
+        stdout.to_ascii_lowercase().contains("ur:crypto-psbt"),
         "the request after the invalid plate must reach signing"
     );
     assert!(
@@ -688,7 +773,7 @@ fn product_dry_run_request_without_session_is_consumed_before_the_next_plate() {
     );
     assert_eq!(stdout.matches("DRY-SCAN plate").count(), 1);
     assert!(
-        !stdout.contains("UR:CRYPTO-PSBT") && !stdout.contains("emit:"),
+        !stdout.to_ascii_lowercase().contains("ur:crypto-psbt") && !stdout.contains("emit:"),
         "the sessionless request must never be staged or signed"
     );
     assert!(
@@ -958,10 +1043,12 @@ fn product_dry_run_keyed_view_signs_real_leg3_without_pairing() {
         "stdout must carry the signed UR frame set\nstdout:\n{stdout}"
     );
 
-    // Host/tiny decoder arenas are intentionally narrower than LuckyFox's 580 B product D3
-    // fragments. The dry-run above still proves signing and frame emission there; the full
-    // payload/semantic decode remains a LuckyFox-profile assertion.
-    if shlosilo::limits::UR_INBOUND_FRAGMENT_MAX < 580 {
+    // The decoder arena must accept the selected profile's actual product D3 fragment,
+    // not merely the larger resource ceiling shared by every LuckyFox profile.
+    let profile_d3_fragment_len: usize = env!("SHLOSILO_QR_D3_FRAGMENT_LEN")
+        .parse()
+        .expect("generated QR D3 fragment length is an integer");
+    if shlosilo::limits::UR_INBOUND_FRAGMENT_MAX < profile_d3_fragment_len {
         return;
     }
 

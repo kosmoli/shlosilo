@@ -19,7 +19,7 @@
 //! shlosilo-flux-luckyfox --panel-test       # white / black / checkerboard / border, 1 s each
 //! shlosilo-flux-luckyfox --keys                # live K1/K2 page + every key event with hold time
 //! shlosilo-flux-luckyfox --qr-ladder            # legacy 1 px/module version ladder
-//! shlosilo-flux-luckyfox --qr-controls-demo     # D1/D2/D3 product-density geometry ladder
+//! shlosilo-flux-luckyfox --qr-controls-demo     # D2/D3 product-density geometry ladder
 //!                       [--wait-key] [--hold-ms MS] [--gap-ms MS] [--cycles N]
 //! shlosilo-flux-luckyfox --carrier-demo        # one synthetic Page through the Carrier seam
 //! shlosilo-flux-luckyfox --capture-frame PATH  # N frames of raw NV12 luma from the camera
@@ -183,7 +183,8 @@ mod request;
 mod rkaiq;
 mod scan;
 
-#[allow(dead_code)] // QR policy constants are consumed by the follow-up carrier wiring.
+// Profile identity constants are asserted by tests; policy constants are production-used.
+#[allow(dead_code)]
 mod qr_generated {
     // A `path` attribute requires a literal, so include! keeps OUT_DIR dynamic.
     include!(concat!(env!("OUT_DIR"), "/qr_generated.rs"));
@@ -314,7 +315,7 @@ enum Mode {
     /// The QR density ladder: one symbol version per rung, held for `--hold-ms`, so an operator
     /// video can measure which densities this glass actually delivers to a phone camera.
     QrLadder,
-    /// The production D1/D2/D3 geometry ladder, held for `--hold-ms`, for video attribution.
+    /// The production D2/D3 geometry ladder, held for `--hold-ms`, for video attribution.
     QrControlsDemo,
     /// The same pages, printed instead of drawn; no hardware, no signing.
     DumpPages,
@@ -1169,7 +1170,7 @@ fn run_qr_controls_demo(
     Ok(())
 }
 
-/// The production D1/D2/D3 geometry ladder, held long enough for a phone video.
+/// The production D2/D3 geometry ladder, held long enough for a phone video.
 ///
 /// Each payload names its own density and exact version. The run only exercises density
 /// geometry: product speed remains a key-gesture and dwell-log check on the real QR pages.
@@ -2907,7 +2908,7 @@ mod tests {
     fn qr_controls_demo_rejects_cycles_overflow_before_opening_panel() {
         let options = parse_args(&["--qr-controls-demo", "--cycles", &usize::MAX.to_string()])
             .expect("usize::MAX is a valid parsed cycle count");
-        let error = qr_controls_demo(&options).expect_err("three rungs must overflow");
+        let error = qr_controls_demo(&options).expect_err("two rungs must overflow");
         assert!(error.contains("overflows usize"), "{error}");
         assert!(
             !error.contains("panel:"),
@@ -2924,9 +2925,9 @@ mod tests {
             panel.show().expect("detached expected frame");
             panel.show_history().pop().expect("one expected frame")
         };
-        let d1 = frame_for(&rungs[0]);
-        let d2 = frame_for(&rungs[1]);
-        let d3 = frame_for(&rungs[2]);
+        assert_eq!(rungs.len(), 2, "the demo has exactly two density rungs");
+        let d2 = frame_for(&rungs[0]);
+        let d3 = frame_for(&rungs[1]);
         let blank = [0u8; panel::FRAME_BYTES];
 
         let hold = Duration::from_millis(4000);
@@ -2945,13 +2946,13 @@ mod tests {
         )
         .expect("one detached controls-demo pass");
 
-        assert_eq!(panel.show_history(), vec![d1, blank, d2, blank, d3]);
-        assert_eq!(sleeps, vec![hold, gap, hold, gap, hold]);
+        assert_eq!(panel.show_history(), vec![d2, blank, d3]);
+        assert_eq!(sleeps, vec![hold, gap, hold]);
         assert_eq!(
             logs.iter()
                 .filter(|line| line.starts_with("shown:"))
                 .count(),
-            3
+            2
         );
         assert!(logs.last().is_some_and(|line| line.contains("done")));
         for rung in &rungs {

@@ -1,10 +1,12 @@
-//! Pure LuckyFox QR density and speed mappings.
+//! Pure LuckyFox QR profile, density and speed mappings.
 //!
 //! This module adapts the board's physical key events to the shared shell control
-//! policy and maps the selected levels to renderer and timing constants. Rendering
-//! and transient feedback stay in the carrier; QR pages have no persistent key hints.
+//! policy and maps the selected levels to renderer and timing constants generated
+//! from the build-time QR profile. Rendering and transient feedback stay in the
+//! carrier; QR pages have no persistent key hints.
 
 use crate::keys::{Input, KeyEdge, KeyId, CANCEL_HOLD_MS};
+use crate::qr_generated;
 
 pub use shlosilo_flux_shell::qr_controls::{
     DensityLevel, QrControlEvent, QrControlInput, QrControls, QrScreenKind, SpeedLevel,
@@ -32,7 +34,47 @@ pub fn map_input(input: Input) -> Option<QrControlInput> {
     }
 }
 
-/// Frozen LuckyFox product geometry for one density level.
+/// Text mode selected by the build-time QR profile for product UR frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QrTextMode {
+    Byte,
+    Alphanumeric,
+}
+
+/// Product UR text mode selected by the generated profile.
+pub const fn product_text_mode() -> QrTextMode {
+    if qr_generated::QR_TEXT_MODE_ALPHANUMERIC {
+        QrTextMode::Alphanumeric
+    } else {
+        QrTextMode::Byte
+    }
+}
+
+/// Product density default selected by the generated profile.
+pub const fn default_density() -> DensityLevel {
+    match qr_generated::QR_DEFAULT_DENSITY {
+        2 => DensityLevel::L2,
+        3 => DensityLevel::L3,
+        _ => panic!("invalid generated default density"),
+    }
+}
+
+/// Product speed default selected by the generated profile.
+pub const fn default_speed() -> SpeedLevel {
+    match qr_generated::QR_DEFAULT_SPEED {
+        1 => SpeedLevel::L1,
+        2 => SpeedLevel::L2,
+        3 => SpeedLevel::L3,
+        _ => panic!("invalid generated default speed"),
+    }
+}
+
+/// Product controls initialized from the generated profile defaults.
+pub const fn default_controls() -> QrControls {
+    QrControls::with_defaults(default_density(), default_speed())
+}
+
+/// Generated LuckyFox product geometry for one density level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DensitySpec {
     /// Payload bytes offered to each outbound UR fragment.
@@ -43,26 +85,21 @@ pub struct DensitySpec {
     pub module_px: usize,
 }
 
-/// Frozen product D3 payload fragment length in bytes.
-pub const D3_FRAGMENT_LEN: usize = 580;
+/// Generated product D3 payload fragment length in bytes.
+pub const D3_FRAGMENT_LEN: usize = qr_generated::QR_D3_FRAGMENT_LEN;
 
-/// Return the frozen LuckyFox density mapping for `level`.
+/// Return the generated LuckyFox density mapping for `level`.
 pub fn density_spec(level: DensityLevel) -> DensitySpec {
     match level {
-        DensityLevel::L1 => DensitySpec {
-            fragment_len: 22,
-            version: 5,
-            module_px: 3,
-        },
         DensityLevel::L2 => DensitySpec {
-            fragment_len: 107,
-            version: 10,
-            module_px: 2,
+            fragment_len: qr_generated::QR_D2_FRAGMENT_LEN,
+            version: qr_generated::QR_D2_VERSION,
+            module_px: qr_generated::QR_D2_MODULE_PX,
         },
         DensityLevel::L3 => DensitySpec {
             fragment_len: D3_FRAGMENT_LEN,
-            version: 25,
-            module_px: 1,
+            version: qr_generated::QR_D3_VERSION,
+            module_px: qr_generated::QR_D3_MODULE_PX,
         },
     }
 }
@@ -70,16 +107,15 @@ pub fn density_spec(level: DensityLevel) -> DensitySpec {
 /// Return the product dwell time in milliseconds for `level`.
 pub fn speed_dwell_ms(level: SpeedLevel) -> u64 {
     match level {
-        SpeedLevel::L1 => 400,
-        SpeedLevel::L2 => 120,
-        SpeedLevel::L3 => 80,
+        SpeedLevel::L1 => qr_generated::QR_S1_DWELL_MS,
+        SpeedLevel::L2 => qr_generated::QR_S2_DWELL_MS,
+        SpeedLevel::L3 => qr_generated::QR_S3_DWELL_MS,
     }
 }
 
 /// Return the fixed density label for `level`.
 pub const fn density_label(level: DensityLevel) -> &'static str {
     match level {
-        DensityLevel::L1 => "D1",
         DensityLevel::L2 => "D2",
         DensityLevel::L3 => "D3",
     }
@@ -99,45 +135,67 @@ mod tests {
     use super::*;
 
     #[test]
-    fn density_specs_match_the_frozen_product_tiers() {
+    fn density_specs_match_the_generated_profile_tiers() {
         let cases = [
-            (
-                DensityLevel::L1,
-                DensitySpec {
-                    fragment_len: 22,
-                    version: 5,
-                    module_px: 3,
-                },
-            ),
             (
                 DensityLevel::L2,
                 DensitySpec {
-                    fragment_len: 107,
-                    version: 10,
-                    module_px: 2,
+                    fragment_len: crate::qr_generated::QR_D2_FRAGMENT_LEN,
+                    version: crate::qr_generated::QR_D2_VERSION,
+                    module_px: crate::qr_generated::QR_D2_MODULE_PX,
                 },
             ),
             (
                 DensityLevel::L3,
                 DensitySpec {
                     fragment_len: D3_FRAGMENT_LEN,
-                    version: 25,
-                    module_px: 1,
+                    version: crate::qr_generated::QR_D3_VERSION,
+                    module_px: crate::qr_generated::QR_D3_MODULE_PX,
                 },
             ),
         ];
         for (level, expected) in cases {
             assert_eq!(density_spec(level), expected, "{level:?}");
         }
+        assert_eq!(
+            density_spec(DensityLevel::L3).fragment_len,
+            crate::qr_generated::QR_D3_FRAGMENT_LEN
+        );
+    }
+
+    #[test]
+    fn text_mode_and_defaults_match_the_generated_profile() {
+        let expected_mode = if crate::qr_generated::QR_TEXT_MODE_ALPHANUMERIC {
+            QrTextMode::Alphanumeric
+        } else {
+            QrTextMode::Byte
+        };
+        assert_eq!(product_text_mode(), expected_mode);
+        assert_eq!(
+            default_density(),
+            match crate::qr_generated::QR_DEFAULT_DENSITY {
+                2 => DensityLevel::L2,
+                3 => DensityLevel::L3,
+                other => panic!("invalid generated default density {other}"),
+            }
+        );
+        assert_eq!(
+            default_speed(),
+            match crate::qr_generated::QR_DEFAULT_SPEED {
+                1 => SpeedLevel::L1,
+                2 => SpeedLevel::L2,
+                3 => SpeedLevel::L3,
+                other => panic!("invalid generated default speed {other}"),
+            }
+        );
+        let controls = default_controls();
+        assert_eq!(controls.density(), default_density());
+        assert_eq!(controls.speed(), default_speed());
     }
 
     #[test]
     fn density_and_speed_labels_match_the_frozen_names() {
-        for (level, expected) in [
-            (DensityLevel::L1, "D1"),
-            (DensityLevel::L2, "D2"),
-            (DensityLevel::L3, "D3"),
-        ] {
+        for (level, expected) in [(DensityLevel::L2, "D2"), (DensityLevel::L3, "D3")] {
             assert_eq!(density_label(level), expected, "{level:?}");
         }
         for (level, expected) in [
@@ -150,11 +208,11 @@ mod tests {
     }
 
     #[test]
-    fn speed_levels_map_to_the_frozen_dwell_times() {
+    fn speed_levels_map_to_the_generated_dwell_times() {
         for (level, expected) in [
-            (SpeedLevel::L1, 400),
-            (SpeedLevel::L2, 120),
-            (SpeedLevel::L3, 80),
+            (SpeedLevel::L1, crate::qr_generated::QR_S1_DWELL_MS),
+            (SpeedLevel::L2, crate::qr_generated::QR_S2_DWELL_MS),
+            (SpeedLevel::L3, crate::qr_generated::QR_S3_DWELL_MS),
         ] {
             assert_eq!(speed_dwell_ms(level), expected, "{level:?}");
         }

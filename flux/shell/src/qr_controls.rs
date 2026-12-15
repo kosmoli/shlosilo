@@ -10,7 +10,6 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DensityLevel {
-    L1,
     L2,
     L3,
 }
@@ -73,6 +72,15 @@ impl Default for QrControls {
 }
 
 impl QrControls {
+    /// Build controls with carrier/profile-supplied defaults and density adjustment selected.
+    pub const fn with_defaults(density: DensityLevel, speed: SpeedLevel) -> Self {
+        Self {
+            density,
+            speed,
+            mode: AdjustMode::Density,
+        }
+    }
+
     pub fn density(&self) -> DensityLevel {
         self.density
     }
@@ -120,11 +128,9 @@ impl QrControls {
 
     fn adjust_density(&mut self, increase: bool) -> QrControlEvent {
         let next = match (self.density, increase) {
-            (DensityLevel::L1, false) | (DensityLevel::L3, true) => {
+            (DensityLevel::L2, false) | (DensityLevel::L3, true) => {
                 return QrControlEvent::None;
             }
-            (DensityLevel::L1, true) => DensityLevel::L2,
-            (DensityLevel::L2, false) => DensityLevel::L1,
             (DensityLevel::L2, true) => DensityLevel::L3,
             (DensityLevel::L3, false) => DensityLevel::L2,
         };

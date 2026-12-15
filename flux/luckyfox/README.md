@@ -232,11 +232,11 @@ adb shell "/root/shlosilo-flux-luckyfox --review --scan --seed-hex '<128 hex dig
            --dwell-ms 120 --cycles 3"
 
 # on any host, no panel and no keys: print exactly the rows the glass would get
-cargo run --offline -p shlosilo-flux-luckyfox -- \
+SHLOSILO_LIMITS=luckyfox cargo run --offline -p shlosilo-flux-luckyfox -- \
            --dump-pages --in tests/fixtures/sparrow_frames.txt --rows 6
 
 # on any host, no panel and no keys: sign the fixture and print the UR frames it would show
-cargo run --offline -p shlosilo-flux-luckyfox -- \
+SHLOSILO_LIMITS=luckyfox cargo run --offline -p shlosilo-flux-luckyfox -- \
            --dump-frames --in tests/fixtures/sparrow_frames.txt --seed-hex <128 hex digits> --rows 6
 ```
 
@@ -427,12 +427,13 @@ Three pieces, each in its own file:
 fragment_len)` + `next_frame_into(scratch, out)`: forms' own encoder, bytewords, CBOR part
 wrapper and fountain codec, so the peer decodes exactly the stream it was written to decode.
 Legacy carousels use `LEGACY_FRAGMENT_LEN = min(UR_ENCODE_FRAGMENT_LEN, 570)` (**570 B** on
-`limits/luckyfox.toml`, **200 B** on the host profile), keeping their 1 px/module byte-mode QR
-at v25 or below. Product carousels use the frozen density mapping below, so D1/D2 are runtime
-22/107 B and D3 keeps its frozen **580 B** fragment. Both buffers are caller-owned fields of
-`Carousel`: the device path allocates nothing. Scratch and text are sized from
-`MAX_FRAGMENT_LEN = max(UR_ENCODE_FRAGMENT_LEN, D3_FRAGMENT_LEN)`, so host/tiny profiles also
-have enough room for product D3's 580 B fragments.
+`limits/luckyfox.toml`), keeping their 1 px/module byte-mode QR at v25 or below. LuckyFox
+builds always require `SHLOSILO_LIMITS=luckyfox`; the host/tiny limits profiles are for
+root/shell tests, not for this carrier. Product carousels use the generated D2/D3 mapping
+below. Both buffers are caller-owned fields of `Carousel`: the device path allocates
+nothing. Scratch and text are sized from
+`MAX_FRAGMENT_LEN = max(UR_ENCODE_FRAGMENT_LEN, D3_FRAGMENT_LEN)`, where `D3_FRAGMENT_LEN`
+is generated from the selected profile.
 
 **One frame or a set?** For legacy/diagnostic carousels the glass decides. An artifact whose
 single-frame text still encodes at 1 px/module goes out as one symbol (`ur:<type>/<body>`), and
@@ -444,56 +445,69 @@ is then character-identical to `flux/desktop`'s, which is how the two carriers a
 
 Product carousels always take the other branch: multipart even for one fragment, so a small
 artifact is `ur:<type>/1-1/<body>`. Cake's scan page only recognizes fountain progress; the
-single-frame shape leaves its `estimatedPercentComplete` at 0. Product density defaults to D3,
-and every frame in a set uses that tier's exact QR version and native module scale.
+single-frame shape leaves its `estimatedPercentComplete` at 0. Product density defaults to the
+profile default (D3 in both approved profiles), and every frame in a set uses that tier's exact
+QR version and native module scale.
 
 A carousel has to be **repeatable**: a fountain encoder asked for more frames than it has
 fragments keeps going with *redundancy* parts, so cycle 2 would show different text than cycle
 1. `Carousel` rebuilds the encoder at the start of every pass instead, which is why the log's
 frame texts match across cycles.
 
-### Product density tiers
+### QR profiles and product density tiers
+
+QR policy is a build-time axis, separate from `SHLOSILO_LIMITS`. `qr/<name>.toml` is parsed by
+the LuckyFox build script, which generates `crate::qr_generated`; runtime controls only select
+among the declared D2/D3 densities and S1/S2/S3 speeds. Bare LuckyFox builds default to
+`cake-d2d3` but still require `SHLOSILO_LIMITS=luckyfox`.
+
+| profile | text mode | scheme/type case | D2 fragment | D3 fragment | defaults |
+|---|---|---|---|---|---|
+| `cake-d2d3` | byte | lowercase `ur:<type>/` | 99 B | 570 B | D3 / S2 |
+| `alphanumeric-d2d3` | alphanumeric | uppercase `UR:<TYPE>/` | 107 B | 580 B | D3 / S2 |
 
 Product UR carousels use `qr_controls::density_spec` and `QrFrame::encode_scaled`. The version is
 exact for every frame, including the tail; there is no clamp, promotion, interpolation or
 resampling.
 
-| density | label | fragment | exact QR | px/module | modules | drawn | quiet |
-|---|---|---|---|---|---|---|---|
-| L1 | D1 | 22 B | v5 | 3 | 37 | 111 px | 8 px |
-| L2 | D2 | 107 B | v10 | 2 | 57 | 114 px | 7 px |
-| L3 | D3 (default) | 580 B | v25 | 1 | 117 | 117 px | 5 px |
+| density | label | cake fragment | alphanumeric fragment | exact QR | px/module | modules | drawn | quiet |
+|---|---|---|---|---|---|---|---|---|
+| L2 | D2 | 99 B | 107 B | v10 | 2 | 57 | 114 px | 7 px |
+| L3 | D3 (default) | 570 B | 580 B | v25 | 1 | 117 | 117 px | 5 px |
 
-Every product tier (D1/D2/D3) ASCII-uppercases the completed UR frame in the carrier buffer
-before QR encoding. This lets `QrCode::encode_text` select QR alphanumeric mode, so the frozen
-22/107/580 B fragments fit exact v5/v10/v25, including D3 at the maximum legal payload. The
-forms encoder's wire output is not changed, and UR decoding is case-insensitive: the forms
-decoder reassembles uppercase product frames to the byte-identical payload, and Cake's
-bc-ur-dart decoder accepts uppercase `/1-1/` and uppercase multipart frames.
+`product_text_mode()` controls only the finished product-frame buffer. `cake-d2d3` keeps forms'
+canonical lowercase `ur:` and type text, so `encode_text` uses byte mode. `alphanumeric-d2d3`
+ASCII-uppercases the completed carrier-owned frame in place, allowing QR alphanumeric mode at
+the larger generated fragment sizes. Forms' wire output and reassembled payload are unchanged,
+and the forms decoder round-trips both profiles byte-for-byte. Cake's pinned `bc-ur-dart` decoder
+accepts uppercase `/1-1/` and multipart frames, but Cake's scan-page prefilter requires lowercase
+`ur:`; that is why the Cake-targeted profile remains byte mode. Legacy carousels are always byte
+mode. `next_frame` and the product dump path return the same text that is placed on the glass.
 
-Static text exports now use `encode_static_text` / `QrFrame::encode_scaled`. The helper tries the
-requested density first, then only higher tiers (D1→D2→D3); the first success is the effective
+Static text exports use `encode_static_text` / `QrFrame::encode_scaled`. The helper tries the
+requested density first, then only the higher tier (**D2→D3**); the first success is the effective
 density, and D3 failure is returned. Text bytes are passed through unchanged: no uppercase,
-no UR wrapper, and stdout remains the original text followed by `frames: 1`. Logs report the
-effective tier and actual QR geometry. `DumpFrames` and `DryRun` use the current selected
-density plus the same fallback without opening keys or a panel.
+no UR wrapper, and stdout remains the original text followed by `frames: 1`. Logs and fallback
+feedback report the effective tier and actual QR geometry. `ProductDryRun` prints these bytes
+through the headless path; board `Product` renders the same unchanged text and fallback.
 
-The scaled product path requires at least **5 px** of lit quiet zone on every side. D1 and D2
-leave less than four *modules* of margin; that is the approved product exception, not a change
-to the legacy rule. `set_density` rebuilds a product carousel's encoder and frame count on every
-call, including the current density, and restarts it at frame 1. Legacy carousels reject density
-changes without panicking.
+The scaled product path requires at least **5 px** of lit quiet zone on every side. D2 leaves
+7 px, which is less than four *modules* at 2 px/module; that is the approved product exception,
+not a change to the legacy rule. `set_density` rebuilds a product carousel's encoder and frame
+count on every call, including the current density, and restarts it at frame 1. Legacy carousels
+reject density changes without panicking.
 
-Speed levels map to fixed dwell times: S1 = 400 ms, S2 = 120 ms, S3 = 80 ms. The product
+Speed levels map to generated dwell times: S1 = 400 ms, S2 = 120 ms, S3 = 80 ms. The product
 carousel reads the selected speed for each dwell; `--dwell-ms` remains the legacy/diagnostic
 and static-text timing knob.
 
 ### Product QR controls
 
-The product QR screens start at **D3 / S2 / Density** and share one runtime selection.
-Short actions are recognized on `Released` below the 2000 ms hold threshold, never on
-`Pressed`; chord/hold events own and swallow their releases. QR pages have no persistent key
-hints; control changes briefly replace the QR with a full-screen transient text page.
+The approved profiles start at **D3 / S2 / Density**; the carrier initializes this shared
+runtime selection from the generated profile defaults. Short actions are recognized on
+`Released` below the 2000 ms hold threshold, never on `Pressed`; chord/hold events own and
+swallow their releases. QR pages have no persistent key hints; control changes briefly
+replace the QR with a full-screen transient text page.
 
 | product screen | short K1 | short K2 | chord | long K1 | long K2 |
 |---|---|---|---|---|---|
@@ -520,7 +534,7 @@ Frame geometry is written to stdout only on the initial pass; density restarts d
 ### Transient QR feedback
 
 After a density, speed or mode change, the panel is cleared and a fixed ASCII text page is
-shown for **400 ms**; the QR is not overlaid. Density feedback is two lines, `D1`/`D2`/`D3`
+shown for **400 ms**; the QR is not overlaid. Density feedback is two lines, `D2`/`D3`
 plus `RESCAN`; speed feedback is `S1`/`S2`/`S3`; mode feedback is `DENSITY` or `SPEED`.
 `ExportText` fallback feedback reports the **effective** density that actually fit, not the
 requested tier. After the feedback dwell, UR density changes redraw frame 1 of the rebuilt
@@ -538,7 +552,7 @@ non-interactive.
 ### `--qr-controls-demo`: product density geometry
 
 `--qr-ladder` remains the legacy 1 px/module version probe. `--qr-controls-demo` is the
-D1/D2/D3 product-geometry probe for a phone recording:
+D2/D3 product-geometry probe for a phone recording:
 
 ```bash
 adb shell "/root/shlosilo-flux-luckyfox --qr-controls-demo --wait-key"
@@ -553,17 +567,18 @@ the final frame stays on the glass. It reads no request or seed and ends with
 `nothing was signed`.
 
 The payloads are capacity-filling synthetic UR-shaped labels:
-`ur:crypto-psbt/1-1/D1V05-1/...`, `ur:crypto-psbt/1-1/D2V10-2/...` and
-`ur:crypto-psbt/1-1/D3V25-3/...`. Their lowercase scheme and padding make `encode_text` select
-**byte mode**. Geometry comes from the production `qr_controls::density_spec`; maximum text
-length is found with `QrFrame::encode_scaled`, not a hand-maintained capacity table. The LuckFox
-skill analyzer at
+`ur:crypto-psbt/1-1/D2V10-2/...` and `ur:crypto-psbt/1-1/D3V25-3/...`. Their lowercase scheme
+and padding make `encode_text` select **byte mode** in both profiles. Geometry comes from the
+production `qr_controls::density_spec`; maximum text length is found with
+`QrFrame::encode_scaled`, not a hand-maintained capacity table. Both required rungs are emitted
+or planning fails closed; a density is never silently dropped. The LuckFox skill analyzer at
 `~/.hermes/skills/embedded/luckfox-pico-dev/scripts/analyze_qr_video.py` cuts the video into
 scenes from frame-to-frame changes and attributes decodes by the slash-delimited tag matched by
-`/([A-Z0-9]{3,12}-\d{1,3})/`. The three payload lengths remain distinct only as a second
+`/([A-Z0-9]{3,12}-\d{1,3})/`. The two payload lengths remain distinct only as a second
 attribution anchor. This demo validates **synthetic byte-mode density geometry and readability
-only**. Product UR frames are ASCII-uppercased in the carrier buffer and use **alphanumeric
-mode**, so a passing demo does not prove that the product's maximum-payload frames are readable.
+only**. Product UR frames use the selected profile's text mode: `cake-d2d3` stays lowercase byte
+mode, while `alphanumeric-d2d3` uppercases the finished frame and uses **alphanumeric mode**. A
+passing demo therefore does not prove that the product's maximum-payload frames are readable.
 Speed is a separate product-page check: operate the real QR page keys and read the S1/S2/S3 dwell
 logs (400/120/80 ms); the demo's `--hold-ms` is a camera-measurement interval, not a product speed
 setting.
@@ -594,14 +609,15 @@ The historical 1 px/module ladder was measured through a phone camera, one clip 
 | v24 | 113 | 1062 | 64% | cv2 9 / zbar 30 |
 | v25 | 117 | 1164 | 100% | zbar 48 / cv2 0 — **one decoder only** |
 
-Product tiers avoid inferred versions altogether: D1/D2/D3 are pinned to v5/v10/v25, and the
-carousel matrix rejects v22 for every frame of every outbound UR type. The frame log still
-reports `version=`, `modules=` and `px=` so the actual geometry remains visible.
+Product tiers avoid inferred versions altogether: D2/D3 are pinned to the generated v10/v25
+geometries, and the carousel matrix rejects v22 for every frame of every outbound UR type. The
+frame log still reports `version=`, `modules=` and `px=` so the actual geometry remains visible.
 
 ### Fragment cap history
 
-The current product D3 cap is **580 B**. The earlier 380 B and 570 B values were historical
-1 px/module experiments, not the product density contract:
+The current product D3 cap is profile-defined: **570 B** for `cake-d2d3` and **580 B** for
+`alphanumeric-d2d3`. The earlier 380 B and 570 B values were historical 1 px/module experiments,
+not a single product density contract:
 
 | historical fragment | frames/pass | widest frame | version |
 |---|---|---|---|
@@ -612,16 +628,19 @@ The current product D3 cap is **580 B**. The earlier 380 B and 570 B values were
 | 480 B | 27 | 991 chars | **v22 — the dead version** |
 | 570 B | 23 | 1149 chars | v24 |
 
-Those numbers explain why v22 is forbidden, but product fragment sizes now come from the frozen
-density table rather than from this ladder. The measured widest legal D3 frame is **1228 chars**
-at a 65,533 B payload; `ur_frame_chars = 1248` leaves 20 chars of headroom, and the boundary tests
-also exercise `SIGN_OUTPUT_BUF_MAX_LEN`. `ur_inbound_fragment_max = 580` keeps the inbound arena
-at least as wide as the outbound cap.
+Those numbers explain why v22 is forbidden, but product fragment sizes now come from the
+selected generated profile rather than from this ladder. The measured widest legal alphanumeric
+D3 frame is **1228 chars** at a 65,533 B payload; `ur_frame_chars = 1248` leaves 20 chars of
+headroom. Boundary tests exercise both profiles at 65,533 B and `SIGN_OUTPUT_BUF_MAX_LEN`, check
+the actual frame text mode and exact generated geometry, and require the widest frame to carry a
+full D3 fragment. `ur_inbound_fragment_max = 580` keeps the inbound arena at least as wide as the
+largest outbound profile fragment.
 
 ### `--dump-frames`: the same artifact, headless
 
 ```bash
-cargo run --offline -p shlosilo-flux-luckyfox -- --dump-frames \
+SHLOSILO_LIMITS=luckyfox SHLOSILO_QR_PROFILE=cake-d2d3 \
+  cargo run --offline -p shlosilo-flux-luckyfox -- --dump-frames \
   --in tests/fixtures/sparrow_frames.txt --seed-hex <128 hex digits> --rows 6
 ```
 
@@ -632,11 +651,13 @@ geometry lines go to stderr — so the stream can be diffed against another carr
 the same request and the same seed.
 
 `--dump-frames` is a legacy/diagnostic path: a small artifact may still use the single-frame
-`ur:<type>/<body>` shape and the legacy 1 px/module renderer. The product dry-run and board
-product path use `Carousel::new_product_with_density` (D3 by default), so the same small
-artifact is emitted as `ur:<type>/1-1/<body>` and rendered at the selected product density.
-Both paths print the real `version=`, `modules=` and `px=` values produced by the renderer;
-this document does not maintain a hand-written copy of those measurements.
+`ur:<type>/<body>` shape and the legacy 1 px/module renderer. The product dry-run uses
+`Carousel::new_product` (the profile default density). The board product path uses
+`Carousel::new_product_with_density` with `controls.density()`, the runtime selection shared by
+the three product QR screens and initialized from the profile defaults. The same small artifact
+is therefore emitted as `ur:<type>/1-1/<body>` and rendered at the selected product density and
+text mode. Both paths print the real `version=`, `modules=` and `px=` values produced by the
+renderer; this document does not maintain a hand-written copy of those measurements.
 
 ### `--dwell-ms` and `--cycles`
 
@@ -668,7 +689,7 @@ whole outbound leg runs inside the `emit` call.
 - 4-wire SPI, mode 0, 8 bits/word, **8 MHz**. CS is the controller's hardware CS0; DC and
   RST are the only CPU-driven pins. Frame transfer is chunked at 1024 B per ioctl.
 - QR modules are blitted as **native square blocks with no interpolation**. Legacy/diagnostic
-  frames use 1 px/module; product D1/D2/D3 use 3/2/1 px/module at exact v5/v10/v25. The bring-up
+  frames use 1 px/module; product D2/D3 use 2/1 px/module at exact v10/v25. The bring-up
   measured a v25 frame at 1 px/module decoding 100% of 48 recorded frames, while resampling a
   2 px/module frame destroyed it. Anything that smooths or resamples a QR is a bug.
 - Text is the bundled 6x8 face (`src/font.rs`) at 1x and 2x only; non-ASCII characters
@@ -730,9 +751,14 @@ toolchain needed):
 
 ```bash
 RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" SHLOSILO_LIMITS=luckyfox \
+  SHLOSILO_QR_PROFILE=cake-d2d3 \
   cargo build --offline --release -p shlosilo-flux-luckyfox \
   --target armv7-unknown-linux-musleabihf
 ```
+
+Use `SHLOSILO_QR_PROFILE=alphanumeric-d2d3` only for a target whose scan page accepts uppercase
+`UR:`; Cake remains on `cake-d2d3`. Declared builds select the profile by name in
+`builds/<name>.toml`, and `scripts/build_declared.sh` exports it to Cargo.
 
 ### Deploy and start the normal rkaiq product
 

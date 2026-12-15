@@ -22,14 +22,15 @@ c_header = 0  # 1 = also emit the C projection header (only the C-driven carrier
 psram_budget_bytes = 67108864  # heap the workspaces may use at peak
 stack_budget_bytes = 8388608  # task/thread stack the carrier grants
 xmr_inputs_max = 16  # XMR inputs the signer's fixed tables hold (stack-sized until phase 4a lands)
-ur_frame_chars = 1248  # chars a rendered frame may occupy. Measured widest legal D3 frame is
-# 1228 chars (65,533 B xmr-txsigned/xmr-keyimage); 1248 leaves 20 chars of headroom for wrapper
-# and CBOR overhead. Boundary tests exercise 65,533 B and SIGN_OUTPUT_BUF_MAX_LEN.
-ur_encode_fragment_len = 580  # outbound UR fragment cap (payload bytes per frame). 580 B is the
-# product D3 ceiling; product D1/D2 use runtime fragment lengths 22/107 B from qr_controls.
-# Legacy carousels independently cap fragments at min(ur_encode_fragment_len, 570) so their
-# 1 px/module byte-mode QR stays at v25 or below; LuckyFox legacy therefore uses 570 B while
-# product D3 keeps the full 580 B cap.
+ur_frame_chars = 1248  # chars a rendered frame may occupy. Measured widest legal alphanumeric
+# D3 frame is 1228 chars (65,533 B xmr-txsigned/xmr-keyimage); cake byte-mode D3 is narrower.
+# 1248 leaves 20 chars of headroom for wrapper and CBOR overhead. Boundary tests exercise
+# 65,533 B and SIGN_OUTPUT_BUF_MAX_LEN.
+ur_encode_fragment_len = 580  # maximum outbound UR fragment cap (payload bytes per frame).
+# Product D2/D3 fragment lengths come from the selected qr/<profile>.toml: cake-d2d3 uses
+# 99/570 B, alphanumeric-d2d3 uses 107/580 B. Legacy carousels independently cap fragments at
+# min(ur_encode_fragment_len, 570) so their 1 px/module byte-mode QR stays at v25 or below;
+# LuckyFox legacy therefore uses 570 B while the alphanumeric product D3 keeps the full cap.
 # Sized from the panel's measured decode ladder (receipts:
 # ~/works/shlosilo-acceptance/luckyfox-bringup-2026-11-29, README 2.2.3/2.2.5/2.5).
 # Historical constant-size 1 px/module, phone-camera raw decode -> with the rescue ladder:
@@ -44,8 +45,8 @@ ur_encode_fragment_len = 580  # outbound UR fragment cap (payload bytes per fram
 #   frag 200 -> 63 frames, 459 chars, v14   | frag 400 -> 32 frames, 847 chars, v20
 #   frag 380 -> 34 frames, 801 chars, v20   | frag 480 -> 27 frames, 991 chars, v22  <-- dead
 #   frag 360 -> 35 frames, 779 chars, v19   | frag 570 -> 23 frames, 1149 chars, v24  <-- old cap
-# Product density now pins exact versions instead of inferring them from frame length: D1 is
-# v5@3 px/module, D2 is v10@2 px/module, and D3 is v25@1 px/module. The carousel test matrix
+# Product density now pins exact versions instead of inferring them from frame length: D2 is
+# v10@2 px/module and D3 is v25@1 px/module in both approved profiles. The carousel test matrix
 # refuses v22 and checks every source frame, including the tail, against the selected tier.
 ur_inbound_fragment_max = 580  # arena slot width; must cover our own outbound fragment (the same
 # `Part` wire type carries both directions, and build.rs enforces inbound >= outbound). Measured
