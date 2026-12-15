@@ -70,6 +70,7 @@
 
 pub mod error;
 pub mod flow;
+pub mod qr_controls;
 pub mod surface;
 pub mod workspace;
 
