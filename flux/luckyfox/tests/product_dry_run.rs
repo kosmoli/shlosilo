@@ -154,9 +154,23 @@ fn export_success_clears_the_session_before_the_next_export() {
         output.status.success(),
         "export dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
+    let export_frames: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.starts_with("ur:crypto-account/"))
+        .collect();
     assert!(
-        stdout.contains("ur:crypto-account") && stdout.contains("frames: 1"),
+        !export_frames.is_empty(),
         "the first export must produce its UR artifact:\n{stdout}"
+    );
+    assert!(
+        export_frames[0].starts_with("ur:crypto-account/1-"),
+        "the first export must start with a multipart UR frame:\n{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == format!("frames: {}", export_frames.len())),
+        "the export frame count must match the multipart stream:\n{stdout}"
     );
     let scans = scan_receipts(&stdout);
     assert_eq!(

@@ -23,17 +23,22 @@
 //! (570 B on `limits/luckyfox.toml`, 200 B on the host profile), so a frame can never be
 //! wider than the panel's frame buffer without a build-time error saying so.
 //!
-//! # Single frame, or a set? The same rule the wallet sees
+//! # Single frame, or a set? The non-product rule and its product exception
 //!
-//! BC-UR has two shapes for the same artifact: `ur:<type>/<body>` when it fits one frame, and
-//! `ur:<type>/<seq>-<count>/<body>` (fountain, one part per frame) when it does not. The split
-//! here is decided by the glass, not by a constant: an artifact whose single-frame text still
-//! encodes at 1 px/module goes out as one symbol (the largest symbol the panel can show, and the
-//! shape `flux/desktop` emits for the same bytes), and anything that cannot be drawn as one
-//! symbol is fragmented. Drawing it whole matters because the phone camera samples the panel at
-//! a fixed resolution: fewer pixels of symbol means fewer sensor samples per module, which is
-//! why a 551 B artifact as one 113 px symbol measured better than the same bytes split into two
-//! 85 px ones.
+//! [`Carousel::new`] keeps the non-product/legacy rule. BC-UR has two shapes for the same
+//! artifact: `ur:<type>/<body>` when it fits one frame, and `ur:<type>/<seq>-<count>/<body>`
+//! (fountain, one part per frame) when it does not. The split here is decided by the glass, not
+//! by a constant: an artifact whose single-frame text still encodes at 1 px/module goes out as
+//! one symbol (the largest symbol the panel can show, and the shape `flux/desktop` emits for the
+//! same bytes), and anything that cannot be drawn as one symbol is fragmented. Drawing it whole
+//! matters because the phone camera samples the panel at a fixed resolution: fewer pixels of
+//! symbol means fewer sensor samples per module, which is why a 551 B artifact as one 113 px
+//! symbol measured better than the same bytes split into two 85 px ones.
+//!
+//! [`Carousel::new_product`] is the product exception: it always uses the multipart shape,
+//! even when there is only one fragment, so a small artifact still goes out as
+//! `ur:<type>/1-1/<body>`. Cake's scan page only recognizes fountain progress; the single-frame
+//! shape leaves its `estimatedPercentComplete` at 0.
 //!
 //! # One pass = one full set, every pass
 //!
@@ -163,18 +168,42 @@ pub struct Carousel<'a> {
 impl<'a> Carousel<'a> {
     /// Frame `payload` under `type_name` with the platform profile's fragment length.
     ///
+    /// This is the non-product/legacy shape: a drawable artifact may go out as a single frame.
     /// Fails without framing anything when forms refuses the artifact (over
     /// `UR_PAYLOAD_MAX`, or a type name the UR grammar does not allow).
     pub fn new(type_name: &'a str, payload: &'a [u8]) -> Result<Carousel<'a>, CarouselError> {
+        Self::new_with(type_name, payload, false)
+    }
+
+    /// Frame a product artifact as multipart even when it fits in one fragment.
+    ///
+    /// Product scan progress is driven by the UR set's declared frame count, so a one-part
+    /// fountain set must still use `ur:<type>/1-1/<body>` rather than the single-frame shape.
+    pub fn new_product(
+        type_name: &'a str,
+        payload: &'a [u8],
+    ) -> Result<Carousel<'a>, CarouselError> {
+        Self::new_with(type_name, payload, true)
+    }
+
+    fn new_with(
+        type_name: &'a str,
+        payload: &'a [u8],
+        force_multipart: bool,
+    ) -> Result<Carousel<'a>, CarouselError> {
         let encoder = UrMultipartEncoder::new(type_name, payload, UR_ENCODE_FRAGMENT_LEN)
             .map_err(|error| CarouselError::Encode(error.kind))?;
-        // Which shape? Ask the glass. An artifact whose single-frame text still encodes at
-        // 1 px/module goes out as ONE symbol: it is the largest symbol the panel can show
-        // (best sampling through a phone camera -- a fragmented 551 B artifact would shrink to
-        // 85 px where the single frame is 113 px), it is the shape `flux/desktop` emits for the
-        // same bytes, and there is nothing for the wallet to reassemble. Only an artifact that
-        // cannot be drawn as one symbol is fragmented.
-        let single = {
+        // Which shape? For non-product/legacy callers, ask the glass. An artifact whose
+        // single-frame text still encodes at 1 px/module goes out as ONE symbol: it is the
+        // largest symbol the panel can show (best sampling through a phone camera -- a
+        // fragmented 551 B artifact would shrink to 85 px where the single frame is 113 px), it
+        // is the shape `flux/desktop` emits for the same bytes, and there is nothing for the
+        // wallet to reassemble. Only an artifact that cannot be drawn as one symbol is
+        // fragmented. `force_multipart` is the product exception: it skips this probe so even
+        // one fragment uses `ur:<type>/1-1/<body>`, which Cake's fountain-progress scan requires.
+        let single = if force_multipart {
+            false
+        } else {
             let mut probe = Zeroizing::new([0u8; FRAME_TEXT_MAX]);
             match ur_encode::encode_into(UrTypeTag::from_name(type_name), payload, &mut probe[..]) {
                 Ok(len) => core::str::from_utf8(&probe[..len])
@@ -479,6 +508,34 @@ mod tests {
         assert!(
             widest <= FRAME_TEXT_MAX,
             "widest frame {widest} chars over the buffer"
+        );
+    }
+
+    #[test]
+    fn product_ur_always_uses_multipart_shape() {
+        let bytes = payload(8);
+        let mut product = Carousel::new_product("crypto-psbt", &bytes)
+            .expect("a small product artifact is framable");
+        assert_eq!(product.frames(), 1, "one fragment is still one frame");
+        let (text, drawn) = product.next_frame().expect("a product frame");
+        assert!(text.starts_with("ur:crypto-psbt/1-1/"), "{text}");
+        assert_eq!(drawn.frames, 1);
+
+        let single = ur_encode::encode(UrTypeTag::CryptoPsbt, &bytes).expect("forms encodes it");
+        assert_ne!(
+            text,
+            single.as_str(),
+            "product UR must not use the single-frame shape"
+        );
+
+        let mut legacy =
+            Carousel::new("crypto-psbt", &bytes).expect("a legacy artifact is framable");
+        assert_eq!(legacy.frames(), 1);
+        let (legacy_text, _) = legacy.next_frame().expect("a legacy frame");
+        assert_eq!(legacy_text, single.as_str());
+        assert!(
+            !legacy_text.contains("/1-1/"),
+            "single-frame form: {legacy_text}"
         );
     }
 

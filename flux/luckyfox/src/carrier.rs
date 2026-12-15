@@ -106,7 +106,7 @@ use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
 use zeroize::Zeroizing;
 
 use crate::camera::{Camera, SensorControls};
-use crate::carousel::Carousel;
+use crate::carousel::{Carousel, CarouselError};
 use crate::decode_worker::{DecodeWorker, WorkerStopped};
 use crate::dry_run::ScriptedScan;
 use crate::keys::{Input, KeyEdge, KeyId, Keys};
@@ -1654,12 +1654,13 @@ impl LuckyFoxCarrier {
     pub fn flush_deferred_emit(&mut self) -> Option<String> {
         self.defer_next_emit = false;
         let (type_name, bytes) = self.deferred.take()?;
-        self.present_out(
+        self.present_out_with(
             &OutPiece {
                 type_name: &type_name,
                 bytes: bytes.as_slice(),
             },
             CarouselPolicy::AnyKey,
+            true,
         );
         self.frames.is_some().then_some(type_name)
     }
@@ -1760,12 +1761,13 @@ impl LuckyFoxCarrier {
     pub fn present_export_ur(&mut self, type_name: &str, payload: &[u8]) -> bool {
         self.frames = None;
         self.last_carousel_exit = None;
-        self.present_out(
+        self.present_out_with(
             &OutPiece {
                 type_name,
                 bytes: payload,
             },
             EXPORT_CAROUSEL_POLICY,
+            true,
         );
         self.frames.is_some()
     }
@@ -2155,6 +2157,15 @@ impl LuckyFoxCarrier {
         }
     }
 
+    /// Choose the UR shape for the caller's product boundary.
+    fn new_carousel<'a>(out: &OutPiece<'a>, product: bool) -> Result<Carousel<'a>, CarouselError> {
+        if product {
+            Carousel::new_product(out.type_name, out.bytes)
+        } else {
+            Carousel::new(out.type_name, out.bytes)
+        }
+    }
+
     /// Print the frame texts, one per line, then `frames: N`.
     ///
     /// This is the stream `--dump-frames` exists for: the same frames the board would show,
@@ -2166,8 +2177,8 @@ impl LuckyFoxCarrier {
     ///
     /// Returns the frame count, or `None` when the artifact could not be framed (the reason is
     /// already one ASCII line on stderr).
-    fn print_frames(out: &OutPiece<'_>) -> Option<usize> {
-        let mut carousel = match Carousel::new(out.type_name, out.bytes) {
+    fn print_frames_with(out: &OutPiece<'_>, product: bool) -> Option<usize> {
+        let mut carousel = match Self::new_carousel(out, product) {
             Ok(carousel) => carousel,
             Err(error) => {
                 eprintln!("{}", error.message());
@@ -2209,20 +2220,30 @@ impl LuckyFoxCarrier {
     /// The policy is a board concern: dumps keep their existing scripted behavior and never
     /// report an interactive carousel exit.
     fn present_out(&mut self, out: &OutPiece<'_>, policy: CarouselPolicy) {
+        self.present_out_with(out, policy, false);
+    }
+
+    /// Present one artifact, selecting the product UR shape only when requested.
+    fn present_out_with(&mut self, out: &OutPiece<'_>, policy: CarouselPolicy, product: bool) {
         let playback = self.playback;
         let (frames, last_carousel_exit) = match &mut self.platform {
             Platform::Dump { .. } => {
                 eprintln!("emit: no panel here (--dump-pages never signs, so this is a bug)");
                 (None, None)
             }
-            Platform::DumpFrames => (Self::print_frames(out), None),
+            Platform::DumpFrames => (Self::print_frames_with(out, product), None),
             Platform::DryRun { .. } => {
-                let frames = Self::print_frames(out);
+                let frames = Self::print_frames_with(out, product);
                 let exit = frames.is_some().then_some(CarouselExit::Chord);
                 (frames, exit)
             }
             Platform::Board { panel, keys } => {
-                match Self::run_carousel(panel, keys, out, playback, policy) {
+                let result = if product {
+                    Self::run_carousel_with(panel, keys, out, playback, policy, true)
+                } else {
+                    Self::run_carousel(panel, keys, out, playback, policy)
+                };
+                match result {
                     Some((frames, exit)) => (Some(frames), Some(exit)),
                     None => (None, None),
                 }
@@ -2247,8 +2268,20 @@ impl LuckyFoxCarrier {
         playback: Playback,
         policy: CarouselPolicy,
     ) -> Option<(usize, CarouselExit)> {
+        Self::run_carousel_with(panel, keys, out, playback, policy, false)
+    }
+
+    /// Run a frame set with the UR shape selected by the caller's product boundary.
+    fn run_carousel_with(
+        panel: &mut Panel,
+        keys: &mut Keys,
+        out: &OutPiece<'_>,
+        playback: Playback,
+        policy: CarouselPolicy,
+        product: bool,
+    ) -> Option<(usize, CarouselExit)> {
         let started = Instant::now();
-        let mut carousel = match Carousel::new(out.type_name, out.bytes) {
+        let mut carousel = match Self::new_carousel(out, product) {
             Ok(carousel) => carousel,
             Err(error) => {
                 eprintln!("{}", error.message());
@@ -2698,7 +2731,12 @@ impl Carrier for LuckyFoxCarrier {
             self.last_carousel_exit = None;
             return;
         }
-        self.present_out(out, carousel_policy(out.type_name));
+        let product = self.product_mode;
+        if product {
+            self.present_out_with(out, carousel_policy(out.type_name), true);
+        } else {
+            self.present_out(out, carousel_policy(out.type_name));
+        }
     }
 }
 
@@ -2878,6 +2916,75 @@ mod tests {
             dwell_ms: 0,
             cycles: 1,
         })
+    }
+
+    fn expected_carousel_frame(type_name: &str, payload: &[u8], product: bool) -> Vec<u8> {
+        let mut panel = Panel::detached();
+        let mut carousel = if product {
+            Carousel::new_product(type_name, payload).expect("the product artifact is framable")
+        } else {
+            Carousel::new(type_name, payload).expect("the legacy artifact is framable")
+        };
+        carousel
+            .draw(&mut panel)
+            .expect("the expected frame is drawable");
+        panel.frame().to_vec()
+    }
+
+    #[test]
+    fn immediate_emit_uses_multipart_only_in_product_mode() {
+        for product in [true, false] {
+            for (type_name, payload) in [
+                ("xmr-keyimage", b"pairing reply".as_slice()),
+                ("xmr-txsigned", b"signed artifact".as_slice()),
+            ] {
+                let mut carrier = LuckyFoxCarrier::new(
+                    Panel::detached_ok(),
+                    Keys::detached(),
+                    RequestSource::none(),
+                )
+                .with_playback(Playback {
+                    dwell_ms: 0,
+                    cycles: 1,
+                });
+                carrier.product_mode = product;
+                carrier.emit(&OutPiece {
+                    type_name,
+                    bytes: payload,
+                });
+                assert_eq!(carrier.frames(), Some(1), "product={product} {type_name}");
+                let Platform::Board { panel, .. } = &carrier.platform else {
+                    unreachable!("this test constructed a board carrier")
+                };
+                assert!(
+                    panel.frame()
+                        == expected_carousel_frame(type_name, payload, product).as_slice(),
+                    "product={product} {type_name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn product_export_ur_uses_multipart_shape() {
+        let mut carrier = LuckyFoxCarrier::new(
+            Panel::detached_ok(),
+            Keys::detached(),
+            RequestSource::none(),
+        )
+        .with_playback(Playback {
+            dwell_ms: 0,
+            cycles: 1,
+        });
+        carrier.product_mode = true;
+        assert!(carrier.present_export_ur("xmr-output", b"account export"));
+        let Platform::Board { panel, .. } = &carrier.platform else {
+            unreachable!("this test constructed a board carrier")
+        };
+        assert!(
+            panel.frame()
+                == expected_carousel_frame("xmr-output", b"account export", true).as_slice()
+        );
     }
 
     fn previous_confirm_then_k2() -> Vec<KeyState> {
@@ -3116,7 +3223,12 @@ mod tests {
             // itself still reaches the frame buffer, which is the host-visible proof that the
             // deferred artifact was presented exactly once.
             assert!(panel.frame().iter().any(|byte| *byte != 0));
-            panel.frame().to_vec()
+            let shown = panel.frame().to_vec();
+            assert!(
+                shown == expected_carousel_frame("xmr-txsigned", payload, true),
+                "the deferred product artifact uses the multipart UR shape"
+            );
+            shown
         };
 
         assert_eq!(carrier.flush_deferred_emit(), None);
