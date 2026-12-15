@@ -984,6 +984,22 @@ fn panel_test() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Wait for a fresh diagnostic key after both keys have returned to idle.
+///
+/// `Keys::open` starts from an assumed idle state, so a key already held at launch would
+/// otherwise make `next()` return immediately and start playback before the operator is ready.
+fn wait_for_demo_key(keys: &mut Keys) -> io::Result<Input> {
+    loop {
+        let state = keys.sample()?;
+        while keys.pending().is_some() {}
+        if state == KeyState::default() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    keys.next()
+}
+
 /// The QR density ladder: one symbol version per rung, held long enough to be measured.
 ///
 /// The report attributes decodes by the version tag inside each payload, so what this prints is
@@ -1038,9 +1054,8 @@ fn qr_ladder(options: &Options) -> Result<ExitCode, String> {
     if options.wait_key {
         let mut keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
         println!("waiting: start recording, then press a key");
-        // One blocking read: `next()` waits for the next key event, so a loop around it would
-        // only ever run once.
-        keys.next().map_err(|e| format!("keys: {e}"))?;
+        // Wait for both keys to return to idle, then for one fresh press.
+        wait_for_demo_key(&mut keys).map_err(|e| format!("keys: {e}"))?;
     }
     let started = Instant::now();
     let mut shown = 0usize;
@@ -1180,7 +1195,7 @@ fn qr_controls_demo(options: &Options) -> Result<ExitCode, String> {
     if options.wait_key {
         let mut keys = Keys::open().map_err(|e| format!("keys: {e}"))?;
         println!("waiting: start recording, then press a key");
-        keys.next().map_err(|e| format!("keys: {e}"))?;
+        wait_for_demo_key(&mut keys).map_err(|e| format!("keys: {e}"))?;
     }
 
     run_qr_controls_demo(
@@ -2850,6 +2865,32 @@ mod tests {
             !error.contains("panel:"),
             "preflight must precede Panel::open: {error}"
         );
+    }
+
+    #[test]
+    fn qr_controls_demo_wait_key_ignores_startup_press_until_idle() {
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut keys = Keys::detached_scripted(vec![k1, idle, k2, idle]);
+
+        let input = wait_for_demo_key(&mut keys).expect("wait for a fresh demo key");
+
+        assert!(
+            matches!(
+                input,
+                Input::Edge(event)
+                    if event.key == KeyId::K2 && event.edge == KeyEdge::Pressed
+            ),
+            "the startup K1 press must be drained, not used to start playback: {input:?}"
+        );
+        assert_eq!(keys.state(), k2);
     }
 
     #[test]
