@@ -13,6 +13,9 @@ bash scripts/check_locks.sh > /tmp/g_locks.log 2>&1; echo "LOCKS=$?"
 # forms/ must answer every input with a Result: panic-class macros are budget 0
 # (recoverable failures like an oversized request are BufferTooSmall, never abort).
 python3 scripts/check_no_panic.py > /tmp/g_nopanic.log 2>&1; echo "NOPANIC=$?"
+# Explicit panic! only; assertions/unwrap/expect remain guarded by the Python scanner.
+cargo clippy --offline -p shlosilo --lib --no-deps -- -D clippy::panic > /tmp/g_nopanic_clippy.log 2>&1; echo "NOPANIC_CLIPPY=$?"
+cargo clippy --offline -p shlosilo --lib --all-features --no-deps -- -D clippy::panic > /tmp/g_nopanic_clippy_all.log 2>&1; echo "NOPANIC_CLIPPY_ALL=$?"
 # FFI graded audit F-1 (2026-11-19): no FFI entry may build a slice straight from an
 # unbounded caller length — a `c_uint` claim exceeds isize::MAX on 32-bit targets.
 bash scripts/check_ffi_raw_len.sh > /tmp/g_ffilen.log 2>&1; echo "FFILEN=$?"
@@ -24,6 +27,8 @@ bash scripts/check_xmr_review_profiles.sh > /tmp/g_xmrreviewprofiles.log 2>&1; e
 # Named QR policy profiles are a build axis: both must compile, carry distinct
 # identities, and reject malformed schema input.
 bash scripts/check_qr_profiles.sh > /tmp/g_qrprofiles.log 2>&1; echo "QRPROFILES=$?"
+# Inbound/outbound UR fragment caps must stay independently sized and reachable.
+bash scripts/check_directional_caps.sh > /tmp/g_directionalcaps.log 2>&1; echo "DIRECTIONALCAPS=$?"
 # Pool #58: fp-chain coverage manifest (fingerprint binding + visible-failure
 # word chain pins) must stay intact — a renamed/removed/ignored pin is red.
 bash scripts/check_fp_chain.sh > /tmp/g_fpchain.log 2>&1; echo "FPCOV=$?"

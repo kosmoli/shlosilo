@@ -24,12 +24,12 @@
 //!
 //! ## The ceiling that is still there (documented, not hidden)
 //!
-//! `forms/encoding/fountain.rs: MAX_SEQUENCE_COUNT` is the profile's
-//! `ur_source_fragments_max`. The inbound ceiling is therefore that count times
-//! the sender's fragment size, not our payload budget: ~16.6 KiB at 65 B parts,
-//! 51.2 KiB at 200 B parts, and 61.4 KiB at 240 B parts. This request only fits
-//! with >= 239-byte parts. The last two tests below pin the boundary so the gap
-//! cannot go quiet.
+//! `forms/encoding/fountain.rs: MAX_INBOUND_SEQUENCE_COUNT` aliases the profile's
+//! `ur_inbound_fragments_max`. Inbound reachability uses the maximum wire message
+//! (`ur_payload_max + 9` B CBOR shell) divided by the sender's fragment size, and
+//! `build.rs` also requires the decoded/buffer/queue pools to cover that count.
+//! The fixture below uses an inbound-sized encoder so outbound capacity cannot
+//! make an impossible receive path look valid.
 // Chain axis: this file drives the btc surface; without that switch the
 // API it uses does not exist.
 #![cfg(feature = "chain-btc")]
@@ -67,12 +67,20 @@ fn the_real_43_input_request_parses() {
 
 #[test]
 fn the_real_request_round_trips_when_the_sender_keeps_parts_within_the_domain() {
-    // 240-byte parts put 61,138 B into 255 parts: one under the 256-part domain.
-    let mut enc = UrMultipartEncoder::new("crypto-psbt", PSBT, 240).expect("encode");
+    // 240-byte parts put this request inside the profile-derived inbound domain.
+    // The encoder is explicitly inbound-sized so this is a receive fixture, not an
+    // outbound-capacity accident.
+    let mut enc =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "crypto-psbt",
+            PSBT,
+            240,
+        )
+        .expect("encode");
     let frames = enc.fragment_count();
     assert!(
-        frames <= 256,
-        "{frames} parts must stay inside the u8 domain"
+        frames <= shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX,
+        "{frames} parts must stay inside the profile-derived inbound domain"
     );
     assert!(PSBT.len() <= MULTIPART_PAYLOAD_MAX_LEN);
 
@@ -89,17 +97,15 @@ fn the_real_request_round_trips_when_the_sender_keeps_parts_within_the_domain() 
 
 #[test]
 fn the_fragment_ceiling_covers_the_largest_payload_the_profile_accepts() {
-    // Phase 6 raised the source-fragment ceiling to 1,024, so the 200-byte-part stream for
-    // this 61 KB request (306 parts) is now inside the domain - the old pin here asserted
-    // it was refused, which was pinning a ceiling that also made our own signed-artifact
-    // budget unencodable. The invariant that must hold instead: whatever inbound payload the
-    // profile accepts, the fragment count it implies fits the ceiling. build.rs enforces
-    // the same inequality, so a profile cannot be internally inconsistent.
-    let needed = shlosilo::limits::UR_PAYLOAD_MAX.div_ceil(200);
+    // Whatever inbound payload the profile accepts, the wire-message fragment count
+    // it implies (including the maximum CBOR shell) must fit the inbound ceiling and
+    // the real decoder pools. build.rs enforces the same relations.
+    let needed =
+        (shlosilo::limits::UR_PAYLOAD_MAX + shlosilo::limits::MESSAGE_SHELL_MAX_LEN).div_ceil(200);
     assert!(
-        needed <= shlosilo::limits::UR_SOURCE_FRAGMENTS_MAX,
-        "{needed} parts at 200 B exceeds the ceiling {}",
-        shlosilo::limits::UR_SOURCE_FRAGMENTS_MAX
+        needed <= shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX,
+        "{needed} parts at 200 B exceeds the inbound ceiling {}",
+        shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX
     );
     // ...and the outbound encoder still refuses a payload past the signed-artifact
     // budget, even though that budget is larger than the inbound cap.

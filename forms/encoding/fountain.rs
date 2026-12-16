@@ -12,7 +12,7 @@
 //!
 //! Components (all aligned with keystone-ur semantics):
 //! - [`Xoshiro256**`]: seed = SHA256(seed_bytes), bit-identical to rand_xoshiro 0.6
-//! - `Weighted`: degree sampling via Vose's alias method (weight 1/i)
+//! - `Weighted<N>`: degree sampling via Vose's alias method (weight 1/i)
 //! - [`Part`]: fountain fragment; wire shape = CBOR array(5) [seq, seqCount, msgLen, crc32, data]
 //! - [`FountainEncoder`]: fragmentation + next_part / next_cyclic_part
 //! - [`FountainDecoder`]: set-cover reassembly over received/decoded/buffer (greedy Gaussian elimination)
@@ -21,6 +21,8 @@
 
 #[cfg(any(feature = "alloc-fallback", test))]
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 use crate::encoding::sha256;
 // Alloc surface: consumers behind alloc-fallback / cfg(test).
@@ -42,8 +44,9 @@ impl Xoshiro256 {
         let h = sha256::hash(seed).expect("sha256 of fixed input cannot fail");
         let mut s = [0u64; 4];
         for (i, word) in s.iter_mut().enumerate() {
-            let b = &h[i * 8..(i + 1) * 8];
-            *word = u64::from_be_bytes(b.try_into().expect("8 bytes"));
+            let mut bytes = [0u8; 8];
+            bytes.copy_from_slice(&h[i * 8..(i + 1) * 8]);
+            *word = u64::from_be_bytes(bytes);
         }
         Self { s }
     }
@@ -77,8 +80,8 @@ impl Xoshiro256 {
     /// draws map to a different permutation — so the remove-and-append shape is kept
     /// bit-exact; Z2.4c-2 runs it on fixed arrays instead of Vec.) `out` receives the
     /// permutation of 0..count.
-    fn shuffled_into(&mut self, count: usize, out: &mut [u16]) {
-        let mut items = [0u16; MAX_SEQUENCE_COUNT];
+    fn shuffled_into<const N: usize>(&mut self, count: usize, out: &mut [u16]) {
+        let mut items = [0u16; N];
         for (i, slot) in items[..count].iter_mut().enumerate() {
             *slot = i as u16;
         }
@@ -95,7 +98,7 @@ impl Xoshiro256 {
     /// Degree sampling via Vose's alias table, returns 1..=count. The sampler is a pure
     /// function of the fragment count and consumes no RNG — owners hoist one per session
     /// (Z2.4c-2), and draws stay bit-identical to the old per-call construction.
-    fn choose_degree(&mut self, sampler: &Weighted) -> usize {
+    fn choose_degree<const N: usize>(&mut self, sampler: &Weighted<N>) -> usize {
         sampler.next(self) + 1
     }
 }
@@ -103,44 +106,42 @@ impl Xoshiro256 {
 // ─── Weighted alias sampler ────────────────────────────────────────
 
 /// Vose's alias method (aligned with keystone-ur sampler.rs, including the f64 path).
-/// Z2.4c-2: fixed inline tables (was Vec); count ≤ MAX_SEQUENCE_COUNT = 256 so the
-/// alias index domain is u8 (0..=255).
 ///
-/// Phase 6: the alias index domain is u16 and the tables are sized by the profile's
-/// `ur_source_fragments_max`. Cost: 2 B + 8 B per entry (10 B), so 256 entries ≈ 2.5 KiB
-/// and a 4,096-fragment profile ≈ 40 KiB - which is why the sampler is built per call
-/// today and must move into the caller's workspace before any profile takes that step.
-pub struct Weighted {
-    aliases: [u16; MAX_SEQUENCE_COUNT],
-    probs: [f64; MAX_SEQUENCE_COUNT],
+/// The tables are const-generic over the fragment capacity their owner can carry.
+/// Cost: 2 B + 8 B per entry (10 B), so 256 entries ≈ 2.5 KiB and a 4,096-entry
+/// sampler ≈ 40 KiB. Encoder samplers use the outbound cap; decoder samplers use the
+/// inbound cap, keeping the two workspaces independent.
+pub(crate) struct Weighted<const N: usize> {
+    aliases: [u16; N],
+    probs: [f64; N],
     len: usize,
 }
 
-impl Weighted {
+impl<const N: usize> Weighted<N> {
     /// Sampler for the degree distribution w_i = 1/i (i = 1..=count) — the only
     /// distribution the fountain uses.
-    pub fn new_inverse(count: usize) -> Self {
-        let mut w = [0f64; MAX_SEQUENCE_COUNT];
+    pub(crate) fn new_inverse(count: usize) -> Self {
+        let mut w = [0f64; N];
         for (i, x) in w[..count].iter_mut().enumerate() {
             *x = 1.0 / (i + 1) as f64;
         }
         Self::from_weights(&w[..count])
     }
 
-    pub fn from_weights(weights: &[f64]) -> Self {
+    pub(crate) fn from_weights(weights: &[f64]) -> Self {
         debug_assert!(!weights.is_empty());
         let count = weights.len();
         let summed: f64 = weights.iter().sum();
         debug_assert!(summed > 0.0);
-        let mut w = [0f64; MAX_SEQUENCE_COUNT];
+        let mut w = [0f64; N];
         for (dst, &src) in w[..count].iter_mut().zip(weights.iter()) {
             *dst = src * count as f64 / summed;
         }
 
         // partition: small/large
-        let mut small = [0u16; MAX_SEQUENCE_COUNT];
+        let mut small = [0u16; N];
         let mut small_len = 0usize;
-        let mut large = [0u16; MAX_SEQUENCE_COUNT];
+        let mut large = [0u16; N];
         let mut large_len = 0usize;
         // keystone-ur order: j from 1..=count, count-j; partition predicate w[j] < 1.0 → small
         // Equivalent implementation: for j in (0..count).rev() — keeps the same fill order as upstream
@@ -156,8 +157,8 @@ impl Weighted {
         // Upstream: (1..=count).map(|j| count - j) = [count-1, count-2, .., 0] reversed;
         // after partition s/l keep that reversed order. The for j in (0..count).rev() above produces the same order.
 
-        let mut probs = [0f64; MAX_SEQUENCE_COUNT];
-        let mut aliases = [0u16; MAX_SEQUENCE_COUNT];
+        let mut probs = [0f64; N];
+        let mut aliases = [0u16; N];
 
         while small_len > 0 && large_len > 0 {
             let a = small[small_len - 1] as usize;
@@ -252,15 +253,17 @@ impl Part {
     }
 
     /// Fragment covered indexes (keystone-ur Part::indexes semantics).
-    /// Z2.4c-2: zero-heap — returns (index set as u8 array, degree). fragment_count ≤
-    /// MAX_SEQUENCE_COUNT = 256 so the u8 domain 0..=255 is exact. Infallible by
-    /// construction (degree ≤ sequence_count ≤ 256 = array length).
     /// Write this part's covered fragment indices into `out`; returns the degree.
+    /// The sampler and scratch carry the owner's directional capacity.
     ///
     /// The alias sampler is **the caller's**: building one per call costs 10 B × the
     /// fragment capacity on the stack (2.5 KiB at 256, ~40 KiB at 4,096), which is why the
     /// decoder keeps one in its workspace and the encoder keeps one in its own.
-    pub fn indexes_into(&self, sampler: &Weighted, out: &mut [u16]) -> usize {
+    pub(crate) fn indexes_into<const N: usize>(
+        &self,
+        sampler: &Weighted<N>,
+        out: &mut [u16],
+    ) -> usize {
         choose_fragments_into(
             self.sequence,
             self.sequence_count,
@@ -270,19 +273,29 @@ impl Part {
         )
     }
 
-    /// Convenience for tests and one-shot callers (builds a sampler on the stack).
-    #[cfg(any(feature = "alloc-fallback", test))]
-    pub fn indexes_raw(&self) -> ([u16; MAX_SEQUENCE_COUNT], usize) {
-        let sampler = Weighted::new_inverse(self.sequence_count.max(1));
-        let mut raw = [0u16; MAX_SEQUENCE_COUNT];
+    /// Internal generic test helper (builds a sampler on the stack).
+    /// `N` must be at least `sequence_count` and must fit the u16 index domain;
+    /// invalid capacities return `Err` instead of panicking.
+    #[cfg(test)]
+    pub(crate) fn indexes_raw<const N: usize>(&self) -> Result<([u16; N], usize), FountainError> {
+        if self.sequence_count == 0 {
+            return Err(FountainError::EmptyPart);
+        }
+        if N < self.sequence_count || N > u16::MAX as usize {
+            return Err(FountainError::InvalidFragmentLen);
+        }
+        let sampler = Weighted::<N>::new_inverse(self.sequence_count);
+        let mut raw = [0u16; N];
         let n = self.indexes_into(&sampler, &mut raw);
-        (raw, n)
+        Ok((raw, n))
     }
 
     /// Test-only helper (production paths branch on the degree directly).
     #[cfg(test)]
     pub fn is_simple(&self) -> bool {
-        self.indexes_raw().1 == 1
+        self.indexes_raw::<MAX_INBOUND_SEQUENCE_COUNT>()
+            .map(|(_, degree)| degree == 1)
+            .unwrap_or(false)
     }
 }
 
@@ -297,12 +310,13 @@ fn xor_into(dst: &mut [u8], src: &[u8]) {
 
 /// keystone-ur choose_fragments: when seq ≤ count, output the single original part;
 /// otherwise seed = [seq BE u32][checksum BE u32] → SHA256 → xoshiro sampling.
-/// Z2.4c-2: writes the u8 index set into `out`, returns the degree.
-pub(crate) fn choose_fragments_into(
+/// The scratch and sampler capacity are const-generic so outbound policy changes do
+/// not resize decoder workspaces.
+pub(crate) fn choose_fragments_into<const N: usize>(
     sequence: usize,
     fragment_count: usize,
     checksum: u32,
-    sampler: &Weighted,
+    sampler: &Weighted<N>,
     out: &mut [u16],
 ) -> usize {
     if sequence <= fragment_count {
@@ -314,8 +328,8 @@ pub(crate) fn choose_fragments_into(
     seed[4..8].copy_from_slice(&checksum.to_be_bytes());
     let mut xoshiro = Xoshiro256::from_seed_bytes(&seed);
     let degree = xoshiro.choose_degree(sampler);
-    let mut shuffled = [0u16; MAX_SEQUENCE_COUNT];
-    xoshiro.shuffled_into(fragment_count, &mut shuffled[..fragment_count]);
+    let mut shuffled = [0u16; N];
+    xoshiro.shuffled_into::<N>(fragment_count, &mut shuffled[..fragment_count]);
     out[..degree].copy_from_slice(&shuffled[..degree]);
     degree
 }
@@ -336,7 +350,7 @@ fn fragment_length(data_length: usize, max_fragment_length: usize) -> usize {
 /// Z2.4c-2: borrows the message (no fragment copy — fragments are sliced on demand;
 /// the old `partition` materialized the whole padded message as Vec<Vec<u8>>) and hoists
 /// the degree sampler (pure function of the fragment count).
-pub(crate) struct FountainEncoder<'a> {
+pub(crate) struct FountainEncoder<'a, const N: usize> {
     /// CBOR shell prefix (bytes-type UR semantics: the fountain MESSAGE is the
     /// CBOR serialization = shell ++ content). Empty for bare callers.
     prefix: [u8; 8],
@@ -347,12 +361,12 @@ pub(crate) struct FountainEncoder<'a> {
     message_length: usize,
     checksum: u32,
     current_sequence: usize,
-    sampler: Weighted,
+    sampler: Weighted<N>,
     /// Per-frame index scratch (workspace-inline; see `make_part`).
-    idx_scratch: [u16; MAX_SEQUENCE_COUNT],
+    idx_scratch: [u16; N],
 }
 
-impl<'a> FountainEncoder<'a> {
+impl<'a, const N: usize> FountainEncoder<'a, N> {
     /// Bare (prefix-less) convenience constructor. The multipart path goes
     /// through `new_with_prefix`; this one stays for the unit tests and bare
     /// callers, so it is intentionally unreferenced in the non-test build.
@@ -370,6 +384,9 @@ impl<'a> FountainEncoder<'a> {
         message: &'a [u8],
         max_fragment_length: usize,
     ) -> Result<Self, FountainError> {
+        if N == 0 || N > u16::MAX as usize {
+            return Err(FountainError::InvalidFragmentLen);
+        }
         if message.is_empty() && prefix.is_empty() {
             return Err(FountainError::EmptyMessage);
         }
@@ -382,12 +399,12 @@ impl<'a> FountainEncoder<'a> {
         let msg_len = prefix.len() + message.len();
         let fl = fragment_length(msg_len, max_fragment_length);
         // Z2.4c-2 semantic caps: fragment payload fits Part::data, fragment count fits
-        // the decoder budget and the u8 index domain.
+        // this encoder's own outbound index domain.
         if fl > PART_DATA_MAX {
             return Err(FountainError::InvalidFragmentLen);
         }
         let fragment_count = div_ceil(msg_len, fl);
-        if fragment_count > MAX_SEQUENCE_COUNT {
+        if fragment_count > N {
             return Err(FountainError::InvalidFragmentLen);
         }
         let mut prefix_buf = [0u8; 8];
@@ -402,7 +419,7 @@ impl<'a> FountainEncoder<'a> {
             checksum: crate::encoding::bytewords::crc32_concat(prefix, message),
             current_sequence: 0,
             sampler: Weighted::new_inverse(fragment_count),
-            idx_scratch: [0u16; MAX_SEQUENCE_COUNT],
+            idx_scratch: [0u16; N],
         })
     }
 
@@ -444,7 +461,7 @@ impl<'a> FountainEncoder<'a> {
     fn make_part(&mut self, sequence: usize) -> Result<Part, FountainError> {
         // The index scratch is a field, not a local: at a 4,096-fragment profile a local
         // array would be 8 KiB of stack per frame (the encoder is workspace-placed).
-        let mut idx = core::mem::replace(&mut self.idx_scratch, [0u16; MAX_SEQUENCE_COUNT]);
+        let mut idx = core::mem::replace(&mut self.idx_scratch, [0u16; N]);
         let n = choose_fragments_into(
             sequence,
             self.fragment_count,
@@ -500,15 +517,9 @@ pub(crate) enum FountainError {
 
 // ─── Decoder ───────────────────────────────────────────────────────
 
-/// Decoder-side budget (same discipline origin as X1): cap = fragment count cap.
-/// TxTemplate 16 KiB / minimum frame 200B → at most ~82 fragments; 256 leaves ample margin.
-/// Source fragments per session. **Capacity**, from the platform profile.
-///
-/// Phase 6: the index domain is u16 (no `as u8` truncation anywhere in the fountain), and
-/// how many fragments a platform will carry is a separate, per-platform decision. Raising
-/// this number also widens every index array and the alias sampler, so it is not free -
-/// see the sampler budget note on [`Weighted`].
-pub(crate) const MAX_SEQUENCE_COUNT: usize = crate::limits::UR_SOURCE_FRAGMENTS_MAX;
+/// Decoder-side source-fragment capacity from the platform profile. Encoder capacity
+/// is independent and carried by `FountainEncoder`'s const generic.
+pub(crate) const MAX_INBOUND_SEQUENCE_COUNT: usize = crate::limits::UR_INBOUND_FRAGMENTS_MAX;
 
 /// Gate4 #4 (re-reviewed 2026-09-01): total received-frame budget per session.
 /// BC-UR allows unlimited redundant frames, but decoder resources must be finite: received (buffer/queue share the same origin)
@@ -521,21 +532,22 @@ pub(crate) const MAX_TOTAL_FRAMES: usize = 4096;
 /// equations, repeated elimination) hits this wall before exhausting CPU.
 pub(crate) const MAX_XOR_WORK_BYTES: usize = 16 * 1024 * 1024;
 
-/// Equation key: fragment index set (u8 domain — fragment_count ≤ MAX_SEQUENCE_COUNT = 256).
-pub type IdxSet = heapless::Vec<u16, { MAX_SEQUENCE_COUNT }>;
+/// Equation key: fragment index set (u16 domain — fragment_count ≤ MAX_INBOUND_SEQUENCE_COUNT).
+pub type IdxSet = heapless::Vec<u16, { MAX_INBOUND_SEQUENCE_COUNT }>;
 
 /// Words in the fixed-width index-set key: one bit per possible source fragment.
 ///
-/// `MAX_SEQUENCE_COUNT = 256` index values ⇒ 256 bits ⇒ 4 words. This replaces the
-/// `IdxSet` (264 B: a 256-byte inline array plus length and padding) **in the dedup
-/// pool only** - 4,096 slots of 264 B were 1,114,112 B of the 2.8 MB decode workspace,
-/// spent on remembering which fragment combinations had already been seen.
+/// The profile-derived inbound cap determines the word count: for example, 256
+/// index values need 256 bits = 4 words. This replaces the `IdxSet` (264 B at 256:
+/// a 256-byte inline array plus length and padding) **in the dedup pool only** -
+/// 4,096 slots of 264 B were 1,114,112 B of the 2.8 MB decode workspace, spent on
+/// remembering which fragment combinations had already been seen.
 ///
 /// Why not "one bit per sequence number" (512 B total): `choose_fragments` maps a
 /// sequence to a set, and two different sequences CAN produce the same set. Dedup is
 /// defined on set identity, so keying on the sequence would change behaviour. Keeping
 /// the set, fixed-width, is the equivalence-preserving shrink.
-pub(crate) const IDXKEY_WORDS: usize = MAX_SEQUENCE_COUNT.div_ceil(64);
+pub(crate) const IDXKEY_WORDS: usize = MAX_INBOUND_SEQUENCE_COUNT.div_ceil(64);
 
 /// Fixed-width index-set key (bitset + degree). Equality only - the decoder asks
 /// "have I seen this combination", never "which fragments".
@@ -548,13 +560,13 @@ pub struct IdxKey {
 }
 
 impl IdxKey {
-    /// Build from the raw fragment indices (each < MAX_SEQUENCE_COUNT).
+    /// Build from the raw fragment indices (each < MAX_INBOUND_SEQUENCE_COUNT).
     pub fn from_indexes(raw: &[u16]) -> Self {
         let mut words = [0u64; IDXKEY_WORDS];
         for &i in raw {
             let (w, b) = (usize::from(i) / 64, usize::from(i) % 64);
             // Indices are produced by `choose_fragments_into` from a fragment_count that
-            // is validated ≤ MAX_SEQUENCE_COUNT, so this cannot be out of range; the
+            // is validated ≤ MAX_INBOUND_SEQUENCE_COUNT, so this cannot be out of range; the
             // guard keeps forms panic-free if that ever changes.
             if w < IDXKEY_WORDS {
                 words[w] |= 1u64 << b;
@@ -577,16 +589,19 @@ impl IdxKey {
 /// 256 is 4x the largest observed and still 8x smaller than the old slot.
 pub(crate) const FRAGMENT_MAX: usize = crate::limits::UR_INBOUND_FRAGMENT_MAX;
 
-/// Message-arena size. `fragment_length × sequence_count` can exceed the payload by up
-/// to one whole fragment (the sender pads the last one), and `sequence_count` tops out at
-/// `MAX_SEQUENCE_COUNT`.
+/// Safe worst-case message-arena size for every accepted peer fragment width.
+/// Any `f <= FRAGMENT_MAX` pads to at most `max_message + f - 1`, so the simple
+/// bound covers all widths without claiming to be an exact per-width size.
 pub(crate) fn message_arena_len() -> usize {
-    crate::limits::UR_PAYLOAD_MAX + MAX_SEQUENCE_COUNT
+    let max_message = crate::limits::UR_PAYLOAD_MAX + crate::limits::MESSAGE_SHELL_MAX_LEN;
+    max_message + FRAGMENT_MAX - 1
 }
 
-/// Source-fragment capacity in force for this build (the profile's value).
+/// Inbound source-fragment capacity in force for this build. This historical name is
+/// retained for compatibility and intentionally reports the decoder cap; outbound callers
+/// must use `UR_OUTBOUND_FRAGMENTS_MAX`.
 pub fn source_fragments_max() -> usize {
-    MAX_SEQUENCE_COUNT
+    MAX_INBOUND_SEQUENCE_COUNT
 }
 
 /// Equation-arena size: one fixed-width slot per buffer entry.
@@ -615,8 +630,8 @@ fn frag_at_mut(buf: &mut [u8], index: usize, fl: usize) -> &mut [u8] {
 /// They stay separate on purpose (design note §6.2): a solved original has a known
 /// position, an unsolved equation does not, so they cannot share storage.
 ///
-/// Sizing: `message` ≥ `MULTIPART_PAYLOAD_MAX_LEN + MAX_SEQUENCE_COUNT` (fragment padding
-/// can add up to one whole fragment), `equations` = buffer slots × `FRAGMENT_MAX`.
+/// Sizing: `message` uses the safe `message_arena_len()` worst-case bound for all
+/// accepted fragment widths; `equations` = buffer slots × `FRAGMENT_MAX`.
 /// Sizing guidance: `decoded` ≥ sequence_count; `buffer`/`queue`/`received` cover the
 /// session frame budget in the worst case (flux-specific). Pool exhaustion surfaces as
 /// BudgetExceeded (session-abnormal semantics, matching the budget family).
@@ -650,7 +665,7 @@ pub(crate) struct FountainDecoder<'a> {
     index_scratch: &'a mut [u16],
     /// Built once per session (10 B × fragment capacity would be stack-resident if it were
     /// constructed per part). Empty until the first part fixes `sequence_count`.
-    sampler: Weighted,
+    sampler: Weighted<MAX_INBOUND_SEQUENCE_COUNT>,
     decoded_count: usize,
     received_count: usize,
     sequence_count: usize,
@@ -682,8 +697,9 @@ impl<'a> FountainDecoder<'a> {
         let equations: &'static mut [u8] = alloc::boxed::Box::leak(
             alloc::vec![0u8; equation_arena_len(c::UR_WS_BUFFER_SLOTS)].into_boxed_slice(),
         );
-        let index_scratch: &'static mut [u16] =
-            alloc::boxed::Box::leak(alloc::vec![0u16; MAX_SEQUENCE_COUNT].into_boxed_slice());
+        let index_scratch: &'static mut [u16] = alloc::boxed::Box::leak(
+            alloc::vec![0u16; MAX_INBOUND_SEQUENCE_COUNT].into_boxed_slice(),
+        );
         FountainDecoder::with_ws(FountainWs {
             decoded,
             buffer,
@@ -803,9 +819,22 @@ impl<'a> FountainDecoder<'a> {
             return Err(FountainError::InvalidFragmentLen);
         }
         // Budget-family caps (the pinned contract for sequence_count is BudgetExceeded):
-        // the message arena is sized for UR_PAYLOAD_MAX, so a larger claim cannot land.
-        if part.sequence_count > MAX_SEQUENCE_COUNT
-            || part.message_length > crate::limits::UR_PAYLOAD_MAX
+        // the message arena covers UR_PAYLOAD_MAX plus the maximum CBOR shell and
+        // fragment padding, so a larger wire-message claim cannot land.
+        if part.sequence_count > MAX_INBOUND_SEQUENCE_COUNT
+            || part.message_length
+                > crate::limits::UR_PAYLOAD_MAX + crate::limits::MESSAGE_SHELL_MAX_LEN
+        {
+            return Err(FountainError::BudgetExceeded);
+        }
+        // The profile cap is only the static domain limit. A caller-provided
+        // workspace may be smaller, so reject before latching any session state
+        // when the actual slices cannot hold this fragment count.
+        if part.sequence_count > self.decoded.len()
+            || part.sequence_count > self.buffer.len()
+            || part.sequence_count > self.queue.len()
+            || part.sequence_count > self.received.len()
+            || part.sequence_count > self.index_scratch.len()
         {
             return Err(FountainError::BudgetExceeded);
         }
@@ -825,9 +854,6 @@ impl<'a> FountainDecoder<'a> {
             return Err(FountainError::InconsistentPart);
         }
 
-        if self.index_scratch.len() < self.sequence_count {
-            return Err(FountainError::BudgetExceeded);
-        }
         let rn = part.indexes_into(&self.sampler, self.index_scratch);
         // Fixed-width key (5a): same set identity, 33 B instead of 264 B.
         let key = IdxKey::from_indexes(&self.index_scratch[..rn]);
@@ -1113,6 +1139,7 @@ impl<'a> FountainDecoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    type TestEncoder<'a> = FountainEncoder<'a, { crate::limits::UR_OUTBOUND_FRAGMENTS_MAX }>;
     // Alloc surface: consumers behind alloc-fallback / cfg(test).
     #[cfg(any(feature = "alloc-fallback", test))]
     use alloc::vec;
@@ -1128,7 +1155,7 @@ mod tests {
     fn progress_tracks_solved_fragments() {
         // 8 bytes / 4 bytes per fragment = 2 fragments
         let data = b"abcdefgh";
-        let mut enc = FountainEncoder::new(data, 4).unwrap();
+        let mut enc = TestEncoder::new(data, 4).unwrap();
         let mut dec = FountainDecoder::new();
         let p1 = enc.next_part().unwrap();
         assert_eq!(
@@ -1151,7 +1178,7 @@ mod tests {
     #[test]
     fn decoded_count_tracks_solved_fragments_not_received_equations() {
         let data = b"Ten chars!";
-        let mut enc = FountainEncoder::new(data, 4).unwrap();
+        let mut enc = TestEncoder::new(data, 4).unwrap();
         let p1 = enc.next_part().unwrap();
         let p2 = enc.next_part().unwrap();
         let _p3 = enc.next_part().unwrap();
@@ -1187,7 +1214,7 @@ mod tests {
     #[test]
     fn keystone_doctest_ten_chars() {
         let data = b"Ten chars!";
-        let mut enc = FountainEncoder::new(data, 4).unwrap();
+        let mut enc = TestEncoder::new(data, 4).unwrap();
         let p1 = enc.next_part().unwrap();
         assert_eq!(p1.data.as_slice(), b"Ten ");
         let p2 = enc.next_part().unwrap();
@@ -1224,7 +1251,7 @@ mod tests {
     fn keystone_sampler_wolf_vector() {
         let weights = vec![1.0, 2.0, 4.0, 8.0];
         let mut xoshiro = Xoshiro256::from_seed_bytes(b"Wolf");
-        let sampler = Weighted::from_weights(&weights);
+        let sampler = Weighted::<4>::from_weights(&weights);
 
         let expected = [
             3, 3, 3, 3, 3, 3, 3, 0, 2, 3, 3, 3, 3, 1, 2, 2, 1, 3, 3, 2, 3, 3, 1, 1, 2, 1, 1, 3, 1,
@@ -1247,7 +1274,7 @@ mod tests {
     #[test]
     fn keystone_fifty_chars_statistics() {
         let data = b"Fifty chars".repeat(5);
-        let mut enc = FountainEncoder::new(&data, 5).unwrap();
+        let mut enc = TestEncoder::new(&data, 5).unwrap();
         assert_eq!(enc.fragment_count(), 11);
         let mut simple_count = 0usize;
         let mut idx_sum = 0usize;
@@ -1256,7 +1283,10 @@ mod tests {
             if p.is_simple() {
                 simple_count += 1;
             }
-            idx_sum += p.indexes_raw().1;
+            idx_sum += p
+                .indexes_raw::<MAX_INBOUND_SEQUENCE_COUNT>()
+                .expect("inbound index capacity")
+                .1;
         }
         assert_eq!(simple_count, 39, "simple part ratio drift");
         assert_eq!(idx_sum, 333, "average degree drift");
@@ -1266,7 +1296,7 @@ mod tests {
     #[test]
     fn roundtrip_2k_payload_200b_fragments() {
         let payload: Vec<u8> = (0..2048).map(|i| (i * 7 % 251) as u8).collect();
-        let mut enc = FountainEncoder::new(&payload, 200).unwrap();
+        let mut enc = TestEncoder::new(&payload, 200).unwrap();
         let mut dec = FountainDecoder::new();
         // Receive only 60% of the frames (simulating loss) — fountain redundancy should still reassemble
         let mut dropped = 0;
@@ -1293,12 +1323,75 @@ mod tests {
         let mut dec = FountainDecoder::new();
         let part = Part {
             sequence: 1,
-            sequence_count: MAX_SEQUENCE_COUNT + 1,
+            sequence_count: MAX_INBOUND_SEQUENCE_COUNT + 1,
             message_length: 16,
             checksum: 0xdeadbeef,
             data: heapless::Vec::from_slice(&[0u8; 16]).unwrap(),
         };
         assert_eq!(dec.receive(part), Err(FountainError::BudgetExceeded));
+    }
+
+    #[test]
+    fn custom_workspace_rejects_before_latching_when_a_pool_is_too_small() {
+        for deficient in 0..5 {
+            let mut decoded = [None; 2];
+            let mut buffer: [Option<(IdxSet, usize)>; 2] = core::array::from_fn(|_| None);
+            let mut queue = [None; 2];
+            let mut received = [None; 2];
+            let mut message = [0u8; 8];
+            let mut equations = [0u8; 8];
+            let mut index_scratch = [0u16; 2];
+            let len = |pool| if pool == deficient { 1 } else { 2 };
+            let mut dec = FountainDecoder::with_ws(FountainWs {
+                decoded: &mut decoded[..len(0)],
+                buffer: &mut buffer[..len(1)],
+                queue: &mut queue[..len(2)],
+                received: &mut received[..len(3)],
+                message: &mut message,
+                equations: &mut equations,
+                index_scratch: &mut index_scratch[..len(4)],
+            });
+            let part = Part {
+                sequence: 1,
+                sequence_count: 2,
+                message_length: 2,
+                checksum: 0,
+                data: heapless::Vec::from_slice(&[0u8]).unwrap(),
+            };
+            assert_eq!(dec.receive(part), Err(FountainError::BudgetExceeded));
+            assert_eq!(
+                dec.sequence_count, 0,
+                "pool {deficient} latched before refusal"
+            );
+            assert_eq!(dec.fragment_length(), 0);
+            assert_eq!(dec.received_count, 0);
+            assert_eq!(dec.decoded_count, 0);
+            assert!(dec.decoded.iter().flatten().next().is_none());
+            assert!(dec.buffer.iter().flatten().next().is_none());
+            assert!(dec.queue.iter().flatten().next().is_none());
+            assert!(dec.received.iter().flatten().next().is_none());
+            assert!(dec.index_scratch.iter().all(|&i| i == 0));
+        }
+    }
+
+    #[test]
+    fn fountain_encoder_rejects_invalid_index_capacity() {
+        std::thread::Builder::new()
+            .name("fountain-encoder-capacity".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                assert_eq!(
+                    FountainEncoder::<0>::new(b"abc", 1).err(),
+                    Some(FountainError::InvalidFragmentLen)
+                );
+                assert_eq!(
+                    FountainEncoder::<65_537>::new(b"abc", 1).err(),
+                    Some(FountainError::InvalidFragmentLen)
+                );
+            })
+            .expect("spawn capacity test")
+            .join()
+            .expect("capacity test thread");
     }
 
     /// Part CBOR shape vs keystone-ur minicbor: array(5) + 4 uint + bytes
@@ -1333,14 +1426,16 @@ mod tests {
         let frag = core::cmp::min(2048, FRAGMENT_MAX);
         let count = 8;
         let message = vec![0xABu8; frag * count];
-        let mut enc = FountainEncoder::new(&message, frag).unwrap();
+        let mut enc = TestEncoder::new(&message, frag).unwrap();
         let mut dec = FountainDecoder::new();
 
         // Buffer a mixed part covering idx 0 plus only-undecoded others (nothing decoded yet).
         let mut buffered = false;
-        for seq in count + 1..=MAX_SEQUENCE_COUNT {
+        for seq in count + 1..=MAX_INBOUND_SEQUENCE_COUNT {
             let part = enc.make_part(seq).unwrap();
-            let (raw, rn) = part.indexes_raw();
+            let (raw, rn) = part
+                .indexes_raw::<MAX_INBOUND_SEQUENCE_COUNT>()
+                .expect("inbound index capacity");
             if rn >= 2 && raw[..rn].contains(&0) && !raw[..rn].contains(&2) {
                 assert!(dec.receive(part).unwrap());
                 buffered = true;
@@ -1360,9 +1455,11 @@ mod tests {
         // elimination adds `frag` bytes and must trip BudgetExceeded at the > check.
         dec.work_used = MAX_XOR_WORK_BYTES - (frag / 2);
         let mut buffered2 = false;
-        for seq in count + 1..=MAX_SEQUENCE_COUNT {
+        for seq in count + 1..=MAX_INBOUND_SEQUENCE_COUNT {
             let part = enc.make_part(seq).unwrap();
-            let (raw, rn) = part.indexes_raw();
+            let (raw, rn) = part
+                .indexes_raw::<MAX_INBOUND_SEQUENCE_COUNT>()
+                .expect("inbound index capacity");
             let clean = raw[..rn].contains(&2)
                 && raw[..rn].iter().all(|&i| {
                     i == 2 || !dec.decoded.iter().flatten().any(|idx| *idx == i as usize)
@@ -1379,5 +1476,86 @@ mod tests {
             Err(FountainError::BudgetExceeded),
             "work budget must trip at the enforcement point"
         );
+    }
+
+    #[test]
+    fn weighted_size_is_exactly_the_const_generic_table_formula() {
+        fn expected<const N: usize>() -> usize {
+            let align = core::mem::align_of::<f64>();
+            (10 * N + core::mem::size_of::<usize>() + align - 1) & !(align - 1)
+        }
+        assert_eq!(core::mem::size_of::<Weighted<32>>(), expected::<32>());
+        assert_eq!(core::mem::size_of::<Weighted<1024>>(), expected::<1024>());
+    }
+
+    #[test]
+    fn fountain_encoder_size_delta_tracks_sampler_and_index_scratch() {
+        let small = core::mem::size_of::<FountainEncoder<'static, 32>>();
+        let large = core::mem::size_of::<FountainEncoder<'static, 1024>>();
+        assert_eq!(large - small, 12 * (1024 - 32));
+    }
+
+    #[test]
+    fn fountain_encoder_enforces_its_own_fragment_capacity() {
+        let message = b"abc";
+        assert_eq!(
+            FountainEncoder::<2>::new(message, 1).err(),
+            Some(FountainError::InvalidFragmentLen)
+        );
+        let encoder =
+            FountainEncoder::<3>::new(message, 1).expect("three slots hold three fragments");
+        assert_eq!(encoder.fragment_count(), 3);
+    }
+
+    #[test]
+    fn message_arena_covers_every_accepted_fragment_width() {
+        let max_message = crate::limits::UR_PAYLOAD_MAX + crate::limits::MESSAGE_SHELL_MAX_LEN;
+        let arena = message_arena_len();
+        for fragment_len in 1..=FRAGMENT_MAX {
+            let fragments = max_message.div_ceil(fragment_len);
+            if fragments <= MAX_INBOUND_SEQUENCE_COUNT {
+                let padded = fragments * fragment_len;
+                assert!(
+                    padded <= arena,
+                    "fragment width {fragment_len} needs {padded} B, arena is {arena} B"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn indexes_raw_uses_explicit_capacity_above_inbound() {
+        let count = crate::limits::UR_OUTBOUND_FRAGMENTS_MAX;
+        let part = Part {
+            sequence: 1,
+            sequence_count: count,
+            message_length: count,
+            checksum: 0,
+            data: heapless::Vec::from_slice(&[0u8]).unwrap(),
+        };
+        let (raw, degree) = part
+            .indexes_raw::<{ crate::limits::UR_OUTBOUND_FRAGMENTS_MAX }>()
+            .expect("outbound index capacity");
+        assert_eq!(degree, 1);
+        assert_eq!(raw[0], 0);
+    }
+
+    #[test]
+    fn indexes_raw_rejects_invalid_capacity_without_panicking() {
+        let part = Part {
+            sequence: 1,
+            sequence_count: 1,
+            message_length: 1,
+            checksum: 0,
+            data: heapless::Vec::from_slice(&[0u8]).unwrap(),
+        };
+        assert!(part.indexes_raw::<0>().is_err());
+        assert!(part.indexes_raw::<65_537>().is_err());
+
+        let zero_count = Part {
+            sequence_count: 0,
+            ..part
+        };
+        assert!(zero_count.indexes_raw::<1>().is_err());
     }
 }

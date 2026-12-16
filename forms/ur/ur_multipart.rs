@@ -9,13 +9,16 @@
 
 #[cfg(any(feature = "alloc-fallback", test))]
 extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
 use crate::encoding::bytewords;
 use crate::encoding::fountain::{
     FountainDecoder, FountainEncoder, FountainError, FountainWs, IdxKey, IdxSet, Part,
-    MAX_SEQUENCE_COUNT,
+    MAX_INBOUND_SEQUENCE_COUNT,
 };
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
+use crate::limits::UR_OUTBOUND_FRAGMENTS_MAX;
 use crate::ur::ur_encode::UrTypeTag;
 
 fn err(kind: ShlosiloErrorKind) -> ShlosiloError {
@@ -50,9 +53,9 @@ fn wire_len(n: u64) -> Result<usize> {
 }
 
 /// Multipart **inbound** payload limit — the decoder's reassembly budget.
-/// The platform profile's `ur_payload_max`, which `build.rs` keeps under
-/// `UR_WS_DECODED_SLOTS x 240 B` (the part domain's real ceiling). Outbound
-/// encoding deliberately uses the larger signed-artifact budget instead.
+/// The platform profile's `ur_payload_max`; `build.rs` keeps the payload and its
+/// maximum wire message inside the inbound fragment cap and real decoder pools.
+/// Outbound encoding deliberately uses the larger signed-artifact budget instead.
 pub const MULTIPART_PAYLOAD_MAX_LEN: usize = crate::limits::UR_PAYLOAD_MAX;
 // The platform profile (`limits/<profile>.toml`) is the source of truth:
 // any drift between this constant and the generated ceiling is a build error.
@@ -61,15 +64,18 @@ pub const MULTIPART_PAYLOAD_MAX_LEN: usize = crate::limits::UR_PAYLOAD_MAX;
 /// fragment **count**. BC-UR lets a fountain encoder keep emitting mixed parts
 /// forever, so real wallets climb past any small bound: Sparrow's animation was
 /// measured at seq 259 with count 2 (2026-11-04). Only a sanity bound belongs
-/// here — the actual DoS guards are MAX_SEQUENCE_COUNT (fragment count, u8 index
-/// domain), MAX_TOTAL_FRAMES and the retained-bytes budget.
+/// here — the actual DoS guards are MAX_INBOUND_SEQUENCE_COUNT (fragment count, u16
+/// index domain), MAX_TOTAL_FRAMES and the retained-bytes budget.
 pub(crate) const MAX_SEQUENCE_NUMBER: usize = 1 << 20;
 /// Message budget on the wire: content + the longest definite CBOR byte-string
 /// shell head (0x5b + 8B length). Bytes-type UR messages are the CBOR
 /// serialization (shell ++ content), so the MESSAGE can exceed the content cap
 /// by the shell head (2026-10-12 multipart shell parity).
 pub const MULTIPART_MESSAGE_MAX_LEN: usize = MULTIPART_PAYLOAD_MAX_LEN + 9;
-/// Single-frame string limit: bytewords ≈ 2×data; data ≤ fragment (≤ payload) → 2×16 KiB margin
+const _: () = assert!(
+    MULTIPART_MESSAGE_MAX_LEN == MULTIPART_PAYLOAD_MAX_LEN + crate::limits::MESSAGE_SHELL_MAX_LEN
+);
+/// Single-frame string limit: fixed 40 KiB wire ceiling for bytewords plus wrapper.
 pub const MULTIPART_FRAME_MAX_LEN: usize = 40960;
 /// Single-frame payload limit (the single-frame large-QR channel goes through ur_encode::encode; only fragmentation here)
 pub const DEFAULT_FRAGMENT_LEN: usize = crate::limits::UR_ENCODE_FRAGMENT_LEN;
@@ -81,16 +87,29 @@ pub(crate) const PART_CBOR_SCRATCH_MAX: usize = crate::encoding::fountain::PART_
 
 /// Stateful multipart encoder. `next_frame_into()` produces URI frame text into a
 /// caller buffer; XMR re-scan scenarios use `next_cyclic_frame_into()`.
-pub struct UrMultipartEncoder<'a> {
-    inner: FountainEncoder<'a>,
+pub struct UrMultipartEncoder<'a, const N: usize = UR_OUTBOUND_FRAGMENTS_MAX> {
+    inner: FountainEncoder<'a, N>,
     /// Z2.4c: fixed-cap (registry type tokens are short ascii-alnum/hyphen strings)
     type_name: heapless::String<32>,
 }
 
 impl<'a> UrMultipartEncoder<'a> {
-    /// Outbound content is bounded by the signed-artifact budget shared with the
-    /// sign FFI. This deliberately does not raise the decoder's inbound cap.
+    /// Production outbound encoder. Content is bounded by the signed-artifact
+    /// budget and fragment count by `UR_OUTBOUND_FRAGMENTS_MAX`.
     pub fn new(type_name: &str, payload: &'a [u8], max_fragment_len: usize) -> Result<Self> {
+        Self::new_with_cap(type_name, payload, max_fragment_len)
+    }
+}
+
+impl<'a, const N: usize> UrMultipartEncoder<'a, N> {
+    /// Construct an encoder with an explicit fragment-count capacity. Production
+    /// callers use [`UrMultipartEncoder::new`]; inbound test fixtures pass
+    /// `UR_INBOUND_FRAGMENTS_MAX` so frame generation cannot borrow outbound room.
+    pub fn new_with_cap(
+        type_name: &str,
+        payload: &'a [u8],
+        max_fragment_len: usize,
+    ) -> Result<Self> {
         if payload.len() > crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN {
             return Err(err(ShlosiloErrorKind::UrPayloadTooLarge));
         }
@@ -243,9 +262,14 @@ pub(crate) fn parse_frame<'a>(uri: &'a str, scratch: &'a mut [u8]) -> Result<Fra
             // (BC-UR semantics: sequence_count = original fragment count, seq starting at count+1 is redundancy),
             // no longer rejected — otherwise the decoder would reject its own encoder\'s redundancy frames.
             // The seq limit is only a resource budget (guards unbounded growth during long scans), not protocol semantics.
-            // Audit #5 P1-01: two layers of budget unified — seq ≤ MAX_SEQUENCE_COUNT
-            // (fountain redundancy frames have seq ≤ count ≤ 256; the old 1024 vs 4096 was inconsistent)
-            if seq == 0 || count == 0 || count > MAX_SEQUENCE_COUNT || seq > MAX_SEQUENCE_NUMBER {
+            // Audit #5 P1-01: two layers of budget unified — seq ≤ MAX_SEQUENCE_NUMBER
+            // while count ≤ MAX_INBOUND_SEQUENCE_COUNT; fountain redundancy frames may
+            // legally climb past count.
+            if seq == 0
+                || count == 0
+                || count > MAX_INBOUND_SEQUENCE_COUNT
+                || seq > MAX_SEQUENCE_NUMBER
+            {
                 return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
             }
             let n = bytewords::decode_minimal_into(body, scratch)?;
@@ -312,7 +336,7 @@ pub(crate) fn part_from_cbor(bytes: &[u8]) -> Result<Part> {
     // P0-B: allow sequence > sequence_count (fountain mixed redundancy frames); limit same as parse_frame
     if sequence == 0
         || sequence_count == 0
-        || sequence_count > MAX_SEQUENCE_COUNT
+        || sequence_count > MAX_INBOUND_SEQUENCE_COUNT
         || sequence > MAX_SEQUENCE_NUMBER
     {
         return Err(err(ShlosiloErrorKind::UrPayloadInvalidCbor));
@@ -360,7 +384,8 @@ pub(crate) fn part_from_cbor(bytes: &[u8]) -> Result<Part> {
 /// after `complete()` take the result via `payload()` (read-only borrow — clone/copy within budget when the caller needs ownership).
 /// Audit #5 P1-01: cumulative retained memory budget for the session — when the total bytes of Part.data across
 /// decoded/buffer/queue exceed this value = abnormal session, reset to clear (an attacker cannot hold memory long-term).
-/// The payload itself is <= 16 KiB; a 2× margin covers fountain elimination intermediate states.
+/// The retained-byte budget scales with the profile-derived inbound payload; the
+/// 2× margin covers fountain elimination intermediate states and shell bytes.
 pub const MULTIPART_SESSION_RETAINED_MAX: usize = MULTIPART_PAYLOAD_MAX_LEN * 2;
 
 /// Z3.3c: UR handle workspace layouts — the single source of truth behind the
@@ -427,7 +452,7 @@ impl UrDecodeWsLayout {
         let index_scratch = ur_next(
             &mut off,
             core::mem::align_of::<u16>(),
-            core::mem::size_of::<u16>() * crate::limits::UR_SOURCE_FRAGMENTS_MAX,
+            core::mem::size_of::<u16>() * crate::limits::UR_INBOUND_FRAGMENTS_MAX,
         );
         let scratch_len = crate::ur::ur_multipart::PART_CBOR_SCRATCH_MAX;
         let scratch = ur_next(&mut off, 1, scratch_len);
@@ -575,7 +600,7 @@ pub fn ur_decode_ws_place(buf: &mut [u8]) -> Option<*mut UrMultipartDecoder<'sta
         );
         let index_scratch = core::slice::from_raw_parts_mut(
             base.add(l.index_scratch) as *mut u16,
-            crate::limits::UR_SOURCE_FRAGMENTS_MAX,
+            crate::limits::UR_INBOUND_FRAGMENTS_MAX,
         );
         let ws = FountainWs {
             decoded,
@@ -956,7 +981,12 @@ mod tests {
     fn p0b_own_encoder_mixed_frame_roundtrip() {
         let payload: Vec<u8> = (0..2048).map(|i| (i * 13 % 251) as u8).collect();
         let mut enc =
-            UrMultipartEncoder::new("xmr-txunsigned", &payload, DEFAULT_FRAGMENT_LEN).unwrap();
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "xmr-txunsigned",
+                &payload,
+                DEFAULT_FRAGMENT_LEN,
+            )
+            .unwrap();
         let n = enc.fragment_count();
         let mut dec = UrMultipartDecoder::new();
         // Feed count+1 frames first (including the count+1-th redundancy frame)
@@ -986,7 +1016,12 @@ mod tests {
     fn end_to_end_out_of_order_lossy() {
         let payload: Vec<u8> = (0..2048).map(|i| (i * 13 % 251) as u8).collect();
         let mut enc =
-            UrMultipartEncoder::new("xmr-txunsigned", &payload, DEFAULT_FRAGMENT_LEN).unwrap();
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "xmr-txunsigned",
+                &payload,
+                DEFAULT_FRAGMENT_LEN,
+            )
+            .unwrap();
         let mut frames = Vec::new();
         for _ in 0..enc.fragment_count() {
             frames.push(enc.next_frame().unwrap());
@@ -1002,7 +1037,12 @@ mod tests {
 
         // Feed frames out of order (losing 1 frame) — fountain redundancy may complete midway, do not assume it must be incomplete
         let mut cyclic =
-            UrMultipartEncoder::new("xmr-txunsigned", &payload, DEFAULT_FRAGMENT_LEN).unwrap();
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "xmr-txunsigned",
+                &payload,
+                DEFAULT_FRAGMENT_LEN,
+            )
+            .unwrap();
         for f in &feed {
             let _ = dec.receive_frame(f).unwrap();
         }
@@ -1056,7 +1096,7 @@ mod tests {
         let mut received = alloc::vec![None; caps::UR_WS_RECEIVED_SLOTS];
         let mut message = alloc::vec![0u8; 1];
         let mut equations = alloc::vec![0u8; equation_arena_len(caps::UR_WS_BUFFER_SLOTS)];
-        let mut index_scratch = alloc::vec![0u16; MAX_SEQUENCE_COUNT];
+        let mut index_scratch = alloc::vec![0u16; MAX_INBOUND_SEQUENCE_COUNT];
         let mut dec = UrMultipartDecoder::with_ws(FountainWs {
             decoded: &mut decoded,
             buffer: &mut buffer,
@@ -1066,7 +1106,11 @@ mod tests {
             equations: &mut equations,
             index_scratch: &mut index_scratch,
         });
-        let mut enc = UrMultipartEncoder::new("bytes", b"1234", 4).unwrap();
+        let mut enc =
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "bytes", b"1234", 4,
+            )
+            .unwrap();
         let first = enc.next_frame().unwrap();
         let mut scratch = alloc::vec![0u8; PART_CBOR_SCRATCH_MAX];
 
@@ -1080,7 +1124,13 @@ mod tests {
 
         // The failed receive mutated fountain bookkeeping before reporting OutputTooSmall.
         // A reset session must accept this independent one-byte, one-fragment message.
-        let mut tiny = UrMultipartEncoder::new("crypto-account", b"\x00", 1).unwrap();
+        let mut tiny =
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "crypto-account",
+                b"\x00",
+                1,
+            )
+            .unwrap();
         let tiny_frame = tiny.next_frame().unwrap();
         assert!(dec.receive_frame_with(&tiny_frame, &mut scratch).unwrap());
         assert!(dec.complete());
@@ -1089,7 +1139,7 @@ mod tests {
 
     #[test]
     fn impossible_message_length_is_rejected_before_fountain_mutation() {
-        let count = MAX_SEQUENCE_COUNT;
+        let count = MAX_INBOUND_SEQUENCE_COUNT;
         let dlen = crate::encoding::fountain::FRAGMENT_MAX;
         let message_length =
             MULTIPART_MESSAGE_MAX_LEN.min(count.saturating_mul(dlen).saturating_sub(1));
@@ -1111,7 +1161,13 @@ mod tests {
 
         assert_eq!(error.kind, ShlosiloErrorKind::UrPayloadInvalidCbor);
         assert_eq!(dec.ur_type(), None);
-        let mut enc = UrMultipartEncoder::new("bytes", b"12345678", 4).unwrap();
+        let mut enc =
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "bytes",
+                b"12345678",
+                4,
+            )
+            .unwrap();
         let first = enc.next_frame().unwrap();
         assert!(dec.receive_frame(&first).unwrap());
         assert_eq!(dec.ur_type(), Some("bytes"));
@@ -1127,7 +1183,13 @@ mod tests {
             .is_err());
         assert_eq!(dec.ur_type(), None);
 
-        let mut enc = UrMultipartEncoder::new("bytes", b"12345678", 4).unwrap();
+        let mut enc =
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "bytes",
+                b"12345678",
+                4,
+            )
+            .unwrap();
         let first = enc.next_frame().unwrap();
         assert!(dec.receive_frame(&first).unwrap());
         assert_eq!(dec.ur_type(), Some("bytes"));
@@ -1150,7 +1212,13 @@ mod tests {
             .is_err());
         assert_eq!(dec.ur_type(), None);
 
-        let mut enc = UrMultipartEncoder::new("bytes", b"12345678", 4).unwrap();
+        let mut enc =
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "bytes",
+                b"12345678",
+                4,
+            )
+            .unwrap();
         let first = enc.next_frame().unwrap();
         assert!(dec.receive_frame(&first).unwrap());
         assert_eq!(dec.ur_type(), Some("bytes"));
@@ -1158,7 +1226,13 @@ mod tests {
 
     #[test]
     fn mixed_type_is_rejected_before_part_budget_validation() {
-        let mut enc = UrMultipartEncoder::new("crypto-psbt", b"1111", 4).unwrap();
+        let mut enc =
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "crypto-psbt",
+                b"1111",
+                4,
+            )
+            .unwrap();
         let first = enc.next_frame().unwrap();
         let second = enc.next_frame().unwrap();
         let part_cbor = crate::encoding::cbor::encode_array(&[
@@ -1185,11 +1259,23 @@ mod tests {
     /// Mixed frames across types rejected
     #[test]
     fn mixed_type_rejected() {
-        let mut enc_a = UrMultipartEncoder::new("bytes", b"11112222", 4).unwrap();
+        let mut enc_a =
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "bytes",
+                b"11112222",
+                4,
+            )
+            .unwrap();
         let _ = enc_a.next_frame().unwrap();
         let f2 = enc_a.next_frame().unwrap();
 
-        let mut enc_b = UrMultipartEncoder::new("crypto-psbt", b"11112222", 4).unwrap();
+        let mut enc_b =
+            UrMultipartEncoder::<{ crate::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "crypto-psbt",
+                b"11112222",
+                4,
+            )
+            .unwrap();
         let g1 = enc_b.next_frame().unwrap();
 
         let mut dec = UrMultipartDecoder::new();
@@ -1230,8 +1316,8 @@ mod tests {
 
         // seq=0 → Err (genuinely illegal domain)
         assert!(parse_frame_t(&format!("ur:bytes/0-2/{}", body)).is_err());
-        // count over the configured ceiling (`ur_source_fragments_max`) → Err
-        let over = MAX_SEQUENCE_COUNT + 1;
+        // count over the configured inbound ceiling (`ur_inbound_fragments_max`) → Err
+        let over = MAX_INBOUND_SEQUENCE_COUNT + 1;
         assert!(parse_frame_t(&format!("ur:bytes/1-{over}/{}", body)).is_err());
         // Invalid bytewords body (the real failure cause of the original test) → Err, but a body error, not a seq error
         assert!(parse_frame_t("ur:bytes/3-2/aaaa").is_err());
@@ -1251,6 +1337,20 @@ mod tests {
             .map(|_| 0u8)
             .collect();
         assert!(UrMultipartEncoder::new("bytes", &big, DEFAULT_FRAGMENT_LEN).is_err());
+    }
+
+    #[test]
+    fn encoder_rejects_invalid_index_capacity() {
+        std::thread::Builder::new()
+            .name("multipart-encoder-capacity".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                assert!(UrMultipartEncoder::<0>::new_with_cap("bytes", b"abc", 1).is_err());
+                assert!(UrMultipartEncoder::<65_537>::new_with_cap("bytes", b"abc", 1).is_err());
+            })
+            .expect("spawn capacity test")
+            .join()
+            .expect("capacity test thread");
     }
 
     /// Type character domain validation
@@ -1306,5 +1406,22 @@ mod tests {
         assert_eq!(enc.inner.message_prefix(), &[0x59, 0x01, 0x2c]);
         let enc = UrMultipartEncoder::new("crypto-account", &payload, 200).unwrap();
         assert_eq!(enc.inner.message_prefix(), &[] as &[u8]);
+    }
+
+    #[test]
+    fn encoder_workspace_uses_outbound_sized_inner() {
+        let payload = [0u8; 8];
+        let encoder = UrMultipartEncoder::new("bytes", &payload, 4).unwrap();
+        assert_eq!(
+            core::mem::size_of_val(&encoder.inner),
+            core::mem::size_of::<
+                FountainEncoder<'static, { crate::limits::UR_OUTBOUND_FRAGMENTS_MAX }>,
+            >()
+        );
+        let align = core::mem::align_of::<UrMultipartEncoder<'static>>();
+        assert_eq!(
+            ur_encode_ws_len(),
+            core::mem::size_of::<UrMultipartEncoder<'static>>() + align - 1
+        );
     }
 }

@@ -233,20 +233,16 @@ pub const SIGN_WS_KSTR: usize = 67 * 32;
 pub const UR_WS_BUFFER_SLOTS: usize = crate::limits::UR_WS_BUFFER_SLOTS;
 /// Workspace: UR decode — decoded-parts slots (FountainWs pool).
 ///
-/// **Bounded by the part domain, not chosen freely.** `MAX_SEQUENCE_COUNT`
-/// (encoding/fountain.rs) caps a message at 256 parts because the index lives in u8,
-/// and the decoder needs one slot per part. Raising this without widening that domain
-/// buys nothing and is expensive: each slot holds a full `Part` (inline
-/// `data: [u8; 2048]`) - measured `ur_decode_ws_len()` = 2.7 MiB at 256 and 5.9 MiB at
-/// 1024, against a forgebox PSRAM heap of 8.38 MB that already gives 2 MiB to the CN
-/// scratch. Slot growth belongs with the u8 -> u16 domain change *and* a slimmer Part,
-/// not with a bigger payload cap. Value comes from the platform profile
-/// (`limits/<profile>.toml`).
+/// **Bounded by the inbound part domain, not chosen freely.**
+/// The limits profile's `ur_inbound_fragments_max` caps a message's source-fragment
+/// count because the index lives in u16, and the decoder needs one slot per part.
+/// `encoding/fountain.rs` aliases that profile value as `MAX_INBOUND_SEQUENCE_COUNT`.
+/// Raising this without widening that domain buys nothing and is expensive.
 pub const UR_WS_DECODED_SLOTS: usize = crate::limits::UR_WS_DECODED_SLOTS;
 /// Workspace: UR decode — cascade queue slots (platform profile).
 pub const UR_WS_QUEUE_SLOTS: usize = crate::limits::UR_WS_QUEUE_SLOTS;
-/// Workspace: UR decode — received-sequence slots (the full fountain sequence space:
-/// MAX_TOTAL_FRAMES). Platform profile.
+/// Workspace: UR decode — received-sequence slots (profile-derived fountain
+/// sequence space; build.rs requires inbound cap <= received slots).
 pub const UR_WS_RECEIVED_SLOTS: usize = crate::limits::UR_WS_RECEIVED_SLOTS;
 
 /// Workspace: records-face destinations (flat).
@@ -263,16 +259,13 @@ pub const CLSAG_PROOF_MAX: usize = 32 * (RING_MAX + 3);
 // The two directions are not symmetrical, and treating them as one number is
 // how a device ends up able to *collect* a payload it can never *assemble*:
 //
-// - Inbound (a wallet -> us) is bounded by our **reassembly slots**, not by a
-//   memory budget: the fountain decoder completes at `decoded_count >=
-//   sequence_count`, and `sequence_count = ceil(message / fragment)`. The
-//   profile owns `UR_PAYLOAD_MAX`; `build.rs` keeps it under
-//   `UR_WS_DECODED_SLOTS x 240 B` (61,440 B on the full profiles). Raising one
-//   without the other produces a session that never completes (progress parks
-//   at 99%) - frames are accepted one by one and the request can never be
-//   signed. History: the slot count and payload cap were raised together after
-//   a real 43-input PSBT (61,138 B, `tests/fixtures/psbt_43_inputs_signet.psbt`)
-//   showed the old pair could not cover a 40-UTXO consolidation.
+// - Inbound (a wallet -> us) is bounded by the profile's fragment cap and real
+//   decoder pools. The maximum wire message is `UR_PAYLOAD_MAX` plus the longest
+//   CBOR shell; `build.rs` requires its fragment count to fit decoded, buffer and
+//   queue slots, and requires `ur_inbound_fragments_max <= ur_ws_received_slots`.
+//   Raising one without the others produces a session that never completes.
+//   History: the slot count and payload cap were raised together after a real
+//   43-input PSBT showed the old pair could not cover a 40-UTXO consolidation.
 // - Outbound (us -> a wallet) is bounded by the signed-artifact budget. Signing
 //   can append fields to a request that already fills the inbound cap, so the
 //   encoder and sign FFI share `SIGN_OUTPUT_BUF_MAX_LEN`, derived in `build.rs`

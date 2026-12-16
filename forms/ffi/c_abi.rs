@@ -463,7 +463,7 @@ pub extern "C" fn shlosilo_build_chain_mask_ffi() -> c_uint {
 /// read the compile-time constant `BUILD_FINGERPRINT_SHA256` (Rust) or
 /// `SHLOSILO_BUILD_FINGERPRINT_SHA256` (C header).
 ///
-/// What it commits to (versioned canonical encoding, `schema_version = 3`): the
+/// What it commits to (versioned canonical encoding, `schema_version = 4`): the
 /// normalized limits content; the ACTUAL chain and primitive sets; the capabilities
 /// SHA-256; the QR profile name and profile-file SHA-256; the target triple; `HEAD`;
 /// the working-tree state; `Cargo.lock`'s digest; the rustc version; the build role;
@@ -1123,7 +1123,7 @@ pub mod r3 {
     //
     // Dual-channel architecture (aligned with the keystone gui_model.c pattern):
     //   single large QR frame = existing shlosilo_sign_ur_ffi / ur_encode::encode (payload ≤ UR_PSBT_MAX_LEN)
-    //   animated multipart     = this group of three functions (payload ≤ 16 KiB, frame stream `ur:<type>/<seq>-<count>/<bw>`)
+    //   animated multipart     = this group of three functions (payload ≤ profile-derived inbound cap, frame stream `ur:<type>/<seq>-<count>/<bw>`)
     //
     // Handle contract:
     //   - encode_begin / decode_new place the handle in CALLER workspace (Z3.3c;
@@ -1756,7 +1756,7 @@ pub mod r3 {
 
     /// R3/P0-C (2026-09-01): typed sign — vertical pass-through signing of the (type, payload) reassembled from multipart.
     /// type_name must be a known signable UrTypeTag (Unknown/arbitrary strings are rejected);
-    /// payload budget = MULTIPART_PAYLOAD_MAX_LEN (16 KiB, aligned with the multipart reassembly cap).
+    /// payload budget = MULTIPART_PAYLOAD_MAX_LEN (the profile-derived inbound reassembly cap).
     ///
     /// **Deprecated (Task 3, 2026-10-07)** — kept for one deprecation cycle for
     /// existing C callers; new integrations use [`shlosilo_sign_session_ffi`]
@@ -2115,7 +2115,7 @@ pub mod r3 {
     ///   another thread or an interrupt (forgebox signs across interrupt
     ///   context). Free only after every sign call has returned.
     /// - `type_name` / `payload` / `payload_len`: the typed UR face — identical
-    ///   budget + validation to the typed entry (payload ≤ 16 KiB)
+    ///   budget + validation to the typed entry (payload ≤ the profile-derived inbound cap)
     /// - `entropy_ptr` / `entropy_len`: §B.5 signing-randomness stream for the
     ///   XMR path (misuse guard unchanged; BTC/ETH ignore it)
     /// - `output_buf` / `output_buf_len` / `actual_len`: signature bytes out
@@ -2491,7 +2491,7 @@ pub mod r3 {
     ///   **Lifetime rule**: the session must stay alive for the whole call; no
     ///   concurrent free/use (including from interrupt context).
     /// - `payload` / `payload_len`: the `xmr-output` UR payload bytes (the
-    ///   encrypted container as decoded from the UR), ≤ 16 KiB.
+    ///   encrypted container as decoded from the UR), ≤ the profile-derived inbound cap.
     /// - `entropy_ptr` / `entropy_len`: §B.5 signing-randomness stream for the
     ///   export envelope + key-image signatures — REQUIRED for the XMR pairing
     ///   path (< 16 B raises `EntropyInjectionInvalid` at the first RNG
@@ -2513,7 +2513,7 @@ pub mod r3 {
     /// # Safety
     ///
     /// - `session` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
-    /// - `payload` must point to `payload_len` readable bytes (the xmr-output container, <= 16 KiB).
+    /// - `payload` must point to `payload_len` readable bytes (the xmr-output container, within the profile-derived inbound payload cap).
     /// - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
     /// - `output_buf` must point to `output_buf_len` writable bytes.
     /// - `ws` must point to `ws_len` writable bytes (`ws_len >=` the pairing workspace query) and must be **u128-aligned**: the CryptoNight scratch slot is carved at u128 alignment relative to the base and the core validates the absolute address. The address must stay stable for the call.

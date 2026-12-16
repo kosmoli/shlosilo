@@ -149,7 +149,12 @@ fn sparrow_frames() -> (Vec<u8>, Vec<String>) {
     // PSBT; a manual pre-wrap here double-shells the message.
     let payload = Vec::from(SPARROW_PSBT);
     let mut enc =
-        UrMultipartEncoder::new("crypto-psbt", &payload, SPARROW_FRAGMENT_LEN).expect("encoder");
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "crypto-psbt",
+            &payload,
+            SPARROW_FRAGMENT_LEN,
+        )
+        .expect("encoder");
     let n = enc.fragment_count();
     let mut frames = Vec::with_capacity(n);
     for _ in 0..n {

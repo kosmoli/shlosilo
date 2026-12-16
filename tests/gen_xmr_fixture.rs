@@ -12,7 +12,8 @@
 //! Wire shape: the multipart encoder owns the CBOR byte-string shell (`ur_encode`'s rule since
 //! 2026-10-12), so the frames carry the container wrapped and the decode exit strips it back.
 //! The fragment length is the profile's own number (`UR_ENCODE_FRAGMENT_LEN`), which is what a
-//! sender with our limits would pick; nothing here hand-picks 200 or 570.
+//! sender with our limits would pick; the encoder capacity is explicitly inbound-sized so this
+//! request fixture cannot borrow outbound room.
 
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
@@ -25,12 +26,13 @@ const CONTAINER: &[u8] = include_bytes!("fixtures/tx2_cake_real_unsigned.bin");
 #[test]
 #[ignore = "fixture generator: writes tests/fixtures/xmr_txunsigned_frames.txt"]
 fn gen_xmr_txunsigned_frames() {
-    let mut encoder = UrMultipartEncoder::new(
-        "xmr-txunsigned",
-        CONTAINER,
-        shlosilo::limits::UR_ENCODE_FRAGMENT_LEN,
-    )
-    .expect("the container fits one message");
+    let mut encoder =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "xmr-txunsigned",
+            CONTAINER,
+            shlosilo::limits::UR_ENCODE_FRAGMENT_LEN,
+        )
+        .expect("the container fits one message");
     let mut frames = Vec::new();
     for _ in 0..encoder.fragment_count() {
         frames.push(encoder.next_frame().expect("a frame").to_owned());

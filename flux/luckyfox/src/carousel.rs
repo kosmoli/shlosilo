@@ -467,8 +467,7 @@ mod tests {
     /// from the carrier's own frame buffer rather than from a literal: whatever `FRAME_TEXT_MAX`
     /// is, a payload that long is past what one QR on this glass can hold.
     ///
-    /// `None` on a profile whose transport is too small to carry such an artifact at all
-    /// (tiny-test: 8 decoded slots at 64 B fragments is 512 B, under what one symbol holds),
+    /// `None` on a profile whose transport is too small to carry such an artifact at all,
     /// because then the fountain path is unreachable in that profile and a test that asserted
     /// nothing would be worse than a test that says so.
     fn un_drawable_payload() -> Option<Vec<u8>> {

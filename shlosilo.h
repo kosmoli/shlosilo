@@ -11,7 +11,11 @@
  *
  * The ForgeBox firmware implements them in shlosilo/embedded_alloc_glue.c
  * and src/tasks/shlosilo_smoke_task.c.
+ *
+ * cbindgen 0.27 cannot typedef an opaque const-generic Rust struct. The encoder
+ * handle is therefore forward-declared here; its layout stays private to Rust.
  */
+typedef struct UrMultipartEncoder UrMultipartEncoder;
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -937,9 +941,9 @@
  * covers that plus ~one export record of headroom (~102 B/record). Beyond
  * this the SINGLE-FRAME path is capped by QR physics anyway (one QR's
  * alphanumeric capacity ≈ 4296 chars ≈ 2145 B of bytewords payload), so
- * larger messages legitimately travel the multipart path (whose caps are
- * the 16 KiB-class `ur_multipart` constants) — raising this constant further
- * would only grow buffers, not capability.
+ * larger messages legitimately travel the multipart path (whose inbound cap is
+ * the profile-derived `UR_PAYLOAD_MAX` / `MULTIPART_PAYLOAD_MAX_LEN`) — raising
+ * this constant further would only grow buffers, not capability.
  */
 #define UR_PAYLOAD_MAX_LEN 2176
 
@@ -957,7 +961,7 @@
 #define MULTIPART_MESSAGE_MAX_LEN (MULTIPART_PAYLOAD_MAX_LEN + 9)
 
 /**
- * Single-frame string limit: bytewords ≈ 2×data; data ≤ fragment (≤ payload) → 2×16 KiB margin
+ * Single-frame string limit: fixed 40 KiB wire ceiling for bytewords plus wrapper.
  */
 #define MULTIPART_FRAME_MAX_LEN 40960
 
@@ -966,7 +970,8 @@
  * after `complete()` take the result via `payload()` (read-only borrow — clone/copy within budget when the caller needs ownership).
  * Audit #5 P1-01: cumulative retained memory budget for the session — when the total bytes of Part.data across
  * decoded/buffer/queue exceed this value = abnormal session, reset to clear (an attacker cannot hold memory long-term).
- * The payload itself is <= 16 KiB; a 2× margin covers fountain elimination intermediate states.
+ * The retained-byte budget scales with the profile-derived inbound payload; the
+ * 2× margin covers fountain elimination intermediate states and shell bytes.
  */
 #define MULTIPART_SESSION_RETAINED_MAX (MULTIPART_PAYLOAD_MAX_LEN * 2)
 
@@ -984,12 +989,6 @@ typedef struct KeySession KeySession;
 typedef struct TailView TailView;
 
 typedef struct UrMultipartDecoder UrMultipartDecoder;
-
-/**
- * Stateful multipart encoder. `next_frame_into()` produces URI frame text into a
- * caller buffer; XMR re-scan scenarios use `next_cyclic_frame_into()`.
- */
-typedef struct UrMultipartEncoder UrMultipartEncoder;
 
 /**
  * True key image of one wallet transfer, retained from the pairing beat
@@ -1163,7 +1162,7 @@ unsigned int shlosilo_build_chain_mask_ffi(void);
  * read the compile-time constant `BUILD_FINGERPRINT_SHA256` (Rust) or
  * `SHLOSILO_BUILD_FINGERPRINT_SHA256` (C header).
  *
- * What it commits to (versioned canonical encoding, `schema_version = 3`): the
+ * What it commits to (versioned canonical encoding, `schema_version = 4`): the
  * normalized limits content; the ACTUAL chain and primitive sets; the capabilities
  * SHA-256; the QR profile name and profile-file SHA-256; the target triple; `HEAD`;
  * the working-tree state; `Cargo.lock`'s digest; the rustc version; the build role;
@@ -1589,12 +1588,12 @@ int shlosilo_review_page_span(unsigned int count,
  *   borrowed just as long.)
  * - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_ur_encode_ws_len()`) and must stay at a stable address until `shlosilo_ur_encode_free`; it must not overlap `payload`.
  */
-struct UrMultipartEncoder *shlosilo_ur_encode_begin(const char *type_name,
-                                                    const uint8_t *payload,
-                                                    unsigned int payload_len,
-                                                    unsigned int max_fragment_len,
-                                                    uint8_t *ws,
-                                                    unsigned int ws_len);
+UrMultipartEncoder *shlosilo_ur_encode_begin(const char *type_name,
+                                             const uint8_t *payload,
+                                             unsigned int payload_len,
+                                             unsigned int max_fragment_len,
+                                             uint8_t *ws,
+                                             unsigned int ws_len);
 
 /**
  * R3: get the next frame URI string (written to frame_buf, NUL-terminated).
@@ -1609,7 +1608,7 @@ struct UrMultipartEncoder *shlosilo_ur_encode_begin(const char *type_name,
  * - `frame_buf` must point to `frame_buf_len` writable bytes (at least `FRAME_BUF_MAX_LEN`).
  * - `actual_len` must be writable and must not overlap `frame_buf`.
  */
-int shlosilo_ur_encode_next(struct UrMultipartEncoder *handle,
+int shlosilo_ur_encode_next(UrMultipartEncoder *handle,
                             uint8_t *frame_buf,
                             unsigned int frame_buf_len,
                             unsigned int *actual_len);
@@ -1625,7 +1624,7 @@ int shlosilo_ur_encode_next(struct UrMultipartEncoder *handle,
  *
  * - `handle` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
  */
-unsigned int shlosilo_ur_encode_fragment_count(struct UrMultipartEncoder *handle);
+unsigned int shlosilo_ur_encode_fragment_count(UrMultipartEncoder *handle);
 
 /**
  * R3: XMR cyclic catch-up frames (seq wraps back to 1 at the top, looping forever so software wallets can catch up)
@@ -1639,7 +1638,7 @@ unsigned int shlosilo_ur_encode_fragment_count(struct UrMultipartEncoder *handle
  * - `frame_buf` must point to `frame_buf_len` writable bytes (at least `FRAME_BUF_MAX_LEN`).
  * - `actual_len` must be writable and must not overlap `frame_buf`.
  */
-int shlosilo_ur_encode_next_cyclic(struct UrMultipartEncoder *handle,
+int shlosilo_ur_encode_next_cyclic(UrMultipartEncoder *handle,
                                    uint8_t *frame_buf,
                                    unsigned int frame_buf_len,
                                    unsigned int *actual_len);
@@ -1651,7 +1650,7 @@ int shlosilo_ur_encode_next_cyclic(struct UrMultipartEncoder *handle,
  *
  * - `handle` must be NULL or a handle previously returned by `shlosilo_ur_encode_begin` in caller workspace, freed exactly once, with no call on it in flight (including from interrupt context).
  */
-void shlosilo_ur_encode_free(struct UrMultipartEncoder *handle);
+void shlosilo_ur_encode_free(UrMultipartEncoder *handle);
 
 /**
  * R3: create a multipart decoder. Returns a handle on success, null on failure.
@@ -1785,7 +1784,7 @@ int shlosilo_ur_decode_uri_ffi(const char *uri,
 /**
  * R3/P0-C (2026-09-01): typed sign — vertical pass-through signing of the (type, payload) reassembled from multipart.
  * type_name must be a known signable UrTypeTag (Unknown/arbitrary strings are rejected);
- * payload budget = MULTIPART_PAYLOAD_MAX_LEN (16 KiB, aligned with the multipart reassembly cap).
+ * payload budget = MULTIPART_PAYLOAD_MAX_LEN (the profile-derived inbound reassembly cap).
  *
  * **Deprecated (Task 3, 2026-10-07)** — kept for one deprecation cycle for
  * existing C callers; new integrations use [`shlosilo_sign_session_ffi`]
@@ -1844,7 +1843,7 @@ int shlosilo_sign_typed_ffi(const char *type_name,
  *   another thread or an interrupt (forgebox signs across interrupt
  *   context). Free only after every sign call has returned.
  * - `type_name` / `payload` / `payload_len`: the typed UR face — identical
- *   budget + validation to the typed entry (payload ≤ 16 KiB)
+ *   budget + validation to the typed entry (payload ≤ the profile-derived inbound cap)
  * - `entropy_ptr` / `entropy_len`: §B.5 signing-randomness stream for the
  *   XMR path (misuse guard unchanged; BTC/ETH ignore it)
  * - `output_buf` / `output_buf_len` / `actual_len`: signature bytes out
@@ -1992,7 +1991,7 @@ int shlosilo_session_free_ffi(struct KeySession **session);
  *   **Lifetime rule**: the session must stay alive for the whole call; no
  *   concurrent free/use (including from interrupt context).
  * - `payload` / `payload_len`: the `xmr-output` UR payload bytes (the
- *   encrypted container as decoded from the UR), ≤ 16 KiB.
+ *   encrypted container as decoded from the UR), ≤ the profile-derived inbound cap.
  * - `entropy_ptr` / `entropy_len`: §B.5 signing-randomness stream for the
  *   export envelope + key-image signatures — REQUIRED for the XMR pairing
  *   path (< 16 B raises `EntropyInjectionInvalid` at the first RNG
@@ -2014,7 +2013,7 @@ int shlosilo_session_free_ffi(struct KeySession **session);
  * # Safety
  *
  * - `session` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
- * - `payload` must point to `payload_len` readable bytes (the xmr-output container, <= 16 KiB).
+ * - `payload` must point to `payload_len` readable bytes (the xmr-output container, within the profile-derived inbound payload cap).
  * - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
  * - `output_buf` must point to `output_buf_len` writable bytes.
  * - `ws` must point to `ws_len` writable bytes (`ws_len >=` the pairing workspace query) and must be **u128-aligned**: the CryptoNight scratch slot is carved at u128 alignment relative to the base and the core validates the absolute address. The address must stay stable for the call.

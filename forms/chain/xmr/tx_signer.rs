@@ -328,7 +328,8 @@ fn derive_output(
     amt_data[..6].copy_from_slice(b"amount");
     amt_data[6..].copy_from_slice(shared_key.expose());
     let amt_mask = zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&amt_data[..])?);
-    let mask8 = zeroize::Zeroizing::new(<[u8; 8]>::try_from(&amt_mask[..8]).unwrap());
+    let mut mask8 = zeroize::Zeroizing::new([0u8; 8]);
+    mask8.copy_from_slice(&amt_mask[..8]);
     let xor_val = u64::from_le_bytes(*mask8);
     let encrypted_amount = (dest.amount ^ xor_val).to_le_bytes();
 
@@ -699,7 +700,8 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     let single_sub_shape = num_std == 0 && num_sub == 1;
     let tx_pub_point = if single_sub_shape {
         // oracle: R = r·A_s (the single subaddress destination's spend pub)
-        r.mul_point(&single_dest_sub.expect("single subaddress dest classified"))?
+        let sub = single_dest_sub.ok_or_else(err)?;
+        r.mul_point(&sub)?
     } else {
         r.mul_basepoint()
     };
@@ -805,7 +807,9 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
                 ad[..6].copy_from_slice(b"amount");
                 ad[6..].copy_from_slice(shared_key.expose());
                 let h = crate::encoding::keccak256::hash(&ad[..])?;
-                let m8 = u64::from_le_bytes(h[..8].try_into().unwrap());
+                let mut m8 = [0u8; 8];
+                m8.copy_from_slice(&h[..8]);
+                let m8 = u64::from_le_bytes(m8);
                 (dest.amount ^ m8).to_le_bytes()
             };
             // stealth (change also outputs a one-time address) — audit #11 P1-03:
@@ -1211,7 +1215,9 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
         )?;
         // proof.bytes layout = pseudo_out(32) ‖ s[mixin+1] ‖ c1(32) ‖ D(32)
         let body = clsag_proof.wire_body();
-        assert!(body.len() <= CLSAG_WIRE_MAX, "clsag body over backing");
+        if body.len() > CLSAG_WIRE_MAX {
+            return Err(err());
+        }
         clsag_wire[i][..body.len()].copy_from_slice(body);
         clsag_wire_lens[i] = body.len();
         debug_assert_eq!(clsag_proof.to_bytes().len(), 32 + ring_lens[i] * 32 + 64);

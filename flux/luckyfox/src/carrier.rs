@@ -7255,9 +7255,10 @@ mod tests {
 
         let unsigned = include_bytes!("../../../tests/fixtures/xmr_stagenet_lab_unsigned.bin");
         // The recording the session is fed: the container's own UR fountain frames.
-        let mut encoder =
-            shlosilo::ur::ur_multipart::UrMultipartEncoder::new("xmr-txunsigned", unsigned, 200)
-                .expect("encoder");
+        let mut encoder = shlosilo::ur::ur_multipart::UrMultipartEncoder::<
+            { shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX },
+        >::new_with_cap("xmr-txunsigned", unsigned, 200)
+        .expect("encoder");
         let fragments = encoder.fragment_count();
         let mut recorded = String::new();
         for _ in 0..(2 * fragments + 2) {

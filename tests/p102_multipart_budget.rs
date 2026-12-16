@@ -17,8 +17,10 @@ use shlosilo::ur::ur_multipart::{UrMultipartDecoder, MULTIPART_PAYLOAD_MAX_LEN};
 #[test]
 fn p102_valid_multipart_roundtrip() {
     let payload: std::vec::Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
-    let mut enc =
-        shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", &payload, 200).unwrap();
+    let mut enc = shlosilo::ur::ur_multipart::UrMultipartEncoder::<
+        { shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX },
+    >::new_with_cap("bytes", &payload, 200)
+    .unwrap();
     let mut dec = UrMultipartDecoder::new();
     let n = enc.fragment_count();
     for _ in 0..n {
@@ -132,8 +134,10 @@ fn p102_typed_sign_over_budget_rejected() {
 #[test]
 fn p102_duplicate_frames_do_not_consume_budget() {
     let payload: std::vec::Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
-    let mut enc =
-        shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", &payload, 200).unwrap();
+    let mut enc = shlosilo::ur::ur_multipart::UrMultipartEncoder::<
+        { shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX },
+    >::new_with_cap("bytes", &payload, 200)
+    .unwrap();
     let mut dec = UrMultipartDecoder::new();
     let n = enc.fragment_count();
     // First pass: all frames
@@ -154,26 +158,26 @@ fn p102_duplicate_frames_do_not_consume_budget() {
 
 /// Legal sessions are not collateral damage when the retained budget nears its cap.
 ///
-/// The payload here is the largest one a *session* can actually complete: the
-/// fountain index domain (`MAX_SEQUENCE_COUNT = 256`) caps a message at 256 parts,
-/// so 200-byte parts top out at 51,200 B. `MULTIPART_PAYLOAD_MAX_LEN` (64 KiB) is the
-/// buffer budget, not the session budget - a 64 KiB message would need 328 parts and
-/// the encoder refuses it, which is the honest answer (B-7, 2026-11-15).
+/// The payload here is large enough to exercise the retained-byte budget. The
+/// profile-derived inbound cap and real decoder pools, not a historical 256-part
+/// literal, determine how many systematic frames can be retained.
 #[test]
 fn p102_max_payload_session_within_budget() {
-    // 250 parts x 200 B: the shell prefix and fragment rounding eat into the
-    // 256-part domain, so leave a little headroom rather than sit exactly on it.
+    // 250 parts x 200 B: stay below the profile-derived inbound domain while
+    // exercising the retained-byte budget.
     let payload: std::vec::Vec<u8> = vec![0u8; 250 * 200];
     assert!(payload.len() <= MULTIPART_PAYLOAD_MAX_LEN);
-    let mut enc =
-        shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", &payload, 200).unwrap();
+    let mut enc = shlosilo::ur::ur_multipart::UrMultipartEncoder::<
+        { shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX },
+    >::new_with_cap("bytes", &payload, 200)
+    .unwrap();
     let mut dec = UrMultipartDecoder::new();
     let n = enc.fragment_count();
     for _ in 0..n {
         let f = enc.next_frame().unwrap();
         assert!(
             dec.receive_frame(f.as_str()).is_ok(),
-            "16KiB payload must fit within 32KiB retained budget"
+            "profile-derived payload must fit within the retained-byte budget"
         );
     }
     assert!(dec.complete());

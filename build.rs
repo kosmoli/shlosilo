@@ -1,3 +1,5 @@
+#![allow(clippy::panic)]
+// Build-time profile validation intentionally panics; runtime forms are guarded by the no-panic gate.
 //! Build script: embed the current git short hash as SHLOSILO_BUILD_GIT so the
 //! smoke-test version line identifies the exact firmware build on-device
 //! (flash-verification discipline: the user reads one line to confirm which
@@ -99,10 +101,11 @@ const ROLES: &[&str] = &["delivery", "development", "test", "benchmark"];
 ///
 /// History: 1 = the original field set. 2 = `prims` and `capabilities_sha256` added (S9 batch C).
 /// 3 = `qr_profile` and `qr_profile_sha256` added (QR policy axis).
+/// 4 = `ur_source_fragments_max` split into inbound/outbound limits keys.
 /// The bump was missed when those fields landed, which left fingerprints from either side of that
 /// batch claiming the same schema while being incomparable - the exact failure this constant
 /// exists to prevent. See `shlosilo-设计-版本号体系-2026-11-29`.
-const BUILD_FINGERPRINT_SCHEMA: u32 = 3;
+const BUILD_FINGERPRINT_SCHEMA: u32 = 4;
 
 fn main() {
     let git_hash =
@@ -378,8 +381,8 @@ fn push_field(out: &mut String, name: &str, value: &str) {
 /// contain a newline):
 ///
 /// ```text
-/// shlosilo-build-fingerprint/3        <- schema/domain tag, always the first line
-/// schema_version=3
+/// shlosilo-build-fingerprint/4        <- schema/domain tag, always the first line
+/// schema_version=4
 /// limits_profile=<profile>
 /// limits.<KEY>=<value>                <- one line per limits key, ASCII-sorted by key
 /// chains=<canonical csv>              <- the ACTUAL compiled set ("none" if empty)
@@ -464,6 +467,10 @@ fn canonical_build_encoding(
 /// into the generated constants so tests derive the same ceiling instead of pinning a literal.
 const UR_FRAME_WRAPPER_CHARS: u64 = 32;
 
+/// Longest definite CBOR byte-string shell head (`0x5b` + 8-byte length).
+/// Single source for the generated `limits::MESSAGE_SHELL_MAX_LEN` projection.
+const UR_MESSAGE_SHELL_BYTES: u64 = 9;
+
 /// Platform resource profiles (`limits/<profile>.toml`) -> `$OUT_DIR/limits_generated.rs`.
 ///
 /// Selection: `SHLOSILO_LIMITS=<profile>`. A build for a bare-metal target MUST name
@@ -485,7 +492,8 @@ fn emit_limits(identity: &str, dirty_list: &str) {
         "ur_frame_chars",
         "ur_encode_fragment_len",
         "ur_inbound_fragment_max",
-        "ur_source_fragments_max",
+        "ur_inbound_fragments_max",
+        "ur_outbound_fragments_max",
         "review_lines_max",
         "eip712_types_max",
         "eip712_type_fields_max",
@@ -783,9 +791,9 @@ fn emit_limits(identity: &str, dirty_list: &str) {
         get("sign_ws_bp_chunk_max")
     );
 
-    // Cross-key sanity: the inbound payload ceiling cannot exceed what the part
-    // domain can deliver (255 parts' worth of the largest fragment we accept).
-    // Getting this wrong is how a device ends up collecting a payload it can never
+    // Cross-key sanity: the inbound payload ceiling cannot exceed what the
+    // profile-derived part domain and real decoder pools can deliver. Getting
+    // this wrong is how a device ends up collecting a payload it can never
     // assemble (B-7, 2026-11-15).
     // The outbound frame is spelled as bytewords (2 chars per byte) inside a
     // `ur:<type>/<n>-<m>/<text>` wrapper, and the buffer it lands in belongs to the carrier
@@ -811,19 +819,52 @@ fn emit_limits(identity: &str, dirty_list: &str) {
             "{path}: ur_inbound_fragment_max ({inbound_frag}) must be between ur_encode_fragment_len ({encode_fragment_len}) and 2048"
         );
     }
-    // The payload ceiling must be *reachable*: a 64 KiB payload at the configured fragment
-    // length needs ceil(payload/fragment) source fragments, and a profile that cannot
-    // represent that many cannot emit its own maximum (or decode a peer's real request).
-    let payload_max_pending = *values
-        .iter()
-        .find(|(k, _)| *k == "ur_payload_max")
-        .map(|(_, v)| v)
-        .expect("schema check above guarantees presence");
-    let needed_fragments = payload_max_pending.div_ceil(encode_fragment_len);
-    if needed_fragments > get("ur_source_fragments_max") {
+    // Both directions must be able to carry their own maximum wire message. The
+    // message includes the longest definite CBOR byte-string shell head. Outbound
+    // carries the signed artifact (request + signing headroom); inbound carries the
+    // peer request at the largest fragment the decoder accepts. Neither side may
+    // silently borrow the other's fragment-count capacity.
+    let outbound_needed =
+        (get("sign_output_bytes") + UR_MESSAGE_SHELL_BYTES).div_ceil(encode_fragment_len);
+    if outbound_needed > get("ur_outbound_fragments_max") {
         panic!(
-            "{path}: ur_payload_max ({payload_max_pending}) at ur_encode_fragment_len ({encode_fragment_len}) needs {needed_fragments} source fragments, but ur_source_fragments_max is {}",
-            get("ur_source_fragments_max")
+            "{path}: sign_output_bytes ({}) at ur_encode_fragment_len ({encode_fragment_len}) needs {outbound_needed} source fragments, but ur_outbound_fragments_max is {}",
+            get("sign_output_bytes"),
+            get("ur_outbound_fragments_max")
+        );
+    }
+    let inbound_needed = (get("ur_payload_max") + UR_MESSAGE_SHELL_BYTES).div_ceil(inbound_frag);
+    if inbound_needed > get("ur_inbound_fragments_max") {
+        panic!(
+            "{path}: ur_payload_max ({}) at ur_inbound_fragment_max ({inbound_frag}) needs {inbound_needed} source fragments, but ur_inbound_fragments_max is {}",
+            get("ur_payload_max"),
+            get("ur_inbound_fragments_max")
+        );
+    }
+    for pool in [
+        "ur_ws_decoded_slots",
+        "ur_ws_buffer_slots",
+        "ur_ws_queue_slots",
+    ] {
+        let slots = get(pool);
+        if inbound_needed > slots {
+            panic!(
+                "{path}: inbound wire message needs {inbound_needed} source fragments, but {pool} provides {slots} slots"
+            );
+        }
+    }
+    let inbound_cap = get("ur_inbound_fragments_max");
+    let received_slots = get("ur_ws_received_slots");
+    if inbound_cap > received_slots {
+        panic!(
+            "{path}: ur_inbound_fragments_max ({inbound_cap}) exceeds ur_ws_received_slots ({received_slots})"
+        );
+    }
+    for key in ["ur_inbound_fragments_max", "ur_outbound_fragments_max"] {
+        let cap = get(key);
+        assert!(
+            cap <= u64::from(u16::MAX),
+            "{path}: {key} ({cap}) exceeds the u16 fountain index domain"
         );
     }
     let payload_max = get("ur_payload_max");
@@ -964,6 +1005,10 @@ fn emit_limits(identity: &str, dirty_list: &str) {
         let name = key.to_uppercase();
         out.push_str(&format!("pub const {name}: usize = {value};\n"));
     }
+    out.push_str(&format!(
+        "/// Longest definite CBOR byte-string shell head (`0x5b` + 8-byte length).\n\
+         pub const MESSAGE_SHELL_MAX_LEN: usize = {UR_MESSAGE_SHELL_BYTES};\n"
+    ));
     // Derived, never configured twice.
     out.push_str(
         "pub const PSBT_MAPS_MIN: usize = 1 + BT_TX_INPUTS_MAX + BT_TX_OUTPUTS_MAX;\n\

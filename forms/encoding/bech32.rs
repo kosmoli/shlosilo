@@ -261,7 +261,8 @@ pub(crate) fn decode(s: &str) -> Result<(heapless::String<32>, heapless::Vec<u8,
     for b in lower_buf[..s.len()].iter_mut() {
         *b = b.to_ascii_lowercase();
     }
-    let s_lower = core::str::from_utf8(&lower_buf[..s.len()]).expect("ascii copy");
+    let s_lower = core::str::from_utf8(&lower_buf[..s.len()])
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
     let pos2 = s_lower
         .rfind('1')
         .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;

@@ -787,7 +787,10 @@ impl<'a> Parser<'a> {
             self.pos += 5;
             Ok(JsonValue::Bool(false))
         } else {
-            Err(JsonError::UnexpectedChar(self.peek().unwrap(), self.pos))
+            match self.peek() {
+                Some(c) => Err(JsonError::UnexpectedChar(c, self.pos)),
+                None => Err(JsonError::UnexpectedEnd),
+            }
         }
     }
 
@@ -1823,6 +1826,17 @@ mod tests {
         assert!(parse_json("{\"a\" \"b\"}").is_err());
         assert!(parse_json("[1, 2,").is_err());
         assert!(parse_json("{\"a\": 1} extra").is_err());
+    }
+
+    #[test]
+    fn json_parser_empty_bool_is_unexpected_end() {
+        let mut parser = Parser {
+            input: "",
+            pos: 0,
+            depth: 0,
+            nodes: 0,
+        };
+        assert!(matches!(parser.parse_bool(), Err(JsonError::UnexpectedEnd)));
     }
 
     /// parse_typed_data_v4 + signing_hash end-to-end (full JSON of EIP-712 Example.js)

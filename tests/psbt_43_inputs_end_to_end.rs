@@ -39,13 +39,14 @@ fn the_real_43_input_request_decodes_and_signs() {
     // Stay inside the device's inbound fragment ceiling; the exact value is a platform
     // profile number now, and the real peer (Sparrow) was measured at 80 B.
     let frag = core::cmp::min(400, shlosilo::limits::UR_INBOUND_FRAGMENT_MAX);
-    let mut enc =
-        shlosilo::ur::ur_multipart::UrMultipartEncoder::new("crypto-psbt", REAL_PSBT, frag)
-            .expect("encode");
+    let mut enc = shlosilo::ur::ur_multipart::UrMultipartEncoder::<
+        { shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX },
+    >::new_with_cap("crypto-psbt", REAL_PSBT, frag)
+    .expect("encode");
     let n = enc.fragment_count();
     assert!(
-        n <= shlosilo::limits::UR_SOURCE_FRAGMENTS_MAX,
-        "{n} fragments exceed the profile's source-fragment ceiling"
+        n <= shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX,
+        "{n} fragments exceed the profile's inbound source-fragment ceiling"
     );
     let frames: Vec<String> = (0..n).map(|_| enc.next_frame().expect("frame")).collect();
 

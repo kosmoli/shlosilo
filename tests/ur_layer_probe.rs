@@ -314,7 +314,13 @@ fn ur_layer_xmr_output_full_chain() {
 
     // ── (b) multipart 2-fragment form ─────────────────────────────────────
     println!("==== FORM B: multipart 2-fragment animation");
-    let mut enc = UrMultipartEncoder::new("xmr-output", &container, 128).expect("multipart encode");
+    let mut enc =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "xmr-output",
+            &container,
+            128,
+        )
+        .expect("multipart encode");
     let nfrag = enc.fragment_count();
     println!("    fragment_count={nfrag} (max_fragment_len=128)");
     let mut frames = Vec::new();
@@ -427,7 +433,11 @@ fn ur_layer_xmr_output_full_chain() {
                 p
             }),
             ("multipart", {
-                let mut e = UrMultipartEncoder::new("xmr-output", req, 128).unwrap();
+                let mut e = UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                    "xmr-output",
+                    req,
+                    128,
+                ).unwrap();
                 let mut fs = Vec::new();
                 for _ in 0..e.fragment_count() {
                     fs.push(e.next_frame().unwrap());
@@ -505,7 +515,13 @@ fn ur_layer_xmr_output_full_chain() {
 
         // 2026-10-12: the multipart encoder owns the shell -- feed the raw
         // container and the wire message IS the keystone CBOR bytes item.
-        let mut e = UrMultipartEncoder::new("xmr-output", &container, 128).unwrap();
+        let mut e =
+            UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "xmr-output",
+                &container,
+                128,
+            )
+            .unwrap();
         let mut fs = Vec::new();
         for _ in 0..e.fragment_count() {
             fs.push(e.next_frame().unwrap());
@@ -534,11 +550,17 @@ fn ur_layer_xmr_output_full_chain() {
         let uri = format!("ur:xmr-output/{body}");
         let (rc, _, _) = ffi_decode_single(&uri);
         println!(
-            "    2500B payload single-frame -> rc={rc} ({})  [multipart budget is 16 KiB]",
+            "    2500B payload single-frame -> rc={rc} ({})  [multipart budget is profile-derived]",
             shlosilo::ffi::error_code::describe(rc)
         );
-        // same big payload over multipart: decode fine, pairing sees it (budget = 16 KiB)
-        let mut e = UrMultipartEncoder::new("xmr-output", &big, 200).unwrap();
+        // same big payload over multipart: decode fine, pairing sees it (profile-derived budget)
+        let mut e =
+            UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "xmr-output",
+                &big,
+                200,
+            )
+            .unwrap();
         let mut fs = Vec::new();
         for _ in 0..e.fragment_count() {
             fs.push(e.next_frame().unwrap());

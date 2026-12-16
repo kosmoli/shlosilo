@@ -48,11 +48,13 @@ ur_encode_fragment_len = 580  # maximum outbound UR fragment cap (payload bytes 
 # Product density now pins exact versions instead of inferring them from frame length: D2 is
 # v10@2 px/module and D3 is v25@1 px/module in both approved profiles. The carousel test matrix
 # refuses v22 and checks every source frame, including the tail, against the selected tier.
-ur_inbound_fragment_max = 580  # arena slot width; must cover our own outbound fragment (the same
-# `Part` wire type carries both directions, and build.rs enforces inbound >= outbound). Measured
-# peer values stay small (Sparrow 80 B, Keystone 200), so this ceiling only ever widens what we
-# accept; it costs 256 slots x (580-256) B ~= 80 KiB of equation arena, trivial on this board.
-ur_source_fragments_max = 1024  # source fragments per session (u16 domain)
+ur_inbound_fragment_max = 580  # arena slot width; must cover our own outbound fragment width
+# (the same `Part` wire type carries both directions, and build.rs enforces
+# ur_inbound_fragment_max >= ur_encode_fragment_len). Measured peer values stay small
+# (Sparrow 80 B, Keystone 200), so this ceiling only ever widens what we accept; it
+# costs 256 slots x (580-256) B ~= 80 KiB of equation arena, trivial on this board.
+ur_inbound_fragments_max = 1024  # decoder source-fragment ceiling (u16 domain)
+ur_outbound_fragments_max = 1024  # encoder source-fragment ceiling (u16 domain)
 review_lines_max = 48  # review-page rows (paging budget; a 43-input PSBT needs > 16)
 eip712_types_max = 8  # EIP-712 type-table entries a request may declare (measured peak 4, Seaport)
 eip712_type_fields_max = 16  # fields one EIP-712 type may declare (measured peak 11, OrderComponents)

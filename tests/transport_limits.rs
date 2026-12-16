@@ -2,12 +2,11 @@
 //!
 //! ## What this pins
 //!
-//! 1. **Inbound** (wallet → device) is bounded by the fountain decoder's slot
-//!    count, not by memory: it completes at `decoded_count >= sequence_count`
-//!    with `UR_WS_DECODED_SLOTS = 256` slots and the sender's fragment length
-//!    (~65 B of data for the 130-character fragments the Cake family sends),
-//!    i.e. ~16 KiB. Raising that constant alone accepts frames that can never be
-//!    assembled.
+//! 1. **Inbound** (wallet → device) is bounded by the profile-derived fountain
+//!    pools (`decoded`/`buffer`/`queue`/`received`), inbound fragment width and
+//!    inbound fragment-count cap. It completes at `decoded_count >= sequence_count`;
+//!    the runtime guard refuses a first frame whose count cannot fit the actual
+//!    workspace instead of collecting a session that can never assemble.
 //! 2. **Outbound** (device → wallet) is bounded by the signed-artifact budget,
 //!    `SIGN_OUTPUT_BYTES = UR_PAYLOAD_MAX + 16 KiB`; the encoder may frame anything
 //!    the sign FFI can emit, while the decoder keeps the smaller inbound cap.
@@ -171,8 +170,8 @@ fn outbound_encoder_uses_the_signed_artifact_budget() {
     let encoder = UrMultipartEncoder::new("crypto-psbt", &payload, 200)
         .expect("a signed artifact at the FFI cap must be frameable");
     assert!(
-        encoder.fragment_count() <= shlosilo::limits::UR_SOURCE_FRAGMENTS_MAX,
-        "the outbound artifact must fit the profile's source-fragment domain"
+        encoder.fragment_count() <= shlosilo::limits::UR_OUTBOUND_FRAGMENTS_MAX,
+        "the outbound artifact must fit the profile's outbound source-fragment domain"
     );
 
     let too_large = vec![0u8; OUTBOUND + 1];
@@ -186,9 +185,16 @@ fn outbound_encoder_uses_the_signed_artifact_budget() {
 #[cfg(feature = "alloc-fallback")]
 #[test]
 fn inbound_decoder_keeps_the_transport_budget() {
-    let payload = vec![0u8; shlosilo::limits::UR_PAYLOAD_MAX + 1];
-    let mut encoder = UrMultipartEncoder::new("crypto-psbt", &payload, 200)
-        .expect("the outbound encoder accepts this signed-artifact-sized payload");
+    // payload + 9 is a legal wire message once the maximum CBOR shell is included.
+    // Start one byte beyond that so this fixture cannot be accepted by the new contract.
+    let payload = vec![0u8; shlosilo::limits::UR_PAYLOAD_MAX + 10];
+    let mut encoder =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "crypto-psbt",
+            &payload,
+            200,
+        )
+        .expect("the inbound-sized fixture encodes the over-budget request");
     let frame = encoder.next_frame().expect("one outbound frame");
 
     let mut decoder = UrMultipartDecoder::new();

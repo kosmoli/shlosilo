@@ -81,7 +81,13 @@ fn inbound_shell_and_bare_yield_same_container() {
     // Cake xmr-txunsigned quirk) is pinned by the real-cake frames regression
     // (tests/ur_layer_probe.rs, artifacts/frames.txt) and the unit cases above.
     {
-        let mut enc = UrMultipartEncoder::new("xmr-output", &container, 128).unwrap();
+        let mut enc =
+            UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+                "xmr-output",
+                &container,
+                128,
+            )
+            .unwrap();
         let mut frames = Vec::new();
         for _ in 0..enc.fragment_count() {
             frames.push(enc.next_frame().unwrap());
@@ -127,7 +133,13 @@ fn exhaustion_criterion_blocks_bare_misfire() {
     let uri = uri_of_wire("xmr-txunsigned", &bare);
     let d = ur_decode::decode(&uri).unwrap();
     assert_eq!(d.as_ref(), &bare[..], "single-frame exit must not misfire");
-    let mut enc = UrMultipartEncoder::new("xmr-txunsigned", &bare, 64).unwrap();
+    let mut enc =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "xmr-txunsigned",
+            &bare,
+            64,
+        )
+        .unwrap();
     let mut frames = Vec::new();
     for _ in 0..enc.fragment_count() {
         frames.push(enc.next_frame().unwrap());

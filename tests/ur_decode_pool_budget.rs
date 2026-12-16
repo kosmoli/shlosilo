@@ -18,11 +18,11 @@ fn the_dedup_key_is_fixed_width() {
     // 4 u64 words (32 B) + degree = 33 B, padded to 40 B, + 8 B for the Option
     // discriminant = 48 B. Against the 264 B `IdxSet` it replaces, 4,096 slots go from
     // 1,114,112 B to 196,608 B.
-    // Width follows the source-fragment ceiling: MAX_SEQUENCE_COUNT/64 words + degree.
+    // Width follows the inbound source-fragment ceiling: MAX_INBOUND_SEQUENCE_COUNT/64 words + degree.
     // At 1,024 fragments that is 16 words = 128 B (+8 B degree, +8 B Option) = 144 B, and
     // 4,096 slots cost 589,824 B - which is why the ceiling cannot be raised much further
     // without reworking this pool.
-    let cap = shlosilo::limits::UR_SOURCE_FRAGMENTS_MAX;
+    let cap = shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX;
     let expected = cap.div_ceil(64) * 8 + 16;
     let key = core::mem::size_of::<Option<IdxKey>>();
     assert!(
@@ -45,9 +45,11 @@ fn the_dedup_key_is_fixed_width() {
 #[cfg(feature = "chain-xmr")]
 #[test]
 fn the_decode_workspace_ratchet_only_moves_down() {
-    // Phase 6 raised the source-fragment ceiling to 1,024 so a real 61 KB request at
-    // 65 B/fragment (941 fragments) fits: 1,336,639 B. The meaningful bound is not an
-    // absolute number, though - the carrier frees the decode workspace before signing, so
+    // Phase 6 raised the source-fragment ceiling to 1,024. A real 61 KB request at
+    // 65 B/fragment implies 946 fragments including the 9 B shell: inside the count
+    // domain but above the 256-slot decoded/buffer/queue pools, so the runtime guard
+    // must refuse it on the first frame. The meaningful bound is not an absolute
+    // number, though - the carrier frees the decode workspace before signing, so
     // decode only has to stay under the sign peak to keep the lifecycle peak unchanged.
     let sign = shlosilo::business::sign::SignWsLayout::compute().total;
     let ws = ur_decode_ws_len();
@@ -66,10 +68,9 @@ fn the_decode_workspace_ratchet_only_moves_down() {
 
 #[test]
 fn the_dominant_cost_is_now_the_equation_arena() {
-    // After 5b the pools are metadata; the bytes are 256 equation slots x FRAGMENT_MAX
-    // (2,048 B) plus the message arena. Phase 5c lowers FRAGMENT_MAX from the profile,
-    // which is where the next megabyte-class saving lives - this pin keeps the accounting
-    // pointing at the real component.
+    // The equation arena is the profile's buffer-slot count times its inbound
+    // fragment width; the message arena uses the safe worst-case bound
+    // `max_message + UR_INBOUND_FRAGMENT_MAX - 1` for every accepted peer width.
     let equations =
         shlosilo::types::caps::UR_WS_BUFFER_SLOTS * shlosilo::limits::UR_INBOUND_FRAGMENT_MAX;
     assert!(
@@ -94,17 +95,21 @@ fn the_arena_slot_covers_what_we_send_and_what_peers_send() {
         inbound >= shlosilo::limits::UR_ENCODE_FRAGMENT_LEN,
         "inbound slot ({inbound}) is narrower than our outbound fragment"
     );
-    // Measured on device (pool #71, 2026-11-17): Sparrow sends **80 B** fragments, and both
-    // A/B arms reported `frag 80`. Cake is ~65 B. Keystone's default max_fragment_length is
-    // 200, so the ceiling has to clear that with margin - 256 does (3.2x the measured peer).
-    assert!(
-        inbound >= 200,
-        "inbound slot ({inbound}) would reject a Keystone-default fragment"
-    );
-    assert!(
-        inbound >= 2 * 80,
-        "inbound slot ({inbound}) leaves no margin over the measured 80 B peer"
-    );
+    // Measured production peers send 65–80 B fragments and Keystone defaults to
+    // 200 B. tiny-test is the minimum-resource face and deliberately keeps a
+    // 64 B arena; wider peer frames must fail closed before latching.
+    if shlosilo::limits::PROFILE == "tiny-test" {
+        assert_eq!(inbound, 64, "tiny-test keeps its minimum 64 B arena slot");
+    } else {
+        assert!(
+            inbound >= 200,
+            "inbound slot ({inbound}) would reject a Keystone-default fragment"
+        );
+        assert!(
+            inbound >= 2 * 80,
+            "inbound slot ({inbound}) leaves no margin over the measured 80 B peer"
+        );
+    }
     assert!(inbound <= 2048, "beyond the wire type's capacity");
 }
 
@@ -112,11 +117,14 @@ fn the_arena_slot_covers_what_we_send_and_what_peers_send() {
 fn the_dedup_key_keeps_set_identity_not_sequence_identity() {
     // Same set, built from a different ordering of the same indices, must compare equal
     // (the decoder asks "have I seen this combination", not "which frame").
-    let a = IdxKey::from_indexes(&[7, 3, 200]);
-    let b = IdxKey::from_indexes(&[200, 7, 3]);
+    let cap = shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX;
+    let high = (cap - 1) as u16;
+    let other = high - 1;
+    let a = IdxKey::from_indexes(&[7, 3, high]);
+    let b = IdxKey::from_indexes(&[high, 7, 3]);
     assert_eq!(a, b);
     // A different set of the same degree must not collide.
-    let c = IdxKey::from_indexes(&[7, 3, 201]);
+    let c = IdxKey::from_indexes(&[7, 3, other]);
     assert_ne!(a, c);
     // Degree is part of the key: a subset is not a duplicate.
     let d = IdxKey::from_indexes(&[7, 3]);

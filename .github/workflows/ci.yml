@@ -39,9 +39,14 @@ jobs:
         run: bash scripts/check_locks.sh
       # forms/ is shared by every carrier: a panic there kills all of them, and a
       # capacity failure is recoverable (the wallet can spend fewer coins). Panic
-      # macros are budget 0; unwrap/expect are ratcheted in the script.
+      # macros are budget 0; unwrap/expect have fixed upper bounds in the script.
       - name: no-panic gate (forms/ production code)
         run: python3 scripts/check_no_panic.py
+      # Explicit panic! only; assertions/unwrap/expect remain guarded by the Python scanner.
+      - name: no-panic explicit panic! lint (forms runtime, default)
+        run: cargo clippy --offline -p shlosilo --lib --no-deps -- -D clippy::panic
+      - name: no-panic explicit panic! lint (forms runtime, all features)
+        run: cargo clippy --offline -p shlosilo --lib --all-features --no-deps -- -D clippy::panic
       # FFI graded audit F-1: no FFI entry may construct a slice from an unbounded
       # caller length (a `c_uint` claim exceeds isize::MAX on 32-bit targets).
       - name: FFI raw-slice length gate
@@ -55,6 +60,8 @@ jobs:
         run: bash scripts/check_xmr_review_profiles.sh
       - name: QR profiles (LuckyFox schema, identity, and negative cases)
         run: bash scripts/check_qr_profiles.sh
+      - name: Directional UR caps (independent sizing and reachability)
+        run: bash scripts/check_directional_caps.sh
       - name: Format
         run: cargo fmt --all -- --check
       # Audit #15 P1-01/P1-02: the previous gate only built the default feature

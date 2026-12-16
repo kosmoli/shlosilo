@@ -57,13 +57,10 @@ const SPARROW_ENTROPY: [u8; 16] = [
 /// at 80 B) and inside the profile's arena slot width (`limits::UR_INBOUND_FRAGMENT_MAX`).
 const IN_FRAG: usize = 200;
 
-/// Payload bytes per inbound frame for the 61 KB fixture — and the reason it is not 200.
-///
-/// The fountain fragment domain is `limits::UR_WS_DECODED_SLOTS` (256) fragments per
-/// session, so 61,138 B needs >= 239 B per frame. 200 B would ask for 306 fragments and the
-/// decoder refuses the session (it never assembles); 256 B — the profile's inbound slot
-/// width — gives 239. That is a property of the peer's fragmentation choice, not of the
-/// carrier, and it is why `tests/psbt_43_inputs_end_to_end.rs` also uses 256.
+/// Payload bytes per inbound frame for the 61 KB fixture. The profile-derived
+/// inbound fragment width keeps the request within the inbound cap and real
+/// decoder pools; this is a property of the peer's fragmentation choice, not of
+/// the carrier.
 const IN_FRAG_43: usize = shlosilo::limits::UR_INBOUND_FRAGMENT_MAX;
 
 /// Payload bytes per outbound frame: the profile's own outbound number.
@@ -94,10 +91,16 @@ fn seed() -> [u8; 64] {
 
 /// The request as a peer would animate it: one `ur:` frame per line.
 ///
-/// `UrMultipartEncoder::new`'s allocating `next_frame` is the *peer's* convenience path
-/// here — the peer is not under test, the carrier is.
+/// The fixture is explicitly inbound-sized so carrier input cannot borrow
+/// outbound fragment capacity.
 fn request_frames(payload: &[u8], frag: usize) -> Vec<String> {
-    let mut enc = UrMultipartEncoder::new("crypto-psbt", payload, frag).expect("encode request");
+    let mut enc =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "crypto-psbt",
+            payload,
+            frag,
+        )
+        .expect("encode request");
     let count = enc.fragment_count();
     assert!(
         count <= shlosilo::limits::UR_WS_DECODED_SLOTS,

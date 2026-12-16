@@ -29,9 +29,9 @@ fn err() -> ShlosiloError {
 /// covers that plus ~one export record of headroom (~102 B/record). Beyond
 /// this the SINGLE-FRAME path is capped by QR physics anyway (one QR's
 /// alphanumeric capacity ≈ 4296 chars ≈ 2145 B of bytewords payload), so
-/// larger messages legitimately travel the multipart path (whose caps are
-/// the 16 KiB-class `ur_multipart` constants) — raising this constant further
-/// would only grow buffers, not capability.
+/// larger messages legitimately travel the multipart path (whose inbound cap is
+/// the profile-derived `UR_PAYLOAD_MAX` / `MULTIPART_PAYLOAD_MAX_LEN`) — raising
+/// this constant further would only grow buffers, not capability.
 pub const UR_PAYLOAD_MAX_LEN: usize = 2176;
 /// Full URI upper bound: prefix + bytewords(payload+crc32) ≈ 2×payload + header
 pub const UR_URI_MAX_LEN: usize = 8192;

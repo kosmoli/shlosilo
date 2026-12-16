@@ -763,9 +763,10 @@ mod tests {
 
     #[test]
     fn pre_ur_hook_receives_the_current_solved_count() {
-        let mut encoder =
-            shlosilo::ur::ur_multipart::UrMultipartEncoder::new("crypto-account", b"Ten chars!", 4)
-                .expect("encoder");
+        let mut encoder = shlosilo::ur::ur_multipart::UrMultipartEncoder::<
+            { shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX },
+        >::new_with_cap("crypto-account", b"Ten chars!", 4)
+        .expect("encoder");
         let p1 = encoder.next_frame().expect("p1");
         let p2 = encoder.next_frame().expect("p2");
         let _p3 = encoder.next_frame().expect("p3");
@@ -841,8 +842,10 @@ mod tests {
     #[test]
     fn consumed_text_never_reaches_ur_parsing() {
         let frames = fixture_frames();
-        let mut single =
-            shlosilo::ur::ur_multipart::UrMultipartEncoder::new("bytes", b"x", 4).unwrap();
+        let mut single = shlosilo::ur::ur_multipart::UrMultipartEncoder::<
+            { shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX },
+        >::new_with_cap("bytes", b"x", 4)
+        .unwrap();
         let single = single.next_frame().unwrap();
         let mut texts = vec![Some(frames[0].clone()), Some(single)];
         texts.extend(frames[1..].iter().cloned().map(Some));

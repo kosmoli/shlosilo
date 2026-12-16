@@ -45,7 +45,12 @@ fn encode_wallet_request_frames() {
     );
 
     // Multipart: the shape a wallet sends (and the carrier's fountain path receives).
-    let mut encoder = UrMultipartEncoder::new(&type_name, &container, fragment_len)
+    let mut encoder =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            &type_name,
+            &container,
+            fragment_len,
+        )
         .expect("multipart encoder over the container");
     let fragments = encoder.fragment_count();
     let mut frames = Vec::with_capacity(fragments);

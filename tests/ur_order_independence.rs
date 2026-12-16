@@ -11,7 +11,13 @@ use shlosilo::ur::ur_multipart::{UrMultipartDecoder, UrMultipartEncoder};
 
 fn gen_frames() -> Vec<String> {
     let payload: Vec<u8> = (0..2052u32).map(|i| (i % 251) as u8).collect();
-    let mut enc = UrMultipartEncoder::new("xmr-txunsigned", &payload, 130).expect("encoder");
+    let mut enc =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "xmr-txunsigned",
+            &payload,
+            130,
+        )
+        .expect("encoder");
     let n = enc.fragment_count();
     let mut out = Vec::with_capacity(2 * n + 2);
     for _ in 0..(2 * n + 2) {

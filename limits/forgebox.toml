@@ -25,7 +25,8 @@ xmr_inputs_max = 16  # XMR inputs the signer's fixed tables hold (stack-sized un
 ur_frame_chars = 1024  # chars a rendered frame may occupy: the C carrier's frame buffer (firmware/web/*.h FRAME_MAX)
 ur_encode_fragment_len = 200  # outbound UR fragment (bytes of payload per frame)
 ur_inbound_fragment_max = 256  # arena slot width; measured peer value = 80 B (Sparrow, 2026-11-17), Keystone default 200
-ur_source_fragments_max = 1024  # source fragments per session (u16 domain)
+ur_inbound_fragments_max = 1024  # decoder source-fragment ceiling (u16 domain)
+ur_outbound_fragments_max = 1024  # encoder source-fragment ceiling (u16 domain)
 review_lines_max = 32  # review-page rows (paging budget; a 43-input PSBT needs > 16)
 eip712_types_max = 8  # EIP-712 type-table entries a request may declare (measured peak 4, Seaport)
 eip712_type_fields_max = 16  # fields one EIP-712 type may declare (measured peak 11, OrderComponents)

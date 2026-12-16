@@ -35,7 +35,12 @@ const ROWS: usize = 6;
 fn frames_file(name: &str) -> PathBuf {
     use shlosilo::ur::ur_multipart::UrMultipartEncoder;
     let mut encoder =
-        UrMultipartEncoder::new("xmr-txunsigned", LAB_UNSIGNED, 200).expect("encoder");
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "xmr-txunsigned",
+            LAB_UNSIGNED,
+            200,
+        )
+        .expect("encoder");
     let fragments = encoder.fragment_count();
     let mut text = String::new();
     for _ in 0..(2 * fragments + 2) {

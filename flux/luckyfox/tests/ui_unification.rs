@@ -76,7 +76,12 @@ fn btc_request() -> TempRequest {
         "the documented Sparrow fixture must not be replaced silently"
     );
     let mut encoder =
-        UrMultipartEncoder::new("crypto-psbt", SPARROW_PSBT, 200).expect("crypto-psbt encoder");
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "crypto-psbt",
+            SPARROW_PSBT,
+            200,
+        )
+        .expect("crypto-psbt encoder");
     let fragments = encoder.fragment_count();
     assert!(
         fragments > 1,
@@ -98,7 +103,12 @@ fn eth_request() -> TempRequest {
 
 fn typed_data_request_fixture(label: &str, json: &str) -> TempRequest {
     let payload = typed_data_request(json);
-    let mut encoder = UrMultipartEncoder::new("eth-sign-request", &payload, 200)
+    let mut encoder =
+        UrMultipartEncoder::<{ shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX }>::new_with_cap(
+            "eth-sign-request",
+            &payload,
+            200,
+        )
         .expect("eth-sign-request encoder");
     let fragments = encoder.fragment_count();
     assert!(

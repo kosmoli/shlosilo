@@ -10,11 +10,11 @@
 [limits]
 bt_tx_inputs_max = 2  # BTC PSBT inputs the wire model holds (hard cap; over-cap -> BufferTooSmall)
 bt_tx_outputs_max = 2  # BTC PSBT outputs the wire model holds
-ur_ws_decoded_slots = 8  # UR fountain decoded-part slots (1 per part; part domain bound)
-ur_ws_buffer_slots = 8  # UR fountain work-buffer slots
-ur_ws_queue_slots = 8  # UR fountain cascade-queue slots
-ur_ws_received_slots = 32  # UR received-sequence slots (fountain sequence space)
-ur_payload_max = 1920  # <= decoded_slots x 240 B (the assembler's own bound)
+ur_ws_decoded_slots = 32  # minimum-resource arena; maximum 64 B wire message needs 31 systematic fragments
+ur_ws_buffer_slots = 32  # one work slot per possible inbound source fragment
+ur_ws_queue_slots = 32  # cascade queue covers the 31-fragment maximum wire message
+ur_ws_received_slots = 32  # inbound fragment cap is 32; keep the received domain exact
+ur_payload_max = 1920  # <= decoded_slots x 64 B (the assembler's own bound)
 sign_ws_bp_chunk_max = 4  # BP+ multiexp chunk terms ceiling (runtime knob clamps to this)
 sign_bp_chunk_terms = 4  # BP+ multiexp chunk terms this carrier asks for (per-call value on the straus scratch; <= sign_ws_bp_chunk_max)
 pairing_records_max = 4  # XMR pairing: key-image records per response (mirrors the Rust ceiling)
@@ -25,8 +25,9 @@ xmr_inputs_max = 4  # XMR inputs the signer's fixed tables hold (stack-sized unt
 ur_frame_chars = 160  # chars a rendered frame may occupy: test profile: no carrier; the minimum that holds ur_encode_fragment_len as
 # bytewords + wrapper
 ur_encode_fragment_len = 64  # outbound UR fragment (bytes of payload per frame)
-ur_inbound_fragment_max = 64  # arena slot width; measured peer value = 80 B (Sparrow, 2026-11-17), Keystone default 200
-ur_source_fragments_max = 32  # source fragments per session (u16 domain)
+ur_inbound_fragment_max = 64  # minimum-resource arena; wider peer frames are rejected before latching
+ur_inbound_fragments_max = 32  # decoder source-fragment ceiling (u16 domain)
+ur_outbound_fragments_max = 287  # ceil((1920 + 16384 + 9) / 64): full signed-artifact wire message is reachable
 review_lines_max = 8  # review-page rows (paging budget; a 43-input PSBT needs > 16)
 eip712_types_max = 8  # EIP-712 type-table entries a request may declare (measured peak 4, Seaport)
 eip712_type_fields_max = 16  # fields one EIP-712 type may declare (measured peak 11, OrderComponents)

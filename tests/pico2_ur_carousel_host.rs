@@ -7,7 +7,9 @@
 //!
 //! 1. a real device-signed txset (3986 B - deliberately past the ~2953 B
 //!    single-frame QR ceiling) encodes into a well-formed frame sequence;
-//! 2. the core decoder reassembles the frames back to the exact payload;
+//! 2. the core decoder reassembles the frames back to the exact payload; the
+//!    fixture encoder is explicitly inbound-sized even though the device's
+//!    production carousel uses the outbound-default constructor;
 //! 3. the frame set is dumped to /tmp/pico2_ur_frames.txt so an
 //!    INDEPENDENT QR scanner (zxing, via the bench script
 //!    `flux/pico2/bench/ur_frames_check.py`) can verify every frame
@@ -28,9 +30,10 @@ fn ur_carousel_frames_roundtrip_real_signed_txset() {
         "fixture must exceed the single-frame v40/ECC-L byte ceiling for this test to mean anything"
     );
 
-    let mut enc =
-        shlosilo::ur::ur_multipart::UrMultipartEncoder::new("xmr-txunsigned", &payload, 200)
-            .expect("encoder");
+    let mut enc = shlosilo::ur::ur_multipart::UrMultipartEncoder::<
+        { shlosilo::limits::UR_INBOUND_FRAGMENTS_MAX },
+    >::new_with_cap("xmr-txunsigned", &payload, 200)
+    .expect("encoder");
     let total = enc.fragment_count();
     assert!(total > 1, "a multi-frame payload is required");
 
