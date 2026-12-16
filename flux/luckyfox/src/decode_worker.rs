@@ -37,6 +37,18 @@ fn decoded_payload(result: &rxing::RXingResult) -> Zeroizing<Vec<u8>> {
 const DECODE_DOWNSAMPLE_MIN_WIDTH: u32 = 1280;
 const DECODE_DOWNSAMPLE_MIN_HEIGHT: u32 = 720;
 
+fn decode_geometry(width: u32, height: u32) -> (u32, u32) {
+    if width >= DECODE_DOWNSAMPLE_MIN_WIDTH
+        && height >= DECODE_DOWNSAMPLE_MIN_HEIGHT
+        && width.is_multiple_of(2)
+        && height.is_multiple_of(2)
+    {
+        (width / 2, height / 2)
+    } else {
+        (width, height)
+    }
+}
+
 fn downsample2_average(plane: &[u8], width: u32, height: u32, scratch: &mut Vec<u8>) {
     let out_width = width / 2;
     let out_height = height / 2;
@@ -64,11 +76,11 @@ fn downsample2_average(plane: &[u8], width: u32, height: u32, scratch: &mut Vec<
 /// real 1920x1080 phone-screen frame that ZXing-C++ and Hybrid both read; the captured frame is
 /// pinned by `decode_symbol_reads_a_real_phone_frame_with_local_thresholding`.
 ///
-/// Large even-sized frames are box-downsampled over their **entire** area. Cropping to the
-/// centre would be faster still, but it silently removes targets the operator can see in the
-/// viewfinder. Odd dimensions fall back to full-resolution decode rather than dropping the last
-/// row or column. The scratch buffer belongs to the scan session, so the hot path allocates once,
-/// not per capture.
+/// Test reference for the pre-optimization decode path: it preserves the optional
+/// whole-frame downsample and then calls the fixed-geometry decoder. Production
+/// [`DecodeWorker::new`] downsamples in [`DecodeWorker::submit_latest`] and calls
+/// [`decode_symbol_at_geometry`] directly.
+#[cfg(test)]
 pub(super) fn decode_symbol_with_scratch(
     plane: &[u8],
     width: u32,
@@ -79,16 +91,31 @@ pub(super) fn decode_symbol_with_scratch(
     if plane.len() != expected_len {
         return None;
     }
-    let source = if width >= DECODE_DOWNSAMPLE_MIN_WIDTH
-        && height >= DECODE_DOWNSAMPLE_MIN_HEIGHT
-        && width.is_multiple_of(2)
-        && height.is_multiple_of(2)
-    {
+    let (decode_width, decode_height) = decode_geometry(width, height);
+    if (decode_width, decode_height) != (width, height) {
         downsample2_average(plane, width, height, scratch);
-        Luma8Source::new_with_slice(scratch, width / 2, height / 2).ok()?
+        // The downsampled plane is the scratch buffer itself; fixed-geometry decoding does not
+        // need a second scratch allocation.
+        let mut fixed_scratch = Vec::new();
+        decode_symbol_at_geometry(scratch, decode_width, decode_height, &mut fixed_scratch)
     } else {
-        Luma8Source::new_with_slice(plane, width, height).ok()?
-    };
+        decode_symbol_at_geometry(plane, width, height, scratch)
+    }
+}
+
+/// Decode a plane whose geometry has already been selected. `scratch` is accepted only to keep
+/// the worker decoder signature uniform; fixed-geometry decoding never writes it.
+fn decode_symbol_at_geometry(
+    plane: &[u8],
+    width: u32,
+    height: u32,
+    _scratch: &mut Vec<u8>,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let expected_len = usize::try_from(width.checked_mul(height)?).ok()?;
+    if plane.len() != expected_len {
+        return None;
+    }
+    let source = Luma8Source::new_with_slice(plane, width, height).ok()?;
     let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(source));
     // The crate's own defaults plus the two hints, in one initializer: a reassignment after
     // `default()` would be the same value with one more way to go wrong.
@@ -120,6 +147,7 @@ fn decode_symbol(plane: &[u8], width: u32, height: u32) -> Option<Zeroizing<Vec<
 
 pub(super) struct DecodeJob {
     frame_no: usize,
+    preprocess_ms: u128,
     plane: Zeroizing<Vec<u8>>,
 }
 
@@ -138,6 +166,9 @@ struct WorkerAnswer {
 }
 
 pub(super) struct DecodeWorker {
+    width: u32,
+    height: u32,
+    frame_len: usize,
     jobs: Option<SyncSender<DecodeJob>>,
     answers: Receiver<WorkerAnswer>,
     free: Option<Zeroizing<Vec<u8>>>,
@@ -149,7 +180,7 @@ const DECODE_STACK_BYTES: usize = 512 * 1024;
 impl DecodeWorker {
     pub(super) fn new(width: u32, height: u32) -> io::Result<Self> {
         Self::with_decoder(width, height, |plane, width, height, scratch| {
-            decode_symbol_with_scratch(plane, width, height, scratch)
+            decode_symbol_at_geometry(plane, width, height, scratch)
         })
     }
 
@@ -157,15 +188,25 @@ impl DecodeWorker {
     where
         F: Fn(&[u8], u32, u32, &mut Vec<u8>) -> Option<Zeroizing<Vec<u8>>> + Send + 'static,
     {
-        let plane_len = width.checked_mul(height).ok_or_else(|| {
+        let frame_len = width.checked_mul(height).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "decode geometry overflows u32")
         })?;
-        if plane_len == 0 {
+        if frame_len == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "decode geometry must be nonzero",
             ));
         }
+        let frame_len = usize::try_from(frame_len).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "decode geometry does not fit in usize",
+            )
+        })?;
+        let (decode_width, decode_height) = decode_geometry(width, height);
+        let plane_len = decode_width.checked_mul(decode_height).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "decode geometry overflows u32")
+        })?;
         let plane_len = usize::try_from(plane_len).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -182,8 +223,8 @@ impl DecodeWorker {
                 let mut scratch = Zeroizing::new(Vec::new());
                 for job in job_rx {
                     let started = Instant::now();
-                    let payload = decoder(&job.plane, width, height, &mut scratch);
-                    let decode_ms = started.elapsed().as_millis();
+                    let payload = decoder(&job.plane, decode_width, decode_height, &mut scratch);
+                    let decode_ms = job.preprocess_ms + started.elapsed().as_millis();
                     let answer = WorkerAnswer {
                         plane: job.plane,
                         outcome: DecodeOutcome {
@@ -198,6 +239,9 @@ impl DecodeWorker {
                 }
             })?;
         Ok(Self {
+            width,
+            height,
+            frame_len,
             jobs: Some(job_tx),
             answers: answer_rx,
             free,
@@ -209,17 +253,25 @@ impl DecodeWorker {
         let Some(mut buffer) = self.free.take() else {
             return false;
         };
-        if buffer.len() != plane.len() {
+        if plane.len() != self.frame_len {
             self.free = Some(buffer);
             return false;
         }
-        buffer.copy_from_slice(plane);
+        let preprocess_started = Instant::now();
+        let (decode_width, decode_height) = decode_geometry(self.width, self.height);
+        if (decode_width, decode_height) != (self.width, self.height) {
+            downsample2_average(plane, self.width, self.height, &mut buffer);
+        } else {
+            buffer.copy_from_slice(plane);
+        }
+        let preprocess_ms = preprocess_started.elapsed().as_millis();
         let Some(jobs) = &self.jobs else {
             self.free = Some(buffer);
             return false;
         };
         match jobs.try_send(DecodeJob {
             frame_no,
+            preprocess_ms,
             plane: buffer,
         }) {
             Ok(()) => true,
@@ -268,6 +320,286 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "worker timed out");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn worker_allocates_the_existing_decode_geometry_for_large_even_frames() {
+        let cases = [
+            (1280u32, 720u32, 640u32, 360u32),
+            (1920u32, 1080u32, 960u32, 540u32),
+        ];
+        for (width, height, decode_width, decode_height) in cases {
+            let worker = DecodeWorker::with_decoder(width, height, |_, _, _, _| None).unwrap();
+            let free = worker.free.as_ref().expect("snapshot buffer is allocated");
+            assert_eq!(
+                free.len(),
+                (decode_width * decode_height) as usize,
+                "{width}x{height} snapshot must use the decoder's effective geometry"
+            );
+        }
+    }
+
+    #[test]
+    fn submit_latest_downsamples_large_even_frames_into_the_reused_decode_buffer() {
+        let width = 1280u32;
+        let height = 720u32;
+        let first = (0..width as usize * height as usize)
+            .map(|index| ((index * 37 + index / width as usize * 17) % 256) as u8)
+            .collect::<Vec<_>>();
+        let second = first
+            .iter()
+            .map(|pixel| pixel.wrapping_add(1))
+            .collect::<Vec<_>>();
+        let mut expected_first = Vec::new();
+        downsample2_average(&first, width, height, &mut expected_first);
+        let mut expected_second = Vec::new();
+        downsample2_average(&second, width, height, &mut expected_second);
+
+        let (plane_tx, plane_rx) = mpsc::channel();
+        let (scratch_tx, scratch_rx) = mpsc::channel();
+        let decoder = move |plane: &[u8], width: u32, height: u32, scratch: &mut Vec<u8>| {
+            let scratch_before = (scratch.len(), scratch.capacity());
+            let payload = decode_symbol_with_scratch(plane, width, height, scratch);
+            plane_tx
+                .send((plane.as_ptr() as usize, plane.to_vec(), width, height))
+                .expect("decoder plane signal");
+            scratch_tx
+                .send((scratch_before, (scratch.len(), scratch.capacity())))
+                .expect("decoder scratch signal");
+            payload
+        };
+        let mut worker = DecodeWorker::with_decoder(width, height, decoder).unwrap();
+        let buffer_capacity = worker
+            .free
+            .as_ref()
+            .expect("snapshot buffer is allocated")
+            .capacity();
+        let mut previous_pointer = None;
+
+        for (frame_no, plane, expected) in
+            [(1, &first, &expected_first), (2, &second, &expected_second)]
+        {
+            assert!(worker.submit_latest(frame_no, plane));
+            assert_eq!(await_outcome(&mut worker).frame_no, frame_no);
+            let (pointer, actual, decode_width, decode_height) = plane_rx
+                .recv_timeout(TEST_TIMEOUT)
+                .expect("decoder receives the downsampled plane");
+            assert_eq!(
+                actual.as_slice(),
+                expected.as_slice(),
+                "frame {frame_no} must contain the existing full-frame 2x average"
+            );
+            assert_eq!(
+                (decode_width, decode_height),
+                (width / 2, height / 2),
+                "frame {frame_no} must reach the decoder at its effective geometry"
+            );
+            let (scratch_before, scratch_after) = scratch_rx
+                .recv_timeout(TEST_TIMEOUT)
+                .expect("decoder reports scratch usage");
+            assert_eq!(
+                scratch_before,
+                (0, 0),
+                "frame {frame_no} starts without scratch"
+            );
+            assert_eq!(
+                scratch_after,
+                (0, 0),
+                "frame {frame_no} must not downsample again inside the worker"
+            );
+            if let Some(previous) = previous_pointer {
+                assert_eq!(pointer, previous, "downsampled snapshot buffer is reused");
+            }
+            previous_pointer = Some(pointer);
+            let free = worker.free.as_ref().expect("snapshot buffer is returned");
+            assert_eq!(free.len(), expected.len());
+            assert_eq!(free.capacity(), buffer_capacity);
+        }
+    }
+
+    #[test]
+    fn decode_symbol_at_geometry_does_not_downsample_again_or_touch_scratch() {
+        for (width, height) in [(1280u32, 720u32), (1920u32, 1080u32)] {
+            let plane = vec![128u8; width as usize * height as usize];
+            let sentinel = [0xa5; 7];
+            let mut scratch = sentinel.to_vec();
+            assert_eq!(
+                decode_symbol_at_geometry(&plane, width, height, &mut scratch),
+                None
+            );
+            assert_eq!(
+                scratch, sentinel,
+                "{width}x{height} is already decode geometry; scratch must stay untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn worker_fixed_geometry_decoder_gets_one_downsample_and_empty_scratch() {
+        for (width, height, decode_width, decode_height) in [
+            (2560u32, 1440u32, 1280u32, 720u32),
+            (3840u32, 2160u32, 1920u32, 1080u32),
+        ] {
+            let plane = (0..width as usize * height as usize)
+                .map(|index| ((index * 37 + index / width as usize * 17) % 256) as u8)
+                .collect::<Vec<_>>();
+            let mut expected = Vec::new();
+            downsample2_average(&plane, width, height, &mut expected);
+            let (observed_tx, observed_rx) = mpsc::channel();
+            let decoder = move |plane: &[u8], width: u32, height: u32, scratch: &mut Vec<u8>| {
+                let scratch_before = (scratch.len(), scratch.capacity());
+                let payload = decode_symbol_at_geometry(plane, width, height, scratch);
+                observed_tx
+                    .send((
+                        plane.to_vec(),
+                        width,
+                        height,
+                        scratch_before,
+                        (scratch.len(), scratch.capacity()),
+                    ))
+                    .expect("fixed-geometry decoder observation");
+                payload
+            };
+            let mut worker = DecodeWorker::with_decoder(width, height, decoder).unwrap();
+            assert!(worker.submit_latest(1, &plane));
+            assert_eq!(await_outcome(&mut worker).frame_no, 1);
+            let (actual, actual_width, actual_height, scratch_before, scratch_after) = observed_rx
+                .recv_timeout(TEST_TIMEOUT)
+                .expect("fixed-geometry decoder receives one downsample");
+            assert_eq!(
+                actual, expected,
+                "{width}x{height} must be halved exactly once"
+            );
+            assert_eq!((actual_width, actual_height), (decode_width, decode_height));
+            assert_eq!(scratch_before, (0, 0));
+            assert_eq!(
+                scratch_after,
+                (0, 0),
+                "{width}x{height} fixed-geometry decode must not allocate scratch"
+            );
+        }
+    }
+
+    #[test]
+    fn worker_new_downsamples_2560_and_3840_frames_exactly_once() {
+        let payload = vec![0x5a; 500];
+        let (symbol, symbol_width, symbol_height) = binary_qr_y_plane_at_scale(&payload, 3);
+        for (width, height, upscale) in [(2560u32, 1440u32, 2usize), (3840u32, 2160u32, 4usize)] {
+            let mut frame = vec![255u8; width as usize * height as usize];
+            for y in 0..symbol_height as usize {
+                for x in 0..symbol_width as usize {
+                    let pixel = symbol[y * symbol_width as usize + x];
+                    for dy in 0..upscale {
+                        let target = (y * upscale + dy) * width as usize + x * upscale;
+                        frame[target..target + upscale].fill(pixel);
+                    }
+                }
+            }
+            let mut worker = DecodeWorker::new(width, height).unwrap();
+            assert!(worker.submit_latest(1, &frame));
+            let outcome = await_outcome(&mut worker);
+            assert_eq!(
+                outcome.payload.as_deref().map(Vec::as_slice),
+                Some(payload.as_slice()),
+                "{width}x{height} must decode after exactly one 2x downsample"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_ms_includes_job_preprocess_time() {
+        let decoder =
+            |_: &[u8], _: u32, _: u32, _: &mut Vec<u8>| Some(Zeroizing::new(b"done".to_vec()));
+        let mut worker = DecodeWorker::with_decoder(4, 4, decoder).unwrap();
+        let plane = worker.free.take().expect("snapshot buffer is allocated");
+        assert_eq!(plane.len(), 16);
+        let jobs = worker.jobs.take().expect("job sender is available");
+        jobs.send(DecodeJob {
+            frame_no: 7,
+            preprocess_ms: 123,
+            plane,
+        })
+        .expect("direct decode job sends");
+        drop(jobs);
+
+        let outcome = await_outcome(&mut worker);
+        assert_eq!(outcome.frame_no, 7);
+        assert_eq!(
+            outcome.payload.as_deref().map(Vec::as_slice),
+            Some(&b"done"[..])
+        );
+        assert!(
+            outcome.decode_ms >= 123,
+            "worker must add job.preprocess_ms to its decode elapsed, got {}",
+            outcome.decode_ms
+        );
+    }
+
+    #[test]
+    fn submit_latest_preserves_small_and_odd_frame_geometry_and_bytes() {
+        for (width, height) in [
+            (4u32, 4u32),
+            (1279u32, 719u32),
+            (1281u32, 720u32),
+            (1280u32, 721u32),
+            (1281u32, 721u32),
+        ] {
+            let plane = (0..width as usize * height as usize)
+                .map(|index| ((index * 29 + 7) % 256) as u8)
+                .collect::<Vec<_>>();
+            let (plane_tx, plane_rx) = mpsc::channel();
+            let decoder = move |plane: &[u8], width: u32, height: u32, _: &mut Vec<u8>| {
+                plane_tx
+                    .send((plane.to_vec(), width, height))
+                    .expect("decoder plane signal");
+                Some(Zeroizing::new(vec![plane[0]]))
+            };
+            let mut worker = DecodeWorker::with_decoder(width, height, decoder).unwrap();
+            assert_eq!(
+                worker
+                    .free
+                    .as_ref()
+                    .expect("snapshot buffer is allocated")
+                    .len(),
+                plane.len(),
+                "{width}x{height} keeps its full-resolution snapshot"
+            );
+            assert!(worker.submit_latest(1, &plane));
+            assert_eq!(await_outcome(&mut worker).frame_no, 1);
+            let (actual, decode_width, decode_height) = plane_rx
+                .recv_timeout(TEST_TIMEOUT)
+                .expect("decoder receives the unchanged plane");
+            assert_eq!(actual, plane, "{width}x{height} bytes must not change");
+            assert_eq!(
+                (decode_width, decode_height),
+                (width, height),
+                "{width}x{height} must keep its original decode geometry"
+            );
+        }
+    }
+
+    #[test]
+    fn submit_latest_rejects_wrong_large_plane_length_without_consuming_buffer() {
+        let width = 1280u32;
+        let height = 720u32;
+        let mut worker = DecodeWorker::with_decoder(width, height, |_, _, _, _| None).unwrap();
+        assert!(!worker.submit_latest(1, &vec![0; width as usize * height as usize - 1]));
+        assert!(worker.submit_latest(2, &vec![0; width as usize * height as usize]));
+        assert_eq!(await_outcome(&mut worker).frame_no, 2);
+    }
+
+    #[test]
+    fn worker_new_keeps_the_real_phone_decode_result_at_the_same_effective_geometry() {
+        let frame = include_bytes!("../tests/fixtures/qr-phone-gain174-1920x1080.raw");
+        let expected = decode_symbol(frame, 1920, 1080).expect("real phone QR decodes directly");
+        let mut worker = DecodeWorker::new(1920, 1080).unwrap();
+        assert!(worker.submit_latest(1, frame));
+        let outcome = await_outcome(&mut worker);
+        assert_eq!(outcome.frame_no, 1);
+        assert_eq!(
+            outcome.payload.as_deref().map(Vec::as_slice),
+            Some(expected.as_slice())
+        );
     }
 
     #[test]
@@ -468,6 +800,10 @@ mod tests {
 
     /// Render a binary QR payload into a grayscale camera-like Y plane.
     fn binary_qr_y_plane(payload: &[u8]) -> (Vec<u8>, u32, u32) {
+        binary_qr_y_plane_at_scale(payload, 4)
+    }
+
+    fn binary_qr_y_plane_at_scale(payload: &[u8], scale: i32) -> (Vec<u8>, u32, u32) {
         use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
 
         let mut data = vec![0u8; Version::MAX.buffer_len()];
@@ -486,8 +822,7 @@ mod tests {
         .expect("binary QR encodes");
 
         const QUIET: i32 = 4;
-        const SCALE: i32 = 4;
-        let width = (symbol.size() + QUIET * 2) * SCALE;
+        let width = (symbol.size() + QUIET * 2) * scale;
         let height = width;
         let mut plane = vec![255u8; (width * height) as usize];
         for y in 0..symbol.size() {
@@ -495,10 +830,10 @@ mod tests {
                 if !symbol.get_module(x, y) {
                     continue;
                 }
-                for dy in 0..SCALE {
-                    for dx in 0..SCALE {
-                        let px = (QUIET + x) * SCALE + dx;
-                        let py = (QUIET + y) * SCALE + dy;
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let px = (QUIET + x) * scale + dx;
+                        let py = (QUIET + y) * scale + dy;
                         plane[(py * width + px) as usize] = 0;
                     }
                 }
