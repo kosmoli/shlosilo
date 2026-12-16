@@ -2,7 +2,7 @@
 
 Date: 2026-12-16
 
-Status: D1 removal and QR profile axis approved; directional cap split pending re-confirmation after correcting the current LuckyFox cap to 1024/1024
+Status: D1 removal, QR profile axis, and directional cap split approved; LuckyFox uses inbound/outbound = 1024/1024
 
 Scope: LuckyFox QR controls, build declarations, UR fountain capacity sizing
 
@@ -29,7 +29,7 @@ The product density set is exactly D2 and D3. `DensityLevel::L1` is removed from
 
 LuckyFox uses `inbound = 1024` and `outbound = 1024`. The decoder workspace remains sized by the inbound cap. The fountain encoder and its alias sampler become const-generic over the outbound cap, so outbound policy changes no longer resize decoder pools.
 
-There is no current LuckyFox memory saving because both caps are 1024. The value is architectural: a future QR profile can change outbound capacity without changing the inbound decoder budget. The earlier 4096/1024 and 43 KiB saving claim was based on a misread of the committed profile and is withdrawn.
+There is no current LuckyFox memory saving because both caps are 1024. The value is architectural: a future QR profile can change outbound capacity without changing the inbound decoder budget. The earlier 4096/1024 and 43 KiB saving claim was based on a misread of the committed profile and is withdrawn. Existing decode-pool budget tests and the 1.4 MB ratchet remain unchanged except for renaming the constant they inspect; this refactor must not relax them.
 
 ### D3 — Add a named QR profile axis
 
@@ -112,7 +112,7 @@ Making `flux/shell` chain-neutral is an independent follow-up, not part of Task 
 
 ## Build Identity
 
-`BUILD_FINGERPRINT_SCHEMA` moves from 2 to 3. The canonical encoding adds:
+`BUILD_FINGERPRINT_SCHEMA` moves from 2 to 3 for the QR profile axis. The directional cap split then moves it from 3 to 4 because the canonical limits key set changes: `ur_source_fragments_max` is replaced by `ur_inbound_fragments_max` and `ur_outbound_fragments_max`. The canonical encoding adds:
 
 ```text
 qr_profile=<name|none>
