@@ -88,6 +88,22 @@ impl Pools {
         }
     }
 
+    /// Bytes a freshly allocated pool holds, computed without allocating it.
+    ///
+    /// The camera transport uses this for its startup memory report while the pools themselves
+    /// live only for one scan. Keep the lengths aligned with [`Pools::new`].
+    pub fn layout_bytes() -> usize {
+        let layout = UrDecodeWsLayout::compute();
+        core::mem::size_of::<Option<usize>>() * caps::UR_WS_DECODED_SLOTS
+            + core::mem::size_of::<Option<(IdxSet, usize)>>() * caps::UR_WS_BUFFER_SLOTS
+            + core::mem::size_of::<Option<usize>>() * caps::UR_WS_QUEUE_SLOTS
+            + core::mem::size_of::<Option<IdxKey>>() * caps::UR_WS_RECEIVED_SLOTS
+            + (layout.equations - layout.message)
+            + (layout.index_scratch - layout.equations)
+            + core::mem::size_of::<u16>() * source_fragments_max()
+            + (layout.handle - layout.scratch)
+    }
+
     /// Bytes these pools hold (the memory a device carrier would put in statics).
     pub fn total_bytes(&self) -> usize {
         let kv = core::mem::size_of::<Option<(IdxSet, usize)>>();
@@ -1358,6 +1374,11 @@ mod tests {
         assert!(is_multipart("UR:CRYPTO-PSBT/109-2/LPCSJ"));
         assert!(!is_multipart("ur:scrypt"));
         assert!(!is_multipart("http://example.com/x"));
+    }
+
+    #[test]
+    fn pool_layout_bytes_match_an_allocated_pool() {
+        assert_eq!(Pools::layout_bytes(), Pools::new().total_bytes());
     }
 
     #[test]

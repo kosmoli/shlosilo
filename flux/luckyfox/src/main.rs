@@ -38,10 +38,10 @@
 //! * No arguments, or `--product`, runs the product loop. MAIN offers `K1 EXPORT K2 CAMERA`;
 //!   K1 opens export (scanning a seed plate first only when no session is live) and K2 scans a
 //!   request for signing. `--seed-hex` and `--in` are rejected in this mode. Panel, keys, camera
-//!   and sensor open once; the workspace is allocated once and entropy is read once; exchange
-//!   legs retain their key session, key images and deduplication history. A signed artifact is
-//!   held until the session is dropped, then shown on an operator-paced carousel (`cycles = 0`).
-//!   `--identity` remains the diagnostic identity page.
+//!   and sensor open once; the workspace is allocated per session and entropy is read once;
+//!   exchange legs retain their key session, key images and deduplication history. A signed
+//!   artifact is held until the session is dropped, then shown on an operator-paced carousel
+//!   (`cycles = 0`). `--identity` remains the diagnostic identity page.
 //! * `--product-dry-run SCRIPT` runs the same product loop, review/sign path, teardown and UR
 //!   rendering on a host with no panel, keys, camera, sensor or `/dev/hwrng`; entropy comes
 //!   directly from `/dev/urandom`. Its line-oriented ASCII script supplies independent FIFO
@@ -209,7 +209,7 @@ use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_shell::flow::ReviewLayout;
 use shlosilo_flux_shell::{
     run_once, run_once_single_with_history, Carrier, ExchangeHistory, Page, ShellConfig,
-    ShellError, ShellKeys, SingleOutcome, WireView,
+    ShellError, ShellKeys, SingleOutcome, WireView, WorkspaceSizes,
 };
 use zeroize::Zeroizing;
 
@@ -1430,7 +1430,8 @@ fn review(options: &Options) -> Result<ExitCode, String> {
     Ok(flow_exit_code(&result, carrier.emitted(), carrier.emits()))
 }
 
-/// The default product loop: one camera, one workspace and one entropy read for the whole run.
+/// The default product loop: one camera and one entropy read for the whole run; the shell
+/// workspace is allocated lazily per retained session and released on teardown.
 ///
 /// A key session survives exchange legs, but never survives a return to MAIN or an error. The
 /// shell's signed artifact is deferred until that session has been dropped, so key material and
@@ -1473,13 +1474,14 @@ fn run_product_loop(
     mut carrier: LuckyFoxCarrier,
     entropy: Zeroizing<[u8; entropy::ENTROPY_LEN]>,
 ) -> Result<ExitCode, String> {
-    let mut memory = ShellMemory::new();
+    let mut memory: Option<ShellMemory> = None;
     let mut session: Option<KeySession> = None;
     let mut ki_count = 0usize;
     let mut history = ExchangeHistory::default();
     let mut state = ProductUiState::new();
     state.wire_view = options.wire_view;
     let mut rendered_page: Option<ProductPage> = None;
+    let workspace = WorkspaceSizes::compute();
 
     if carrier.is_dry_run() {
         eprintln!(
@@ -1487,9 +1489,9 @@ fn run_product_loop(
              pairing retention {} records; no hardware opened",
             options.rows,
             carrier.request_pool_bytes(),
-            memory.total_bytes(),
-            memory.sign_ws_len(),
-            memory.pairing_ki_len(),
+            workspace.total_bytes(),
+            workspace.sign_ws,
+            workspace.pairing_ki,
         );
     } else {
         eprintln!(
@@ -1501,9 +1503,9 @@ fn run_product_loop(
             options.height,
             options.rows,
             carrier.request_pool_bytes(),
-            memory.total_bytes(),
-            memory.sign_ws_len(),
-            memory.pairing_ki_len(),
+            workspace.total_bytes(),
+            workspace.sign_ws,
+            workspace.pairing_ki,
         );
     }
 
@@ -1698,9 +1700,15 @@ fn run_product_loop(
                             // The scan page already carries forms' fixed failure words.
                             enter_product_error(&mut carrier, &mut state, false);
                         } else if carrier.scan_stopped() {
-                            // Handling the plate replaced the session inside the scanner. None of
-                            // the old session's retained state may cross into the new one.
-                            clear_product_retention(&mut memory, &mut ki_count, &mut history);
+                            // Handling the plate replaced the session inside the scanner. Wipe
+                            // and drop the old workspace, then reset its retention state before
+                            // the new session can allocate or reuse anything.
+                            if let Some(old_memory) = memory.as_mut() {
+                                old_memory.clear_pairing_ki();
+                            }
+                            drop(memory.take());
+                            ki_count = 0;
+                            history.clear();
                             carrier.discard_deferred_emit();
                             // `plate_imported` selected Scan for a sign plate and ExportList for
                             // an export plate; keep that choice and let the next loop present it.
@@ -1721,6 +1729,7 @@ fn run_product_loop(
                     let emits_before = carrier.emits();
                     let result = match session.as_ref() {
                         Some(key_session) => {
+                            let memory = memory.get_or_insert_with(ShellMemory::new);
                             let config = ShellConfig {
                                 keys: ShellKeys::Session(key_session),
                                 network: options.network,
@@ -1824,7 +1833,7 @@ fn run_product_loop(
         }
     })();
     // Every early return and key-read error leaves through here. KeySession's drop zeroizes
-    // its seed, but the retained key-image pool is ordinary storage and must be wiped explicitly.
+    // its seed, and taking the workspace releases every session-owned span immediately.
     teardown_product(
         &mut session,
         &mut memory,
@@ -1991,32 +2000,26 @@ fn enter_product_error(carrier: &mut LuckyFoxCarrier, state: &mut ProductUiState
     }
 }
 
-/// Clear state that belongs to a retained pairing session, but keep its allocated spans.
-fn clear_product_retention(
-    memory: &mut ShellMemory,
-    ki_count: &mut usize,
-    history: &mut ExchangeHistory,
-) {
-    memory.clear_pairing_ki();
-    *ki_count = 0;
-    history.clear();
-}
-
-/// Drop the key session before wiping the key images and history that belonged to it.
+/// Drop the key session before releasing its workspace and resetting retention state.
 fn clear_product_session(
     session: &mut Option<KeySession>,
-    memory: &mut ShellMemory,
+    memory: &mut Option<ShellMemory>,
     ki_count: &mut usize,
     history: &mut ExchangeHistory,
 ) {
     drop(session.take());
-    clear_product_retention(memory, ki_count, history);
+    if let Some(session_memory) = memory.as_mut() {
+        session_memory.clear_pairing_ki();
+    }
+    drop(memory.take());
+    *ki_count = 0;
+    history.clear();
 }
 
 /// The one teardown path for every non-signing exit from a retained session.
 fn teardown_product(
     session: &mut Option<KeySession>,
-    memory: &mut ShellMemory,
+    memory: &mut Option<ShellMemory>,
     ki_count: &mut usize,
     history: &mut ExchangeHistory,
     carrier: &mut LuckyFoxCarrier,
@@ -2636,7 +2639,7 @@ mod tests {
             std::collections::VecDeque::new(),
             std::collections::VecDeque::new(),
         );
-        let mut memory = ShellMemory::new();
+        let mut memory = Some(ShellMemory::new());
         let mut session =
             Some(KeySession::from_entropy(&[0x11; 16], &[]).expect("valid test entropy"));
         let mut ki_count = 3;
@@ -2660,12 +2663,32 @@ mod tests {
         );
 
         assert!(session.is_none(), "teardown drops the key session");
+        assert!(memory.is_none(), "teardown releases the session workspace");
         assert_eq!(ki_count, 0, "teardown clears retained key images");
         assert!(history.is_empty(), "teardown clears exchange history");
         assert!(
             !carrier.has_deferred_emit(),
             "teardown discards any deferred artifact"
         );
+    }
+
+    #[test]
+    fn clear_product_session_releases_shell_memory_and_resets_retention() {
+        let mut memory = Some(ShellMemory::new());
+        let expected_bytes = memory.as_ref().expect("allocated session").total_bytes();
+        let mut session =
+            Some(KeySession::from_entropy(&[0x11; 16], &[]).expect("valid test entropy"));
+        let mut ki_count = 3;
+        let mut history = ExchangeHistory::default();
+
+        clear_product_session(&mut session, &mut memory, &mut ki_count, &mut history);
+
+        assert!(session.is_none(), "clear drops the key session");
+        assert!(memory.is_none(), "clear releases the session workspace");
+        assert_eq!(ki_count, 0, "clear resets retained key images");
+        assert!(history.is_empty(), "clear resets exchange history");
+        let reallocated = memory.get_or_insert_with(ShellMemory::new);
+        assert_eq!(reallocated.total_bytes(), expected_bytes);
     }
 
     #[test]

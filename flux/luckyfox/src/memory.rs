@@ -2,15 +2,16 @@
 //!
 //! `flux/shell` allocates nothing: `run_once` borrows a [`Workspaces`] and every buffer forms
 //! needs is carved from it (`WorkspaceSizes::compute` reads the sizes out of forms' own
-//! layout numbers). Something has to own that memory, and on a device it is the carrier's
-//! statics — this is the same thing with a `Vec` per span, allocated once at start-up.
+//! layout numbers). Something has to own that memory. The one-shot review flow allocates one
+//! owner at start-up; the product loop allocates it lazily for a retained session and drops it
+//! on teardown.
 //!
 //! # Why this is not a field of the carrier
 //!
 //! `run_once(&mut carrier, &config, &mut workspaces)` borrows both at the same time, so a
 //! workspace living *inside* the carrier could not be lent to the call that also borrows the
-//! carrier. The owner therefore sits next to the carrier and outlives one run — which is also
-//! the shape a device build wants (the arena is a static, not a local).
+//! carrier. The owner therefore sits next to the carrier for the duration of a session — which
+//! is also the shape a device build wants (the arena is a static, not a local).
 //!
 //! # The retention pool
 //!

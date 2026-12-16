@@ -14,9 +14,9 @@
 //!   (see [`Carrier::action`]).
 //! * **Transport.** Two of them, behind [`Transport`]: `--in` reads a file of `ur:` frames
 //!   ([`crate::request::RequestSource`]) and `--scan` reads them off the camera in front of the
-//!   operator ([`BoardScan`]). Both end in [`crate::scan::assemble`], over pools this carrier
-//!   allocates once, so the two transports can never disagree about which frames form one
-//!   message or which words a failure gets.
+//!   operator ([`BoardScan`]). Both end in [`crate::scan::assemble`], over pools allocated
+//!   per scan, so the two transports can never disagree about which frames form one message or
+//!   which words a failure gets.
 //! * **Its own memory.** The seven spans the shell borrows are [`crate::memory::ShellMemory`],
 //!   owned next to the carrier (the borrow rule of `run_once` is why it cannot be *inside*
 //!   it). The last of them, the key-image retention pool, is what carries a pairing leg's
@@ -899,7 +899,7 @@ fn draw_scan_product(
 /// artifact, carousel — is identical for both, and a second carrier would be a second place for
 /// the review flow to drift. The camera arm owns what only a camera needs: the capture node, the
 /// sensor node its exposure loop writes, the controller's state (which has to survive between
-/// captures), the assembler's pools, and the scan page's sticky failure.
+/// captures), and the scan page's sticky failure. Decoder pools are local to each scan.
 enum Transport {
     /// `--in`: a file of `ur:` frames, decoded by [`crate::request`].
     File(RequestSource),
@@ -918,8 +918,6 @@ enum Transport {
         /// downsample and binarize arrays inline (~10 KB), and an enum whose other variant is a
         /// `PathBuf` would otherwise be sized by the picture.
         preview: Box<Preview>,
-        /// The fountain decoder's pools, allocated once (they are the bulk of a scan's memory).
-        pools: Pools,
         /// The scan page's state, which outlives a session.
         page: ScanPage,
         /// How often a capture is submitted for decoding (`--decode-every`) — a submission
@@ -1470,7 +1468,6 @@ impl LuckyFoxCarrier {
                 camera,
                 sensor: controls,
                 preview: Box::new(preview),
-                pools: Pools::new(),
                 page: ScanPage::default(),
                 decode_every: options.decode_every.max(1),
             },
@@ -1852,15 +1849,16 @@ impl LuckyFoxCarrier {
         self.emitted_count
     }
 
-    /// Bytes the UR decode pools hold (the memory a device build would put in statics).
+    /// Bytes the UR decode pools hold for one scan (the memory a device build would put in
+    /// statics). The camera reports the layout without allocating pools; each scan owns them
+    /// only until [`LuckyFoxCarrier::stage_scan_with_product`] returns.
     ///
     /// On the run line next to the shell's workspace total, because a carrier has to be able
-    /// to say what its run costs — the two numbers together are the M2 memory story. Both
-    /// transports own a [`Pools`] of the same shape, so the number is comparable between them.
+    /// to say what its run costs — the two numbers together are the M2 memory story.
     pub fn request_pool_bytes(&self) -> usize {
         match &self.transport {
             Transport::File(source) => source.pool_bytes(),
-            Transport::Camera { pools, .. } => pools.total_bytes(),
+            Transport::Camera { .. } => Pools::layout_bytes(),
         }
     }
 
@@ -2008,7 +2006,6 @@ impl LuckyFoxCarrier {
             camera,
             sensor,
             preview,
-            pools,
             page,
             decode_every,
         } = &mut self.transport
@@ -2022,6 +2019,9 @@ impl LuckyFoxCarrier {
             return;
         };
 
+        // The decoder pools are the bulk of a scan's memory. Keep them in this call's scope so
+        // every ending, including a worker-start failure, releases them before the next screen.
+        let mut pools = Pools::new();
         let outcome = {
             let mut frames = match BoardScan::new(BoardScanArgs {
                 camera,
@@ -2039,7 +2039,7 @@ impl LuckyFoxCarrier {
                     return;
                 }
             };
-            let outcome = scan::assemble(pools, &mut frames);
+            let outcome = scan::assemble(&mut pools, &mut frames);
             // The session's last act, while it still holds the glass: a failure stays on the
             // page, with its reason, after the loop that produced it is gone.
             if let Outcome::Failed { words } = &outcome {
