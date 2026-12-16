@@ -22,7 +22,7 @@ Add a continuation gesture that exists only for the `xmr-keyimage` carousel:
 xmr-keyimage carousel
   ├─ K2 short press ──> Next ──> ContinueScan ──> SCAN(unsigned transaction)
   ├─ K1+K2 chord ─────> Chord ─> ContinueScan ──> SCAN(unsigned transaction)
-  ├─ K1 hold >= 2 s ───> Cancel ─> MAIN + zeroize
+  ├─ K1 hold >= 700 ms ─> Cancel ─> MAIN + zeroize
   └─ K1 short press ──> ignored
 ```
 

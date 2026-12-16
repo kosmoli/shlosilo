@@ -505,7 +505,7 @@ and static-text timing knob.
 
 The approved profiles start at **D3 / S2 / Density**; the carrier initializes this shared
 runtime selection from the generated profile defaults. Short actions are recognized on
-`Released` below the 2000 ms hold threshold, never on `Pressed`; chord/hold events own and
+`Released` below the 700 ms hold threshold, never on `Pressed`; chord/hold events own and
 swallow their releases. QR pages have no persistent key hints; control changes briefly
 replace the QR with a full-screen transient text page.
 
@@ -524,7 +524,8 @@ helper; speed and mode are no-ops on the static page. Product board playback nev
 legacy `AnyKey` or chord-dismissal exit: long K1 returns
 `CarouselExit::Cancel`, and long K2 on `KeyImages` returns `CarouselExit::Next`. Product
 carousels settle both keys before drawing, draining stale single-key releases and holds with
-a 2500 ms deadline; an unsettled start returns presentation failure before any frame is drawn.
+a 1200 ms deadline (`CANCEL_HOLD_MS` 700 ms + `SETTLE_KEYS_MS` 500 ms); an unsettled start
+returns presentation failure before any frame is drawn.
 `present_export_ur` therefore reports `false`, `flush_deferred_emit` returns `None`, and the
 product loop enters its error path with zero frames and an untouched panel. The same settle
 runs after a product exit, and an unsafe `Next` handoff is downgraded to `Cancel`. Legacy
@@ -706,8 +707,8 @@ product UR screens use the control table above instead.
 | K1 tap | `Prev` | back |
 | K2 tap | `Next` | forward |
 | both keys down within **80 ms** | `Confirm` | confirming must not be reachable by one stray press; a human two-finger press measured 31 ms apart |
-| K1 held **>= 2000 ms** | `Cancel` | above the measured tap (433–447 ms) and deliberate hold (1288–1717 ms); reported at the threshold, not on release |
-| K2 held **>= 2000 ms** | `KeyImages` QR Continue; no-op elsewhere | `K2Hold` is reported and owns the release |
+| K1 held **>= 700 ms** | `Cancel` | above the measured taps (K1 433–447 ms, K2 434–587 ms) with about 110 ms margin; the earlier 1288–1717 ms deliberate holds now trigger hold; reported at the threshold, not on release |
+| K2 held **>= 700 ms** | `KeyImages` QR Continue; no-op elsewhere | `K2Hold` is reported and owns the release |
 
 A chord, K1Hold, or K2Hold owns its release, so one gesture can never produce two actions.
 A chord keeps ownership through partial releases and re-presses until both keys are up.
@@ -1020,10 +1021,20 @@ fee. Txid:
 
 | gesture | what happens | why |
 |---|---|---|
-| **K1 or K2 tap** (under 2000 ms) | writes the current frame's **bare Y plane** to the next slot and shows `shot N ok` for two seconds | aiming takes both hands, so the press an operator makes without looking has to be the one they want most often |
-| **K1 held >= 2000 ms** | the preview ends (exit 0) | above the measured 433-587 ms tap and the measured 1288-1717 ms deliberate hold, so neither a tap nor a firm press ends an aiming session |
-| **K2 held >= 2000 ms** | complete no-op: `K2Hold` is ignored and its release is swallowed | K2's long-hold action is not wired, so it must neither take a shot nor end preview |
-| **both keys within 80 ms** | the preview ends (exit 0) | a two-finger press is what it takes to reach the chord window, so a stray touch cannot |
+| **K1 or K2 tap** (under 700 ms) | diagnostic `--preview` writes the current frame's **bare Y plane** to the next slot and shows `shot N ok` for two seconds | the measured 433–587 ms taps remain shots with about 110 ms margin |
+| **K1 held >= 700 ms** | diagnostic `--preview` ends (exit 0) | unified with product and review pages; the earlier 1288–1717 ms deliberate holds now trigger hold |
+| **K2 held >= 700 ms** | complete no-op: `K2Hold` is ignored and its release is swallowed | K2's long-hold action is not wired, so it must neither take a shot nor end diagnostic preview |
+| **both keys within 80 ms** | diagnostic `--preview` ends (exit 0) | a two-finger press is what it takes to reach the chord window, so a stray touch cannot |
+
+This shutter table belongs only to diagnostic `--preview`. Product's scan preview has no
+short-press action; its footer is only `HOLD K1=HOME`, so the 700 ms change does not introduce a
+short-press/stall interaction there.
+
+The diagnostic shutter still has a real boundary risk: writing the 2.07 MB Y plane plus flush has
+stalled the preview loop by about 300 ms. A physical 433–587 ms tap can therefore be sampled as
+733–887 ms, crossing the unified 700 ms threshold. K1 can exit, and K2's shot can be swallowed by
+`K2Hold`. The host boundary regression records this case; it does **not** eliminate the risk.
+Real-device A/B verification is still required.
 
 The files are a ring of eight under `--shots` (default `/root/lfx-bringup/shots`, created if it is
 missing): `shutter_0000.raw` … `shutter_0007.raw`, each exactly `width * height` bytes — 2,073,600

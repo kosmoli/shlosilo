@@ -10,7 +10,7 @@
 //! * **Pixels.** The rows of a page are produced by [`crate::layout`] and painted here; the
 //!   geometry (a 2x title row, 1x body rows, `n/m` on the footer row) is this carrier's
 //!   because the glass is.
-//! * **Keys.** K1 = Prev, K2 = Next, both within 80 ms = Confirm, K1 held 2000 ms = Cancel
+//! * **Keys.** K1 = Prev, K2 = Next, both within 80 ms = Confirm, K1 held 700 ms = Cancel
 //!   (see [`Carrier::action`]).
 //! * **Transport.** Two of them, behind [`Transport`]: `--in` reads a file of `ur:` frames
 //!   ([`crate::request::RequestSource`]) and `--scan` reads them off the camera in front of the
@@ -3214,8 +3214,8 @@ impl Carrier for LuckyFoxCarrier {
     /// | K1 down and up (tap) | [`Action::Prev`] |
     /// | K2 down and up (tap) | [`Action::Next`] |
     /// | both keys down within 80 ms | [`Action::Confirm`] |
-    /// | K1 held for 2000 ms | [`Action::Cancel`] |
-    /// | K2 held for 2000 ms | no action (temporary; [`crate::keys::Input::K2Hold`] is ignored) |
+    /// | K1 held for 700 ms | [`Action::Cancel`] |
+    /// | K2 held for 700 ms | no action (temporary; [`crate::keys::Input::K2Hold`] is ignored) |
     ///
     /// K1 is the back/abort key and K2 the forward/confirm key; the chord exists because
     /// confirming is the one action that must not be reachable by a single stray press, and
@@ -4556,9 +4556,12 @@ mod tests {
     }
 
     fn product_hold_samples(key: KeyState) -> Vec<KeyState> {
-        let mut samples = Vec::with_capacity(212);
+        // The scripted settle loop advances one sample per 10 ms step. Keep enough held samples
+        // to cross the hold threshold, but few enough to drain before the 1200 ms settle deadline.
+        let held_samples = CANCEL_HOLD_MS as usize / 10 + 10;
+        let mut samples = Vec::with_capacity(held_samples + 2);
         samples.push(KeyState::default());
-        samples.extend(vec![key; 210]);
+        samples.extend(vec![key; held_samples]);
         samples.push(KeyState::default());
         samples
     }

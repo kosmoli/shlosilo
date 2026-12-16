@@ -131,9 +131,11 @@
 //!   number does not advance and the file the slot held is left alone, because the one behaviour
 //!   an operator must never get is a receipt for a frame that was not saved
 //!   ([`preview::Shutter`] says how). Exiting takes a deliberate gesture instead — K1 held
-//!   past `keys::CANCEL_HOLD_MS` (2000 ms; the measured taps are 433-587 ms and the measured
-//!   deliberate holds 1288-1717 ms) or both keys inside the 80 ms chord window — since a stray
-//!   touch during aiming must not end the run. K2Hold is currently ignored by preview
+//!   past `keys::CANCEL_HOLD_MS` (700 ms, unified with product and review pages; measured taps
+//!   are 433-587 ms) or both keys inside the 80 ms chord window. The earlier measured
+//!   1288-1717 ms deliberate holds now cross this threshold and trigger hold. This shutter
+//!   mapping belongs only to diagnostic `--preview`: Product's scan view has no short-press
+//!   action, only `HOLD K1=HOME`. K2Hold is currently ignored by diagnostic preview
 //!   ([`preview_action`] is the whole mapping). The panel, the camera and the sensor node are
 //!   opened **once**, not per frame.
 //!
@@ -2239,45 +2241,41 @@ enum PreviewAction {
     Exit(&'static str),
 }
 
-/// How long a press may last and still count as a shutter press in the preview.
+/// How long a press may last and still count as a shutter press in diagnostic `--preview`.
 ///
-/// Twice the measured deliberate hold (1288-1717 ms) is deliberately *inside* the shutter
-/// window rather than outside it: ending an aiming session is the destructive gesture, so its
-/// threshold sits far from anything a person does while looking at the glass instead of at the
-/// keys. It currently matches `keys::CANCEL_HOLD_MS` (2000 ms), but remains a separate constant
-/// because preview owns its shutter window while the review flow owns menu cancellation.
-const PREVIEW_SHOT_LIMIT_MS: u32 = 2000;
+/// This is the same unified 700 ms hold threshold as [`crate::keys::CANCEL_HOLD_MS`]. It leaves
+/// about 110 ms above the slowest measured tap (587 ms); the earlier 1288-1717 ms deliberate
+/// holds now trigger hold instead. The constant stays separate so the diagnostic shutter boundary
+/// is explicit, with a test pinning both constants to 700 ms. Product's scan preview has no
+/// short-press action, so this shutter window does not apply there.
+const PREVIEW_SHOT_LIMIT_MS: u32 = 700;
 
-/// The preview's whole key mapping, as a pure function so the 2000 ms and 80 ms rules can be
-/// checked on a host.
+/// The diagnostic `--preview` key mapping, as a pure function so the 700 ms and 80 ms rules can
+/// be checked on a host.
 ///
 /// It runs the **opposite way** to the review flow's mapping (`carrier::action`), and that is the
 /// design. While aiming, the operator's hands are on the board and their eyes are on the subject,
 /// so the press they make without looking has to be the one they want most often: a short press of
-/// either key is the **shutter**, saving the frame on the glass. What ends the run is therefore the
-/// two gestures a stray touch cannot produce —
+/// either key is the **shutter**, saving the frame on the glass. What ends the run is therefore:
 ///
 /// * **K1Hold**: `keys` reports it before release when K1 crosses
-///   [`crate::keys::CANCEL_HOLD_MS`] (2000 ms), beyond even the measured 1288-1717 ms
-///   deliberate hold, so nothing a hand does while the eyes are on the subject can end an
-///   aiming session by accident (the earlier 800 ms review threshold did exactly that,
-///   twice);
+///   [`crate::keys::CANCEL_HOLD_MS`] (700 ms), the same threshold used by product and review
+///   pages. The earlier 1288-1717 ms deliberate holds now cross it too;
 /// * **both keys inside the 80 ms chord window**: a two-finger press is what it takes to reach it
 ///   (a measured human chord landed 31 ms apart).
 ///
-/// Both keys have hold events. K1Hold ends the preview at the threshold; K2Hold is
+/// Both keys have hold events. K1Hold ends diagnostic preview at the threshold; K2Hold is
 /// intentionally ignored until its product action is wired. The hold event owns the release,
 /// so an over-threshold `Released` is not produced by the production state machine and maps to
 /// no action here. A press whose release a chord already owns never arrives as a tap either,
-/// which keeps one deliberate gesture from doing two things.
+/// which keeps one deliberate gesture from doing two things. Product's scan preview is a
+/// different page: it has no short-press action and only `HOLD K1=HOME`.
 fn preview_action(input: &Input) -> Option<PreviewAction> {
     match *input {
         Input::Edge(event) => match (event.edge, event.hold_ms) {
             // A release carries its duration, i.e. it is a completed press. Short is a shot.
-            // The limit here is the preview's own, not `keys::CANCEL_HOLD_MS`: aiming at a
-            // symbol invites a longer press than a menu tap (the shutter has been mistaken for
-            // a long press twice on the board), so the window is 2 s. The two constants
-            // currently match but remain separately owned and calibrated.
+            // Diagnostic `--preview` uses the same unified 700 ms boundary as `keys`; the
+            // separate constant makes the shutter rule explicit and the test pins equality.
             (KeyEdge::Released, Some(ms)) if ms < PREVIEW_SHOT_LIMIT_MS => {
                 Some(PreviewAction::Shot)
             }
@@ -2462,10 +2460,13 @@ fn preview_mode(options: &Options) -> Result<ExitCode, String> {
                 Some(PreviewAction::Shot) => {
                     // The frame that is on the glass, not the next one: `analyze` and `paint`
                     // above ran on exactly these bytes, and `shoot` copies them itself before the
-                    // disk is touched. The write holds the loop for its length (2.07 MB plus the
-                    // flush), which the gesture rules tolerate: a tap measures up to one stall
-                    // longer, and even a 300 ms stall leaves the measured 433-587 ms tap under
-                    // the 2000 ms exit threshold.
+                    // disk is touched. This stall risk belongs only to diagnostic `--preview`'s
+                    // shutter: the 2.07 MB write plus flush has stalled the loop by about 300 ms,
+                    // so a measured 433-587 ms tap can appear as 733-887 ms at the next sample.
+                    // That crosses the unified 700 ms hold threshold: K1 can exit and K2's shot
+                    // can be swallowed by K2Hold. The boundary regression records this risk; it
+                    // is not eliminated and still needs real-device A/B verification. Product's
+                    // scan preview has no short-press shutter action.
                     let receipt = shutter.shoot(preview.frame());
                     // Both feedbacks: the glass one is for the operator in front of the board,
                     // and this line is for the host that has to find the file afterwards. `landed`
@@ -3245,9 +3246,10 @@ mod tests {
         assert!(message.contains("--shots"), "{message}");
     }
 
-    /// The preview's key mapping, as the table it is documented as: a short tap of either key is
-    /// the shutter, a K1 hold past the 2000 ms threshold or the two-key chord ends the run, and a
-    /// press on its own decides nothing. K2Hold remains a no-op until its product action is wired.
+    /// The diagnostic `--preview` key mapping, as the table it is documented as: a short tap of
+    /// either key is the shutter, a K1 hold at the 700 ms threshold or the two-key chord ends the
+    /// run, and a press on its own decides nothing. K2Hold remains a no-op until its product action
+    /// is wired.
     #[test]
     fn a_tap_is_the_shutter_and_k1_hold_or_the_chord_stops_the_preview() {
         let released = |key: KeyId, ms: u32| {
@@ -3280,30 +3282,34 @@ mod tests {
                 key.label()
             );
         }
-        // One millisecond under the threshold is still a shot. Over-threshold releases are not
+        // 699 ms is still a shot; 700 ms is the hold boundary. Over-threshold releases are not
         // production inputs: the hold event is reported first and owns the release.
-        assert_eq!(
-            preview_action(&released(KeyId::K2, PREVIEW_SHOT_LIMIT_MS - 1)),
-            Some(PreviewAction::Shot)
-        );
-        // The measured deliberate holds (1288-1717 ms) are **still** shutter presses: the
-        // preview's 2000 ms window sits above them. On the board the earlier 800 ms limit turned
-        // two shutter presses into "long press" exits, which is what moved this number.
-        for ms in [1288, 1717] {
+        for key in [KeyId::K1, KeyId::K2] {
             assert_eq!(
-                preview_action(&released(KeyId::K2, ms)),
+                preview_action(&released(key, 699)),
                 Some(PreviewAction::Shot),
-                "K2 released after {ms} ms"
+                "{} released after 699 ms",
+                key.label()
+            );
+            assert_eq!(
+                preview_action(&released(key, 700)),
+                None,
+                "{} released at the hold boundary",
+                key.label()
             );
         }
-        // K1's hold is reported while it is still held, which is what lets the screen react at
-        // the threshold instead of waiting for the release.
-        assert_eq!(
-            preview_action(&Input::K1Hold { ms: 2000 }),
-            Some(PreviewAction::Exit("K1 held"))
-        );
-        // K2's new hold event is intentionally inert in preview until its action is wired.
-        assert_eq!(preview_action(&Input::K2Hold { ms: 2000 }), None);
+        // The former 1288-1717 ms "deliberate hold" range is now over the unified threshold:
+        // production reports a hold before release, not a shutter press.
+        for ms in [700, 1288, 1717] {
+            assert_eq!(
+                preview_action(&Input::K1Hold { ms }),
+                Some(PreviewAction::Exit("K1 held"))
+            );
+            assert_eq!(preview_action(&Input::K2Hold { ms }), None);
+            for key in [KeyId::K1, KeyId::K2] {
+                assert_eq!(preview_action(&released(key, ms)), None);
+            }
+        }
         // Both keys: exit whatever their hold durations turn out to be, including a chord whose
         // presses landed in the same sample.
         for spread_ms in [0u32, 31] {
@@ -3321,8 +3327,9 @@ mod tests {
                 key.label()
             );
         }
-        // And no gesture ever means both things at once: every input maps to one action.
-        assert_eq!(CANCEL_HOLD_MS, 2000);
+        // Preview and every product/review page share the same 700 ms hold threshold.
+        assert_eq!(CANCEL_HOLD_MS, 700);
+        assert_eq!(PREVIEW_SHOT_LIMIT_MS, 700);
         assert_eq!(PREVIEW_SHOT_LIMIT_MS, CANCEL_HOLD_MS);
     }
 }

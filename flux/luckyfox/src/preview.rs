@@ -114,10 +114,12 @@
 //! Aiming is a two-handed job — one hand holds the board, the other holds the phone — and the
 //! gesture that is easiest to produce is the one the operator wants most often, which is "keep
 //! this frame". A short press of either key is therefore the **shutter**. The run ends only
-//! when K1 is held past [`crate::keys::CANCEL_HOLD_MS`] (2000 ms, above the measured 433-587 ms
-//! tap and the measured 1288-1717 ms deliberate hold) or both keys are pressed inside the 80 ms
-//! chord window; K2Hold is temporarily ignored. This module does not read keys — the mapping is
-//! `main`'s, because it is what the *mode* means — it owns the receipt those gestures produce.
+//! when K1 is held past [`crate::keys::CANCEL_HOLD_MS`] (700 ms, above the measured 433-587 ms
+//! tap; the earlier 1288-1717 ms deliberate holds now cross this threshold) or both keys are
+//! pressed inside the 80 ms chord window; K2Hold is temporarily ignored. This shutter mapping
+//! belongs only to diagnostic `--preview`: Product's scan view has no short-press action, only
+//! `HOLD K1=HOME`. This module does not read keys — the mapping is `main`'s, because it is what
+//! the *mode* means — it owns the receipt those gestures produce.
 //!
 //! A shutter writes the current frame's **bare Y plane** — `width * height` bytes, no chroma and
 //! no header — into a ring of [`SHOT_SLOTS`] files ([`shutter_path`]) under `--shots`, so a host

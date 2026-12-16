@@ -62,11 +62,12 @@ pub const CHORD_WINDOW_MS: u32 = 80;
 
 /// How long either key must be held to report its hold gesture, in milliseconds.
 ///
-/// 2000 ms is the product's deliberate long-press threshold, beyond the measured taps
-/// (K1 433-447 ms, K2 434-587 ms) and the earlier 1288-1717 ms holds. K1's hold means
-/// home/cancel; K2's hold is reported separately so its action can be wired without changing
-/// the key state machine again.
-pub const CANCEL_HOLD_MS: u32 = 2000;
+/// 700 ms is the unified product, review and preview long-press threshold. It leaves about
+/// 110 ms above the slowest measured tap (K1 433-447 ms, K2 434-587 ms). The earlier measured
+/// 1288-1717 ms deliberate holds now cross this threshold and are holds, not taps. K1's hold
+/// means home/cancel; K2's hold is reported separately so its action can be wired without
+/// changing the key state machine again.
+pub const CANCEL_HOLD_MS: u32 = 700;
 
 /// Which key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,7 +184,7 @@ impl KeyState {
 
 /// The design's timing rules as a pure state machine over `(KeyState, Instant)` samples.
 ///
-/// Kept separate from the pin I/O so the 80 ms / 2000 ms rules can be tested on a host: they
+/// Kept separate from the pin I/O so the 80 ms / 700 ms rules can be tested on a host: they
 /// are exactly the part a board makes expensive to check by hand, and exactly the part a
 /// constant change would silently break.
 #[derive(Debug, Default)]
@@ -554,22 +555,24 @@ mod tests {
     fn k1_held_past_the_threshold_reports_cancel_before_the_release() {
         let mut driver = Driver::new();
         driver.sample(0, true, false);
-        // Nothing at 1900 ms (still a tap), the hold at 2100 ms.
-        assert!(driver.sample(1900, true, false).is_empty());
-        let produced = driver.sample(2100, true, false);
+        // Nothing 100 ms before the threshold (still a tap), the hold 100 ms after it.
+        assert!(driver
+            .sample(CANCEL_HOLD_MS as u64 - 100, true, false)
+            .is_empty());
+        let produced = driver.sample(CANCEL_HOLD_MS as u64 + 100, true, false);
         assert!(produced
             .iter()
             .any(|input| matches!(input, Input::K1Hold { ms } if *ms >= CANCEL_HOLD_MS)));
         // The release is swallowed: cancel must not also turn a page.
-        let produced = driver.sample(2600, false, false);
+        let produced = driver.sample(CANCEL_HOLD_MS as u64 + 200, false, false);
         assert!(edges(&produced).is_empty(), "{produced:?}");
     }
 
     #[test]
     fn k2_hold_describe_is_fixed_ascii() {
         assert_eq!(
-            Input::K2Hold { ms: 2000 }.describe(),
-            "K2 held 2000 ms (hold)"
+            Input::K2Hold { ms: CANCEL_HOLD_MS }.describe(),
+            format!("K2 held {CANCEL_HOLD_MS} ms (hold)")
         );
     }
 
@@ -629,28 +632,34 @@ mod tests {
         assert!(produced
             .iter()
             .any(|input| matches!(input, Input::Chord { spread_ms } if *spread_ms == 31)));
-        // K2 crosses 2000 ms while the chord still owns both presses: no hold may follow it.
-        assert!(driver.sample(2031, true, true).is_empty());
+        // K2 crosses the hold threshold while the chord still owns both presses: no hold may
+        // follow it.
+        assert!(driver
+            .sample(CANCEL_HOLD_MS as u64 + 31, true, true)
+            .is_empty());
         // The chord owns both releases as well as both potential holds.
-        assert!(driver.sample(2100, false, false).is_empty());
+        assert!(driver
+            .sample(CANCEL_HOLD_MS as u64 + 100, false, false)
+            .is_empty());
     }
 
     #[test]
     fn a_new_k2_press_does_not_inherit_the_previous_hold_flag() {
+        let threshold = CANCEL_HOLD_MS as u64;
         let mut driver = Driver::new();
         driver.sample(0, false, true);
         assert_eq!(
-            k2_holds(&driver.sample(CANCEL_HOLD_MS as u64, false, true)),
+            k2_holds(&driver.sample(threshold, false, true)),
             vec![CANCEL_HOLD_MS]
         );
-        assert!(driver.sample(2100, false, false).is_empty());
+        assert!(driver.sample(threshold + 100, false, false).is_empty());
 
         // A fresh short press must report its release rather than inherit the old hold latch.
         assert_eq!(
-            edges(&driver.sample(2200, false, true)),
+            edges(&driver.sample(threshold + 200, false, true)),
             vec![(KeyId::K2, KeyEdge::Pressed, None)]
         );
-        let produced = driver.sample(2300, false, false);
+        let produced = driver.sample(threshold + 300, false, false);
         assert_eq!(
             edges(&produced),
             vec![(KeyId::K2, KeyEdge::Released, Some(100))]
@@ -659,18 +668,19 @@ mod tests {
 
         // The reset also permits a later long press to report its own hold exactly once.
         assert_eq!(
-            edges(&driver.sample(2400, false, true)),
+            edges(&driver.sample(threshold + 400, false, true)),
             vec![(KeyId::K2, KeyEdge::Pressed, None)]
         );
         assert_eq!(
-            k2_holds(&driver.sample(4400, false, true)),
+            k2_holds(&driver.sample(threshold * 2 + 400, false, true)),
             vec![CANCEL_HOLD_MS]
         );
-        assert!(driver.sample(4500, false, false).is_empty());
+        assert!(driver.sample(threshold * 2 + 500, false, false).is_empty());
     }
 
     #[test]
     fn k2_release_resets_hold_latch_while_k1_remains_down() {
+        let threshold = CANCEL_HOLD_MS as u64;
         let mut driver = Driver::new();
         driver.sample(0, true, false);
         // 100 ms is outside the chord window, so K2 starts an independent press.
@@ -679,63 +689,120 @@ mod tests {
             .iter()
             .any(|input| matches!(input, Input::Chord { .. })));
         // K1 remains held and reports its own hold before K2 reaches the threshold.
-        assert_eq!(k1_holds(&driver.sample(2000, true, true)), vec![2000]);
-        assert_eq!(k2_holds(&driver.sample(2100, true, true)), vec![2000]);
+        assert_eq!(
+            k1_holds(&driver.sample(threshold, true, true)),
+            vec![CANCEL_HOLD_MS]
+        );
+        assert_eq!(
+            k2_holds(&driver.sample(threshold + 100, true, true)),
+            vec![CANCEL_HOLD_MS]
+        );
         // The first K2 release is swallowed, but must clear K2's latch even though K1 is down.
-        assert!(driver.sample(2200, true, false).is_empty());
+        assert!(driver.sample(threshold + 200, true, false).is_empty());
 
         assert_eq!(
-            edges(&driver.sample(2300, true, true)),
+            edges(&driver.sample(threshold + 300, true, true)),
             vec![(KeyId::K2, KeyEdge::Pressed, None)]
         );
         // A second independent K2 hold must report again rather than inherit the first latch.
-        assert_eq!(k2_holds(&driver.sample(4300, true, true)), vec![2000]);
-        assert!(driver.sample(4400, true, false).is_empty());
+        assert_eq!(
+            k2_holds(&driver.sample(threshold * 2 + 300, true, true)),
+            vec![CANCEL_HOLD_MS]
+        );
+        assert!(driver.sample(threshold * 2 + 400, true, false).is_empty());
         // K1's own hold still owns its release when the board finally returns to both-up.
-        assert!(driver.sample(4500, false, false).is_empty());
+        assert!(driver.sample(threshold * 2 + 500, false, false).is_empty());
     }
 
     #[test]
     fn k1_release_resets_hold_latch_while_k2_remains_down() {
+        let threshold = CANCEL_HOLD_MS as u64;
         let mut driver = Driver::new();
         driver.sample(0, false, true);
         let produced = driver.sample(100, true, true);
         assert!(!produced
             .iter()
             .any(|input| matches!(input, Input::Chord { .. })));
-        assert_eq!(k2_holds(&driver.sample(2000, true, true)), vec![2000]);
-        assert_eq!(k1_holds(&driver.sample(2100, true, true)), vec![2000]);
-        assert!(driver.sample(2200, false, true).is_empty());
+        assert_eq!(
+            k2_holds(&driver.sample(threshold, true, true)),
+            vec![CANCEL_HOLD_MS]
+        );
+        assert_eq!(
+            k1_holds(&driver.sample(threshold + 100, true, true)),
+            vec![CANCEL_HOLD_MS]
+        );
+        assert!(driver.sample(threshold + 200, false, true).is_empty());
 
         assert_eq!(
-            edges(&driver.sample(2300, true, true)),
+            edges(&driver.sample(threshold + 300, true, true)),
             vec![(KeyId::K1, KeyEdge::Pressed, None)]
         );
-        assert_eq!(k1_holds(&driver.sample(4300, true, true)), vec![2000]);
-        assert!(driver.sample(4400, false, true).is_empty());
-        assert!(driver.sample(4500, false, false).is_empty());
+        assert_eq!(
+            k1_holds(&driver.sample(threshold * 2 + 300, true, true)),
+            vec![CANCEL_HOLD_MS]
+        );
+        assert!(driver.sample(threshold * 2 + 400, false, true).is_empty());
+        assert!(driver.sample(threshold * 2 + 500, false, false).is_empty());
     }
 
     #[test]
     fn production_hold_sequences_map_to_preview_without_synthetic_releases() {
+        let threshold = CANCEL_HOLD_MS as u64;
         let mut driver = Driver::new();
 
         driver.sample(0, false, true);
-        let produced = driver.sample(CANCEL_HOLD_MS as u64, false, true);
+        let produced = driver.sample(threshold, false, true);
         assert_eq!(produced.len(), 1, "{produced:?}");
         assert_eq!(k2_holds(&produced), vec![CANCEL_HOLD_MS]);
         assert_eq!(crate::preview_action(&produced[0]), None);
-        assert!(driver.sample(2100, false, false).is_empty());
+        assert!(driver.sample(threshold + 100, false, false).is_empty());
 
-        driver.sample(2200, true, false);
-        let produced = driver.sample(4200, true, false);
+        driver.sample(threshold + 200, true, false);
+        let produced = driver.sample(threshold * 2 + 200, true, false);
         assert_eq!(produced.len(), 1, "{produced:?}");
         assert_eq!(k1_holds(&produced), vec![CANCEL_HOLD_MS]);
         assert_eq!(
             crate::preview_action(&produced[0]),
             Some(crate::PreviewAction::Exit("K1 held"))
         );
-        assert!(driver.sample(4300, false, false).is_empty());
+        assert!(driver.sample(threshold * 2 + 300, false, false).is_empty());
+    }
+
+    #[test]
+    fn preview_tap_plus_stall_can_become_a_hold_without_a_shot() {
+        // A 2.07 MB shutter write has stalled the preview loop by about 300 ms. If the next
+        // sample lands after release, the state machine observes tap + stall as one held sample:
+        // 433 + 300 = 733 ms and 587 + 300 = 887 ms, both beyond the unified 700 ms threshold.
+        for (key, tap_ms) in [(KeyId::K1, 433u32), (KeyId::K2, 587)] {
+            let observed_ms = tap_ms + 300;
+            let (k1_down, k2_down) = match key {
+                KeyId::K1 => (true, false),
+                KeyId::K2 => (false, true),
+            };
+            let mut driver = Driver::new();
+            driver.sample(0, k1_down, k2_down);
+            let produced = driver.sample(observed_ms as u64, false, false);
+
+            assert_eq!(
+                produced.len(),
+                1,
+                "{key:?} at {observed_ms} ms: {produced:?}"
+            );
+            assert!(edges(&produced).is_empty(), "{key:?}: {produced:?}");
+            match key {
+                KeyId::K1 => {
+                    assert_eq!(k1_holds(&produced), vec![observed_ms]);
+                    assert_eq!(
+                        crate::preview_action(&produced[0]),
+                        Some(crate::PreviewAction::Exit("K1 held"))
+                    );
+                }
+                KeyId::K2 => {
+                    assert_eq!(k2_holds(&produced), vec![observed_ms]);
+                    assert_eq!(crate::preview_action(&produced[0]), None);
+                }
+            }
+        }
     }
 
     #[test]
@@ -756,38 +823,43 @@ mod tests {
         assert!(driver.sample(200, true, true).is_empty());
         assert!(driver.sample(300, true, false).is_empty());
         // K1 crossing its hold threshold remains owned by the chord as well.
-        assert!(driver.sample(2000, true, false).is_empty());
-        assert!(driver.sample(2100, false, false).is_empty());
+        assert!(driver.sample(CANCEL_HOLD_MS as u64, true, false).is_empty());
+        assert!(driver
+            .sample(CANCEL_HOLD_MS as u64 + 100, false, false)
+            .is_empty());
 
         // Only both-up restores ordinary single-key gestures.
         assert_eq!(
-            edges(&driver.sample(2200, false, true)),
+            edges(&driver.sample(CANCEL_HOLD_MS as u64 + 200, false, true)),
             vec![(KeyId::K2, KeyEdge::Pressed, None)]
         );
         assert_eq!(
-            edges(&driver.sample(2300, false, false)),
+            edges(&driver.sample(CANCEL_HOLD_MS as u64 + 300, false, false)),
             vec![(KeyId::K2, KeyEdge::Released, Some(100))]
         );
     }
 
     #[test]
-    fn a_held_k2_stays_a_tap_and_a_new_press_starts_a_new_gesture() {
+    fn a_held_k2_just_under_the_threshold_stays_a_tap() {
         let mut driver = Driver::new();
         driver.sample(0, false, true);
-        // 1500 ms remains below the 2000 ms hold threshold, so this is still a tap.
-        let produced = driver.sample(1500, false, false);
+        // 100 ms below the unified hold threshold is still a tap.
+        let tap_ms = CANCEL_HOLD_MS - 100;
+        let produced = driver.sample(tap_ms as u64, false, false);
         assert_eq!(
             edges(&produced),
-            vec![(KeyId::K2, KeyEdge::Released, Some(1500))]
+            vec![(KeyId::K2, KeyEdge::Released, Some(tap_ms))]
         );
         // After both keys were up, a fresh K1 tap starts a new gesture.
-        assert!(edges(&driver.sample(2000, true, false)).contains(&(
-            KeyId::K1,
-            KeyEdge::Pressed,
-            None
-        )));
+        assert!(
+            edges(&driver.sample(tap_ms as u64 + 100, true, false)).contains(&(
+                KeyId::K1,
+                KeyEdge::Pressed,
+                None
+            ))
+        );
         assert_eq!(
-            edges(&driver.sample(2100, false, false)),
+            edges(&driver.sample(tap_ms as u64 + 200, false, false)),
             vec![(KeyId::K1, KeyEdge::Released, Some(100))]
         );
     }
@@ -813,6 +885,6 @@ mod tests {
         // Registered meaning, not detected here: the mapping lives in the carrier.
         assert_eq!(KeyId::K1.label(), "K1");
         assert_eq!(CHORD_WINDOW_MS, 80);
-        assert_eq!(CANCEL_HOLD_MS, 2000);
+        assert_eq!(CANCEL_HOLD_MS, 700);
     }
 }
