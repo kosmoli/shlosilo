@@ -6,13 +6,46 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use shlosilo::business::export_format::{self, ExportFormat, ExportLabels};
+use shlosilo::chain::xmr::key_image_export::{
+    decrypt_export_payload, KEY_IMAGE_EXPORT_MAGIC, OUTPUT_EXPORT_MAGIC,
+};
+use shlosilo::chain::xmr::output_export::{deserialize_key_images_into, KEY_IMAGE_RECORD_LEN};
+use shlosilo::chain::xmr::signed_txset::{
+    decrypt_signed_txset, deserialize_signed_plain, PendingTx, SignedTxSetPools, TxKeyImageEntry,
+};
+use shlosilo::chain::xmr::unsigned_txset::{TxDestinationEntry, TxSourceEntry};
 use shlosilo::entropy::bip39_words::get_word_by_index;
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
+use shlosilo::ur::ur_multipart::{ur_decode_ws_place, UrDecodeWsLayout};
 
 const ABANDON_PLATE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+/// Golden key images for the public 1020 pairing capture (tests/golden_ki_pairing_1020.rs).
+const GOLDEN_KI_1020: [[u8; 32]; 4] = [
+    [
+        0xac, 0xe0, 0x3c, 0x04, 0x5b, 0xa3, 0xd0, 0x15, 0x51, 0x45, 0xe0, 0x37, 0xee, 0x6f, 0x1c,
+        0x9e, 0xde, 0xae, 0x97, 0x6e, 0x65, 0x43, 0xfc, 0x2d, 0x11, 0xc5, 0x22, 0xc2, 0x86, 0x3e,
+        0xbf, 0x46,
+    ],
+    [
+        0xca, 0x88, 0x21, 0x5e, 0x8c, 0x33, 0x4e, 0xc2, 0x9b, 0x6d, 0x6e, 0xce, 0x9a, 0xaa, 0x03,
+        0x2a, 0x3c, 0xc6, 0x11, 0xf6, 0x22, 0x65, 0x5c, 0x9b, 0xd9, 0x39, 0x5b, 0x70, 0x2a, 0xf2,
+        0xc8, 0x38,
+    ],
+    [
+        0xe3, 0xcb, 0x83, 0xa4, 0x0e, 0xae, 0x0d, 0x06, 0x2a, 0x36, 0x60, 0x64, 0xba, 0xbb, 0x6d,
+        0x0c, 0xa2, 0x5b, 0x3c, 0x71, 0x22, 0x7f, 0x58, 0x8e, 0x37, 0x5c, 0xbb, 0x99, 0xbf, 0xd8,
+        0xa9, 0x95,
+    ],
+    [
+        0xeb, 0x12, 0x73, 0xb7, 0x51, 0x75, 0xed, 0xd7, 0x26, 0xf4, 0x4d, 0x8b, 0x0a, 0x49, 0xca,
+        0x9e, 0xcd, 0xf2, 0x15, 0x1e, 0xc8, 0x96, 0xe8, 0xb1, 0x7e, 0x55, 0xea, 0xe1, 0x99, 0xe8,
+        0xb9, 0x75,
+    ],
+];
 
 /// The Sparrow fixture belongs to the project test wallet, not the all-zero BIP-39 wallet.
 /// Build its public test plate from the fixture entropy documented in tests/fixtures/README.md.
@@ -120,6 +153,51 @@ fn run_dry_run_with_options(
         .expect("run the product dry-run");
     fs::remove_file(&script_path).expect("remove the temporary script");
     output
+}
+
+fn host_entropy_reads(stderr: &str) -> usize {
+    stderr
+        .lines()
+        .filter(|line| *line == "entropy: /dev/urandom (host-only mode)")
+        .count()
+}
+
+/// Decode one newline-separated UR frame set into its payload bytes.
+fn decode_ur_frames(frames: &str) -> Vec<u8> {
+    let layout = UrDecodeWsLayout::compute();
+    let mut workspace = vec![0u8; layout.total];
+    let handle = ur_decode_ws_place(&mut workspace).expect("place UR decode workspace");
+    let decoder = unsafe { &mut *handle };
+    for frame in frames
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("ur:"))
+    {
+        decoder.receive_frame(frame).expect("receive UR frame");
+    }
+    assert!(decoder.complete(), "the UR frame set must complete");
+    let needed = decoder
+        .payload_len()
+        .expect("payload length")
+        .expect("completed payload");
+    let mut payload = vec![0u8; needed];
+    let len = decoder
+        .payload_into(&mut payload)
+        .expect("copy payload")
+        .expect("completed payload");
+    payload.truncate(len);
+    payload
+}
+
+fn stdout_ur_frames(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ur:"))
+        })
+        .collect()
 }
 
 fn scan_receipts(stdout: &str) -> Vec<&str> {
@@ -483,9 +561,10 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
         !stderr.contains("/dev/hwrng"),
         "dry-run must not probe the TRNG\nstderr:\n{stderr}"
     );
-    assert!(
-        !stderr.contains("/dev/urandom") && !stderr.contains("entropy unavailable"),
-        "deterministic dry-run must not read or request entropy\nstderr:\n{stderr}"
+    assert_eq!(
+        host_entropy_reads(&stderr),
+        0,
+        "deterministic ECDSA dry-run must perform zero entropy reads\nstderr:\n{stderr}"
     );
 }
 
@@ -847,11 +926,12 @@ fn product_dry_run_rejected_request_clears_plate_notice_before_repeat() {
 }
 
 #[test]
-fn product_dry_run_pairing_fails_closed_until_entropy_adapter_lands() {
+fn product_dry_run_paired_stage_rejects_plate_and_repeated_pairing() {
     let plate = ki_fixture_plate();
     let request = pairing_request_path();
     let script = format!(
-        "input camera\nscan plate {plate}\nscan request {}\n",
+        "input camera\nscan plate {plate}\nscan request {}\nscan plate {ABANDON_PLATE}\nscan request {}\n",
+        request.display(),
         request.display()
     );
     let output = run_dry_run_with_options(&script, Some("6"), "mainnet");
@@ -861,17 +941,86 @@ fn product_dry_run_pairing_fails_closed_until_entropy_adapter_lands() {
         output.status.success(),
         "product dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
+
+    let receipts = scan_receipts(&stdout);
+    assert_eq!(
+        receipts.len(),
+        4,
+        "plate, pairing request, rejected plate and repeated pairing request must print four scan receipts\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
     assert!(
-        stderr.contains("product: entropy unavailable; randomized leg refused"),
-        "the randomized pairing leg must fail closed at the carrier boundary\nstderr:\n{stderr}"
+        receipts[0].contains("001|KEY LOADED") && receipts[0].contains("004|KEY SESSION ALIVE"),
+        "the KI owner plate must establish the live session before pairing:\n{}\nstderr:\n{stderr}",
+        receipts[0]
+    );
+    assert!(
+        receipts[1].contains("001|COMPUTING") && receipts[1].contains("004|KEY SESSION ALIVE"),
+        "the real KI request must reach pairing with the owner session alive:\n{}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        receipts[1]
+    );
+    for (index, receipt) in receipts.iter().enumerate().skip(2) {
+        assert!(
+            receipt.contains("001|WRONG QR: UNSIGNED TX")
+                && receipt.contains("004|KEY SESSION ALIVE"),
+            "paired-stage rejection {index} must preserve the live session:\n{receipt}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+    assert_eq!(
+        stdout.matches("DRY-SCAN plate").count(),
+        2,
+        "both scripted plates must be consumed exactly once\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert_eq!(
         stdout
             .lines()
             .filter(|line| line.starts_with("emit: xmr-keyimage "))
             .count(),
-        0,
-        "no pairing artifact may escape without fresh entropy\nstdout:\n{stdout}"
+        1,
+        "the positive pairing leg must emit exactly one xmr-keyimage line\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+
+    let frames = stdout_ur_frames(&stdout);
+    assert!(
+        !frames.is_empty()
+            && frames
+                .iter()
+                .all(|frame| frame.to_ascii_lowercase().starts_with("ur:xmr-keyimage/")),
+        "stdout must carry the pairing UR frame set\nstdout:\n{stdout}"
+    );
+    let response = decode_ur_frames(&frames.join("\n"));
+    let request_payload =
+        decode_ur_frames(&fs::read_to_string(&request).expect("read the pairing request fixture"));
+    let session = KeySession::from_entropy(&[0x22u8; 32], b"").expect("public KI fixture session");
+    let view_sk = session.monero().view_sk.expose();
+    let (request_pk1, request_pk2, _) =
+        decrypt_export_payload(&request_payload, OUTPUT_EXPORT_MAGIC, view_sk)
+            .expect("decrypt the pairing request");
+    let (response_pk1, response_pk2, plain) =
+        decrypt_export_payload(&response, KEY_IMAGE_EXPORT_MAGIC, view_sk)
+            .expect("decrypt the pairing response");
+    assert_eq!(
+        response_pk1, request_pk1,
+        "response spend pubkey must match request"
+    );
+    assert_eq!(
+        response_pk2, request_pk2,
+        "response view pubkey must match request"
+    );
+
+    let mut records = [([0u8; 32], [0u8; 64]); 4];
+    let count = deserialize_key_images_into(&plain, &mut records).expect("parse key-image records");
+    assert_eq!(
+        count, 4,
+        "the 1020 capture must return four key-image records"
+    );
+    assert_eq!(plain.len(), count * KEY_IMAGE_RECORD_LEN, "record geometry");
+    for (record, golden) in records.iter().zip(GOLDEN_KI_1020.iter()) {
+        assert_eq!(record.0, *golden, "key image must match the 1020 golden");
+    }
+
+    assert!(
+        !stdout.contains("KEY REPLACED") && !stderr.contains("KEY REPLACED"),
+        "paired-stage plate rejection must not replace the owner session\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         !stdout.contains(&plate)
@@ -881,13 +1030,61 @@ fn product_dry_run_pairing_fails_closed_until_entropy_adapter_lands() {
         "the dry-run leaked plate text"
     );
     assert!(
-        !stderr.contains("/dev/hwrng") && !stderr.contains("/dev/urandom"),
-        "the unavailable carrier must not fall back to process entropy\nstderr:\n{stderr}"
+        !stdout.to_ascii_lowercase().contains("cancel")
+            && !stderr.to_ascii_lowercase().contains("cancel"),
+        "the paired-stage regression must not reach a cancellation path\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("/dev/hwrng"),
+        "dry-run must not probe the TRNG\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        host_entropy_reads(&stderr),
+        1,
+        "the rejected plate and repeated pairing must perform one entropy read and one emit\nstderr:\n{stderr}"
     );
 }
 
 #[test]
-fn product_dry_run_pairing_checks_entropy_before_seed_specific_parsing() {
+fn product_dry_run_two_distinct_randomized_requests_read_entropy_twice() {
+    let plate = ki_fixture_plate();
+    let pairing = pairing_request_path();
+    let unsigned = leg3_never_paired_request_path();
+    let script = format!(
+        "input wire\ninput camera\nscan plate {plate}\nscan request {}\nscan cancel\ninput camera\nscan plate {plate}\nscan request {}\n",
+        pairing.display(),
+        unsigned.display()
+    );
+    let output = run_dry_run_with_options(&script, Some("6"), "monero-stagenet");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    for type_name in ["xmr-keyimage", "xmr-txsigned"] {
+        assert_eq!(
+            stdout
+                .lines()
+                .filter(|line| line.starts_with(&format!("emit: {type_name} ")))
+                .count(),
+            1,
+            "{type_name} must emit exactly once\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+    assert_eq!(
+        host_entropy_reads(&stderr),
+        2,
+        "pairing and signing are distinct randomized requests and must each read entropy once\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("/dev/hwrng") && !stderr.contains("entropy unavailable"),
+        "host dry-run must use only host entropy and must not fail closed\nstderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn product_dry_run_wrong_seed_pairing_reports_seed_mismatch() {
     let request = pairing_request_path();
     let script = format!(
         "input camera\nscan plate {ABANDON_PLATE}\nscan request {}\n",
@@ -901,26 +1098,19 @@ fn product_dry_run_pairing_checks_entropy_before_seed_specific_parsing() {
         output.status.success(),
         "product dry-run failed\nstderr:\n{stderr}"
     );
-    assert!(
-        stderr.contains("product: entropy unavailable; randomized leg refused"),
-        "pairing must fail closed before its seed-specific parser runs\nstderr:\n{stderr}"
-    );
-    assert!(
-        !stdout.contains("SEED DOES NOT MATCH") && !stderr.contains("error=SeedMismatch"),
-        "an unavailable entropy source must not be misreported as a seed mismatch\nstdout:\n{stdout}\nstderr:\n{stderr}"
-    );
-    assert_eq!(
-        stdout
-            .lines()
-            .filter(|line| line.starts_with("emit: xmr-keyimage "))
-            .count(),
-        0,
-        "no pairing artifact may escape\nstdout:\n{stdout}"
-    );
-    assert!(
-        !stderr.contains("/dev/hwrng") && !stderr.contains("/dev/urandom"),
-        "the unavailable carrier must not fall back to process entropy\nstderr:\n{stderr}"
-    );
+    for wanted in [
+        "000|PAIRING FAILED",
+        "001|SEED DOES NOT MATCH",
+        "002|SCAN THE MATCHING",
+        "003|SEED PLATE",
+    ] {
+        assert!(
+            stdout.contains(wanted),
+            "stdout is missing {wanted:?}\n{stdout}"
+        );
+    }
+    assert!(!stdout.contains("DEVICE COULD NOT"), "{stdout}");
+    assert!(stderr.contains("error=SeedMismatch code=-36"), "{stderr}");
 }
 
 #[test]
@@ -954,7 +1144,7 @@ fn product_dry_run_wrong_seed_unsigned_reports_seed_mismatch() {
 }
 
 #[test]
-fn product_dry_run_keyed_signing_fails_closed_until_entropy_adapter_lands() {
+fn product_dry_run_keyed_view_signs_real_leg3_without_pairing() {
     let request = leg3_never_paired_request_path();
     let plate = ki_fixture_plate();
     let script = format!(
@@ -977,25 +1167,118 @@ fn product_dry_run_keyed_signing_fails_closed_until_entropy_adapter_lands() {
         indexed < keyed,
         "the initial indexed page must precede the toggled keyed page\nstdout:\n{stdout}"
     );
-    assert!(
-        stderr.contains("product: entropy unavailable; randomized leg refused"),
-        "the randomized keyed request must fail closed\nstderr:\n{stderr}"
-    );
     assert_eq!(
         stdout
             .lines()
             .filter(|line| line.starts_with("emit: xmr-txsigned "))
             .count(),
-        0,
-        "no signed artifact may escape without fresh entropy\nstdout:\n{stdout}"
+        1,
+        "the keyed request must emit exactly one signed artifact\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        !stdout.to_ascii_lowercase().contains("ur:xmr-keyimage")
-            && !stdout.to_ascii_lowercase().contains("ur:xmr-txsigned"),
-        "the unavailable carrier must not emit pairing or signing frames\nstdout:\n{stdout}"
+        !stdout.to_ascii_lowercase().contains("ur:xmr-keyimage"),
+        "the no-pairing keyed flow must not emit a key-image leg\nstdout:\n{stdout}"
+    );
+    assert_eq!(
+        host_entropy_reads(&stderr),
+        1,
+        "one randomized keyed request must read entropy exactly once\nstderr:\n{stderr}"
     );
     assert!(
-        !stderr.contains("/dev/hwrng") && !stderr.contains("/dev/urandom"),
-        "the unavailable carrier must not fall back to process entropy\nstderr:\n{stderr}"
+        !stderr.contains("/dev/hwrng"),
+        "dry-run must not probe the TRNG\nstderr:\n{stderr}"
+    );
+
+    let frames: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ur:"))
+        })
+        .collect();
+    assert!(
+        !frames.is_empty()
+            && frames
+                .iter()
+                .all(|frame| frame.to_ascii_lowercase().starts_with("ur:xmr-txsigned/")),
+        "stdout must carry the signed UR frame set\nstdout:\n{stdout}"
+    );
+
+    // The decoder arena must accept the selected profile's actual product D3 fragment,
+    // not merely the larger resource ceiling shared by every LuckyFox profile.
+    let profile_d3_fragment_len: usize = env!("SHLOSILO_QR_D3_FRAGMENT_LEN")
+        .parse()
+        .expect("generated QR D3 fragment length is an integer");
+    if shlosilo::limits::UR_INBOUND_FRAGMENT_MAX < profile_d3_fragment_len {
+        return;
+    }
+
+    let layout = UrDecodeWsLayout::compute();
+    let mut workspace = vec![0u8; layout.total];
+    let handle = ur_decode_ws_place(&mut workspace).expect("place UR decode workspace");
+    let decoder = unsafe { &mut *handle };
+    for frame in &frames {
+        decoder
+            .receive_frame(frame)
+            .expect("receive signed UR frame");
+    }
+    assert!(decoder.complete(), "the signed UR frame set must complete");
+    let needed = decoder
+        .payload_len()
+        .expect("signed payload length")
+        .expect("completed signed payload");
+    let mut signed = vec![0u8; needed];
+    let len = decoder
+        .payload_into(&mut signed)
+        .expect("copy signed payload")
+        .expect("completed signed payload");
+    signed.truncate(len);
+
+    let session = KeySession::from_entropy(&[0x22u8; 32], b"").expect("public lab session");
+    let plain = decrypt_signed_txset(&signed, session.monero().view_sk.expose())
+        .expect("decrypt the signed leg-3 artifact");
+
+    let mut ptx = core::array::from_fn::<Option<PendingTx<'_>>, 2, _>(|_| None);
+    let mut selected = [0u8; 256];
+    let mut key_images_str = [0u8; 4096];
+    let mut dests = core::array::from_fn::<_, 16, _>(|_| TxDestinationEntry::default());
+    let mut sources = core::array::from_fn::<Option<TxSourceEntry>, 32, _>(|_| None);
+    let mut splitted = core::array::from_fn::<_, 64, _>(|_| TxDestinationEntry::default());
+    let mut construction_selected = [0usize; 256];
+    let mut extra = [0u8; 8192];
+    let mut construction_dests =
+        core::array::from_fn::<_, 64, _>(|_| TxDestinationEntry::default());
+    let mut subaddr_indices = [0u32; 256];
+    let mut key_images = [[0u8; 32]; 128];
+    let mut tx_key_images =
+        core::array::from_fn::<TxKeyImageEntry, 320, _>(|_| TxKeyImageEntry::default());
+    let parsed = deserialize_signed_plain(
+        &plain,
+        &mut SignedTxSetPools {
+            ptx: &mut ptx,
+            sel: &mut selected,
+            ki_str: &mut key_images_str,
+            dests: &mut dests,
+            sources: &mut sources,
+            splitted: &mut splitted,
+            cons_sel: &mut construction_selected,
+            extra: &mut extra,
+            cons_dests: &mut construction_dests,
+            subidx: &mut subaddr_indices,
+            key_images: &mut key_images,
+            tx_key_images: &mut tx_key_images,
+        },
+    )
+    .expect("parse signed plaintext");
+
+    assert!(
+        parsed.key_images.is_empty(),
+        "keyed view must keep positional key_images empty"
+    );
+    assert_eq!(
+        parsed.tx_key_images.len(),
+        16,
+        "keyed view must carry all 14 leg-3 transfers plus 2 new outputs"
     );
 }

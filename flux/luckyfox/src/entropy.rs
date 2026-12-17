@@ -1,33 +1,34 @@
-//! Candidate per-request entropy adapter for LuckyFox.
+//! Per-request entropy source for LuckyFox.
 //!
-//! The production carrier currently implements the shell's `fill_entropy` seam
-//! with the default `None`, so randomized legs fail closed. This module is not
-//! wired into the product loop yet; it retains the platform read helpers for the
-//! task that supplies fresh bytes for one reviewed attempt at a time.
+//! [`HwrngEntropySource`] is the carrier's platform boundary. The shell calls it once for each
+//! randomized signing or pairing request, after review/classification and exchange deduplication.
+//! Every call opens the platform node again and returns a fresh root; nothing is cached across
+//! requests or process lifetime. Failures are returned to the carrier and do not latch the source,
+//! so a later request can retry.
 //!
-//! # Board: `/dev/hwrng`
+//! # Board: `/dev/hwrng` only
 //!
-//! The RV1103 exposes the SoC's TRNG as `/dev/hwrng` (driver `rockchip`, measured on the
-//! board: 32 B reads come back full). A board adapter that cannot read it must return
-//! `None`; it must never silently replace hardware entropy with something else.
+//! The RV1103 exposes the SoC's TRNG as `/dev/hwrng` (driver `rockchip`, measured on the board:
+//! 32 B reads come back full). A board build that cannot read it fails closed. It must never
+//! silently replace hardware entropy with a host source.
 //!
-//! # Host: `/dev/urandom`, with one line saying so
+//! # Host: `/dev/urandom` only
 //!
-//! A future host adapter may read `/dev/urandom` directly and print one ASCII line
-//! on stderr. That adapter must be called only for a randomized leg, never cached
-//! across attempts, and never used to derive the non-secret session identity.
+//! A non-arm build reads `/dev/urandom` directly and prints one ASCII receipt line on stderr per
+//! successful read. This source is used only for randomized legs, never cached across attempts,
+//! and never used to derive the non-secret session identity.
 //!
-//! The gate is `#[cfg(target_arch = "arm")]`, i.e. compile-time: the board is armv7l, the
-//! host is x86_64. A board build therefore **cannot** fall back — the fallback is not
-//! compiled into it at all.
+//! The node is selected with `#[cfg(target_arch = "arm")]`: the board is armv7l and the host is
+//! x86_64. A board build therefore cannot fall back — the host node is not compiled into it.
 //!
-//! # Why 32 bytes per randomized leg
+//! # Why 32 bytes per randomized request
 //!
-//! forms' misuse guard requires ≥16 B (`signing_rng::ENTROPY_MIN_LEN`); 32 B is one full
-//! HKDF input block. Each successful call must return a fresh read for that one leg.
+//! forms' misuse guard requires ≥16 B (`signing_rng::ENTROPY_MIN_LEN`); 32 B is one full HKDF input
+//! block. Each successful call returns a fresh read for that one request.
 
 use std::fs::File;
 use std::io::Read;
+use std::path::Path;
 use zeroize::Zeroizing;
 
 /// Entropy-root length for one randomized request/attempt.
@@ -38,82 +39,79 @@ pub const ENTROPY_LEN: usize = 32;
 // the one leg that needs it.
 const _: () = assert!(ENTROPY_LEN >= shlosilo::chain::xmr::signing_rng::ENTROPY_MIN_LEN);
 
-/// The hardware TRNG node this board exposes.
-const HWRNG: &str = "/dev/hwrng";
+/// The only entropy node compiled into a board build.
+#[cfg(target_arch = "arm")]
+const SOURCE: &str = "/dev/hwrng";
 
-/// The host stand-in, used only by a non-board build (see the module docs).
-///
-/// Gated on the same switch that gates the fallback: in a board build this constant does not
-/// exist, so nothing can reach for a fallback that is not there.
+/// The only entropy node compiled into a host build.
 #[cfg(not(target_arch = "arm"))]
-const HOST_FALLBACK: &str = "/dev/urandom";
+const SOURCE: &str = "/dev/urandom";
 
-/// Read one candidate per-request entropy root.
+/// Reusable handle for fresh, per-request platform entropy.
 ///
-/// A future carrier adapter calls this from `fill_entropy` for one randomized
-/// leg. Every failure is one ASCII line for the caller to print, naming the node —
-/// no entropy byte ever reaches a message.
-pub fn run_entropy() -> Result<Zeroizing<[u8; ENTROPY_LEN]>, String> {
-    let mut bytes = Zeroizing::new([0u8; ENTROPY_LEN]);
-    match read_exact_from(HWRNG, &mut *bytes) {
-        Ok(()) => Ok(bytes),
-        Err(error) => {
-            // A board build has no licence to invent a source: the failure is the answer.
-            #[cfg(target_arch = "arm")]
-            {
-                Err(format!("{HWRNG}: {error}"))
-            }
-            // A host build says which source it used, once.
+/// The handle intentionally owns no root or cached bytes. [`Self::fill_request`] performs a new
+/// open/read on every call, and every owned root buffer is zeroizing.
+#[derive(Default)]
+pub struct HwrngEntropySource;
+
+impl HwrngEntropySource {
+    /// Read one fresh 32-byte root from this build's platform node.
+    ///
+    /// A host build prints exactly one source receipt after each successful read. Errors name the
+    /// node but never include entropy bytes. No failure state is retained.
+    pub fn fill_request(&mut self) -> Result<Zeroizing<[u8; ENTROPY_LEN]>, String> {
+        self.fill_request_with_receipt(SOURCE, true)
+    }
+
+    /// Read one root and optionally print the host success receipt.
+    ///
+    /// The receipt is emitted only after the read succeeds, so a failed source contributes no
+    /// stderr line and the shell/product loop remains the single failure reporter.
+    fn fill_request_with_receipt(
+        &self,
+        node: impl AsRef<Path>,
+        receipt: bool,
+    ) -> Result<Zeroizing<[u8; ENTROPY_LEN]>, String> {
+        let root = self.fill_request_from(node)?;
+        if receipt {
             #[cfg(not(target_arch = "arm"))]
-            {
-                eprintln!(
-                    "entropy: {HWRNG}: {error} (host build: falling back to {HOST_FALLBACK})"
-                );
-                read_exact_from(HOST_FALLBACK, &mut *bytes)
-                    .map_err(|e| format!("{HOST_FALLBACK}: {e}"))?;
-                Ok(bytes)
-            }
+            eprintln!("entropy: {SOURCE} (host-only mode)");
         }
+        Ok(root)
     }
-}
 
-/// Read entropy for a host-only mode without probing the board TRNG.
-///
-/// `--product-dry-run` currently does not call this helper: randomized legs fail
-/// closed until the Task 1.6 per-request adapter lands, and tests inject scripted
-/// entropy through `ScriptedEntropyCarrier`. A future adapter may use this host
-/// read; a board build refuses rather than silently substituting host entropy.
-pub fn run_host_entropy() -> Result<Zeroizing<[u8; ENTROPY_LEN]>, String> {
-    #[cfg(target_arch = "arm")]
-    {
-        Err(String::from("host entropy is unavailable on board builds"))
-    }
-    #[cfg(not(target_arch = "arm"))]
-    {
+    /// The same read path over an explicit node, kept private for failure/retry tests.
+    fn fill_request_from(
+        &self,
+        node: impl AsRef<Path>,
+    ) -> Result<Zeroizing<[u8; ENTROPY_LEN]>, String> {
+        let node = node.as_ref();
         let mut bytes = Zeroizing::new([0u8; ENTROPY_LEN]);
-        eprintln!("entropy: {HOST_FALLBACK} (host-only mode)");
-        read_exact_from(HOST_FALLBACK, &mut *bytes)
-            .map_err(|error| format!("{HOST_FALLBACK}: {error}"))?;
+        read_exact_from(node, &mut *bytes)
+            .map_err(|error| format!("{}: {error}", node.display()))?;
         Ok(bytes)
     }
 }
 
-/// Fill `dest` from `node` in one read, refusing a short read.
+/// Fill `dest` from `node`, refusing a short or all-zero read.
 ///
-/// A short read would leave the tail zeroed, i.e. silently reduce the entropy for that
-/// request while looking like success — so it is an error here rather than a retry loop.
-fn read_exact_from(node: &str, dest: &mut [u8]) -> Result<(), String> {
-    let mut file = File::open(node).map_err(|e| e.to_string())?;
+/// A short read would leave the tail zeroed, silently reducing the entropy for that request while
+/// looking like success. A read loop accepts partial kernel reads but never accepts a short final
+/// buffer. All-zero entropy is a dead source reporting success, not randomness, and is refused.
+fn read_exact_from(node: impl AsRef<Path>, dest: &mut [u8]) -> Result<(), String> {
+    let node = node.as_ref();
+    let mut file = File::open(node).map_err(|error| error.to_string())?;
     let mut filled = 0usize;
     while filled < dest.len() {
-        let n = file.read(&mut dest[filled..]).map_err(|e| e.to_string())?;
+        let n = file
+            .read(&mut dest[filled..])
+            .map_err(|error| error.to_string())?;
         if n == 0 {
             return Err(format!("short read ({} of {} bytes)", filled, dest.len()));
         }
         filled += n;
     }
-    // All-zero entropy is a dead TRNG reporting success, not randomness: refuse it.
-    if dest.iter().all(|&b| b == 0) {
+    if dest.iter().all(|&byte| byte == 0) {
         return Err(String::from("all-zero read"));
     }
     Ok(())
@@ -121,23 +119,35 @@ fn read_exact_from(node: &str, dest: &mut [u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use super::*;
 
-    /// The host face of the contract: this machine has no `/dev/hwrng`, so each read gets the
-    /// fallback — the full 32 bytes, non-zero (a dead source is refused, never returned), and
-    /// two calls are two independent reads rather than one cached slice (I4: no reuse).
-    #[test]
-    fn a_host_read_gets_full_fresh_entropy() {
-        let first: Zeroizing<[u8; ENTROPY_LEN]> =
-            run_entropy().expect("a host read finds a source");
-        assert_eq!(first.len(), ENTROPY_LEN);
-        assert!(first.iter().any(|&b| b != 0), "a zero read is refused");
-        let second = run_entropy().expect("a second read");
-        assert_ne!(first, second, "each read is its own (never reused)");
+    fn fixture_path(label: &str) -> std::path::PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "shlosilo-luckyfox-entropy-{label}-{}-{nonce}",
+            std::process::id()
+        ))
     }
 
-    /// A missing node is an error, not a zero-filled buffer: the whole point of the module is
-    /// that no request signs from `[0u8; 32]`.
+    #[test]
+    fn two_source_calls_return_different_nonzero_roots() {
+        let mut source = HwrngEntropySource::default();
+        let first = source.fill_request().expect("first source read");
+        let second = source.fill_request().expect("second source read");
+
+        assert_eq!(first.len(), 32);
+        assert_eq!(second.len(), 32);
+        assert!(first.iter().any(|&byte| byte != 0), "zero first root");
+        assert!(second.iter().any(|&byte| byte != 0), "zero second root");
+        assert_ne!(first, second, "each request must get a fresh root");
+    }
+
     #[test]
     fn a_missing_node_is_an_error_not_zeros() {
         let mut buf = [0u8; ENTROPY_LEN];
@@ -145,5 +155,96 @@ mod tests {
         assert!(!error.is_empty());
         // The buffer was not touched, so nothing downstream can mistake this for a read.
         assert_eq!(buf, [0u8; ENTROPY_LEN]);
+    }
+
+    #[test]
+    fn source_failures_do_not_latch_and_are_retryable() {
+        let path = fixture_path("retry");
+        let source = HwrngEntropySource::default();
+        let error = source
+            .fill_request_from(&path)
+            .expect_err("missing node must fail");
+        assert!(error.contains("retry"), "error must name the node: {error}");
+
+        fs::write(&path, [0x5au8; ENTROPY_LEN]).expect("write entropy fixture");
+        let root = source
+            .fill_request_from(&path)
+            .expect("the same source must retry after a failure");
+        assert_eq!(root.as_slice(), &[0x5au8; ENTROPY_LEN]);
+        fs::remove_file(path).expect("remove entropy fixture");
+    }
+
+    #[test]
+    fn short_and_all_zero_reads_fail_closed() {
+        let path = fixture_path("invalid");
+        let source = HwrngEntropySource::default();
+
+        fs::write(&path, [0x5au8; ENTROPY_LEN - 1]).expect("write short fixture");
+        let error = source
+            .fill_request_from(&path)
+            .expect_err("short read must fail");
+        assert!(error.contains("short read"), "{error}");
+
+        fs::write(&path, [0u8; ENTROPY_LEN]).expect("write zero fixture");
+        let error = source
+            .fill_request_from(&path)
+            .expect_err("all-zero read must fail");
+        assert!(error.contains("all-zero"), "{error}");
+
+        fs::remove_file(path).expect("remove entropy fixture");
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    #[test]
+    fn source_receipt_is_one_line_on_success_and_silent_on_failure() {
+        const CHILD: &str = "SHLOSILO_ENTROPY_RECEIPT_CHILD";
+        match std::env::var(CHILD).as_deref() {
+            Ok("success") => {
+                HwrngEntropySource::default()
+                    .fill_request()
+                    .expect("host entropy read");
+                return;
+            }
+            Ok("failure") => {
+                let error = HwrngEntropySource::default()
+                    .fill_request_with_receipt("/nonexistent/shlosilo-entropy-receipt", true)
+                    .expect_err("missing node must fail");
+                assert!(error.contains("nonexistent"), "{error}");
+                return;
+            }
+            _ => {}
+        }
+
+        let executable = std::env::current_exe().expect("test executable");
+        let test_name =
+            "entropy::tests::source_receipt_is_one_line_on_success_and_silent_on_failure";
+        let success = std::process::Command::new(&executable)
+            .args(["--nocapture", "--exact", test_name])
+            .env(CHILD, "success")
+            .output()
+            .expect("run success child");
+        assert!(success.status.success(), "success child failed");
+        let stderr = String::from_utf8_lossy(&success.stderr);
+        assert_eq!(
+            stderr.lines().count(),
+            1,
+            "success receipt lines: {stderr:?}"
+        );
+        assert_eq!(
+            stderr.lines().next(),
+            Some("entropy: /dev/urandom (host-only mode)")
+        );
+
+        let failure = std::process::Command::new(&executable)
+            .args(["--nocapture", "--exact", test_name])
+            .env(CHILD, "failure")
+            .output()
+            .expect("run failure child");
+        assert!(failure.status.success(), "failure child failed");
+        assert!(
+            failure.stderr.is_empty(),
+            "failed source must not print a receipt: {:?}",
+            String::from_utf8_lossy(&failure.stderr)
+        );
     }
 }

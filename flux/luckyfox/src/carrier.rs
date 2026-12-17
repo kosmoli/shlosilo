@@ -1,9 +1,10 @@
-//! [`LuckyFoxCarrier`]: this board's own I/O behind the shell's four-call seam.
+//! [`LuckyFoxCarrier`]: this board's own I/O behind the shell's carrier seam.
 //!
 //! `shlosilo_flux_shell::Carrier` is the whole contract — pixels out, keys in, transport in,
-//! artifact out — and this file is the only place the two meet. What is *not* here is the
-//! point of the seam: no review text is chosen, no page is broken, no request is parsed, no
-//! artifact is framed. Those are forms' and the shell's (`flux/shell/src/surface.rs`).
+//! fresh request entropy in, artifact out — and this file is the only place the two meet.
+//! What is *not* here is the point of the seam: no review text is chosen, no page is broken, no
+//! request is parsed, no artifact is framed. Those are forms' and the shell's
+//! (`flux/shell/src/surface.rs`).
 //!
 //! # What this carrier owns
 //!
@@ -17,6 +18,9 @@
 //!   operator ([`BoardScan`]). Both end in [`crate::scan::assemble`], over pools allocated
 //!   per scan, so the two transports can never disagree about which frames form one message or
 //!   which words a failure gets.
+//! * **Entropy.** [`crate::entropy::HwrngEntropySource`] reads `/dev/hwrng` on board builds and
+//!   `/dev/urandom` on host builds. The carrier owns the reusable handle, while every randomized
+//!   request gets a fresh read; deterministic legs never call it and board builds never fall back.
 //! * **Its own memory.** The seven spans the shell borrows are [`crate::memory::ShellMemory`],
 //!   owned next to the carrier (the borrow rule of `run_once` is why it cannot be *inside*
 //!   it). The last of them, the key-image retention pool, is what carries a pairing leg's
@@ -111,6 +115,7 @@ use crate::camera::{Camera, SensorControls};
 use crate::carousel::{Carousel, CarouselError};
 use crate::decode_worker::{DecodeWorker, WorkerStopped};
 use crate::dry_run::ScriptedScan;
+use crate::entropy::HwrngEntropySource;
 use crate::keys::{Input, KeyEdge, KeyId, Keys, CANCEL_HOLD_MS};
 use crate::layout::{self, Composed, BODY_SCALE};
 #[cfg(test)]
@@ -1363,6 +1368,8 @@ pub struct LuckyFoxCarrier {
     last_carousel_exit: Option<CarouselExit>,
     /// How the panel carousel runs (`--dwell-ms` / `--cycles`).
     playback: Playback,
+    /// Platform entropy handle. It owns no cached root; each fill opens the platform node anew.
+    entropy: HwrngEntropySource,
     /// Runtime density/speed selection for the three product UR screens.
     qr_controls: QrControls,
 }
@@ -1393,6 +1400,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            entropy: HwrngEntropySource,
             qr_controls: default_controls(),
         }
     }
@@ -1502,6 +1510,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            entropy: HwrngEntropySource,
             qr_controls: default_controls(),
         }
     }
@@ -1555,6 +1564,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            entropy: HwrngEntropySource,
             qr_controls: default_controls(),
         }
     }
@@ -1584,6 +1594,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            entropy: HwrngEntropySource,
             qr_controls: default_controls(),
         }
     }
@@ -1614,6 +1625,7 @@ impl LuckyFoxCarrier {
             defer_next_emit: false,
             last_carousel_exit: None,
             playback: Playback::default(),
+            entropy: HwrngEntropySource,
             qr_controls: default_controls(),
         }
     }
@@ -3300,6 +3312,15 @@ impl Carrier for LuckyFoxCarrier {
                 }
             }
         }
+    }
+
+    /// Read one fresh root for a randomized request from the carrier's platform source.
+    ///
+    /// The shell calls this only after review/classification and exchange deduplication. A source
+    /// error is mapped to the shell's fail-closed `None`; the handle retains no failure state, so
+    /// the next randomized request can retry. The shell/product loop prints the single failure line.
+    fn fill_entropy(&mut self) -> Option<[u8; 32]> {
+        self.entropy.fill_request().ok().map(|root| *root)
     }
 
     /// The shell calls this after every signing attempt, before a refusal page or an emit.

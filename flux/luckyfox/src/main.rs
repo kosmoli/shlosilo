@@ -44,9 +44,9 @@
 //!   artifact is held until the session is dropped, then shown on an operator-paced carousel
 //!   (`cycles = 0`). `--identity` remains the diagnostic identity page.
 //! * `--product-dry-run SCRIPT` runs the same product loop, review/sign path, teardown and UR
-//!   rendering on a host with no panel, keys, camera, sensor or `/dev/hwrng`. Randomized legs
-//!   currently fail closed until the platform entropy adapter lands. Its line-oriented ASCII
-//!   script supplies independent FIFO
+//!   rendering on a host with no panel, keys, camera, sensor or `/dev/hwrng`. Randomized legs read
+//!   `/dev/urandom` once per request and print one host-source receipt per successful read;
+//!   deterministic legs perform zero entropy reads. Its line-oriented ASCII script supplies independent FIFO
 //!   queues of `input camera|export|wire|prev|next|select|home` and `scan plate TEXT`,
 //!   `scan request PATH`, `scan cancel` events. Blank lines and lines whose first non-space
 //!   character is `#` are ignored. `--seed-hex`, `--in` and `--scan` are rejected.
@@ -171,6 +171,7 @@ mod carousel;
 mod carrier;
 mod decode_worker;
 mod dry_run;
+mod entropy;
 mod export;
 mod font;
 mod gpio;
@@ -1484,8 +1485,8 @@ fn product_loop(options: &Options) -> Result<ExitCode, String> {
 /// Board Product and `--product-dry-run` share this loop, including session teardown, result
 /// classification, deferred signed-artifact presentation, export selection and page transitions.
 /// Every return and error funnels through the same teardown so retained key images and deferred
-/// artifacts cannot survive an early exit. Randomized legs fail closed until the carrier's
-/// platform entropy adapter lands.
+/// artifacts cannot survive an early exit. Randomized legs use the carrier's per-request platform
+/// source; deterministic legs never read entropy, and source failures fail closed without latching.
 fn run_product_loop(options: &Options, mut carrier: LuckyFoxCarrier) -> Result<ExitCode, String> {
     let mut memory: Option<ShellMemory> = None;
     let mut session: Option<KeySession> = None;

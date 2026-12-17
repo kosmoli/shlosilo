@@ -2,23 +2,22 @@
 
 The first real-hardware carrier of `flux/shell`: a Luckfox Pico Mini B (RV1103, Linux,
 armv7l), a 128x128 SSD1327 OLED on SPI0, two keys. **Status: product flow** — pixels,
-keys, camera QR decode, the product loop, real account exports, the per-request entropy seam, the
-whole review
-flow on a fixture request, and the outbound leg (UR framing + a QR carousel on the glass) are
-real. The product exposure owner is the official rkaiq 3A daemon; the supported entrypoint is
+keys, camera QR decode, the product loop, real account exports, the per-request entropy source,
+the whole review flow on a fixture request, and the outbound leg (UR framing + a QR carousel on the
+glass) are real. The product exposure owner is the official rkaiq 3A daemon; the supported entrypoint is
 `scripts/start_product.sh`, with `scripts/rollback_self.sh` reserved for diagnostics and
 emergency recovery. With no arguments the carrier itself runs the product loop.
 
 ## Who owns what
 
-The carrier seam is four calls (`flux/shell/src/surface.rs`): `next_request`, `draw`,
-`action`, `emit`.
+The carrier seam is six calls (`flux/shell/src/surface.rs`): `next_request`, `draw`,
+`action`, `fill_entropy`, `sign_finished`, `emit`.
 
 | layer | owns | never does |
 |---|---|---|
 | **forms** (`shlosilo`) | what a request *means*: UR codecs, PSBT / EIP-712 parsing, the review policy, the failure vocabulary | pixels, keys, framing |
 | **shell** (`flux/shell`) | *order*: take a request, ask forms for the review, hand pages to the carrier, take an action, ask forms to sign, hand the artifact back | parse a request, paginate geometry, decide a security rule |
-| **this carrier** | *its own I/O*: the SPI panel, the two keys, the frame buffer, the text rendering, the request transport (`--in`, `--scan`, or a scanned product plate), the QR carousel (dwell, order, module blitting) | review text, page breaks, signing, UR framing |
+| **this carrier** | *its own I/O*: the SPI panel, the two keys, the frame buffer, the text rendering, the request transport (`--in`, `--scan`, or a scanned product plate), per-request platform entropy, the QR carousel (dwell, order, module blitting) | review text, page breaks, signing, UR framing |
 
 Concretely, `layout.rs` chooses the *vertical geometry*: `ROWS_MAX = 11` total wrapped row
 slots above two 1x footer rows (contextual status/`n/m` and the home hint). Unified review
@@ -75,16 +74,18 @@ signing and the Cake-shaped XMR pairing legs are unchanged.
 Keyed mode uses the Keystone dialect: the positional `key_images` array stays empty and
 `tx_key_images` carries new outputs plus wallet2 leg-3 `new_transfers` (and any retained,
 fingerprint-matched records). The host product dry-run exercises this request path with the real
-never-paired stagenet fixture; randomized product signing currently fails closed until the
-platform entropy adapter lands, so this is not a claim of on-device or wallet acceptance.
+never-paired stagenet fixture, including UR decrypt/parse assertions; this is not a claim of
+on-device or wallet acceptance.
 
 The panel, keys, camera and sensor open once. The shell workspace is allocated per retained
-session. Entropy is requested once per randomized leg after review and classification; the
-production carrier currently returns unavailable, so Taproot signing, XMR signing and XMR
-pairing fail closed rather than reuse process entropy. Exchange legs keep their key session,
-retained key images, pairing count and deduplication history while the operator scans the next
-request. A signed artifact is deferred until the session has been dropped, then presented on an
-operator-paced carousel (`cycles = 0`).
+session. The carrier owns a reusable entropy handle, but no root is cached: each randomized
+Taproot, XMR signing or XMR pairing request performs one fresh read after review/classification
+and exchange deduplication. Board builds read only `/dev/hwrng`; host builds read only
+`/dev/urandom` and print one receipt per successful read. Deterministic ECDSA performs zero entropy reads.
+A failed read fails closed for that request and does not latch the source, so a later request can
+retry. Exchange legs keep their key session, retained key images, pairing count and deduplication
+history while the operator scans the next request. A signed artifact is deferred until the session
+has been dropped, then presented on an operator-paced carousel (`cycles = 0`).
 
 The product scan page keeps the live camera view, carrying the same 70% short-side corner aim
 frame as `--preview`, and uses six fixed rows: `SCAN QR`, context status, `FRAMES`,
@@ -143,11 +144,11 @@ returns home.
 `--product-dry-run SCRIPT` reads a line-oriented ASCII script and drives the **same shared
 product loop** as board Product: plate import, request assembly, forms review and signing,
 session teardown, deferred signed-artifact flush, export selection, and the real UR/text QR
-payload generation. It does not open the panel, keys, camera, sensor, or `/dev/hwrng`, and it does
-not read `/dev/urandom`: randomized legs currently fail closed until the platform entropy
-adapter lands. Review actions advance non-final pages and
-confirm only the final page; exhausting either scripted queue ends the run successfully.
-`--seed-hex`, `--in` and `--scan` are rejected in this mode.
+payload generation. It does not open the panel, keys, camera, sensor, or `/dev/hwrng`. Randomized
+legs read `/dev/urandom` once per request and print one `entropy: /dev/urandom (host-only mode)`
+receipt per successful read on stderr; deterministic legs perform zero entropy reads. Review actions advance
+non-final pages and confirm only the final page; exhausting either scripted queue ends the run
+successfully. `--seed-hex`, `--in` and `--scan` are rejected in this mode.
 
 The script grammar is:
 
@@ -1069,8 +1070,8 @@ number on the glass is what says how bright the frame actually is.
 ## Current limitations
 
 Camera QR decode, fountain reassembly, the default product loop and real account exports exist.
-The per-request entropy seam is wired, but the production LuckyFox adapter is deliberately
-unavailable until its platform task lands; randomized legs fail closed. What remains open is:
+The carrier's per-request entropy source is wired: board builds read only `/dev/hwrng`, host builds
+read only `/dev/urandom`, and no root is cached across requests. What remains open is:
 
 - **Fountain redundancy in the carousel**: `frames()` is `encoder.fragment_count()`, i.e. the
   source fragments only, and each pass rebuilds the encoder. A frame the peer misses costs a
