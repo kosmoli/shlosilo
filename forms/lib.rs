@@ -48,6 +48,7 @@ pub mod limits;
 pub mod limits_report;
 pub mod network;
 pub mod profile;
+pub mod rng;
 pub mod signature;
 pub mod tx;
 #[cfg(feature = "tx-phase-timing-ffi")]
