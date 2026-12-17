@@ -140,6 +140,17 @@ pub(crate) fn write_construction_data<S: Sink>(
     Ok(())
 }
 
+/// Hash the complete construction-data field set for per-transaction RNG binding.
+///
+/// This deliberately reuses [`write_construction_data`] so ring members, source
+/// amounts/indices, destinations/amounts, masks, and RCT configuration cannot
+/// drift into a second, partial context encoding.
+pub(crate) fn construction_data_digest(d: &TxConstructionData<'_>) -> Result<[u8; 32]> {
+    let mut sink = crate::encoding::keccak256::KeccakSink::new();
+    write_construction_data(&mut sink, d)?;
+    Ok(sink.finalize())
+}
+
 // ============ PendingTx / SignedTxSet ============
 
 use crate::types::SliceVec;

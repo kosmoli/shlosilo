@@ -41,7 +41,9 @@ pub enum RngPurpose {
     TxKey,
     /// Bulletproof+ blinding
     BulletproofPlus,
-    /// CLSAG signatures, isolated per input index
+    /// CLSAG signatures. `Clsag(usize)` selects independent substreams when needed;
+    /// current production binds `Clsag(0)` to the complete-construction digest per
+    /// transaction and consumes it sequentially across inputs.
     Clsag(usize),
     /// Export-envelope encryption: ChaCha nonce + Monero Schnorr k (the signature
     /// over keccak256(nonce‖ciphertext)). Z2.4d-3: dedicated domain — this stream

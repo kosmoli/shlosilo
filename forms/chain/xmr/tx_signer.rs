@@ -455,8 +455,9 @@ pub fn sign_tx_from_construction<R: RngCore + CryptoRng + Clone>(
 }
 
 /// Core signing (§B.5 decision): tx_key r is injected by the caller (purpose subdomain derivation),
-/// bp_rng feeds Bulletproof+, clsag_rng feeds CLSAG (per-input subdomains split by the caller;
-/// for v1 single input, pass a Clsag(0)-derived stream).
+/// bp_rng feeds Bulletproof+, and clsag_rng feeds CLSAG. Current production passes one
+/// Clsag(0)-derived stream per transaction, bound to the complete-construction digest;
+/// this signer consumes it sequentially across inputs.
 /// Z3.2b legacy convenience (tests): returns the wire as an owned Vec. The
 /// production path writes straight into the caller workspace via the `_into`
 /// core; this shell is slated for Z3.5 shell collection (test-only surface).

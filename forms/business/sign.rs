@@ -12,6 +12,8 @@
 // Both coin sides parse derivation paths out of their requests (PSBT BIP32 records for
 // BTC, `derivation_path` on an eth-sign-request for ETH).
 use crate::canonical::TailView;
+#[cfg(feature = "chain-xmr")]
+use crate::chain::xmr::unsigned_txset::TxConstructionData;
 #[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
 use crate::derivation::path::DerivationPath;
 use crate::entropy::mnemonic::Mnemonic;
@@ -1200,7 +1202,9 @@ pub fn carve_sign_ws(buf: &mut [u8]) -> Option<SignWs<'_>> {
 /// §B.5 finalized implementation (P1-06 wrap-up). Aligned with keystone `sign_tx`:
 /// 1. seed → Monero keypair (`monero_reduce_scalar::derive`, unclamped Icarus path)
 /// 2. Decrypt the unsigned_txset (view key; magic + Schnorr verification + ChaCha20-Legacy)
-/// 3. `sign_tx_from_construction` per tx (tx-key / BP+ / CLSAG(i) — three purpose-subdomain RNGs)
+/// 3. `sign_tx_from_construction` per tx (tx-key / BP+ / CLSAG — three purpose-subdomain RNGs)
+///    Each stream is bound to that transaction's construction context; the Clsag(0) stream is
+///    consumed sequentially across its inputs.
 /// 4. Serialize the SignedTxSet (tx_key=ONE placeholder) → encrypt_signed_txset (SIGNED_TX_PREFIX)
 ///
 /// rng usage: BP+/CLSAG/encryption nonce + signing k; the tx_key r entropy comes from the entropy derivation.
@@ -1229,6 +1233,21 @@ fn push_tki_dedup(
     }
     tki.push(entry)
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))
+}
+
+/// Derive the CLSAG stream for one transaction from its complete construction-data digest.
+#[cfg(feature = "chain-xmr")]
+fn clsag_rng_for_tx(
+    entropy: &[u8],
+    tx_data: &TxConstructionData<'_>,
+) -> core::result::Result<rand_chacha::ChaCha20Rng, ShlosiloError> {
+    let digest = crate::chain::xmr::signed_txset::construction_data_digest(tx_data)?;
+    crate::chain::xmr::signing_rng::purpose_rng(
+        entropy,
+        crate::chain::xmr::signing_rng::RngPurpose::Clsag(0),
+        &digest,
+    )
+    .map_err(ShlosiloError::from)
 }
 
 #[allow(clippy::too_many_arguments)] // frozen arg list + the scratch region
@@ -1313,22 +1332,9 @@ fn sign_xmr_with_ws<'a>(
         p.end();
     }
 
-    // 3. Sign tx by tx (§B.5 purpose subdomains: tx-key r / BP+ / CLSAG(i) derived independently)
-    //    context = keccak digest of the tx construction data (domain separation, not counted as entropy)
-    let mut rng = {
-        use rand_chacha::rand_core::SeedableRng;
-        // Z3.2c: the `merged` entropy copy is gone (it was byte-identical to
-        // `entropy` — the +32 capacity was never filled) — the derived stream
-        // seed comes straight from the caller's entropy slice, no secret
-        // duplication. BP+/CLSAG ephemeral randomness is tx-independent (does
-        // not reuse the r stream); unified stream: TxKey subdomain.
-        let mut seed_rng = purpose_rng(entropy, RngPurpose::TxKey, &[0u8; 32])?;
-        // Z2.1 S1+ (2026-09-24): derived stream seed — zeroized on drop.
-        let mut seed_bytes = zeroize::Zeroizing::new([0u8; 32]);
-        use rand_chacha::rand_core::RngCore as _;
-        seed_rng.fill_bytes(&mut *seed_bytes);
-        rand_chacha::ChaCha20Rng::from_seed(*seed_bytes)
-    };
+    // 3. Sign tx by tx (§B.5 purpose subdomains: tx-key r / BP+ / CLSAG).
+    //    Each stream is bound to the transaction's keccak construction context;
+    //    CLSAG uses Clsag(0) and is consumed sequentially across that tx's inputs.
 
     // Z2.3 C3b-3 / Z3.2b: signed-side collections live in the caller workspace
     // (`SignWs` sign-face fields, capacity pre-checked above).
@@ -1513,24 +1519,10 @@ fn sign_xmr_with_ws<'a>(
                 crate::error::ShlosiloError::new(crate::error::ShlosiloErrorKind::BufferTooSmall)
             })?;
         }
-        // Per-tx context digest — Z3.2c: streamed straight into the sponge
-        // (was a Zeroizing Vec materializing the whole input, masks included).
-        // Absorb order is byte-identical to the old concatenation, so the
-        // digest is unchanged; the secret material (masks) now transits the
-        // sponge without ever landing in a buffer.
-        let mut ctx_sink = crate::encoding::keccak256::KeccakSink::new();
-        ctx_sink.absorb(&tx_data.unlock_time.to_le_bytes());
-        ctx_sink.absorb(&tx_data.extra);
-        for s in tx_data.sources.iter().flatten() {
-            ctx_sink.absorb(s.real_out_tx_key.as_slice());
-            // P1-03: mask plaintext access funneled through expose() (context digest is a read-only hash)
-            ctx_sink.absorb(s.mask.expose());
-        }
-        for d in tx_data.splitted_dsts.iter() {
-            ctx_sink.absorb(&d.spend_public_key);
-            ctx_sink.absorb(&d.view_public_key);
-        }
-        let context = ctx_sink.finalize();
+        // Complete-construction digest: stream the canonical field set straight
+        // into the sponge (ring members, source amounts/indices, destinations,
+        // masks, and RCT configuration included; no plaintext buffer).
+        let context = crate::chain::xmr::signed_txset::construction_data_digest(&tx_data)?;
 
         // tx_key r: independent TxKey subdomain stream (§B.5)
         let mut tx_key_rng = purpose_rng(entropy, RngPurpose::TxKey, &context)
@@ -1544,7 +1536,9 @@ fn sign_xmr_with_ws<'a>(
         // BP+ randomness: independent subdomain
         let mut bp_rng = purpose_rng(entropy, RngPurpose::BulletproofPlus, &context)
             .map_err(crate::error::ShlosiloError::from)?;
-        // CLSAG: per-input subdomain (consumed in source order inside sign_tx_from_construction)
+        // CLSAG randomness: one per-transaction stream via Clsag(0). The signer
+        // consumes it sequentially for each input in this transaction.
+        let mut clsag_rng = clsag_rng_for_tx(entropy, &tx_data)?;
 
         // Z3.2b: carve this tx's wire slot out of the contiguous caller
         // workspace (total pre-checked above; mem::take-split keeps the full
@@ -1599,7 +1593,7 @@ fn sign_xmr_with_ws<'a>(
             &view_sec,
             &r_bytes,
             &mut bp_rng,
-            &mut rng,
+            &mut clsag_rng,
             tx_slot,
             crate::chain::xmr::tx_signer::InputTables {
                 rings: &mut *ws_rings,
@@ -2762,8 +2756,222 @@ mod tests {
     // (alloc::vec import dropped — test literals use the qualified form)
     // BTC fixtures build `Vec::new()` inside `bt_vec!` too, so gating this on chain-eth alone
     // broke the btc-only and btc-xmr test faces (chain-subset batch S7).
+    #[cfg(feature = "chain-xmr")]
+    use crate::chain::xmr::signing_rng::{purpose_rng, RngPurpose};
     #[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
     use alloc::vec::Vec;
+
+    #[cfg(feature = "chain-xmr")]
+    mod clsag_rng_for_tx_tests {
+        use super::*;
+        use crate::chain::xmr::signed_txset::construction_data_digest;
+        use crate::chain::xmr::unsigned_txset::{
+            MultisigKLRki, OutputEntry, RctConfig, TxConstructionData, TxDestinationEntry,
+            TxSourceEntry,
+        };
+        use crate::types::{SecretBytes, SliceVec};
+        use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
+        use curve25519_dalek::scalar::Scalar;
+        use rand_chacha::rand_core::RngCore;
+
+        const ENTROPY: [u8; 32] = [0x42; 32];
+
+        struct TxFixture {
+            sources: [Option<TxSourceEntry>; 1],
+            splitted_dsts: [TxDestinationEntry; 1],
+            selected_transfers: [usize; 1],
+            extra: [u8; 0],
+            dests: [TxDestinationEntry; 1],
+            subaddr_indices: [u32; 1],
+        }
+
+        impl TxFixture {
+            fn new(reverse_ring: bool, source_amount: u64) -> Self {
+                let point = |n: u64| {
+                    (ED25519_BASEPOINT_TABLE * &Scalar::from(n))
+                        .compress()
+                        .to_bytes()
+                };
+                let mut outputs = heapless::Vec::new();
+                if reverse_ring {
+                    outputs
+                        .push(OutputEntry {
+                            index: 19,
+                            dest: point(21),
+                            mask: point(22),
+                        })
+                        .unwrap();
+                    outputs
+                        .push(OutputEntry {
+                            index: 7,
+                            dest: point(11),
+                            mask: point(12),
+                        })
+                        .unwrap();
+                } else {
+                    outputs
+                        .push(OutputEntry {
+                            index: 7,
+                            dest: point(11),
+                            mask: point(12),
+                        })
+                        .unwrap();
+                    outputs
+                        .push(OutputEntry {
+                            index: 19,
+                            dest: point(21),
+                            mask: point(22),
+                        })
+                        .unwrap();
+                }
+                let source = TxSourceEntry {
+                    outputs,
+                    real_output: if reverse_ring { 1 } else { 0 },
+                    real_out_tx_key: zeroize::Zeroizing::new(point(31)),
+                    real_out_additional_tx_keys: heapless::Vec::new(),
+                    real_output_in_tx_index: 4,
+                    amount: source_amount,
+                    rct: true,
+                    mask: SecretBytes::new(Scalar::from(41u64).to_bytes()),
+                    multisig_kLRki: MultisigKLRki::new(
+                        Scalar::from(42u64).to_bytes(),
+                        Scalar::from(43u64).to_bytes(),
+                        Scalar::from(44u64).to_bytes(),
+                        point(45),
+                    ),
+                };
+                let dest = TxDestinationEntry {
+                    original: heapless::Vec::new(),
+                    amount: 900,
+                    spend_public_key: point(51),
+                    view_public_key: point(52),
+                    is_subaddress: false,
+                    is_integrated: false,
+                };
+                Self {
+                    sources: [Some(source)],
+                    splitted_dsts: [dest.clone()],
+                    selected_transfers: [3],
+                    extra: [],
+                    dests: [dest.clone()],
+                    subaddr_indices: [0],
+                }
+            }
+
+            fn tx(&mut self) -> TxConstructionData<'_> {
+                let source = self.sources[0].take();
+                let mut sources = SliceVec::new(&mut self.sources);
+                sources.push(source).unwrap();
+                let split = self.splitted_dsts[0].clone();
+                let mut splitted_dsts = SliceVec::new(&mut self.splitted_dsts);
+                splitted_dsts.push(split.clone()).unwrap();
+                let selected = self.selected_transfers[0];
+                let mut selected_transfers = SliceVec::new(&mut self.selected_transfers);
+                selected_transfers.push(selected).unwrap();
+                let dest = self.dests[0].clone();
+                let mut dests = SliceVec::new(&mut self.dests);
+                dests.push(dest).unwrap();
+                let subaddr_index = self.subaddr_indices[0];
+                let mut subaddr_indices = SliceVec::new(&mut self.subaddr_indices);
+                subaddr_indices.push(subaddr_index).unwrap();
+                TxConstructionData {
+                    sources,
+                    change_dts: TxDestinationEntry { amount: 0, ..split },
+                    splitted_dsts,
+                    selected_transfers,
+                    extra: SliceVec::new(&mut self.extra),
+                    unlock_time: 0,
+                    use_rct: 1,
+                    rct_config: RctConfig {
+                        version: 0,
+                        range_proof_type: 0,
+                        bp_version: 4,
+                    },
+                    dests,
+                    subaddr_account: 0,
+                    subaddr_indices,
+                }
+            }
+        }
+
+        fn stream(tx: &TxConstructionData<'_>) -> [u8; 64] {
+            let mut out = [0u8; 64];
+            clsag_rng_for_tx(&ENTROPY, tx).unwrap().fill_bytes(&mut out);
+            out
+        }
+
+        #[test]
+        fn clsag_rng_for_tx_same_tx_and_entropy_is_deterministic() {
+            let mut fixture = TxFixture::new(false, 1000);
+            let tx = fixture.tx();
+            assert_eq!(stream(&tx), stream(&tx));
+        }
+
+        #[test]
+        fn clsag_rng_for_tx_ring_order_changes_stream_and_digest() {
+            let (stream_a, digest_a) = {
+                let mut fixture = TxFixture::new(false, 1000);
+                let tx = fixture.tx();
+                (stream(&tx), construction_data_digest(&tx).unwrap())
+            };
+            let (stream_b, digest_b) = {
+                let mut fixture = TxFixture::new(true, 1000);
+                let tx = fixture.tx();
+                (stream(&tx), construction_data_digest(&tx).unwrap())
+            };
+            assert_ne!(stream_a, stream_b);
+            assert_ne!(digest_a, digest_b);
+        }
+
+        #[test]
+        fn clsag_rng_for_tx_source_amount_changes_stream_and_digest() {
+            let (stream_a, digest_a) = {
+                let mut fixture = TxFixture::new(false, 1000);
+                let tx = fixture.tx();
+                (stream(&tx), construction_data_digest(&tx).unwrap())
+            };
+            let (stream_b, digest_b) = {
+                let mut fixture = TxFixture::new(false, 1001);
+                let tx = fixture.tx();
+                (stream(&tx), construction_data_digest(&tx).unwrap())
+            };
+            assert_ne!(stream_a, stream_b);
+            assert_ne!(digest_a, digest_b);
+        }
+
+        #[test]
+        fn clsag_rng_for_tx_uses_exact_clsag_zero_domain() {
+            let mut fixture = TxFixture::new(false, 1000);
+            let tx = fixture.tx();
+            let digest = construction_data_digest(&tx).unwrap();
+            let actual = stream(&tx);
+            let mut expected = [0u8; 64];
+            purpose_rng(&ENTROPY, RngPurpose::Clsag(0), &digest)
+                .unwrap()
+                .fill_bytes(&mut expected);
+            assert_eq!(actual, expected);
+
+            for purpose in [
+                RngPurpose::TxKey,
+                RngPurpose::BulletproofPlus,
+                RngPurpose::Clsag(1),
+            ] {
+                let mut other = [0u8; 64];
+                purpose_rng(&ENTROPY, purpose, &digest)
+                    .unwrap()
+                    .fill_bytes(&mut other);
+                assert_ne!(actual, other, "unexpected domain collision: {purpose:?}");
+            }
+        }
+
+        #[test]
+        fn clsag_rng_for_tx_rejects_short_entropy() {
+            let mut fixture = TxFixture::new(false, 1000);
+            let tx = fixture.tx();
+            let error = clsag_rng_for_tx(&[0x42; 15], &tx).unwrap_err();
+            assert_eq!(error.kind, ShlosiloErrorKind::EntropyInjectionInvalid);
+        }
+    }
 
     #[test]
     fn stub_signature_len_table() {
