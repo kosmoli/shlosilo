@@ -14,6 +14,19 @@
 
 ---
 
+## Approved implementation constraints (Kosmo, 2026-12-18)
+
+1. Phase 0 must define the overall TRNG deadline, cross-fill health-state lifetime, and zero entropy acquisition for deterministic ECDSA.
+2. Phase 1/2 migration dependencies must be explicit. Temporary internal adapters are allowed only with recorded removal points; intermediate firmware is never release-marked.
+3. Phase 2 requires a separate unsafe/FFI boundary audit covering handle type mismatch, workspace reinitialization, memory overlap, callback re-entry, and TOCTOU.
+4. Phase 3 must add multi-block RNG stream boundary/consumption vectors, protocol-specific scalar rejection rules, and a lifecycle audit of derived RNG and secret intermediates.
+5. Maintain a full migration coverage matrix of random consumers and production entry points.
+6. Record Flash, RAM, stack, workspace, scratch, and staging cost deltas per carrier; preserve no_std/zero-alloc and real hardware budgets.
+7. Mutations must be caught by the intended safety test; unrelated compile errors do not count as behavioral proof.
+8. #126 closes only after full gates, CI, external protocol oracle, and real-device acceptance pass; #123 resumes afterward.
+9. No legacy production API/ABI compatibility burden and no unnecessary runtime complexity.
+10. If implementation conflicts with the frozen spec, record evidence and land an explicit design decision; never silently change the security contract.
+
 ## Phase 0 — ForgeBox P0: remove public constant entropy
 
 ### Task 0.1 — Checked TRNG fill API
