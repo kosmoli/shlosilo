@@ -16,11 +16,13 @@ use crate::canonical::TailView;
 use crate::chain::xmr::unsigned_txset::TxConstructionData;
 #[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
 use crate::derivation::path::DerivationPath;
-use crate::entropy::mnemonic::Mnemonic;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
+use crate::rng::request::{EntropyRequirement, PreparedAttempt, ReviewedRequest};
 use crate::tx::tx_normalize;
 use crate::types::SecretBytes;
+
+pub use crate::types::sign_input::SignInput;
 
 #[cfg(feature = "alloc-fallback")]
 extern crate alloc;
@@ -35,20 +37,6 @@ fn pushb(v: &mut crate::types::SliceVec<u8>, b: u8) -> Result<()> {
 
 fn err(kind: ShlosiloErrorKind) -> ShlosiloError {
     ShlosiloError::new(kind)
-}
-
-/// Signing input (v2 §1.1 dual flows: default dice-roll zero-storage + alternative TRNG/SE persistence)
-///
-/// **v2.4 security**: the `Mnemonic` variant holds an owned `Mnemonic` — dropped out of scope right after the business module signs.
-/// `passphrase` is a `&[u8]` borrow. The `Seed` variant is a `&[u8; 64]` borrow.
-pub enum SignInput<'a> {
-    /// Default: zero-storage flow (mnemonic QR + passphrase restores the seed on the spot)
-    Mnemonic {
-        mnemonic: Mnemonic,
-        passphrase: &'a [u8],
-    },
-    /// Alternative: a seed read from an SE chip / HSM
-    Seed { seed: &'a [u8; 64] },
 }
 
 /// Upper bound on signature length (varies by ChainKind; used for buffer pre-checks)
@@ -376,6 +364,172 @@ fn validate_tail_view(tail: crate::canonical::TailView) -> Result<()> {
         | (KeyImagesPositionalView::Empty, TxKeyImagesView::AllPlusRetained) => Ok(()),
         _ => Err(err(ShlosiloErrorKind::BufferKindMismatch)),
     }
+}
+
+/// Mutable caller scratch consumed by BTC preflight parsing.
+#[cfg(feature = "chain-btc")]
+pub type PreflightRecs<'a> = &'a mut [crate::chain::btc::psbt::KvRec];
+/// Type-shape placeholder for non-BTC builds; no PSBT records are parsed.
+#[cfg(not(feature = "chain-btc"))]
+pub type PreflightRecs<'a> = &'a mut [u8];
+
+/// Classify a reviewed request's entropy requirement before entropy acquisition.
+///
+/// This function never resolves a seed, reads entropy, or writes an output. BTC
+/// parsing consumes caller pools when supplied. On host/test alloc-fallback
+/// builds, absent pools use the existing leaking convenience parser; no-alloc
+/// builds fail closed. Production `sign_prepared` rejects BTC without a
+/// workspace so the convenience path cannot parse the same PSBT twice.
+pub fn preflight<'a>(
+    reviewed: &ReviewedRequest<'_>,
+    output_cap: usize,
+    psbt_arena: Option<&'a mut [u8]>,
+    psbt_recs: Option<PreflightRecs<'a>>,
+) -> Result<EntropyRequirement> {
+    #[cfg(not(feature = "chain-btc"))]
+    let _ = (psbt_arena, psbt_recs);
+
+    let template = tx_normalize::to_template(reviewed.type_tag(), reviewed.request())?;
+    if template.payload.is_empty() {
+        return Err(err(ShlosiloErrorKind::UrPayloadInvalidCbor));
+    }
+    let chain_kind = template.chain_kind;
+    if output_cap < crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN {
+        return Err(err(ShlosiloErrorKind::BufferTooSmall));
+    }
+    let tail = reviewed.tail();
+    validate_tail_view(tail)?;
+
+    match chain_kind {
+        #[cfg(feature = "chain-btc")]
+        crate::types::chain_kind::ChainKind::Btc => {
+            use crate::chain::btc::psbt as psbt_mod;
+            use crate::encoding::cbor;
+
+            if reviewed.identity().tail_view
+                != crate::rng::identity::registry::TAIL_VIEW_NOT_APPLICABLE
+            {
+                return Err(err(ShlosiloErrorKind::InvariantViolation));
+            }
+            // Match sign_btc: accept a CBOR Bytes wrapper or the raw PSBT.
+            let psbt_bytes: &[u8] = match cbor::decode(template.payload) {
+                Ok(cbor::Cbor::Bytes(bytes)) => bytes,
+                _ => template.payload,
+            };
+            let psbt = psbt_mod::parse_psbt_any(psbt_bytes, psbt_arena, psbt_recs)?;
+            let mut has_p2tr = false;
+            for idx in 0..psbt.unsigned_tx.inputs.len() {
+                let map = psbt
+                    .input_map_checked(idx)
+                    .ok_or_else(|| err(ShlosiloErrorKind::PrevoutMissing))?;
+                let prev_out = psbt.unsigned_tx.inputs[idx].prev_out.clone();
+                let (_, spk) = psbt_mod::get_utxo_any(map, &prev_out)
+                    .ok_or_else(|| err(ShlosiloErrorKind::PrevoutMissing))?;
+                has_p2tr |= crate::chain::btc::spent::is_p2tr(spk);
+            }
+            if has_p2tr {
+                Ok(EntropyRequirement::Once)
+            } else {
+                Ok(EntropyRequirement::None)
+            }
+        }
+        #[cfg(feature = "chain-eth")]
+        crate::types::chain_kind::ChainKind::Eth => {
+            if reviewed.identity().tail_view
+                != crate::rng::identity::registry::TAIL_VIEW_NOT_APPLICABLE
+            {
+                return Err(err(ShlosiloErrorKind::InvariantViolation));
+            }
+            Ok(EntropyRequirement::None)
+        }
+        #[cfg(feature = "chain-xmr")]
+        crate::types::chain_kind::ChainKind::Xmr => {
+            use crate::rng::identity::registry::{TAIL_VIEW_INDEXED, TAIL_VIEW_KEYED};
+            let expected = if tail == TailView::CAKE {
+                TAIL_VIEW_INDEXED
+            } else {
+                TAIL_VIEW_KEYED
+            };
+            if reviewed.identity().tail_view != expected {
+                return Err(err(ShlosiloErrorKind::InvariantViolation));
+            }
+            Ok(EntropyRequirement::Once)
+        }
+        _ => Err(err(ShlosiloErrorKind::ChainKindUnsupported)),
+    }
+}
+
+/// Consume a prepared attempt through the production reviewed-request path.
+///
+/// Direct construction of [`PreparedAttempt`] is part of the frozen interface,
+/// so this entry revalidates the entropy attempt binding and reruns preflight
+/// before delegating to the unchanged legacy signer implementation. BTC
+/// requires `ws = Some(...)`; the no-workspace alloc-fallback convenience path
+/// is rejected to avoid double parsing and double pool leakage.
+pub fn sign_prepared(
+    attempt: PreparedAttempt<'_>,
+    ki_records: &[WalletKiRecord],
+    mut ws: Option<&mut SignWs<'_>>,
+    scratch: Option<&mut [u8]>,
+    output_buf: &mut [u8],
+) -> Result<usize> {
+    let (reviewed, entropy) = match attempt {
+        PreparedAttempt::Deterministic(reviewed) => (reviewed, None),
+        PreparedAttempt::Randomized { reviewed, entropy } => {
+            if entropy.attempt_id() != reviewed.attempt_id() {
+                return Err(err(ShlosiloErrorKind::InvariantViolation));
+            }
+            (reviewed, Some(entropy))
+        }
+    };
+
+    #[cfg(feature = "chain-btc")]
+    if matches!(
+        reviewed.type_tag(),
+        crate::ur::ur_encode::UrTypeTag::CryptoPsbt | crate::ur::ur_encode::UrTypeTag::Psbt
+    ) && ws.is_none()
+    {
+        return Err(err(ShlosiloErrorKind::BufferTooSmall));
+    }
+
+    #[cfg(feature = "chain-btc")]
+    let requirement = match ws.as_deref_mut() {
+        Some(ws) => preflight(
+            &reviewed,
+            output_buf.len(),
+            Some(&mut *ws.psbt_arena),
+            Some(&mut *ws.psbt_recs),
+        ),
+        None => preflight(&reviewed, output_buf.len(), None, None),
+    };
+    #[cfg(not(feature = "chain-btc"))]
+    let requirement = {
+        let _ = &mut ws;
+        preflight(&reviewed, output_buf.len(), None, None)
+    };
+
+    let requirement = requirement?;
+    let entropy_slice: &[u8] = match (requirement, entropy.as_ref()) {
+        (EntropyRequirement::None, None) => &[],
+        (EntropyRequirement::Once, Some(entropy)) => entropy.root(),
+        _ => return Err(err(ShlosiloErrorKind::InvariantViolation)),
+    };
+
+    let tail = reviewed.tail();
+    let type_tag = reviewed.type_tag();
+    let request = reviewed.request();
+    let sign_input = reviewed.into_sign_input();
+    sign_with_entropy_ws_views(
+        tail,
+        sign_input,
+        type_tag,
+        request,
+        ki_records,
+        entropy_slice,
+        ws,
+        scratch,
+        output_buf,
+    )
 }
 
 /// Wire-tail-view entry (WP3): the same signing flow, materializing the tail

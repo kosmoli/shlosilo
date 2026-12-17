@@ -8,6 +8,10 @@ use core::fmt;
 
 use zeroize::Zeroizing;
 
+use crate::canonical::TailView;
+use crate::types::sign_input::SignInput;
+use crate::ur::ur_encode::UrTypeTag;
+
 use super::identity::{
     AttemptId, IdentityError, RequestDigest, RequestIdentity, ReviewDigest, SessionIdentity,
 };
@@ -49,8 +53,6 @@ impl RequestEntropy {
     }
 
     /// Borrow the root for the crate-internal signer.
-    ///
-    /// Reserved for Task 1.3; the root is not part of the public API.
     pub(crate) fn root(&self) -> &[u8; 32] {
         &self.root
     }
@@ -75,6 +77,9 @@ pub struct ReviewedRequest<'a> {
     request_digest: RequestDigest,
     identity: RequestIdentity<'a>,
     attempt_id: AttemptId,
+    sign_input: SignInput<'a>,
+    type_tag: UrTypeTag,
+    tail: TailView,
 }
 
 impl<'a> ReviewedRequest<'a> {
@@ -86,6 +91,8 @@ impl<'a> ReviewedRequest<'a> {
     pub fn review(
         request: &'a [u8],
         identity: RequestIdentity<'a>,
+        sign_input: SignInput<'a>,
+        tail: TailView,
         review_model: &[u8],
         session_id: SessionIdentity,
         attempt_nonce: u64,
@@ -95,6 +102,13 @@ impl<'a> ReviewedRequest<'a> {
         }
 
         let request_digest = identity.request_digest()?;
+        let type_tag = match core::str::from_utf8(identity.type_tag) {
+            Ok(name) => UrTypeTag::from_name(name),
+            Err(_) => return Err(ReviewError::UnknownTypeTag),
+        };
+        if matches!(type_tag, UrTypeTag::Unknown) {
+            return Err(ReviewError::UnknownTypeTag);
+        }
         let review_digest = ReviewDigest::from_canonical_model(review_model);
         let attempt_id = AttemptId::derive(request_digest, session_id, attempt_nonce);
         Ok(Self {
@@ -103,6 +117,9 @@ impl<'a> ReviewedRequest<'a> {
             request_digest,
             identity,
             attempt_id,
+            sign_input,
+            type_tag,
+            tail,
         })
     }
 
@@ -130,6 +147,21 @@ impl<'a> ReviewedRequest<'a> {
     pub fn attempt_id(&self) -> AttemptId {
         self.attempt_id
     }
+
+    /// Return the parsed UR type tag bound to the raw identity bytes.
+    pub(crate) fn type_tag(&self) -> UrTypeTag {
+        self.type_tag
+    }
+
+    /// Return the canonical wire-tail view bound to this review.
+    pub(crate) fn tail(&self) -> TailView {
+        self.tail
+    }
+
+    /// Consume the review and return its bound signing input.
+    pub(crate) fn into_sign_input(self) -> SignInput<'a> {
+        self.sign_input
+    }
 }
 
 impl fmt::Debug for ReviewedRequest<'_> {
@@ -139,6 +171,8 @@ impl fmt::Debug for ReviewedRequest<'_> {
             .field("review_digest", &self.review_digest)
             .field("request_digest", &self.request_digest)
             .field("attempt_id", &self.attempt_id)
+            .field("type_tag", &self.type_tag)
+            .field("tail", &self.tail)
             .finish_non_exhaustive()
     }
 }
@@ -209,6 +243,8 @@ pub enum ReviewError {
     Identity(IdentityError),
     /// The request bytes differed from the identity payload.
     RequestPayloadMismatch,
+    /// The identity type tag was not valid UTF-8 or was unknown to the UR registry.
+    UnknownTypeTag,
 }
 
 impl From<IdentityError> for ReviewError {

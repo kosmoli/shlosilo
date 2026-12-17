@@ -3,6 +3,8 @@
 //! These tests pin the review/request binding, entropy-to-attempt binding,
 //! one-shot ownership, and deterministic/randomized preparation policy.
 
+use shlosilo::business::sign::SignInput;
+use shlosilo::canonical::TailView;
 use shlosilo::rng::identity::{
     AttemptId, IdentityError, RequestIdentity, ReviewDigest, SessionIdentity,
 };
@@ -17,6 +19,7 @@ const SECRET_REQUEST: &[u8] = b"secret-request-payload";
 const REVIEW_MODEL: &[u8] = b"canonical-review-model";
 const SESSION: SessionIdentity = SessionIdentity([0x24; 32]);
 const ATTEMPT_NONCE: u64 = 7;
+static ZERO_SEED: [u8; 64] = [0u8; 64];
 
 assert_not_impl_any!(RequestEntropy: Clone, Copy);
 assert_not_impl_any!(ReviewedRequest<'static>: Clone, Copy);
@@ -40,6 +43,8 @@ fn review(request: &[u8]) -> Result<ReviewedRequest<'_>, ReviewError> {
     ReviewedRequest::review(
         request,
         identity_for(request),
+        SignInput::Seed { seed: &ZERO_SEED },
+        TailView::CAKE,
         REVIEW_MODEL,
         SESSION,
         ATTEMPT_NONCE,
@@ -69,11 +74,105 @@ fn review_binds_the_exact_request_identity_and_attempt() {
 }
 
 #[test]
+fn review_rejects_unknown_or_non_utf8_type_tags() {
+    for type_tag in [b"not-a-ur-type".as_slice(), &[0xff_u8][..]] {
+        let identity = RequestIdentity {
+            type_tag,
+            ..identity_for(REQUEST_A)
+        };
+        let error = ReviewedRequest::review(
+            REQUEST_A,
+            identity,
+            SignInput::Seed { seed: &ZERO_SEED },
+            TailView::CAKE,
+            REVIEW_MODEL,
+            SESSION,
+            ATTEMPT_NONCE,
+        )
+        .expect_err("unknown type tags must be rejected");
+        assert_eq!(error, ReviewError::UnknownTypeTag);
+    }
+}
+
+#[test]
+fn review_parses_type_tag_case_insensitively_without_normalizing_digest_bytes() {
+    let identity = RequestIdentity {
+        type_tag: b"CRYPTO-PSBT",
+        ..identity_for(REQUEST_A)
+    };
+    let reviewed = ReviewedRequest::review(
+        REQUEST_A,
+        identity,
+        SignInput::Seed { seed: &ZERO_SEED },
+        TailView::CAKE,
+        REVIEW_MODEL,
+        SESSION,
+        ATTEMPT_NONCE,
+    )
+    .expect("case-insensitive UR type tag");
+    assert_eq!(
+        reviewed.request_digest(),
+        identity.request_digest().unwrap()
+    );
+    let lowercase = RequestIdentity {
+        type_tag: b"crypto-psbt",
+        ..identity_for(REQUEST_A)
+    };
+    assert_ne!(
+        reviewed.request_digest(),
+        lowercase.request_digest().unwrap(),
+        "the digest must commit to the raw identity type-tag bytes"
+    );
+}
+
+#[test]
+fn debug_output_redacts_mnemonic_and_seed() {
+    use shlosilo::entropy::mnemonic::Mnemonic;
+
+    let mnemonic = Mnemonic::from_entropy(&[0x42; 16]).expect("fixture mnemonic");
+    let reviewed = ReviewedRequest::review(
+        SECRET_REQUEST,
+        identity_for(SECRET_REQUEST),
+        SignInput::Mnemonic {
+            mnemonic,
+            passphrase: b"secret-passphrase",
+        },
+        TailView::CAKE,
+        REVIEW_MODEL,
+        SESSION,
+        ATTEMPT_NONCE,
+    )
+    .expect("valid review");
+    let debug = format!("{reviewed:?}");
+    assert!(!debug.contains("secret-request-payload"));
+    assert!(!debug.contains("secret-passphrase"));
+    assert!(!debug.contains("mnemonic"));
+    assert!(!debug.contains("seed"));
+
+    let seed = [0xa5; 64];
+    let reviewed = ReviewedRequest::review(
+        SECRET_REQUEST,
+        identity_for(SECRET_REQUEST),
+        SignInput::Seed { seed: &seed },
+        TailView::CAKE,
+        REVIEW_MODEL,
+        SESSION,
+        ATTEMPT_NONCE,
+    )
+    .expect("valid seed review");
+    let debug = format!("{reviewed:?}");
+    assert!(!debug.contains(&format!("{seed:?}")));
+    assert!(!debug.contains("seed"));
+}
+
+#[test]
 fn review_rejects_same_length_request_payload_mismatch() {
     assert_eq!(REQUEST_A.len(), REQUEST_B.len());
     let error = ReviewedRequest::review(
         REQUEST_B,
         identity_for(REQUEST_A),
+        SignInput::Seed { seed: &ZERO_SEED },
+        TailView::CAKE,
         REVIEW_MODEL,
         SESSION,
         ATTEMPT_NONCE,
@@ -87,6 +186,8 @@ fn review_rejects_different_length_request_payload_mismatch() {
     let error = ReviewedRequest::review(
         b"request-B-with-a-different-length",
         identity_for(REQUEST_A),
+        SignInput::Seed { seed: &ZERO_SEED },
+        TailView::CAKE,
         REVIEW_MODEL,
         SESSION,
         ATTEMPT_NONCE,
@@ -101,8 +202,16 @@ fn payload_mismatch_is_rejected_before_identity_hashing() {
         chain_id: 2,
         ..identity_for(REQUEST_A)
     };
-    let error = ReviewedRequest::review(REQUEST_B, identity, REVIEW_MODEL, SESSION, ATTEMPT_NONCE)
-        .expect_err("payload guard must run before identity validation and hashing");
+    let error = ReviewedRequest::review(
+        REQUEST_B,
+        identity,
+        SignInput::Seed { seed: &ZERO_SEED },
+        TailView::CAKE,
+        REVIEW_MODEL,
+        SESSION,
+        ATTEMPT_NONCE,
+    )
+    .expect_err("payload guard must run before identity validation and hashing");
     assert_eq!(error, ReviewError::RequestPayloadMismatch);
 }
 
@@ -112,8 +221,16 @@ fn review_propagates_identity_errors_for_matching_payloads() {
         chain_id: 2,
         ..identity_for(REQUEST_A)
     };
-    let error = ReviewedRequest::review(REQUEST_A, identity, REVIEW_MODEL, SESSION, ATTEMPT_NONCE)
-        .expect_err("invalid identity must be rejected");
+    let error = ReviewedRequest::review(
+        REQUEST_A,
+        identity,
+        SignInput::Seed { seed: &ZERO_SEED },
+        TailView::CAKE,
+        REVIEW_MODEL,
+        SESSION,
+        ATTEMPT_NONCE,
+    )
+    .expect_err("invalid identity must be rejected");
     assert_eq!(
         error,
         ReviewError::Identity(IdentityError::UnknownChainId(2))

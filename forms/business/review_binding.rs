@@ -12,6 +12,11 @@
 //! the payload it was given hashes to that digest. A mismatch is `ReviewedPayloadMismatch` — the
 //! dedicated kind for a request changing between review and signing.
 //!
+//! Migration note: [`ReviewedDigest`] is the migration-only payload digest. The
+//! new production path is [`crate::rng::request::ReviewedRequest`] plus
+//! [`crate::business::sign::sign_prepared`], which binds the complete request
+//! identity, signing input, parsed type tag, and tail view before signing.
+//!
 //! # What this deliberately does NOT do (Kosmo's ruling, 2026-11-26)
 //!
 //! It does not authorize anything. `forms` holds no flow state: there is no `approved: bool`, no
