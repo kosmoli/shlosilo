@@ -36,6 +36,7 @@ use embassy_usb_logger::ReceiverHandler;
 use shlosilo::business::sign::SignInput;
 use shlosilo::encoding::sha256;
 use shlosilo::entropy::mnemonic::{Mnemonic, WordCount};
+use shlosilo::types::SecretBytes;
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo::ur::ur_multipart::{UrMultipartDecoder, UrMultipartEncoder};
@@ -46,6 +47,9 @@ use crate::sign_smoke::BufWriter;
 #[cfg(feature = "bench")]
 use crate::trng::TrngError;
 use crate::trng::{self, TrngStats};
+use crate::xmr_job::{
+    SignJobGuard, SignOutcome, XMR_ENTROPY_LEN, XMR_OUT_CAP, XmrJobPlatform, run_sign_xmr_job,
+};
 
 /// Longest accepted input line: covers a single-frame UR (UR_URI_MAX_LEN =
 /// 8192) and every multipart fragment (MULTIPART_FRAME_MAX_LEN is larger,
@@ -54,16 +58,6 @@ const LINE_CAP: usize = 8192;
 
 /// Signing output buffer: the FFI ceiling (multipart payload + overhead).
 const SIGN_OUT_CAP: usize = 16384 + 512;
-
-/// XMR signed-blob storage: the smoke fixture's signed txset is 3458 B
-/// (measured on the host); 8 KiB leaves room for larger single-tx fixtures.
-const XMR_OUT_CAP: usize = 8 * 1024;
-
-/// Entropy handed to the XMR signing path: two conditioned 32-byte outputs
-/// (the §B.5 contract requires >=16 B; the signer hashes this into its
-/// purpose-separated RNG stream, so conditioning plus hashing absorbs any
-/// source bias).
-const XMR_ENTROPY_LEN: usize = 64;
 
 /// Build flavor (audit #17): `bench` when the bench-only console surface is
 /// compiled in, `production` otherwise; the probe features (`perf-timing` /
@@ -111,7 +105,7 @@ struct ConsoleState {
     /// against a host recomputation. Bench-build only (audit #17): the
     /// field does not exist in production images.
     #[cfg(feature = "bench")]
-    xmr_seed: Option<([u8; 64], usize)>,
+    xmr_seed: Option<(SecretBytes<XMR_ENTROPY_LEN>, usize)>,
     /// Last signed XMR blob, retrievable via `xmrout <hex_off> <hex_len>`.
     xmr_out: [u8; XMR_OUT_CAP],
     /// A sign job is queued or running: UR frames are dropped without touching memory until it
@@ -1562,13 +1556,13 @@ impl ConsoleState {
     /// Bench builds only (audit #17).
     #[cfg(feature = "bench")]
     fn cmd_xmrseed(&mut self, args: &[u8]) {
-        let mut buf = [0u8; 64];
-        match parse_hex(args, &mut buf) {
+        let mut seed = SecretBytes::zeroed();
+        match parse_hex(args, seed.expose_mut()) {
             Some(n) => {
                 log::info!(
                     "[xmr] fixed entropy set ({n} B; next XMR job uses this instead of the TRNG - A/B mode)"
                 );
-                self.xmr_seed = Some((buf, n));
+                self.xmr_seed = Some((seed, n));
             }
             None => log::info!("[err] xmrseed: expected hex, 1..=64 bytes"),
         }
@@ -3073,6 +3067,98 @@ async fn run_psram_test() {
     }
 }
 
+/// Production adapter for the hardware-independent XMR job state machine.
+struct Pico2Platform;
+
+impl XmrJobPlatform for Pico2Platform {
+    type Payload = crate::sign_pool::PendingSlot;
+
+    fn session_mnemonic(&self) -> Option<Mnemonic> {
+        CONSOLE.lock(|cell| cell.borrow().session_mnemonic())
+    }
+
+    fn has_pending(&self) -> bool {
+        crate::sign_pool::has_pending()
+    }
+
+    fn take_pending(&mut self) -> Option<Self::Payload> {
+        crate::sign_pool::take_pending()
+    }
+
+    fn psram_ready(&self) -> bool {
+        crate::psram_heap_ready()
+    }
+
+    fn entropy_source(&self) -> &'static str {
+        #[cfg(feature = "bench")]
+        if CONSOLE.lock(|c| c.borrow().xmr_seed.is_some()) {
+            return "fixed A/B";
+        }
+        "TRNG"
+    }
+
+    async fn yield_now(&mut self) {
+        yield_now().await;
+    }
+
+    async fn fill_entropy(&mut self, entropy: &mut SecretBytes<XMR_ENTROPY_LEN>) -> Option<usize> {
+        let mut stats = TrngStats::default();
+        #[cfg(feature = "bench")]
+        if let Some((seed, n)) = CONSOLE.lock(|c| c.borrow_mut().xmr_seed.take()) {
+            entropy.expose_mut()[..n].copy_from_slice(&seed.expose()[..n]);
+            drop(seed);
+            return Some(n);
+        }
+        fill_entropy_from_trng(&mut stats, entropy).await
+    }
+
+    fn before_sign(&self) {
+        #[cfg(feature = "perf-timing")]
+        crate::perf_timing::reset();
+    }
+
+    async fn sign(
+        &mut self,
+        mnemonic: Mnemonic,
+        payload: &[u8],
+        entropy: &[u8],
+        out: &mut [u8],
+    ) -> SignOutcome {
+        let input = SignInput::Mnemonic {
+            mnemonic,
+            passphrase: b"",
+        };
+        let t0 = Instant::now();
+        // The whole measured stretch lives behind one non-inlined symbol (see `sign_stretch`).
+        let result = crate::sign_pool::sign_stretch(input, payload, entropy, out);
+        SignOutcome {
+            result,
+            elapsed_ms: t0.elapsed().as_millis(),
+        }
+    }
+
+    fn after_sign(&self) {
+        #[cfg(feature = "perf-timing")]
+        crate::perf_timing::log_phases();
+    }
+
+    fn store_output(&mut self, out: &[u8]) {
+        CONSOLE.lock(|cell| {
+            let mut s = cell.borrow_mut();
+            s.xmr_out[..out.len()].copy_from_slice(out);
+            s.xmr_out_len = out.len();
+        });
+    }
+
+    fn finish(&mut self) {
+        CONSOLE.lock(|cell| {
+            let mut s = cell.borrow_mut();
+            s.sign_pending = false;
+            s.release_ur_session();
+        });
+    }
+}
+
 /// Sign the pending XMR request: fetch TRNG entropy, run the full signing
 /// path, store the encrypted signed blob for `xmrout` retrieval.
 ///
@@ -3085,133 +3171,43 @@ async fn run_psram_test() {
 /// onto core1 would remove the stall; the first bring-up values simplicity,
 /// and the stall is bounded and observable.
 async fn run_sign_xmr() {
-    // Take the pending payload and the session mnemonic out of the console
-    // state under a short lock (the signing stretch must not hold it).
-    let mnemonic = CONSOLE.lock(|cell| cell.borrow().session_mnemonic());
-    if !crate::sign_pool::has_pending() {
-        log::info!("[err] xmr: no pending request");
-        return;
+    let mut cleanup = SignJobGuard::new(Pico2Platform);
+    let _ = run_sign_xmr_job(cleanup.platform_mut()).await;
+}
+
+/// Stops the TRNG source on normal return, error, or future cancellation.
+struct TrngStopGuard<'a> {
+    trng: &'a mut trng::Trng,
+}
+
+impl Drop for TrngStopGuard<'_> {
+    fn drop(&mut self) {
+        self.trng.stop();
     }
-    let Some(mnemonic) = mnemonic else {
-        log::info!("[err] xmr: no session");
-        return;
-    };
-    // A4-04: the request bytes live in the carrier's reserved PSRAM slot (staged when the UR
-    // decode completed), so nothing on the sign path goes through the allocator. The guard is
-    // held for the whole flow and released on every exit.
-    let Some(payload_slot) = crate::sign_pool::take_pending() else {
-        log::info!("[err] xmr: payload slot busy or PSRAM unavailable; request dropped");
-        return;
-    };
-    let payload = payload_slot.as_slice();
-
-    // The XMR path's CN scratchpad is 2 MiB: it can only come from PSRAM,
-    // and only r/w-verified PSRAM may be handed to the allocator. Refuse
-    // early instead of tripping an allocation failure mid-flow.
-    if !crate::psram_heap_ready() {
-        log::info!("[err] xmr: psram heap not ready (run psramtest first); request dropped");
-        return;
-    }
-
-    #[cfg(feature = "bench")]
-    let source = if CONSOLE.lock(|c| c.borrow().xmr_seed.is_some()) {
-        "fixed A/B"
-    } else {
-        "TRNG"
-    };
-    #[cfg(not(feature = "bench"))]
-    let source = "TRNG";
-    log::info!(
-        "[xmr] request: enc_len={} (entropy: {source})",
-        payload.len()
-    );
-    yield_now().await; // let the log pipe drain before the long stretch
-
-    // §B.5 entropy injection. Production path: conditioned TRNG outputs (the
-    // signer hashes them into its purpose-separated RNG stream). The bench
-    // feature adds the `xmrseed` fixed-entropy override (byte-exact A/B
-    // against a host recomputation), which takes the place of the TRNG read.
-    let mut stats = TrngStats::default();
-    let mut entropy_buf = [0u8; XMR_ENTROPY_LEN];
-    #[cfg(feature = "bench")]
-    let entropy_len = match CONSOLE.lock(|c| c.borrow_mut().xmr_seed.take()) {
-        Some((buf, n)) => {
-            entropy_buf[..n].copy_from_slice(&buf[..n]);
-            n
-        }
-        None => match fill_entropy_from_trng(&mut stats, &mut entropy_buf).await {
-            Some(n) => n,
-            None => return,
-        },
-    };
-    #[cfg(not(feature = "bench"))]
-    let entropy_len = match fill_entropy_from_trng(&mut stats, &mut entropy_buf).await {
-        Some(n) => n,
-        None => return,
-    };
-    let entropy = &entropy_buf[..entropy_len];
-    log::info!(
-        "[xmr] entropy ready ({entropy_len} B); signing... (executor stalls for the duration)"
-    );
-    yield_now().await;
-
-    // Timing probes: zero the accumulators before the timed stretch.
-    #[cfg(feature = "perf-timing")]
-    crate::perf_timing::reset();
-
-    let input = SignInput::Mnemonic {
-        mnemonic,
-        passphrase: b"",
-    };
-    let mut out = [0u8; XMR_OUT_CAP];
-    let t0 = Instant::now();
-    // The whole measured stretch lives behind one non-inlined symbol (see `sign_stretch`).
-    match crate::sign_pool::sign_stretch(input, payload, entropy, &mut out) {
-        Ok(n) => {
-            let ms = t0.elapsed().as_millis();
-            CONSOLE.lock(|cell| {
-                let mut s = cell.borrow_mut();
-                s.xmr_out[..n].copy_from_slice(&out[..n]);
-                s.xmr_out_len = n;
-            });
-            match sha256::hash(&out[..n]) {
-                Ok(digest) => log::info!(
-                    "[xmr] signed ok: {n} bytes in {ms} ms sha256={} (fetch: xmrout <off> 512; total {} hex chars)",
-                    sign_smoke::to_hex(&digest, &mut [0u8; 64]),
-                    n * 2
-                ),
-                Err(e) => log::info!("[err] xmr sha256: {:?}", e.kind),
-            }
-        }
-        Err(e) => log::info!("[err] xmr sign: {:?}", e.kind),
-    }
-
-    // Phase breakdown after the timed stretch (perf-timing builds only;
-    // emitted here because the executor stall made mid-sign output
-    // impossible).
-    #[cfg(feature = "perf-timing")]
-    crate::perf_timing::log_phases();
-
-    // Request lifecycle ends here (success or error): accept frames again and hand the ~2.4 MiB
-    // decode shell back, so a second request in the same boot starts from an empty PSRAM.
-    CONSOLE.lock(|cell| {
-        let mut s = cell.borrow_mut();
-        s.sign_pending = false;
-        s.release_ur_session();
-    });
 }
 
 /// Fetch conditioned TRNG entropy into `buf` - the production entropy path
 /// (and the fallback when no bench fixed-entropy override is set). Returns
 /// the byte count, or None on TRNG failure (already logged). Runs under the
 /// singleton TRNG guard and stops the source before returning.
-async fn fill_entropy_from_trng(stats: &mut TrngStats, buf: &mut [u8]) -> Option<usize> {
+async fn fill_entropy_from_trng(
+    stats: &mut TrngStats,
+    buf: &mut SecretBytes<XMR_ENTROPY_LEN>,
+) -> Option<usize> {
     let mut ok = true;
     {
         let mut t = trng::instance().lock().await;
-        for chunk in buf.chunks_mut(32) {
-            match t.conditioned32(stats, trng::DEFAULT_BLOCK_TIMEOUT_MS).await {
-                Ok(out) => chunk.copy_from_slice(&out),
+        let stop_guard = TrngStopGuard { trng: &mut t };
+        for chunk in buf.expose_mut().chunks_mut(32) {
+            match stop_guard
+                .trng
+                .conditioned32(stats, trng::DEFAULT_BLOCK_TIMEOUT_MS)
+                .await
+            {
+                Ok(mut out) => {
+                    let out = SecretBytes::<32>::take(&mut out);
+                    chunk.copy_from_slice(out.expose());
+                }
                 Err(e) => {
                     log::info!("[err] xmr entropy: {:?}", e);
                     ok = false;
@@ -3219,9 +3215,8 @@ async fn fill_entropy_from_trng(stats: &mut TrngStats, buf: &mut [u8]) -> Option
                 }
             }
         }
-        t.stop();
     }
-    if ok { Some(buf.len()) } else { None }
+    if ok { Some(buf.expose().len()) } else { None }
 }
 
 /// Single-allocation probe via the raw allocator API (null on failure, no

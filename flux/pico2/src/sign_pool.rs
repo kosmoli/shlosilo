@@ -91,6 +91,12 @@ impl PendingSlot {
     }
 }
 
+impl AsRef<[u8]> for PendingSlot {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
 /// The reserved region base, or `None` when PSRAM never came up (SRAM-only boot) or the
 /// bring-up capacity check failed.
 fn pool_base() -> Option<usize> {

@@ -34,6 +34,8 @@ mod sign_smoke;
 mod touch;
 mod trng;
 mod ui;
+#[cfg(feature = "console")]
+mod xmr_job;
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::mem::MaybeUninit;
