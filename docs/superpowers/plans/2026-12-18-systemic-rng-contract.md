@@ -229,7 +229,7 @@
 
 **Steps:**
 1. Add `ReviewDigest::from_canonical_segments`, `ReviewedRequest::review_with_digest`, `business::review::review_digest`, and `business::sign::review_and_classify` exactly per interface §1.1. `account_id = None` derives `Keccak256("shlosilo/account/v1" || key_source_id || seed)` from the bound `SignInput`; the low-level accountless encoding stays unchanged. Keep the existing low-level `review` API for callers that already own a canonical model.
-2. Add tests proving mixed BTC classification, raw type-tag preservation, canonical review-line hashing, empty-review behavior, deterministic account derivation (same seed/source stable, different seed/source distinct), and zero entropy reads on classification failure.
+2. Add tests proving mixed BTC classification, raw type-tag preservation, canonical review-line hashing, empty-review behavior, deterministic account derivation (same seed/source stable, different seed/source distinct), effective request-network identity (BTC inferred network, ETH payload chain ID, unknown ETH chain ID refusal, same-chain fallback/default), and zero entropy reads on classification failure. Keep BTC-only imports/helpers feature-gated so all seven chain-subset faces compile.
 3. Run tests; confirm red.
 4. Add `Carrier::fill_entropy() -> Option<[u8; 32]>` with a default `None`, add `ShellError::EntropyUnavailable`, remove `ShellConfig.entropy`, and add `ShellConfig.session_id`.
 5. In the shell, build the review digest from the exact `ReviewView`, call `review_and_classify` only after confirmation, branch explicitly on `EntropyRequirement`, wrap fresh carrier entropy with the reviewed attempt ID, and call `sign_prepared`.
