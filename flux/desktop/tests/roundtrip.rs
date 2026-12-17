@@ -25,8 +25,10 @@ use shlosilo::business::review::ReviewStyle;
 use shlosilo::chain::btc::psbt;
 use shlosilo::network::Network;
 use shlosilo::rng::identity::SessionIdentity;
+use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
+use shlosilo::ur::ur_multipart::UrMultipartDecoder;
 use shlosilo_flux_shell::{
     run_once, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError, ShellKeys,
     WireView, Workspaces,
@@ -35,6 +37,10 @@ use shlosilo_flux_shell::{
 /// The unsigned fixture, exactly as Bitcoin Core produced it.
 const UNSIGNED_PSBT: &[u8] =
     include_bytes!("../../../tests/fixtures/core_regtest_p2sh_p2wpkh_331b.psbt");
+
+/// Real Cake Wallet mainnet unsigned txset: 11 fountain frames, reassembled by the
+/// scripted carrier exactly as a transport would.
+const XMR_UNSIGNED_FRAMES: &str = include_str!("../../../tests/fixtures/xmr_txunsigned_frames.txt");
 
 /// The fixture wallet's BIP-39 seed. TEST-ONLY (see the module docs).
 const SEED_HEX: &str = "d25e113e8f7be9936d67de81eb4d4bb94788b48b39f815f48f79dc029feddc918d07f5ac8ffbfb86514c4a0824ad187c5f6fc8b7c43b29356380aaeabc0267dc";
@@ -88,6 +94,8 @@ struct ScriptedCarrier {
     actions: VecDeque<Action>,
     pages: Vec<String>,
     emitted: Option<(String, String)>,
+    entropy_calls: usize,
+    sign_finished_calls: usize,
 }
 
 impl ScriptedCarrier {
@@ -103,12 +111,56 @@ impl ScriptedCarrier {
             "this carrier test uses single-frame UR"
         );
         let decoded = ur_decode::decode(uri).expect("request decodes");
+        Self::from_decoded(type_name.to_owned(), decoded.as_ref().to_vec(), actions)
+    }
+
+    /// Reassemble the real Cake mainnet multipart request for test setup.
+    fn from_frames(frames: &str, actions: impl IntoIterator<Item = Action>) -> Self {
+        let frames: Vec<&str> = frames
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("ur:"))
+            .collect();
+        assert_eq!(frames.len(), 11, "the real Cake fixture has 11 UR frames");
+
+        let mut decoder = UrMultipartDecoder::new();
+        for frame in &frames {
+            decoder
+                .receive_frame(frame)
+                .expect("a real Cake frame decodes");
+        }
+        assert!(decoder.complete(), "the 11-frame request must assemble");
+        let type_name = decoder
+            .ur_type()
+            .expect("the assembled request has a UR type")
+            .to_owned();
+        assert_eq!(type_name, "xmr-txunsigned");
+        let needed = decoder
+            .payload_len()
+            .expect("payload length is available")
+            .expect("the complete request has a payload");
+        let mut payload = vec![0u8; needed];
+        let len = decoder
+            .payload_into(&mut payload)
+            .expect("payload extraction succeeds")
+            .expect("the complete request has a payload");
+        payload.truncate(len);
+        Self::from_decoded(type_name, payload, actions)
+    }
+
+    fn from_decoded(
+        type_name: String,
+        payload: Vec<u8>,
+        actions: impl IntoIterator<Item = Action>,
+    ) -> Self {
         ScriptedCarrier {
-            staged: Some((type_name.to_owned(), decoded.as_ref().to_vec())),
+            staged: Some((type_name, payload)),
             taken: false,
             actions: actions.into_iter().collect(),
             pages: Vec::new(),
             emitted: None,
+            entropy_calls: 0,
+            sign_finished_calls: 0,
         }
     }
 
@@ -146,10 +198,19 @@ impl Carrier for ScriptedCarrier {
         self.actions.pop_front().unwrap_or(Action::Cancel)
     }
 
+    fn fill_entropy(&mut self) -> Option<[u8; 32]> {
+        self.entropy_calls += 1;
+        None
+    }
+
     fn emit(&mut self, out: &OutPiece<'_>) {
         let uri = ur_encode::encode(UrTypeTag::from_name(out.type_name), out.bytes)
             .expect("artifact frames into a single-frame UR");
         self.emitted = Some((out.type_name.to_owned(), uri.as_str().to_owned()));
+    }
+
+    fn sign_finished(&mut self) {
+        self.sign_finished_calls += 1;
     }
 }
 
@@ -164,10 +225,32 @@ fn config() -> ShellConfig<'static> {
         master_fingerprint: None,
         rows_per_page: ROWS,
         review_layout: None,
-        // This carrier's flows are BTC (RFC-6979), which never reads entropy; randomized
-        // legs fail closed until the desktop entropy adapter lands.
+        // ScriptedCarrier is deliberately unavailable: deterministic BTC/ETH legs never
+        // call it, while randomized legs fail closed.
         session_id: SessionIdentity([0x15; 32]),
         // A pipe is fed once per run (no re-reads), so there is nothing to dedupe.
+        dedupe_exchange: false,
+        wire_view: WireView::Indexed,
+    }
+}
+
+fn xmr_config() -> ShellConfig<'static> {
+    // The real Cake fixture is encrypted to the published lab wallet derived from
+    // `[0x22; 32]`; review must use that wallet before the entropy boundary is reached.
+    static SEED: std::sync::OnceLock<[u8; 64]> = std::sync::OnceLock::new();
+    ShellConfig {
+        keys: ShellKeys::Seed(SEED.get_or_init(|| {
+            *KeySession::from_entropy(&[0x22; 32], b"")
+                .expect("public Cake fixture session")
+                .seed()
+                .expose()
+        })),
+        network: Network::MoneroMainnet,
+        review_style: ReviewStyle::Legacy,
+        master_fingerprint: None,
+        rows_per_page: ROWS,
+        review_layout: None,
+        session_id: SessionIdentity([0x22; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     }
@@ -180,6 +263,10 @@ fn confirm_signs_and_the_artifact_decodes_back() {
 
     let mut ws = Workspaces::owned();
     run_once(&mut carrier, &config(), &mut ws.borrow()).expect("the flow completes");
+    assert_eq!(
+        carrier.entropy_calls, 0,
+        "deterministic ECDSA must sign without reading entropy"
+    );
 
     // 1. the operator saw something, and it is the review forms derived.
     let first = carrier.pages.first().expect("a review page was drawn");
@@ -262,6 +349,34 @@ fn confirm_signs_and_the_artifact_decodes_back() {
         0x01,
         "the signature carries SIGHASH_ALL, as forms' require_sighash_all promises"
     );
+}
+
+#[test]
+fn randomized_xmr_fails_closed_at_the_entropy_boundary() {
+    let mut carrier = ScriptedCarrier::from_frames(XMR_UNSIGNED_FRAMES, [Action::Confirm]);
+    let mut ws = Workspaces::owned();
+    let outcome = run_once(&mut carrier, &xmr_config(), &mut ws.borrow());
+    println!(
+        "--- XMR entropy boundary ---\noutcome={outcome:?}\nentropy_calls={}\nsign_finished_calls={}\nemitted={}",
+        carrier.entropy_calls,
+        carrier.sign_finished_calls,
+        carrier.emitted.is_some()
+    );
+
+    assert!(
+        !carrier.pages.is_empty(),
+        "the real XMR request drew review pages before confirmation"
+    );
+    assert_eq!(
+        carrier.entropy_calls, 1,
+        "the randomized leg asks the carrier exactly once"
+    );
+    assert_eq!(
+        carrier.sign_finished_calls, 0,
+        "entropy failure occurs before the signer; outcome={outcome:?}"
+    );
+    assert!(carrier.emitted.is_none(), "no artifact on the failure path");
+    assert_eq!(outcome, Err(ShellError::EntropyUnavailable));
 }
 
 #[test]

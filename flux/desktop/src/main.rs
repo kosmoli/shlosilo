@@ -86,6 +86,15 @@
 //! A transport-level failure (a frame that does not decode, a set that never completes,
 //! an artifact over the framing ceiling) prints forms' fixed words — the same table the
 //! review pages use — and never a code or a payload byte.
+//!
+//! # Entropy policy
+//!
+//! This carrier is deterministic-only. [`DesktopEntropySource`] is the explicit
+//! unavailable policy: `fill_request` returns `None`, and [`Carrier::fill_entropy`]
+//! delegates to it. There is no host `/dev/urandom` fallback. Deterministic BTC/ETH legs
+//! therefore sign with zero entropy calls; randomized legs (XMR signing or pairing) fail
+//! closed with [`ShellError::EntropyUnavailable`] before the signer or pairing RNG.
+//! `main` maps that failure to exit code 6 and emits no artifact.
 
 use std::fs;
 use std::io::{self, BufRead, Write};
@@ -380,6 +389,19 @@ fn load_request(path: &Path) -> Result<(String, Vec<u8>), String> {
     Ok((type_name.to_owned(), decoded.as_ref().to_vec()))
 }
 
+/// Desktop's explicit entropy policy: no source is available.
+///
+/// The host TDD/acceptance carrier is deterministic-only. Keeping the refusal in a
+/// named type makes randomized legs fail closed by policy rather than inheriting the
+/// shell trait's default, and leaves no `/dev/urandom` fallback in this binary.
+struct DesktopEntropySource;
+
+impl DesktopEntropySource {
+    fn fill_request(&mut self) -> Option<[u8; 32]> {
+        None
+    }
+}
+
 /// The request the shell will be handed, as this carrier holds it.
 ///
 /// Staged once at start-up: this carrier serves one request per run, so the second
@@ -489,6 +511,10 @@ impl Carrier for DesktopCarrier {
                 Err(_) => return Action::Cancel,
             }
         }
+    }
+
+    fn fill_entropy(&mut self) -> Option<[u8; 32]> {
+        DesktopEntropySource.fill_request()
     }
 
     fn emit(&mut self, out: &OutPiece<'_>) {
@@ -626,9 +652,8 @@ fn main() -> ExitCode {
         master_fingerprint: args.master_fingerprint,
         rows_per_page: args.rows,
         review_layout: None,
-        // This carrier lends no entropy yet (it is the host TDD face, and its requests are
-        // BTC/ETH, which sign deterministically): randomized legs fail closed until the
-        // desktop entropy adapter lands.
+        // DesktopEntropySource is deliberately unavailable: deterministic BTC/ETH legs
+        // sign, while randomized legs fail closed with exit code 6.
         session_id: fresh_session_id(),
         // The desktop carrier is handed one request per run (no camera, no re-reads), so the
         // same exchange request cannot arrive twice and there is nothing to dedupe.
@@ -669,5 +694,23 @@ fn main() -> ExitCode {
             eprintln!("entropy unavailable");
             ExitCode::from(6)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_entropy_source_and_carrier_are_unavailable() {
+        let mut carrier = DesktopCarrier::new(
+            ("bytes".to_owned(), vec![0x15]),
+            PathBuf::from("unused.ur"),
+            ur_multipart::DEFAULT_FRAGMENT_LEN,
+        );
+        assert_eq!(Carrier::fill_entropy(&mut carrier), None);
+
+        let mut source = DesktopEntropySource;
+        assert_eq!(source.fill_request(), None);
     }
 }
