@@ -2,7 +2,7 @@
 
 Date: 2026-12-17
 
-Status: **approved direction — A+C combined; spec revision pending review**
+Status: **architecture frozen — A+C combined; final normative clarifications**
 
 Issue: #126
 
@@ -62,8 +62,18 @@ Non-goals:
 - No general-purpose raw-entropy signing API remains in production builds.
 - Fixed/scripted constructors live in a **dev-only test-support crate**, not a Cargo feature, so workspace feature unification cannot enable them in production.
 - Official platform callers, source freshness, and the absence of constant/fabricated entropy are enforced by source contract tests and static gates, not by claiming the type system can verify entropy quality.
+- `RequestEntropy` carries an `attempt_id` derived from the reviewed request identity and the current session/attempt nonce. Entropy acquired for one attempt cannot be attached to another.
 
-### 3.3 Capability semantics
+### 3.3 `PreparedAttempt`
+
+- `PreparedAttempt` is the single capability consumed by the signer.
+- It is created only after review, confirmation, and forms preflight.
+- Deterministic variant contains only `ReviewedRequest`.
+- Randomized variant contains `ReviewedRequest` plus `RequestEntropy`; construction verifies that both carry the same `attempt_id`.
+- Fields are private; callers cannot extract or recombine capabilities.
+- Cancel/failure drops the prepared attempt; retry requires a new review token, preflight, and entropy lifecycle.
+
+### 3.4 Capability semantics
 
 Rust ownership gives **affine**, not linear, capabilities:
 
@@ -72,24 +82,16 @@ Rust ownership gives **affine**, not linear, capabilities:
 - cancel/failure invalidates the attempt logically and drops the capabilities;
 - `core::mem::forget` can skip `Drop`, so zeroization remains best-effort rather than unconditional.
 
-### 3.4 Signing entry shape
+### 3.5 Signing entry shape
 
 ```rust
-// Deterministic algorithms (current ECDSA).
-pub fn sign_reviewed(
-    reviewed: ReviewedRequest<'_>,
-    output: &mut [u8],
-) -> Result<usize>;
-
-// Randomized algorithms (XMR, production Schnorr aux).
-pub fn sign_reviewed_with_entropy(
-    reviewed: ReviewedRequest<'_>,
-    entropy: RequestEntropy,
+pub fn sign_prepared(
+    attempt: PreparedAttempt,
     output: &mut [u8],
 ) -> Result<usize>;
 ```
 
-`ReviewedRequest` already owns or immutably borrows the request, so callers cannot pair review A with request B.
+`PreparedAttempt` already owns the immutable reviewed request and, when required, the entropy bound to the same attempt. Callers cannot pair review A with request B or reuse entropy from a canceled/failed attempt.
 
 ## 4. Shell state machine
 
@@ -113,8 +115,9 @@ Idle
       │    → SigningDeterministic
       │
       └─ EntropyRequirement::Once
-           → EntropyAcquired(RequestEntropy)
-           → SigningRandomized
+           → EntropyAcquired(RequestEntropy bound to attempt_id)
+           → PreparedAttempt
+  → Signing(PreparedAttempt)
   → Succeeded | Failed | Cancelled
 ```
 
@@ -124,7 +127,7 @@ Rules:
 - review/malformed/capacity failure: zero entropy reads;
 - cancel before acquisition: drop review token, no signer call;
 - entropy acquisition failure: drop review token, no signer call, retryable;
-- signing/proof/encryption failure: all attempt capabilities consumed, no artifact published, retryable;
+- signing/proof/encryption failure: prepared attempt consumed, no artifact published, retryable;
 - success: artifact may be emitted only after the full operation returns success;
 - duplicate exchange: dedupe before token creation and entropy acquisition;
 - duplicate sign in a new session: new review token and new entropy;
@@ -135,32 +138,44 @@ Rules:
 ### 5.1 Opaque handles
 
 - `ShlosiloEntropySource`: reusable caller-owned source handle wrapping a fill callback and context.
-- `ShlosiloRequestEntropy`: one-shot handle created by acquiring from a source.
-- `ShlosiloReviewedRequest`: one-shot handle created by review and consumed by signing.
-- Handles are capacity-checked, generation-tagged, and invalidated on close/consume/failure.
+- `ShlosiloRequestEntropy`: one-shot handle created by acquiring from a source and bound to an attempt id.
+- `ShlosiloReviewedRequest`: one-shot handle created by review.
+- `ShlosiloPreparedAttempt`: one-shot handle combining review and optional request entropy for the same attempt.
+- Every handle logically contains both a workspace pointer and a generation value. The workspace stores its current generation and occupancy state; every access compares the caller-held generation with the workspace generation.
+- Generation overflow invalidates the workspace and requires reinitialization; wraparound is forbidden.
+- The caller must provide a valid, live, correctly aligned workspace for the entire call. Invalid pointers/lifetimes are a C caller precondition, not a recoverable error.
 
 ### 5.2 Lifecycle rules
 
 - copying a C pointer does not copy the capability: any alias of a consumed/closed/failed handle must fail;
-- workspace reuse must not make an old handle valid again: handles carry a generation and occupancy state;
+- ABA is prevented because the generation lives in the handle value and in the workspace, and both are compared;
+- workspace reuse/reinitialization cannot make an old handle valid again;
 - callback re-entry into the same signing operation is forbidden;
 - caller-owned workspace alignment, capacity, lifetime, and single-threaded access constraints are explicit;
 - source close/failure wipes owned source state; request-entropy consume/failure wipes acquired entropy;
 - pure capacity probes never call the callback.
 
-### 5.3 Production surface
+### 5.3 Input immutability and TOCTOU
+
+- From request identity verification through signing completion, the caller must keep request payload and identity memory immutable.
+- Callbacks must not mutate request memory.
+- The implementation re-verifies `RequestDigest` after the last callback that can observe or influence request memory and before consuming the request.
+- These are explicit C caller preconditions plus implementation re-verification; the C-ABI does not claim memory-safety against a caller that races or mutates buffers concurrently.
+- A caller may provide an immutable snapshot workspace; the implementation verifies and consumes the snapshot when this mode is selected.
+
+### 5.4 Production surface
 
 - new source-handle sign/pairing/export entries;
-- new reviewed-handle sign entry;
+- new review-handle creation, attempt-preparation, and prepared-attempt sign entries;
 - old raw-entropy production entries are removed, not merely deprecated;
 - dev-only test-support crate may expose fixed-entropy helpers for host tests only;
 - header and keep table are regenerated from the new surface; ABI version is bumped according to removed/changed exported functions.
 
-### 5.4 Callback contract
+### 5.5 Callback contract
 
 - callback must fill the entire output or return failure;
 - failure clears output length and follows the failure-atomicity policy in §9;
-- source handle may be reused for later requests; each acquisition creates a new one-shot request-entropy handle.
+- source handle may be reused for later requests; each acquisition creates a new one-shot request-entropy handle bound to an attempt id.
 
 ## 6. Derivation contract
 
@@ -181,6 +196,7 @@ request_digest =
          || network_id(u8)
          || algorithm_id(u16 LE)
          || tail_view(u8)
+         || key_source_id(u8)
          || account_id[32]
          || derivation_path_len(u16 LE)
          || derivation_path
@@ -190,7 +206,24 @@ request_digest =
          || payload)
 ```
 
-`account_id` is a stable 32-byte account/session identity. Operations without an account use an explicit operation-domain encoding, not an implicit zero identity.
+`AccountIdentity` is a stable 32-byte identity committed to the key source and account index. `SessionIdentity` is a separate per-session value used for attempt/handle lifetime, not as a substitute for account identity. `key_source_id` explicitly identifies the provenance class; `account_id` commits to the concrete source/account binding.
+
+Operations without an account use a distinct domain and omit account fields:
+
+```text
+request_digest_no_account =
+  Keccak256("shlosilo/request/v2/no-account"
+         || chain_id(u8)
+         || network_id(u8)
+         || algorithm_id(u16 LE)
+         || tail_view(u8)
+         || type_tag_len(u32 LE)
+         || type_tag
+         || payload_len(u64 LE)
+         || payload)
+```
+
+Numeric registries, derivation-path encoding, account/key-source rules, and the `ReviewDigest` domain are defined in Appendix B.
 
 ### 6.3 XMR transaction context v2
 
@@ -207,12 +240,13 @@ tx_context_v2 =
 - `canonical_construction_bytes` follows Appendix A.
 - Rust and an independent Python/C implementation must agree on fixed test vectors.
 
-### 6.4 Other domains
+### 6.5 RNG derivation contract
 
 - TxKey, BP+, CLSAG remain distinct purpose domains.
 - CLSAG keeps one `Clsag(0)` stream per transaction, consumed sequentially across inputs.
 - Export/pairing keep complete container/request binding.
 - Schnorr aux uses a versioned domain bound to request digest, input index, and sighash.
+- Root entropy, HKDF parameters, stream initialization, consumption order, scalar sampling, and test-vector requirements are defined in Appendix C.
 
 ## 7. Entropy source contract
 
@@ -284,26 +318,29 @@ Zero allocation does not mean zero extra memory. The implementation plan must st
 - Failure before/during/after acquisition: exact source-call count, output policy, retry behavior.
 - Duplicate exchange/sign semantics.
 - Process restart.
-- C callback/handle lifecycle, double-consume, stale workspace handle, re-entry, pure probe zero-call.
-- Context v2 cross-language byte vectors and ordinal boundaries.
+- C callback/handle lifecycle, double-consume, stale workspace handle, ABA, re-entry, callback mutation/TOCTOU, pure probe zero-call.
+- Attempt mismatch, canceled-attempt entropy reuse, account/key-source switch, algorithm-entry mismatch.
+- Context v2 cross-language byte vectors, ordinal boundaries, overflow, non-canonical varint, and illegal enum rejection.
+- KDF cross-language vectors from root entropy through purpose stream and scalar samples.
 - TRNG timeout/all-zero/attack/health/repeated-block/cross-fill-repeat injection.
 - Production build gate proving the dev-only test-support crate is absent.
-- Mutation tests: process-level cache, raw API reintroduction, token Clone, stale retry state, silent zero-aux, partial artifact publication, ignored transaction ordinal, deterministic signer calling source.
+- Mutation tests: process-level cache, raw API reintroduction, token Clone, stale retry state, silent zero-aux, partial artifact publication, ignored transaction ordinal, deterministic signer calling source, handle generation removal, skipped post-callback re-verification, attempt-id mismatch acceptance.
 
 ## 11. Acceptance invariants
 
 - I1: production business APIs do not accept raw entropy or an independent unreviewed request.
-- I2: each randomness-consuming request performs exactly one fresh fill; ECDSA performs zero.
-- I3: `ReviewedRequest` and `RequestEntropy` are affine capabilities; successful attempts consume them, retries require new tokens.
+- I2: each randomness-consuming attempt that passes preflight and enters entropy acquisition performs exactly one fresh fill; ECDSA performs zero.
+- I3: `ReviewedRequest`, `RequestEntropy`, and `PreparedAttempt` are affine capabilities; successful attempts consume `PreparedAttempt`, retries require new tokens, and entropy is bound to the same attempt id.
 - I4: logical atomicity and sanitized failure hold across entropy, derivation, signing, proof, and encryption.
 - I5: request and XMR context v2 follow the published canonical byte formats.
 - I6: old raw-entropy production entry points are absent from default builds and official carriers.
-- I7: C handles reject aliases after consume/close/failure, stale workspace generations, and re-entry.
+- I7: C handles reject aliases after consume/close/failure, stale workspace generations, ABA, re-entry, and post-verification request mutation.
 - I8: process restart does not inherit token/source state.
 - I9: external protocol oracle and wire semantics remain unchanged; internal golden changes are explicitly accounted for.
 - I10: zeroization claims are scoped honestly and observable buffers are forensically tested.
 - I11: production builds cannot enable the dev-only test-support crate through feature unification.
 - I12: `EntropyRequirement` is produced by forms preflight and shell branches are explicit.
+- I13: identity registries, account/session/key-source semantics, ReviewDigest domain, and the full RNG derivation pipeline are normatively specified and covered by independent vectors.
 
 ## Appendix A — Canonical construction encoding v2
 
@@ -359,3 +396,81 @@ Canonicalization rules:
 - booleans outside `0/1` are rejected.
 - all counts and lengths are checked before conversion or buffer writes.
 - the encoder must be deterministic and reject trailing/ambiguous input rather than normalize silently.
+
+
+## Appendix B — Identity registry and encoding
+
+### B.1 Numeric registries
+
+- `chain_id`: existing `ChainKind` discriminant (`Btc=0`, `Eth=1`, `Xmr=9`; other values only when implemented).
+- `network_id`: existing `Network` discriminant (`BitcoinMainnet=0`, `BitcoinTestnet=1`, `EthereumMainnet=10`, `MoneroMainnet=90`, `MoneroStagenet=91`, `MoneroTestnet=92`; other values only when implemented).
+- `algorithm_id`:
+  - `1` = ECDSA-secp256k1
+  - `2` = BIP-340 Schnorr
+  - `3` = Monero CLSAG
+  - `4` = Monero Schnorr
+  - `5` = MuSig2 (future; rejected until implemented)
+- `tail_view`: `0` = Indexed/CAKE, `1` = Keyed, `255` = not applicable.
+- `key_source_id`: `0` = seed, `1` = ephemeral session, `2` = SE, `3` = physical/dice entropy, `255` = not applicable.
+
+Unknown or unimplemented discriminants are rejected; they are never silently mapped to a default.
+
+### B.2 Derivation path
+
+`derivation_path` is `path_len(u16 LE) || path_bytes`, where `path_bytes` is a sequence of `u32 LE` components. The component count must equal `path_len / 4`; overflow, trailing bytes, and non-canonical encodings are rejected.
+
+### B.3 Account, session, and key source
+
+- `AccountIdentity[32]` commits to key source, account index, and the account's stable public identity.
+- `SessionIdentity[32]` is fresh per product session and is used only for attempt/handle lifetime.
+- `attempt_id = Keccak256("shlosilo/attempt/v2" || RequestDigest || SessionIdentity || attempt_nonce(u64 LE))`.
+- A key-source or account switch invalidates outstanding review/prepared handles.
+
+### B.4 ReviewDigest
+
+`ReviewDigest = SHA-256("shlosilo/review/v2" || canonical_review_model_bytes)`.
+
+`canonical_review_model_bytes` is the versioned semantic page model produced by the forms review renderer: chain/network/algorithm/account identity plus every displayed value, unit, risk flag, and page ordering. It is not the raw QR payload. The review-model encoding is versioned independently and covered by fixed vectors.
+
+## Appendix C — RNG derivation pipeline
+
+### C.1 Root entropy
+
+- Exactly 32 bytes for production request entropy.
+- Secret, fresh per randomness-consuming attempt, sourced through the platform contract.
+- All-zero, short, repeated, unhealthy, or failed fills are rejected.
+
+### C.2 KDF
+
+- Algorithm: HKDF-SHA256.
+- IKM: 32-byte root entropy.
+- Salt: 32 zero bytes.
+- OKM length: 32 bytes.
+- Info: `label || context[32] || purpose_index(u32 LE) || sub_index(u32 LE)`.
+- Labels:
+  - TxKey: `shlosilo/xmr/tx-key`
+  - BP+: `shlosilo/xmr/bulletproof+`
+  - CLSAG: `shlosilo/xmr/clsag`
+  - Export: `shlosilo/xmr/export-encrypt`
+- Purpose indices: TxKey `0`, BP+ `1`, CLSAG `2`, Export `3`; CLSAG production uses subindex `0`.
+
+### C.3 Stream
+
+- Generator: ChaCha20Rng, 20-round ChaCha, 32-byte seed, 64-bit block counter, 64-bit stream id initialized to zero, little-endian word layout as specified by `rand_chacha 0.3.1`.
+- Each purpose starts at stream position zero.
+- Consumption is sequential; a purpose stream is never reset midway through a transaction.
+- Counter wrap is forbidden; request-size caps must keep it unreachable.
+
+### C.4 Consumption and scalar sampling
+
+- TxKey `r`: 32 bytes from TxKey stream, reduced modulo the Ed25519 scalar order `l`; zero is rejected and sampling retries.
+- BP+ and CLSAG: 64-byte wide samples reduced modulo `l`; zero scalars are rejected and sampling retries.
+- Monero Schnorr `k`: 32-byte sample reduced modulo `l`; `k=0`, `c=0`, or `r=0` rejects the sample and retries.
+- Export nonce: 8-byte little-endian value consumed before Schnorr `k`.
+- CLSAG consumes one stream across all inputs in canonical order.
+
+### C.5 Zeroization and vectors
+
+- Root entropy, HKDF seed, RNG state, and scalar samples use best-effort zeroizing owners; §8 defines the guarantee boundary.
+- Fixed vectors must cover: root entropy → HKDF seed → first 64 stream bytes for every purpose; scalar sampling boundaries; zero rejection; export nonce/k order.
+- Rust and an independent Python/C implementation must produce identical vectors.
