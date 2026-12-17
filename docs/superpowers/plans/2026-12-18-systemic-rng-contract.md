@@ -63,6 +63,7 @@
 
 **Files:**
 - Modify: `flux/forgebox/src/tasks/product_task.c`
+- Create: `flux/forgebox/scripts/test_product_entropy.py`
 
 **Steps:**
 1. Add a regression/static assertion that `sign_run` and `pairing_run` contain no `memset(entropy, 0x77, ...)`.
