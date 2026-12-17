@@ -1,4 +1,5 @@
 #include "host_shims.h"
+#include <stddef.h>
 #include "string.h"
 #include "stdio.h"
 #include "stdlib.h"
@@ -6,6 +7,11 @@
 #include "sha256.h"
 #include "drv_otp.h"
 #include "se_manager.h"
+
+#ifndef _HOST_SHADOW_MHSCPU_H
+#include "mhscpu_trng.h"
+#include "mhscpu_sysctrl.h"
+#endif
 
 /*
  * Host SE/OTP/TRNG sim - see host_shims.h for the determinism contract that
@@ -69,6 +75,12 @@ uint8_t *HostSePage(uint8_t page)
 
 /* ---- drv_trng.h: deterministic TRNG ---- */
 
+#ifdef _HOST_SHADOW_MHSCPU_H
+
+/* The keystore oracle build uses the shadow mhscpu.h and keeps the historical
+ * counter stream byte-for-byte.  The checked-fill harness compiles the real
+ * drv_trng.c against the vendor headers, so it must not also link these legacy
+ * TrngInit/TrngGet substitutes. */
 void TrngInit(void)
 {
 }
@@ -94,6 +106,217 @@ void TrngGet(void *buf, uint32_t len)
         g_trngBlock++;
     }
 }
+
+#else
+
+/* ---- checked-fill hardware shim ----
+ *
+ * These symbols are separate from the deterministic TrngGet stream above.
+ * Script state and counters are reset only by HostShimsTrngReset(), so tests
+ * can exercise the production drv_trng.c without perturbing the keystore
+ * oracle's g_trngBlock contract. */
+enum {
+    HOST_TRNG_STREAM = 0,
+    HOST_TRNG_TIMEOUT = 1,
+    HOST_TRNG_DELAYED_SUCCESS = 2,
+    HOST_TRNG_ZERO_AFTER_ONE = 3,
+    HOST_TRNG_ATTACK = 4,
+    HOST_TRNG_ATTACK_DURING_POLL = 5,
+    HOST_TRNG_REPEAT_BLOCK = 6,
+    HOST_TRNG_REPEAT_FILL = 7,
+    HOST_TRNG_ATTACK_ON_SUCCESS = 8,
+    HOST_TRNG_ZERO_FIRST_PREFIX = 9,
+    HOST_TRNG_ZERO_TAIL_PREFIX = 10,
+    HOST_TRNG_TAIL_PREFIX_MATCH = 11,
+    HOST_TRNG_REPEAT_FULL_TAIL = 12
+};
+
+uint32_t g_host_trng_epoch;
+uint32_t g_host_trng_start_count;
+uint32_t g_host_trng_get_count;
+uint32_t g_host_trng_health_count;
+uint32_t g_host_trng_init_count;
+uint32_t g_host_trng_reset_count;
+uint32_t g_host_trng_clock_ms;
+
+static int g_host_trng_mode;
+static int g_host_trng_attack;
+static uint32_t g_host_trng_success_count;
+static uint32_t g_host_trng_busy_polls;
+static uint32_t g_host_trng_busy_poll_limit;
+static uint32_t g_host_trng_tick_per_get;
+static uint32_t g_host_trng_repeat_period = 2;
+static uint32_t g_host_trng_init_ticks;
+
+static void HostTrngScriptedBlock(uint32_t out[4], uint32_t epoch, uint32_t index)
+{
+    uint32_t x = 0x9e3779b9u ^ (epoch * 0x85ebca6bu) ^ (index * 0xc2b2ae35u);
+
+    for (uint32_t i = 0; i < 4; i++) {
+        x ^= x >> 16;
+        x *= 0x7feb352du;
+        x ^= x >> 15;
+        x *= 0x846ca68bu;
+        x ^= x >> 16;
+        out[i] = x | 1u;
+    }
+}
+
+void HostShimsTrngReset(void)
+{
+    g_host_trng_epoch++;
+    g_host_trng_start_count = 0;
+    g_host_trng_get_count = 0;
+    g_host_trng_health_count = 0;
+    g_host_trng_init_count = 0;
+    g_host_trng_reset_count = 0;
+    g_host_trng_clock_ms = 0;
+    g_host_trng_mode = HOST_TRNG_STREAM;
+    g_host_trng_attack = 0;
+    g_host_trng_success_count = 0;
+    g_host_trng_busy_polls = 0;
+    g_host_trng_busy_poll_limit = 0;
+    g_host_trng_tick_per_get = 0;
+    g_host_trng_repeat_period = 2;
+    g_host_trng_init_ticks = 0;
+}
+
+void HostShimsTrngSetMode(int mode)
+{
+    g_host_trng_mode = mode;
+}
+
+void HostShimsTrngSetDelay(uint32_t busyPolls, uint32_t tickPerGet)
+{
+    g_host_trng_busy_poll_limit = busyPolls;
+    g_host_trng_tick_per_get = tickPerGet;
+}
+
+void HostShimsTrngSetRepeatPeriod(uint32_t blocks)
+{
+    g_host_trng_repeat_period = blocks;
+}
+
+void HostShimsTrngSetInitTicks(uint32_t ticks)
+{
+    g_host_trng_init_ticks = ticks;
+}
+
+void HostShimsTrngSetAttack(int armed)
+{
+    g_host_trng_attack = armed;
+}
+
+void HostShimsTrngExpectedBlock(uint32_t index, uint8_t out[16])
+{
+    uint32_t words[4];
+    HostTrngScriptedBlock(words, g_host_trng_epoch, index);
+    memcpy(out, words, sizeof(words));
+}
+
+uint32_t osKernelGetTickCount(void)
+{
+    return g_host_trng_clock_ms;
+}
+
+void SYSCTRL_APBPeriphClockCmd(uint32_t peripheral, FunctionalState state)
+{
+    if (peripheral == SYSCTRL_APBPeriph_TRNG && state == ENABLE) {
+        g_host_trng_init_count++;
+        g_host_trng_clock_ms += g_host_trng_init_ticks;
+    }
+}
+
+void SYSCTRL_APBPeriphResetCmd(uint32_t peripheral, FunctionalState state)
+{
+    if (peripheral == SYSCTRL_APBPeriph_TRNG && state == ENABLE) {
+        g_host_trng_reset_count++;
+    }
+}
+
+void TRNG_Start(TRNG_ChannelTypeDef channel)
+{
+    (void)channel;
+    g_host_trng_start_count++;
+    g_host_trng_busy_polls = 0;
+}
+
+uint32_t TRNG_Get(uint32_t rand[4], TRNG_ChannelTypeDef channel)
+{
+    uint32_t index;
+
+    (void)channel;
+    g_host_trng_get_count++;
+    for (uint32_t i = 0; i < 4; i++) {
+        rand[i] = 0;
+    }
+
+    if (g_host_trng_mode == HOST_TRNG_TIMEOUT) {
+        g_host_trng_clock_ms += g_host_trng_tick_per_get;
+        return 1;
+    }
+
+    if (g_host_trng_mode == HOST_TRNG_DELAYED_SUCCESS) {
+        if (g_host_trng_busy_polls < g_host_trng_busy_poll_limit) {
+            g_host_trng_busy_polls++;
+            g_host_trng_clock_ms += g_host_trng_tick_per_get;
+            return 1;
+        }
+        g_host_trng_clock_ms += g_host_trng_tick_per_get;
+    }
+
+    if (g_host_trng_mode == HOST_TRNG_ATTACK_DURING_POLL) {
+        g_host_trng_attack = 1;
+        return 1;
+    }
+
+    index = g_host_trng_success_count;
+    if (g_host_trng_mode == HOST_TRNG_ZERO_FIRST_PREFIX ||
+        (g_host_trng_mode == HOST_TRNG_ZERO_TAIL_PREFIX && index == 1)) {
+        uint8_t *bytes = (uint8_t *)rand;
+        bytes[7] = 0x80;
+        g_host_trng_success_count++;
+        return 0;
+    }
+    if (g_host_trng_mode == HOST_TRNG_TAIL_PREFIX_MATCH) {
+        uint32_t first[4];
+        uint8_t *bytes = (uint8_t *)rand;
+        HostTrngScriptedBlock(first, g_host_trng_epoch, 0);
+        HostTrngScriptedBlock(rand, g_host_trng_epoch, index);
+        bytes[0] = ((uint8_t *)first)[0];
+        g_host_trng_success_count++;
+        return 0;
+    }
+    if (g_host_trng_mode == HOST_TRNG_ZERO_AFTER_ONE && index >= 1) {
+        g_host_trng_success_count++;
+        return 0;
+    }
+    if (g_host_trng_mode == HOST_TRNG_REPEAT_BLOCK) {
+        index = (index == 1) ? 1u : 0u;
+    } else if (g_host_trng_mode == HOST_TRNG_REPEAT_FULL_TAIL) {
+        index = 0;
+    } else if (g_host_trng_mode == HOST_TRNG_REPEAT_FILL) {
+        index %= g_host_trng_repeat_period;
+    }
+
+    HostTrngScriptedBlock(rand, g_host_trng_epoch, index);
+    g_host_trng_success_count++;
+    if (g_host_trng_mode == HOST_TRNG_ATTACK_ON_SUCCESS) {
+        g_host_trng_attack = 1;
+    }
+    return 0;
+}
+
+ITStatus TRNG_GetITStatus(uint32_t flag)
+{
+    g_host_trng_health_count++;
+    if (flag == TRNG_IT_RNG0_ATTACK) {
+        return g_host_trng_attack ? SET : RESET;
+    }
+    return RESET;
+}
+
+#endif
 
 /* ---- drv_otp.h / drv_mpu.h / assert.h / mhscpu_otp.h shims ---- */
 
