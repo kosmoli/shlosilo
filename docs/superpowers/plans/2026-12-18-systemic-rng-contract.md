@@ -33,6 +33,8 @@
 
 **Objective:** Add a fail-closed, timeout-bounded, health-checked entropy fill primitive without changing the C-ABI.
 
+**Status:** ✅ 完成（`998daa83`；checked TRNG 205/0；keystore 106/0；规格/质量复审 PASS）。
+
 **Files:**
 - Modify: `flux/forgebox/src/driver/drv_trng.h`
 - Modify: `flux/forgebox/src/driver/drv_trng.c`
