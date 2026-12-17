@@ -61,6 +61,8 @@
 
 **Objective:** Remove `0x77×32` from product signing and pairing.
 
+**Status:** ✅ 完成（`07e9348f`；新回归 53/0；no-session/pairing/review 回归通过；规格/质量复审 PASS）。
+
 **Files:**
 - Modify: `flux/forgebox/src/tasks/product_task.c`
 - Create: `flux/forgebox/scripts/test_product_entropy.py`
