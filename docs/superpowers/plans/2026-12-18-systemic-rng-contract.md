@@ -110,6 +110,7 @@
 **Objective:** Implement the normative request identity bytes and registries.
 
 **Files:**
+- Create: `forms/rng/mod.rs`
 - Create: `forms/rng/identity.rs`
 - Modify: `forms/lib.rs`
 - Create: `tests/rng_identity_vectors.rs`
