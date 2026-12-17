@@ -84,6 +84,8 @@
 
 **Objective:** Make the P0 fix non-regressible.
 
+**Status:** ✅ 完成（`ece7cfb3`；host 批 PASS；固件构建 exit 0；规格/质量复审 PASS）。
+
 **Files:**
 - Modify: `scripts/check_forgebox_host_scripts.sh`
 - Modify: `scripts/gates_run.sh`
