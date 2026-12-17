@@ -48,7 +48,7 @@ Non-goals:
   - `ReviewDigest`: canonical semantic content actually shown to the operator;
   - `RequestDigest`: complete canonical signing input.
 - `RequestIdentity` covers every input that can change the signature or its meaning: chain, network, algorithm variant, UR type, tail view/dialect, account/session identity, derivation path/key source, and complete payload.
-- Rust `ReviewedRequest<'a>` holds an immutable request reference or parsed request. The signing entry does **not** accept an independent `SignInput`.
+- Rust `ReviewedRequest<'a>` holds an immutable request reference, the bound `SignInput`, the parsed `UrTypeTag`, and the canonical `TailView`. The signing entry does **not** accept an independent request or `SignInput`.
 - C-ABI review handles store both digests and request identity. A sign entry may accept the payload again only to verify `RequestDigest` before consuming the handle.
 - `!Clone + !Copy`; consumed by one signing attempt.
 - Does **not** contain `approved: bool` and does not authorize signing. Authorization remains shell flow state.
@@ -86,12 +86,17 @@ Rust ownership gives **affine**, not linear, capabilities:
 
 ```rust
 pub fn sign_prepared(
-    attempt: PreparedAttempt,
+    attempt: PreparedAttempt<'_>,
+    ki_records: &[WalletKiRecord],
+    ws: Option<&mut SignWs<'_>>,
+    scratch: Option<&mut [u8]>,
     output: &mut [u8],
 ) -> Result<usize>;
 ```
 
-`PreparedAttempt` already owns the immutable reviewed request and, when required, the entropy bound to the same attempt. Callers cannot pair review A with request B or reuse entropy from a canceled/failed attempt.
+`PreparedAttempt` already owns the immutable reviewed request, bound key material, and, when required, the entropy bound to the same attempt. Callers cannot pair review A with request B or reuse entropy from a canceled/failed attempt. `ki_records`, workspace, and scratch remain carrier-owned operational context; they do not select the request or key material.
+
+`preflight(&ReviewedRequest, output_cap, psbt_arena, psbt_recs) -> Result<EntropyRequirement>` performs request normalization, chain/tail validation, output-capacity pre-check, and BTC PSBT parsing before any entropy acquisition. BTC returns `Once` only when at least one input spends a P2TR script; ECDSA-only BTC and ETH return `None`; XMR returns `Once`.
 
 ## 4. Shell state machine
 

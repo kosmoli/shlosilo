@@ -153,24 +153,34 @@
 
 ### Task 1.3 — Forms preflight and `sign_prepared`
 
-**Objective:** Route production signing through `EntropyRequirement` and `PreparedAttempt`.
+**Objective:** Route production signing through `EntropyRequirement` and `PreparedAttempt`, with request, key material, UR type, and tail view bound into the review capability.
+
+**Interface correction (approved 2026-12-18):** the original `sign_prepared(attempt, output)` shape cannot carry key material or the zero-heap `SignWs`/scratch/KI context. The frozen interface is corrected before implementation; see `2026-12-18-rng-contract-interface.md` §1 and the parent design §3.5.
 
 **Files:**
+- Create: `forms/types/sign_input.rs`
+- Modify: `forms/types/mod.rs`
+- Modify: `forms/rng/request.rs`
+- Modify: `tests/rng_capability_contract.rs`
 - Modify: `forms/business/sign.rs`
 - Modify: `forms/business/review_binding.rs`
 - Create: `tests/rng_preflight_contract.rs`
 
 **Steps:**
-1. Add tests proving ECDSA returns `EntropyRequirement::None`, XMR/BIP-340 return `Once`, and malformed/capacity failures occur before acquisition.
-2. Add tests proving randomized algorithms reject deterministic entry and vice versa.
-3. Run tests; confirm red.
-4. Implement `preflight` and `sign_prepared`; keep compatibility wrappers only behind `test-support` until Phase 2 removes them.
-5. Ensure `ReviewedRequest` owns/borrows the immutable request and no independent `SignInput` is accepted.
-6. Run tests and existing business sign tests.
+1. Move `SignInput` to `forms/types/sign_input.rs`; re-export it from `business::sign` so existing imports remain valid without making `rng` depend on `business`.
+2. Update `ReviewedRequest::review(request, identity, sign_input, tail, review_model, session_id, attempt_nonce)` to bind key material and tail view, parse `UrTypeTag` from the identity type-tag bytes, and preserve the request/payload equality guard.
+3. Add tests proving ECDSA returns `EntropyRequirement::None`, XMR/BIP-340 return `Once`, and malformed/tail/output-capacity failures occur before acquisition.
+4. Add tests proving randomized algorithms reject deterministic entry and vice versa, including direct construction of the public `PreparedAttempt` variants.
+5. Run tests; confirm red.
+6. Implement `preflight(reviewed, output_cap, psbt_arena, psbt_recs)` and `sign_prepared(attempt, ki_records, ws, scratch, output)`. `sign_prepared` revalidates attempt ID and preflight policy before calling the existing signer.
+7. Keep legacy wrappers as migration-only until their carrier tasks land; Task 2.3 removes the raw-entropy production surface and adds absence gates. The dev-only `test-support` crate is for fixed/scripted entropy fixtures, not for keeping production wrappers alive.
+8. Run tests and existing business sign tests.
 
 **Verification:**
+- `SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test rng_capability_contract` — expected: PASS.
 - `SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test rng_preflight_contract` — expected: PASS.
 - `SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --lib business::sign` — expected: PASS.
+- `SHLOSILO_LIMITS=host cargo check --offline -p shlosilo --no-default-features --lib` — expected: PASS.
 
 ### Task 1.4 — Dev-only test-support crate
 

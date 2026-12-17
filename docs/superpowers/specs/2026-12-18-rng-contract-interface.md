@@ -26,8 +26,11 @@ pub struct ReviewedRequest<'a> {
     request: &'a [u8],
     review_digest: ReviewDigest,
     request_digest: RequestDigest,
-    identity: RequestIdentity,
+    identity: RequestIdentity<'a>,
     attempt_id: AttemptId,
+    sign_input: SignInput<'a>,
+    type_tag: UrTypeTag,
+    tail: TailView,
 }
 
 pub enum PreparedAttempt<'a> {
@@ -42,9 +45,10 @@ pub enum PreparedAttempt<'a> {
 Construction rules:
 
 - `RequestEntropy::from_platform(root: [u8; 32], attempt_id: AttemptId) -> Self` is the single trusted production boundary. It does not prove freshness.
-- `ReviewedRequest::review(request, identity, review_model, session_id, attempt_nonce)` computes both digests and `attempt_id`.
+- `ReviewedRequest::review(request, identity, sign_input, tail, review_model, session_id, attempt_nonce)` computes both digests and `attempt_id`, parses `UrTypeTag` from the identity's opaque type-tag bytes, and binds the supplied key material and tail view.
 - `PreparedAttempt::prepare(reviewed, requirement, entropy)` verifies `entropy.attempt_id == reviewed.attempt_id` and the preflight requirement.
-- `sign_prepared(attempt: PreparedAttempt<'_>, output: &mut [u8]) -> Result<usize>` is the only production signing entry.
+- `preflight(reviewed, output_cap, psbt_arena, psbt_recs) -> Result<EntropyRequirement>` validates the request and classifies entropy use before acquisition.
+- `sign_prepared(attempt, ki_records, ws, scratch, output) -> Result<usize>` is the only production signing entry. It revalidates the prepared attempt and consumes the bound request/key material.
 
 ## 2. C-ABI handles
 
