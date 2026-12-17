@@ -47,8 +47,8 @@ Construction rules:
 - `RequestEntropy::from_platform(root: [u8; 32], attempt_id: AttemptId) -> Self` is the single trusted production boundary. It does not prove freshness.
 - `ReviewedRequest::review(request, identity, sign_input, tail, review_model, session_id, attempt_nonce)` computes both digests and `attempt_id`, parses `UrTypeTag` from the identity's opaque type-tag bytes, and binds the supplied key material and tail view.
 - `PreparedAttempt::prepare(reviewed, requirement, entropy)` verifies `entropy.attempt_id == reviewed.attempt_id` and the preflight requirement.
-- `preflight(reviewed, output_cap, psbt_arena, psbt_recs) -> Result<EntropyRequirement>` validates the request and classifies entropy use before acquisition.
-- `sign_prepared(attempt, ki_records, ws, scratch, output) -> Result<usize>` is the only production signing entry. It revalidates the prepared attempt and consumes the bound request/key material.
+- `preflight(reviewed, output_cap, psbt_arena, psbt_recs) -> Result<EntropyRequirement>` validates the request and classifies entropy use before acquisition. It requires `output_cap >= SIGN_OUTPUT_BUF_MAX_LEN`, rejects missing BTC prevouts with `PrevoutMissing`, and scans all BTC inputs before returning the aggregate entropy policy.
+- `sign_prepared(attempt, ki_records, ws, scratch, output) -> Result<usize>` is the only production signing entry. It revalidates the prepared attempt and consumes the bound request/key material. BTC requires `ws = Some(...)`; the no-workspace alloc-fallback convenience path is rejected to avoid double parsing and double pool leakage.
 
 ## 2. C-ABI handles
 

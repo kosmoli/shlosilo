@@ -172,7 +172,7 @@
 3. Add tests proving ECDSA returns `EntropyRequirement::None`, XMR/BIP-340 return `Once`, and malformed/tail/output-capacity failures occur before acquisition.
 4. Add tests proving randomized algorithms reject deterministic entry and vice versa, including direct construction of the public `PreparedAttempt` variants.
 5. Run tests; confirm red.
-6. Implement `preflight(reviewed, output_cap, psbt_arena, psbt_recs)` and `sign_prepared(attempt, ki_records, ws, scratch, output)`. `sign_prepared` revalidates attempt ID and preflight policy before calling the existing signer.
+6. Implement `preflight(reviewed, output_cap, psbt_arena, psbt_recs)` and `sign_prepared(attempt, ki_records, ws, scratch, output)`. `preflight` requires `output_cap >= SIGN_OUTPUT_BUF_MAX_LEN`, scans every BTC input, and returns `PrevoutMissing` for missing input maps/UTXOs. `sign_prepared` revalidates attempt ID and preflight policy before calling the existing signer; BTC requires `ws = Some(...)` to prevent alloc-fallback double parsing/leakage.
 7. Keep legacy wrappers as migration-only until their carrier tasks land; Task 2.3 removes the raw-entropy production surface and adds absence gates. The dev-only `test-support` crate is for fixed/scripted entropy fixtures, not for keeping production wrappers alive.
 8. Run tests and existing business sign tests.
 

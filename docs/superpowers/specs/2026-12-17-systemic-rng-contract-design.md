@@ -96,7 +96,7 @@ pub fn sign_prepared(
 
 `PreparedAttempt` already owns the immutable reviewed request, bound key material, and, when required, the entropy bound to the same attempt. Callers cannot pair review A with request B or reuse entropy from a canceled/failed attempt. `ki_records`, workspace, and scratch remain carrier-owned operational context; they do not select the request or key material.
 
-`preflight(&ReviewedRequest, output_cap, psbt_arena, psbt_recs) -> Result<EntropyRequirement>` performs request normalization, chain/tail validation, output-capacity pre-check, and BTC PSBT parsing before any entropy acquisition. BTC returns `Once` only when at least one input spends a P2TR script; ECDSA-only BTC and ETH return `None`; XMR returns `Once`.
+`preflight(&ReviewedRequest, output_cap, psbt_arena, psbt_recs) -> Result<EntropyRequirement>` performs request normalization, chain/tail validation, output-capacity pre-check, and BTC PSBT parsing before any entropy acquisition. `output_cap` must be at least `SIGN_OUTPUT_BUF_MAX_LEN`; carriers already size outbound buffers from this ABI-visible constant. BTC parsing scans every input, returns `PrevoutMissing` for a missing input map/UTXO, and returns `Once` only when at least one input spends a P2TR script; ECDSA-only BTC and ETH return `None`; XMR returns `Once`. `sign_prepared` requires a caller workspace for BTC so the alloc-fallback convenience path cannot parse the same PSBT twice.
 
 ## 4. Shell state machine
 
