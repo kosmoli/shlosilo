@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use shlosilo::business::review::{self, ReviewStyle};
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::network::Network;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo_flux_shell::flow::ReviewLayout;
@@ -108,6 +109,10 @@ impl Carrier for ScriptedCarrier {
         self.emitted
             .push((out.type_name.to_owned(), out.bytes.to_vec()));
     }
+
+    fn fill_entropy(&mut self) -> Option<[u8; 32]> {
+        Some([0x22; 32])
+    }
 }
 
 fn run(actions: impl IntoIterator<Item = Action>) -> (Result<(), ShellError>, ScriptedCarrier) {
@@ -119,7 +124,7 @@ fn run(actions: impl IntoIterator<Item = Action>) -> (Result<(), ShellError>, Sc
         master_fingerprint: None,
         rows_per_page: 1,
         review_layout: None,
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };
@@ -139,7 +144,7 @@ fn explicit_legacy_style_keeps_full_lines_and_six_line_spans() {
         master_fingerprint: None,
         rows_per_page: 6,
         review_layout: None,
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };
@@ -194,7 +199,7 @@ fn unified_style_requires_six_rows_and_layout_before_side_effects() {
             body_rows: 10,
             row_cost: test_row_cost,
         }),
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };
@@ -253,7 +258,7 @@ fn unified_style_separates_title_and_uses_physical_row_budget() {
             body_rows,
             row_cost: test_row_cost,
         }),
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };
@@ -384,7 +389,6 @@ fn keyed_wire_view_signs_never_paired_without_pairing_records() {
     use shlosilo::chain::xmr::unsigned_txset::TxDestinationEntry;
 
     let session = KeySession::from_entropy(&[0x22u8; 32], b"").expect("the public lab session");
-    let entropy = [0x22u8; 32];
     let config = ShellConfig {
         keys: ShellKeys::Session(&session),
         network: Network::MoneroMainnet,
@@ -392,7 +396,7 @@ fn keyed_wire_view_signs_never_paired_without_pairing_records() {
         master_fingerprint: None,
         rows_per_page: 1,
         review_layout: None,
-        entropy: &entropy,
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Keyed,
     };
@@ -527,7 +531,7 @@ fn keystone_bound_session_with_indexed_view_refuses_xmr_before_review_or_sign() 
         master_fingerprint: None,
         rows_per_page: 1,
         review_layout: None,
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };
@@ -576,7 +580,7 @@ fn cake_bound_session_with_keyed_view_refuses_xmr_before_review_or_sign() {
         master_fingerprint: None,
         rows_per_page: 1,
         review_layout: None,
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Keyed,
     };
@@ -619,7 +623,6 @@ fn keystone_bound_session_refuses_pairing_before_parse_or_derive() {
     // Published Cake Wallet lab fixture entropy (tests/fixtures/README.md).
     let mut session = KeySession::from_entropy(&[0x22u8; 32], b"").expect("the fixture session");
     profile_bind(&mut session, ProfileId::Keystone).expect("bind Keystone");
-    let entropy = [0x22u8; 32];
     let config = ShellConfig {
         keys: ShellKeys::Session(&session),
         network: Network::MoneroMainnet,
@@ -627,7 +630,7 @@ fn keystone_bound_session_refuses_pairing_before_parse_or_derive() {
         master_fingerprint: None,
         rows_per_page: 1,
         review_layout: None,
-        entropy: &entropy,
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };

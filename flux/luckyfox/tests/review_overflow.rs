@@ -10,6 +10,7 @@ use shlosilo::encoding::cbor;
 use shlosilo::entropy::bip39_words::get_word_by_index;
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::network::Network;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::ur::ur_encode::{encode, UrTypeTag};
 use shlosilo_flux_shell::flow::ReviewLayout;
 use shlosilo_flux_shell::{
@@ -530,7 +531,7 @@ fn over_budget_review_cancels_without_signing_or_emitting() {
             body_rows: 10,
             row_cost: over_budget_row_cost,
         }),
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };
@@ -566,7 +567,7 @@ fn in_budget_review_signs_once_with_the_same_carrier() {
             body_rows: 10,
             row_cost: normal_row_cost,
         }),
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     };

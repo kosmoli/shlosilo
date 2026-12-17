@@ -38,13 +38,15 @@
 //! * No arguments, or `--product`, runs the product loop. MAIN offers `K1 EXPORT K2 CAMERA`;
 //!   K1 opens export (scanning a seed plate first only when no session is live) and K2 scans a
 //!   request for signing. `--seed-hex` and `--in` are rejected in this mode. Panel, keys, camera
-//!   and sensor open once; the workspace is allocated per session and entropy is read once;
-//!   exchange legs retain their key session, key images and deduplication history. A signed
+//!   and sensor open once; the workspace is allocated per session and request entropy is
+//!   acquired only for a randomized leg; exchange legs retain their key session, key images
+//!   and deduplication history. A signed
 //!   artifact is held until the session is dropped, then shown on an operator-paced carousel
 //!   (`cycles = 0`). `--identity` remains the diagnostic identity page.
 //! * `--product-dry-run SCRIPT` runs the same product loop, review/sign path, teardown and UR
-//!   rendering on a host with no panel, keys, camera, sensor or `/dev/hwrng`; entropy comes
-//!   directly from `/dev/urandom`. Its line-oriented ASCII script supplies independent FIFO
+//!   rendering on a host with no panel, keys, camera, sensor or `/dev/hwrng`. Randomized legs
+//!   currently fail closed until the platform entropy adapter lands. Its line-oriented ASCII
+//!   script supplies independent FIFO
 //!   queues of `input camera|export|wire|prev|next|select|home` and `scan plate TEXT`,
 //!   `scan request PATH`, `scan cancel` events. Blank lines and lines whose first non-space
 //!   character is `#` are ignored. `--seed-hex`, `--in` and `--scan` are rejected.
@@ -158,6 +160,7 @@
 //! | 3 | cancelled (K1 held, a dead key device) |
 //! | 4 | forms refused the request (the fixed failure words were drawn as the page) |
 //! | 5 | the flow finished but nothing was signed |
+//! | 6 | entropy was unavailable for a randomized signing or pairing leg |
 //!
 //! Failures print exactly one ASCII line on stderr and never panic: the ways a board bites
 //! here (SPI0 disabled in the device tree, a pin the kernel will not export, a request file
@@ -168,7 +171,6 @@ mod carousel;
 mod carrier;
 mod decode_worker;
 mod dry_run;
-mod entropy;
 mod export;
 mod font;
 mod gpio;
@@ -201,19 +203,20 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use shlosilo::business::export_format;
 use shlosilo::business::review::ReviewStyle;
 use shlosilo::derivation::bip32_secp256k1::master_fingerprint_from_seed;
+use shlosilo::encoding::keccak256::KeccakSink;
 use shlosilo::network::Network;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_shell::flow::ReviewLayout;
 use shlosilo_flux_shell::{
     run_once, run_once_single_with_history, Carrier, ExchangeHistory, Page, ShellConfig,
     ShellError, ShellKeys, SingleOutcome, WireView, WorkspaceSizes,
 };
-use zeroize::Zeroizing;
 
 use crate::camera::{Camera, SensorControls};
 use crate::carrier::{CarouselExit, LuckyFoxCarrier, ScanOptions};
@@ -1330,6 +1333,24 @@ fn carrier_demo() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Non-secret product-session identity derived only from process/time facts.
+///
+/// This is not request entropy and is never used as an RNG root. A new key session
+/// receives a new value so attempt identities cannot cross a teardown boundary.
+fn fresh_session_id() -> SessionIdentity {
+    let mut sink = KeccakSink::new();
+    sink.absorb(b"shlosilo/luckyfox/session/v1");
+    sink.absorb(&std::process::id().to_le_bytes());
+    sink.absorb(
+        &SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .to_le_bytes(),
+    );
+    SessionIdentity(sink.finalize())
+}
+
 /// The flow on the board: get one request (`--in`, or off the camera with `--scan`), review it,
 /// sign on confirm, say what left.
 ///
@@ -1407,10 +1428,6 @@ fn review(options: &Options) -> Result<ExitCode, String> {
         "review: pairing retention pool {} records",
         memory.pairing_ki_len()
     );
-    // This run's entropy, read once and lent to the whole session (design 2026-11-30 §2 I4):
-    // forms binds each leg's stream to that leg's own request, so one read serves the exchange
-    // leg and the signing leg without either of them sharing a nonce.
-    let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
@@ -1422,7 +1439,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
             body_rows: REVIEW_BODY_ROWS,
             row_cost: review_row_cost,
         }),
-        entropy: &*entropy,
+        session_id: fresh_session_id(),
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
@@ -1432,8 +1449,7 @@ fn review(options: &Options) -> Result<ExitCode, String> {
     Ok(flow_exit_code(&result, carrier.emitted(), carrier.emits()))
 }
 
-/// The default product loop: one camera and one entropy read for the whole run; the shell
-/// workspace is allocated lazily per retained session and released on teardown.
+/// The default product loop: one camera, per-session workspaces, and per-attempt entropy.
 ///
 /// A key session survives exchange legs, but never survives a return to MAIN or an error. The
 /// shell's signed artifact is deferred until that session has been dropped, so key material and
@@ -1460,24 +1476,20 @@ fn product_loop(options: &Options) -> Result<ExitCode, String> {
         // the glass until the deliberate exit gesture for its policy.
         cycles: 0,
     });
-    let entropy = entropy::run_entropy()?;
-    run_product_loop(options, carrier, entropy)
+    run_product_loop(options, carrier)
 }
 
 /// Run the product state machine over an already constructed carrier.
 ///
 /// Board Product and `--product-dry-run` share this loop, including session teardown, result
 /// classification, deferred signed-artifact presentation, export selection and page transitions.
-/// The caller owns the entropy source: the board reads its TRNG, while the host dry-run reads
-/// `/dev/urandom` without probing hardware. Every return and error funnels through the same
-/// teardown so retained key images and deferred artifacts cannot survive an early exit.
-fn run_product_loop(
-    options: &Options,
-    mut carrier: LuckyFoxCarrier,
-    entropy: Zeroizing<[u8; entropy::ENTROPY_LEN]>,
-) -> Result<ExitCode, String> {
+/// Every return and error funnels through the same teardown so retained key images and deferred
+/// artifacts cannot survive an early exit. Randomized legs fail closed until the carrier's
+/// platform entropy adapter lands.
+fn run_product_loop(options: &Options, mut carrier: LuckyFoxCarrier) -> Result<ExitCode, String> {
     let mut memory: Option<ShellMemory> = None;
     let mut session: Option<KeySession> = None;
+    let mut session_id = fresh_session_id();
     let mut ki_count = 0usize;
     let mut history = ExchangeHistory::default();
     let mut state = ProductUiState::new();
@@ -1711,6 +1723,7 @@ fn run_product_loop(
                             drop(memory.take());
                             ki_count = 0;
                             history.clear();
+                            session_id = fresh_session_id();
                             carrier.discard_deferred_emit();
                             // `plate_imported` selected Scan for a sign plate and ExportList for
                             // an export plate; keep that choice and let the next loop present it.
@@ -1746,7 +1759,7 @@ fn run_product_loop(
                                     body_rows: REVIEW_BODY_ROWS,
                                     row_cost: review_row_cost,
                                 }),
-                                entropy: &*entropy,
+                                session_id,
                                 dedupe_exchange: true,
                                 wire_view: state.wire_view,
                             };
@@ -1763,6 +1776,9 @@ fn run_product_loop(
                             Err(ShellError::Misconfigured)
                         }
                     };
+                    if matches!(result, Err(ShellError::EntropyUnavailable)) {
+                        eprintln!("product: entropy unavailable; randomized leg refused");
+                    }
                     let decision = classify_product_result(
                         &result,
                         true,
@@ -1889,7 +1905,9 @@ fn classify_product_result(
         Ok(SingleOutcome::NoRequest) | Err(ShellError::NoRequest | ShellError::Cancelled) => {
             ProductDecision::Main
         }
-        Err(ShellError::Refused | ShellError::Misconfigured) => ProductDecision::Error,
+        Err(ShellError::Refused | ShellError::Misconfigured | ShellError::EntropyUnavailable) => {
+            ProductDecision::Error
+        }
     }
 }
 
@@ -2058,9 +2076,6 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
         options.rows,
         carrier.request_pool_bytes()
     );
-    // The pages never sign, but the session still runs legs in order: the entropy is the
-    // same one-shot read the signing modes make (an exchange leg could be the first request).
-    let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
@@ -2075,7 +2090,7 @@ fn dump_pages(options: &Options) -> Result<ExitCode, String> {
             body_rows: REVIEW_BODY_ROWS,
             row_cost: review_row_cost,
         }),
-        entropy: &*entropy,
+        session_id: fresh_session_id(),
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
@@ -2122,9 +2137,6 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
         shlosilo::limits::UR_ENCODE_FRAGMENT_LEN,
         memory.pairing_ki_len()
     );
-    // Read once for the run, before any request is decoded: a signing leg that needs entropy
-    // must never be the thing that discovers the source is missing.
-    let entropy = entropy::run_entropy()?;
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: options.network,
@@ -2136,7 +2148,7 @@ fn dump_frames(options: &Options) -> Result<ExitCode, String> {
             body_rows: REVIEW_BODY_ROWS,
             row_cost: review_row_cost,
         }),
-        entropy: &*entropy,
+        session_id: fresh_session_id(),
         // A camera re-shows whatever it is pointed at; a recorded file does not. See the field's
         // own doc for why the same request twice means two different things per transport.
         dedupe_exchange: options.input.is_none(),
@@ -2549,6 +2561,10 @@ fn flow_exit_code(
         Err(ShellError::Misconfigured) => {
             eprintln!("{UNIFIED_REVIEW_ROWS_ERROR}");
             ExitCode::from(1)
+        }
+        Err(ShellError::EntropyUnavailable) => {
+            eprintln!("entropy unavailable");
+            ExitCode::from(6)
         }
     }
 }

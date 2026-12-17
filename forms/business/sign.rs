@@ -18,9 +18,11 @@ use crate::chain::xmr::unsigned_txset::TxConstructionData;
 use crate::derivation::path::DerivationPath;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
+use crate::rng::identity::{registry, RequestIdentity, ReviewDigest, SessionIdentity};
 use crate::rng::request::{EntropyRequirement, PreparedAttempt, ReviewedRequest};
 use crate::tx::tx_normalize;
 use crate::types::SecretBytes;
+use crate::ur::ur_encode::UrTypeTag;
 
 pub use crate::types::sign_input::SignInput;
 
@@ -373,6 +375,212 @@ pub type PreflightRecs<'a> = &'a mut [crate::chain::btc::psbt::KvRec];
 #[cfg(not(feature = "chain-btc"))]
 pub type PreflightRecs<'a> = &'a mut [u8];
 
+/// Carrier-supplied identity and presentation facts for one signing request.
+///
+/// The shell does not parse PSBTs or construct [`RequestIdentity`] itself.
+/// `type_tag_bytes` is the raw staged UR type name and is preserved in the
+/// request digest even when [`UrTypeTag::from_name`] accepts it case-insensitively.
+pub struct SigningRequestContext<'a> {
+    /// Parsed type tag selected by the carrier's staged type name.
+    pub type_tag: UrTypeTag,
+    /// Raw staged type-name bytes, preserved without case normalization.
+    pub type_tag_bytes: &'a [u8],
+    /// Wallet network fallback used by the review face.
+    pub network: Network,
+    /// Selected XMR wire-tail shape; BTC and ETH use N/A in the identity.
+    pub tail: TailView,
+    /// Key-source discriminant committed by the request identity.
+    pub key_source_id: u8,
+    /// Explicit stable account commitment. `None` asks the high-level API to
+    /// derive `Keccak256("shlosilo/account/v1" || key_source_id || seed)` from
+    /// the bound [`SignInput`]. This is stable per seed/source, not a public-key
+    /// substitute and not the low-level accountless domain. `Mnemonic` restores
+    /// once here for the commitment and again at signing; shell production uses
+    /// `Seed` and avoids that double PBKDF2.
+    pub account_id: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Copy)]
+struct RequestClassification {
+    chain_id: u8,
+    network: Network,
+    algorithm_id: u16,
+    tail_view: u8,
+    requirement: EntropyRequirement,
+}
+
+/// Extract the effective Ethereum network from the same payload fields checked
+/// by [`check_network`]. Envelope and transaction/domain chain IDs must agree;
+/// personal messages and typed data without a domain chain have no payload network.
+#[cfg(feature = "chain-eth")]
+fn eth_payload_network(payload: &[u8], fallback: Network) -> Result<Network> {
+    use crate::ur::codec::eth_sign_request::EthSignDataType;
+
+    let req = crate::ur::codec::eth_sign_request::parse_eth_sign_request(payload)?;
+    let chain_id = match req.data_type {
+        EthSignDataType::Transaction => {
+            crate::chain::eth::from_rlp::parse_eip155_signing_request(req.sign_data)?.chain_id
+        }
+        EthSignDataType::TypedTransaction => {
+            crate::chain::eth::from_rlp::parse_eip1559_raw(req.sign_data)?.chain_id
+        }
+        EthSignDataType::TypedData => {
+            match crate::chain::eth::eip712_pool::domain_chain_id(req.sign_data)? {
+                Some(id) => id,
+                None => return Ok(fallback_eth_network(fallback)),
+            }
+        }
+        EthSignDataType::PersonalMessage => return Ok(fallback_eth_network(fallback)),
+    };
+    if let Some(envelope_chain) = req.chain_id {
+        if envelope_chain != chain_id as i128 {
+            return Err(err(ShlosiloErrorKind::NetworkUnrecognized));
+        }
+    }
+    match chain_id {
+        1 => Ok(Network::EthereumMainnet),
+        11_155_111 => Ok(Network::EthereumSepolia),
+        5 => Ok(Network::EthereumGoerli),
+        _ => Err(err(ShlosiloErrorKind::NetworkUnrecognized)),
+    }
+}
+
+#[cfg(feature = "chain-eth")]
+fn fallback_eth_network(fallback: Network) -> Network {
+    if fallback.chain_kind() == crate::types::chain_kind::ChainKind::Eth {
+        fallback
+    } else {
+        Network::EthereumMainnet
+    }
+}
+
+/// Shared normalization, output policy, tail validation, and BTC input scan.
+///
+/// Both [`preflight`] and [`review_and_classify`] call this helper, so the
+/// algorithm ID and entropy requirement cannot drift between the two faces.
+fn classify_template<'a>(
+    template: &tx_normalize::TxTemplate<'_>,
+    tail: TailView,
+    fallback_network: Network,
+    identity_tail: Option<u8>,
+    output_cap: usize,
+    psbt_arena: Option<&'a mut [u8]>,
+    psbt_recs: Option<PreflightRecs<'a>>,
+) -> Result<RequestClassification> {
+    #[cfg(not(feature = "chain-btc"))]
+    let _ = (psbt_arena, psbt_recs);
+
+    if template.payload.is_empty() {
+        return Err(err(ShlosiloErrorKind::UrPayloadInvalidCbor));
+    }
+    if output_cap < crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN {
+        return Err(err(ShlosiloErrorKind::BufferTooSmall));
+    }
+    validate_tail_view(tail)?;
+    if let Some(identity_tail) = identity_tail {
+        validate_identity_tail(template.chain_kind, tail, identity_tail)?;
+    }
+
+    match template.chain_kind {
+        #[cfg(feature = "chain-btc")]
+        crate::types::chain_kind::ChainKind::Btc => {
+            use crate::chain::btc::psbt as psbt_mod;
+            use crate::encoding::cbor;
+
+            // Match sign_btc: accept a CBOR Bytes wrapper or the raw PSBT.
+            let psbt_bytes: &[u8] = match cbor::decode(template.payload) {
+                Ok(cbor::Cbor::Bytes(bytes)) => bytes,
+                _ => template.payload,
+            };
+            let psbt = psbt_mod::parse_psbt_any(psbt_bytes, psbt_arena, psbt_recs)?;
+            let network = crate::business::review::infer_network(&psbt).unwrap_or_else(|| {
+                if fallback_network.chain_kind() == crate::types::chain_kind::ChainKind::Btc {
+                    fallback_network
+                } else {
+                    Network::BitcoinMainnet
+                }
+            });
+            let mut has_p2tr = false;
+            for idx in 0..psbt.unsigned_tx.inputs.len() {
+                let map = psbt
+                    .input_map_checked(idx)
+                    .ok_or_else(|| err(ShlosiloErrorKind::PrevoutMissing))?;
+                let prev_out = psbt.unsigned_tx.inputs[idx].prev_out.clone();
+                let (_, spk) = psbt_mod::get_utxo_any(map, &prev_out)
+                    .ok_or_else(|| err(ShlosiloErrorKind::PrevoutMissing))?;
+                has_p2tr |= crate::chain::btc::spent::is_p2tr(spk);
+            }
+            Ok(RequestClassification {
+                chain_id: registry::CHAIN_ID_BTC,
+                network,
+                algorithm_id: if has_p2tr {
+                    registry::ALGORITHM_ID_BIP340
+                } else {
+                    registry::ALGORITHM_ID_ECDSA
+                },
+                tail_view: registry::TAIL_VIEW_NOT_APPLICABLE,
+                requirement: if has_p2tr {
+                    EntropyRequirement::Once
+                } else {
+                    EntropyRequirement::None
+                },
+            })
+        }
+        #[cfg(feature = "chain-eth")]
+        crate::types::chain_kind::ChainKind::Eth => Ok(RequestClassification {
+            chain_id: registry::CHAIN_ID_ETH,
+            network: eth_payload_network(template.payload, fallback_network)?,
+            algorithm_id: registry::ALGORITHM_ID_ECDSA,
+            tail_view: registry::TAIL_VIEW_NOT_APPLICABLE,
+            requirement: EntropyRequirement::None,
+        }),
+        #[cfg(feature = "chain-xmr")]
+        crate::types::chain_kind::ChainKind::Xmr => Ok(RequestClassification {
+            chain_id: registry::CHAIN_ID_XMR,
+            network: if fallback_network.chain_kind() == crate::types::chain_kind::ChainKind::Xmr {
+                fallback_network
+            } else {
+                Network::MoneroMainnet
+            },
+            algorithm_id: registry::ALGORITHM_ID_CLSAG,
+            tail_view: if tail == TailView::CAKE {
+                registry::TAIL_VIEW_INDEXED
+            } else {
+                registry::TAIL_VIEW_KEYED
+            },
+            requirement: EntropyRequirement::Once,
+        }),
+        _ => Err(err(ShlosiloErrorKind::ChainKindUnsupported)),
+    }
+}
+
+/// Validate the identity's tail discriminant against the canonical tail view.
+fn validate_identity_tail(
+    chain_kind: crate::types::chain_kind::ChainKind,
+    tail: TailView,
+    identity_tail: u8,
+) -> Result<()> {
+    let expected = match chain_kind {
+        #[cfg(feature = "chain-btc")]
+        crate::types::chain_kind::ChainKind::Btc => registry::TAIL_VIEW_NOT_APPLICABLE,
+        #[cfg(feature = "chain-eth")]
+        crate::types::chain_kind::ChainKind::Eth => registry::TAIL_VIEW_NOT_APPLICABLE,
+        #[cfg(feature = "chain-xmr")]
+        crate::types::chain_kind::ChainKind::Xmr => {
+            if tail == TailView::CAKE {
+                registry::TAIL_VIEW_INDEXED
+            } else {
+                registry::TAIL_VIEW_KEYED
+            }
+        }
+        _ => return Err(err(ShlosiloErrorKind::ChainKindUnsupported)),
+    };
+    if identity_tail != expected {
+        return Err(err(ShlosiloErrorKind::InvariantViolation));
+    }
+    Ok(())
+}
+
 /// Classify a reviewed request's entropy requirement before entropy acquisition.
 ///
 /// This function never resolves a seed, reads entropy, or writes an output. BTC
@@ -386,77 +594,106 @@ pub fn preflight<'a>(
     psbt_arena: Option<&'a mut [u8]>,
     psbt_recs: Option<PreflightRecs<'a>>,
 ) -> Result<EntropyRequirement> {
-    #[cfg(not(feature = "chain-btc"))]
-    let _ = (psbt_arena, psbt_recs);
-
     let template = tx_normalize::to_template(reviewed.type_tag(), reviewed.request())?;
-    if template.payload.is_empty() {
-        return Err(err(ShlosiloErrorKind::UrPayloadInvalidCbor));
+    let network = Network::from_u8(reviewed.identity().network_id)
+        .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
+    let classification = classify_template(
+        &template,
+        reviewed.tail(),
+        network,
+        Some(reviewed.identity().tail_view),
+        output_cap,
+        psbt_arena,
+        psbt_recs,
+    )?;
+    let identity = reviewed.identity();
+    if classification.chain_id != identity.chain_id
+        || classification.network as u8 != identity.network_id
+        || classification.algorithm_id != identity.algorithm_id
+        || classification.tail_view != identity.tail_view
+    {
+        return Err(err(ShlosiloErrorKind::InvariantViolation));
     }
-    let chain_kind = template.chain_kind;
-    if output_cap < crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN {
-        return Err(err(ShlosiloErrorKind::BufferTooSmall));
-    }
-    let tail = reviewed.tail();
-    validate_tail_view(tail)?;
+    Ok(classification.requirement)
+}
 
-    match chain_kind {
-        #[cfg(feature = "chain-btc")]
-        crate::types::chain_kind::ChainKind::Btc => {
-            use crate::chain::btc::psbt as psbt_mod;
-            use crate::encoding::cbor;
-
-            if reviewed.identity().tail_view
-                != crate::rng::identity::registry::TAIL_VIEW_NOT_APPLICABLE
-            {
-                return Err(err(ShlosiloErrorKind::InvariantViolation));
-            }
-            // Match sign_btc: accept a CBOR Bytes wrapper or the raw PSBT.
-            let psbt_bytes: &[u8] = match cbor::decode(template.payload) {
-                Ok(cbor::Cbor::Bytes(bytes)) => bytes,
-                _ => template.payload,
-            };
-            let psbt = psbt_mod::parse_psbt_any(psbt_bytes, psbt_arena, psbt_recs)?;
-            let mut has_p2tr = false;
-            for idx in 0..psbt.unsigned_tx.inputs.len() {
-                let map = psbt
-                    .input_map_checked(idx)
-                    .ok_or_else(|| err(ShlosiloErrorKind::PrevoutMissing))?;
-                let prev_out = psbt.unsigned_tx.inputs[idx].prev_out.clone();
-                let (_, spk) = psbt_mod::get_utxo_any(map, &prev_out)
-                    .ok_or_else(|| err(ShlosiloErrorKind::PrevoutMissing))?;
-                has_p2tr |= crate::chain::btc::spent::is_p2tr(spk);
-            }
-            if has_p2tr {
-                Ok(EntropyRequirement::Once)
-            } else {
-                Ok(EntropyRequirement::None)
-            }
-        }
-        #[cfg(feature = "chain-eth")]
-        crate::types::chain_kind::ChainKind::Eth => {
-            if reviewed.identity().tail_view
-                != crate::rng::identity::registry::TAIL_VIEW_NOT_APPLICABLE
-            {
-                return Err(err(ShlosiloErrorKind::InvariantViolation));
-            }
-            Ok(EntropyRequirement::None)
-        }
-        #[cfg(feature = "chain-xmr")]
-        crate::types::chain_kind::ChainKind::Xmr => {
-            use crate::rng::identity::registry::{TAIL_VIEW_INDEXED, TAIL_VIEW_KEYED};
-            let expected = if tail == TailView::CAKE {
-                TAIL_VIEW_INDEXED
-            } else {
-                TAIL_VIEW_KEYED
-            };
-            if reviewed.identity().tail_view != expected {
-                return Err(err(ShlosiloErrorKind::InvariantViolation));
-            }
-            Ok(EntropyRequirement::Once)
-        }
-        _ => Err(err(ShlosiloErrorKind::ChainKindUnsupported)),
+/// Review and classify one carrier request without touching entropy or output.
+///
+/// The returned identity commits to the raw type-tag bytes, selected network,
+/// classified algorithm, canonical tail, key source, and stable account
+/// commitment. BTC uses ECDSA only when every input is non-Taproot; any P2TR
+/// input selects BIP-340. XMR selects CLSAG and the chosen indexed/keyed tail.
+/// [`SignInput`] is moved unchanged into the reviewed request after an optional
+/// account commitment is derived from a borrowed or zeroizing restored seed.
+#[allow(clippy::too_many_arguments)] // frozen carrier interface
+pub fn review_and_classify<'a>(
+    request: &'a [u8],
+    context: SigningRequestContext<'a>,
+    sign_input: SignInput<'a>,
+    review_digest: ReviewDigest,
+    session_id: SessionIdentity,
+    attempt_nonce: u64,
+    output_cap: usize,
+    psbt_arena: Option<&mut [u8]>,
+    psbt_recs: Option<PreflightRecs<'_>>,
+) -> Result<(ReviewedRequest<'a>, EntropyRequirement)> {
+    let parsed_tag = core::str::from_utf8(context.type_tag_bytes)
+        .ok()
+        .map(UrTypeTag::from_name)
+        .filter(|tag| !matches!(tag, UrTypeTag::Unknown))
+        .ok_or_else(|| err(ShlosiloErrorKind::UrPayloadUnknownType))?;
+    if parsed_tag != context.type_tag || matches!(context.type_tag, UrTypeTag::Unknown) {
+        return Err(err(ShlosiloErrorKind::InvariantViolation));
     }
+
+    let template = tx_normalize::to_template(context.type_tag, request)?;
+    let classification = classify_template(
+        &template,
+        context.tail,
+        context.network,
+        None,
+        output_cap,
+        psbt_arena,
+        psbt_recs,
+    )?;
+    let account_id = match context.account_id {
+        Some(account_id) => account_id,
+        None => {
+            let seed = resolve_seed(&sign_input)?;
+            let mut sink = crate::encoding::keccak256::KeccakSink::new();
+            sink.absorb(b"shlosilo/account/v1");
+            sink.absorb(&[context.key_source_id]);
+            sink.absorb(seed.expose());
+            sink.finalize()
+        }
+    };
+    let identity = RequestIdentity {
+        chain_id: classification.chain_id,
+        network_id: classification.network as u8,
+        algorithm_id: classification.algorithm_id,
+        tail_view: classification.tail_view,
+        key_source_id: context.key_source_id,
+        account_id: Some(account_id),
+        derivation_path: &[],
+        type_tag: context.type_tag_bytes,
+        payload: request,
+    };
+    let reviewed = ReviewedRequest::review_with_digest(
+        request,
+        identity,
+        sign_input,
+        context.tail,
+        review_digest,
+        session_id,
+        attempt_nonce,
+    )
+    .map_err(|error| match error {
+        crate::rng::request::ReviewError::UnknownTypeTag => {
+            err(ShlosiloErrorKind::UrPayloadUnknownType)
+        }
+        _ => err(ShlosiloErrorKind::InvariantViolation),
+    })?;
+    Ok((reviewed, classification.requirement))
 }
 
 /// Consume a prepared attempt through the production reviewed-request path.

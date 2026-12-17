@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use shlosilo::business::review::ReviewStyle;
 use shlosilo::network::Network;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_shell::{
     run_once_single, Action, Carrier, OutPiece, Page, Request, ShellConfig, ShellError, ShellKeys,
@@ -56,6 +57,10 @@ impl Carrier for ScriptedCarrier {
     fn sign_finished(&mut self) {
         self.events.push("sign_finished");
     }
+
+    fn fill_entropy(&mut self) -> Option<[u8; 32]> {
+        Some([0x22; 32])
+    }
 }
 
 fn config<'a>(keys: ShellKeys<'a>) -> ShellConfig<'a> {
@@ -66,7 +71,7 @@ fn config<'a>(keys: ShellKeys<'a>) -> ShellConfig<'a> {
         master_fingerprint: None,
         rows_per_page: 6,
         review_layout: None,
-        entropy: &[],
+        session_id: SessionIdentity([0x15; 32]),
         dedupe_exchange: false,
         wire_view: WireView::Indexed,
     }
@@ -163,15 +168,16 @@ fn a_cancel_never_calls_sign_finished() {
 
 #[test]
 fn a_sign_failure_still_finishes_before_refusal_and_never_emits() {
-    let unsigned = include_bytes!("../../../tests/fixtures/core_regtest_p2sh_p2wpkh_331b.psbt");
+    // A real Taproot request passes review and preflight with any seed, then the
+    // signer refuses ownership. This keeps the failure after entropy/acquisition.
+    let unsigned = include_bytes!("../../../tests/fixtures/keystone_p2tr_keypath_288b.psbt");
     let mut carrier = ScriptedCarrier {
         requests: [("crypto-psbt", unsigned.as_slice())].into(),
         ..ScriptedCarrier::default()
     };
-    let seed = seed();
+    let seed = [0u8; 64];
     let mut owned = Workspaces::owned();
     let mut spans = owned.borrow();
-    spans.out = &mut [];
     let mut ki_count = 0;
     assert_eq!(
         run_once_single(

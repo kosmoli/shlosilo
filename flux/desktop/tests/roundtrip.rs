@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 use shlosilo::business::review::ReviewStyle;
 use shlosilo::chain::btc::psbt;
 use shlosilo::network::Network;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
 use shlosilo_flux_shell::{
@@ -163,9 +164,9 @@ fn config() -> ShellConfig<'static> {
         master_fingerprint: None,
         rows_per_page: ROWS,
         review_layout: None,
-        // This carrier's flows are BTC (RFC-6979), which never reads entropy; an XMR leg
-        // would refuse with forms' `EntropyInjectionInvalid` rather than invent a source.
-        entropy: &[],
+        // This carrier's flows are BTC (RFC-6979), which never reads entropy; randomized
+        // legs fail closed until the desktop entropy adapter lands.
+        session_id: SessionIdentity([0x15; 32]),
         // A pipe is fed once per run (no re-reads), so there is nothing to dedupe.
         dedupe_exchange: false,
         wire_view: WireView::Indexed,

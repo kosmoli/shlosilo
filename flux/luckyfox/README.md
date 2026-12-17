@@ -2,7 +2,8 @@
 
 The first real-hardware carrier of `flux/shell`: a Luckfox Pico Mini B (RV1103, Linux,
 armv7l), a 128x128 SSD1327 OLED on SPI0, two keys. **Status: product flow** — pixels,
-keys, camera QR decode, the product loop, real account exports, run entropy, the whole review
+keys, camera QR decode, the product loop, real account exports, the per-request entropy seam, the
+whole review
 flow on a fixture request, and the outbound leg (UR framing + a QR carousel on the glass) are
 real. The product exposure owner is the official rkaiq 3A daemon; the supported entrypoint is
 `scripts/start_product.sh`, with `scripts/rollback_self.sh` reserved for diagnostics and
@@ -73,15 +74,17 @@ signing and the Cake-shaped XMR pairing legs are unchanged.
 
 Keyed mode uses the Keystone dialect: the positional `key_images` array stays empty and
 `tx_key_images` carries new outputs plus wallet2 leg-3 `new_transfers` (and any retained,
-fingerprint-matched records). Therefore a compatible wallet2 leg-3 transfer can be signed
-**without the output/key-image pairing legs**. The host product dry-run proves this path with
-the real never-paired stagenet fixture; it is not a claim of on-device or wallet acceptance.
+fingerprint-matched records). The host product dry-run exercises this request path with the real
+never-paired stagenet fixture; randomized product signing currently fails closed until the
+platform entropy adapter lands, so this is not a claim of on-device or wallet acceptance.
 
-The panel, keys, camera and sensor open once. The shell workspace is allocated once and entropy
-is read once for the whole run. Exchange legs keep their key session, retained key images,
-pairing count and deduplication history while the operator scans the next request. A signed
-artifact is deferred until the session has been dropped, then presented on an operator-paced
-carousel (`cycles = 0`).
+The panel, keys, camera and sensor open once. The shell workspace is allocated per retained
+session. Entropy is requested once per randomized leg after review and classification; the
+production carrier currently returns unavailable, so Taproot signing, XMR signing and XMR
+pairing fail closed rather than reuse process entropy. Exchange legs keep their key session,
+retained key images, pairing count and deduplication history while the operator scans the next
+request. A signed artifact is deferred until the session has been dropped, then presented on an
+operator-paced carousel (`cycles = 0`).
 
 The product scan page keeps the live camera view, carrying the same 70% short-side corner aim
 frame as `--preview`, and uses six fixed rows: `SCAN QR`, context status, `FRAMES`,
@@ -140,8 +143,9 @@ returns home.
 `--product-dry-run SCRIPT` reads a line-oriented ASCII script and drives the **same shared
 product loop** as board Product: plate import, request assembly, forms review and signing,
 session teardown, deferred signed-artifact flush, export selection, and the real UR/text QR
-payload generation. It does not open the panel, keys, camera, sensor, or `/dev/hwrng`; host
-entropy comes directly from `/dev/urandom`. Review actions advance non-final pages and
+payload generation. It does not open the panel, keys, camera, sensor, or `/dev/hwrng`, and it does
+not read `/dev/urandom`: randomized legs currently fail closed until the platform entropy
+adapter lands. Review actions advance non-final pages and
 confirm only the final page; exhausting either scripted queue ends the run successfully.
 `--seed-hex`, `--in` and `--scan` are rejected in this mode.
 
@@ -856,7 +860,8 @@ adb shell "/root/shlosilo-flux-luckyfox --preview --ae self"
 
 Exit codes: 0 ok, 1 a device was unavailable or an argument value was wrong, 2 unknown
 argument or a second mode, 3 cancelled, 4 forms refused (its fixed words were drawn as the
-page), 5 the flow finished without an artifact. Failures print one ASCII line on stderr
+page), 5 the flow finished without an artifact, 6 entropy was unavailable for a randomized
+signing or pairing leg. Failures print one ASCII line on stderr
 (`panel: /dev/spidev0.0: cannot open: No such file or directory`) — no panic path exists for a
 missing bus or an unexportable pin, because both are normal on a board.
 
@@ -1063,9 +1068,9 @@ number on the glass is what says how bright the frame actually is.
 
 ## Current limitations
 
-Camera QR decode, fountain reassembly, the default product loop, real account exports and the
-run-entropy seam (`/dev/hwrng` on the board, `/dev/urandom` on the host) all exist. What remains
-open is:
+Camera QR decode, fountain reassembly, the default product loop and real account exports exist.
+The per-request entropy seam is wired, but the production LuckyFox adapter is deliberately
+unavailable until its platform task lands; randomized legs fail closed. What remains open is:
 
 - **Fountain redundancy in the carousel**: `frames()` is `encoder.fragment_count()`, i.e. the
   source fragments only, and each pass rebuilds the encoder. A frame the peer misses costs a

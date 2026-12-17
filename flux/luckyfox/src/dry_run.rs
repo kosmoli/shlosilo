@@ -115,8 +115,7 @@ pub(crate) fn run(options: &Options) -> Result<ExitCode, String> {
             dwell_ms: options.dwell_ms,
             cycles: 0,
         });
-    let entropy = super::entropy::run_host_entropy()?;
-    crate::run_product_loop(options, carrier, entropy)
+    crate::run_product_loop(options, carrier)
 }
 
 #[cfg(test)]

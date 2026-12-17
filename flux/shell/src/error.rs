@@ -5,6 +5,9 @@
 //! (`failure_text::sign_failure_text`) is the only failure vocabulary the user-facing
 //! path may use. Carrying an error code here would invite a carrier to print it, which
 //! is the split-code red line forms' table exists to keep.
+//!
+//! [`ShellError::EntropyUnavailable`] is the one carrier-capability failure rather
+//! than a forms refusal: no signer ran, and the carrier may show its own fixed words.
 
 /// Outcome of one [`crate::run_once`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +22,9 @@ pub enum ShellError {
     /// The caller's [`crate::ShellConfig`] cannot drive a flow (a page with no rows
     /// would let a confirm authorise a request nobody saw).
     Misconfigured,
+    /// The carrier could not provide fresh entropy for a randomized operation.
+    /// No signer or pairing RNG was entered and no artifact was emitted.
+    EntropyUnavailable,
 }
 
 impl core::fmt::Display for ShellError {
@@ -28,6 +34,7 @@ impl core::fmt::Display for ShellError {
             ShellError::Cancelled => "cancelled",
             ShellError::Refused => "refused",
             ShellError::Misconfigured => "misconfigured",
+            ShellError::EntropyUnavailable => "entropy unavailable",
         };
         f.write_str(text)
     }

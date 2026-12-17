@@ -53,8 +53,8 @@
 //! EXPORT/SETTINGS), status-slot ownership (sticky failures, collection progress, default
 //! hint), the export list, persistent key-image storage and the `persist`/`now_ms`/`settings`
 //! seams are deliberately absent — the slice report lists them as follow-ups instead of
-//! guessing their shape here. Entropy is not a seam yet either: it arrives as a
-//! [`ShellConfig`] field the caller lends per run (`I4`).
+//! guessing their shape here. Entropy is a carrier capability: the shell asks for fresh
+//! bytes once per randomized leg and binds them to the reviewed attempt.
 //!
 //! # XMR wire view
 //!

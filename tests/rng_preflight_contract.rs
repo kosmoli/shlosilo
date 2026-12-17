@@ -10,6 +10,7 @@ use shlosilo::business::sign::{preflight, sign_prepared, sign_with_entropy_ws_vi
 use shlosilo::canonical::{KeyImagesPositionalView, TailView, TxKeyImagesView};
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloErrorKind;
+use shlosilo::network::Network;
 use shlosilo::rng::identity::{registry, AttemptId, RequestIdentity, SessionIdentity};
 use shlosilo::rng::request::{
     EntropyRequirement, PreparedAttempt, RequestEntropy, ReviewError, ReviewedRequest,
@@ -263,9 +264,10 @@ fn btc_ecdsa_fixture_requires_no_entropy() {
 #[cfg(feature = "chain-btc")]
 #[test]
 fn btc_taproot_fixture_requires_entropy_once() {
-    let reviewed = review_btc(
+    let reviewed = review_btc_with_algorithm(
         BTC_TAPROOT,
         b"crypto-psbt",
+        registry::ALGORITHM_ID_BIP340,
         registry::TAIL_VIEW_NOT_APPLICABLE,
         TailView::CAKE,
         SignInput::Seed { seed: &ZERO_SEED },
@@ -301,11 +303,13 @@ fn p2tr_script() -> Vec<u8> {
 #[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
 fn preflight_synthetic(
     spent_scripts: &[Option<Vec<u8>>],
+    algorithm_id: u16,
 ) -> Result<EntropyRequirement, shlosilo::error::ShlosiloError> {
     let payload = synthetic_psbt(spent_scripts);
-    let reviewed = review_btc(
+    let reviewed = review_btc_with_algorithm(
         &payload,
         b"crypto-psbt",
+        algorithm_id,
         registry::TAIL_VIEW_NOT_APPLICABLE,
         TailView::CAKE,
         SignInput::Seed { seed: &ZERO_SEED },
@@ -324,15 +328,18 @@ fn preflight_synthetic(
 #[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
 #[test]
 fn mixed_ecdsa_and_taproot_inputs_require_entropy_once() {
-    let requirement = preflight_synthetic(&[Some(p2wpkh_script()), Some(p2tr_script())])
-        .expect("mixed PSBT preflight");
+    let requirement = preflight_synthetic(
+        &[Some(p2wpkh_script()), Some(p2tr_script())],
+        registry::ALGORITHM_ID_BIP340,
+    )
+    .expect("mixed PSBT preflight");
     assert_eq!(requirement, EntropyRequirement::Once);
 }
 
 #[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
 #[test]
 fn btc_missing_prevout_is_rejected_even_for_ecdsa_only_input() {
-    let error = preflight_synthetic(&[Some(p2wpkh_script()), None])
+    let error = preflight_synthetic(&[Some(p2wpkh_script()), None], registry::ALGORITHM_ID_ECDSA)
         .expect_err("missing prevout must fail closed");
     assert_eq!(error.kind, ShlosiloErrorKind::PrevoutMissing);
 }
@@ -340,7 +347,7 @@ fn btc_missing_prevout_is_rejected_even_for_ecdsa_only_input() {
 #[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
 #[test]
 fn btc_p2tr_first_missing_prevout_second_is_rejected() {
-    let error = preflight_synthetic(&[Some(p2tr_script()), None])
+    let error = preflight_synthetic(&[Some(p2tr_script()), None], registry::ALGORITHM_ID_BIP340)
         .expect_err("full scan must reach the missing second prevout");
     assert_eq!(error.kind, ShlosiloErrorKind::PrevoutMissing);
 }
@@ -473,6 +480,81 @@ fn btc_identity_tail_must_be_not_applicable() {
     let error = preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None)
         .expect_err("tail/identity mismatch");
     assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn preflight_rejects_a_valid_but_wrong_network_identity() {
+    let reviewed = review(
+        BTC_ECDSA,
+        b"crypto-psbt",
+        registry::CHAIN_ID_BTC,
+        Network::BitcoinMainnet as u8,
+        registry::ALGORITHM_ID_ECDSA,
+        registry::TAIL_VIEW_NOT_APPLICABLE,
+        TailView::CAKE,
+        SignInput::Seed { seed: &ZERO_SEED },
+    )
+    .expect("valid registry network, wrong for the inferred signet request");
+
+    let error = preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None)
+        .expect_err("classified network must match the reviewed identity");
+    assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn preflight_rejects_ecdsa_identity_for_a_taproot_payload() {
+    let reviewed = review_btc_with_algorithm(
+        BTC_TAPROOT,
+        b"crypto-psbt",
+        registry::ALGORITHM_ID_ECDSA,
+        registry::TAIL_VIEW_NOT_APPLICABLE,
+        TailView::CAKE,
+        SignInput::Seed { seed: &ZERO_SEED },
+    )
+    .expect("valid registry algorithm, wrong for the Taproot payload");
+
+    let error = preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None)
+        .expect_err("classified algorithm must match the reviewed identity");
+    assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn preflight_rejects_eth_identity_for_a_btc_payload() {
+    let reviewed = review(
+        BTC_ECDSA,
+        b"crypto-psbt",
+        registry::CHAIN_ID_ETH,
+        Network::BitcoinTestnet as u8,
+        registry::ALGORITHM_ID_ECDSA,
+        registry::TAIL_VIEW_NOT_APPLICABLE,
+        TailView::CAKE,
+        SignInput::Seed { seed: &ZERO_SEED },
+    )
+    .expect("chain and type tag are independently constructible at the low-level API");
+
+    let error = preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None)
+        .expect_err("classified chain must match the reviewed identity");
+    assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn preflight_accepts_the_correct_classified_identity() {
+    let reviewed = review_btc(
+        BTC_ECDSA,
+        b"crypto-psbt",
+        registry::TAIL_VIEW_NOT_APPLICABLE,
+        TailView::CAKE,
+        SignInput::Seed { seed: &ZERO_SEED },
+    )
+    .expect("valid BTC review");
+    assert_eq!(
+        preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None),
+        Ok(EntropyRequirement::None)
+    );
 }
 
 #[cfg(feature = "chain-btc")]

@@ -6,6 +6,7 @@
 
 use core::fmt;
 
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::canonical::TailView;
@@ -15,6 +16,23 @@ use crate::ur::ur_encode::UrTypeTag;
 use super::identity::{
     AttemptId, IdentityError, RequestDigest, RequestIdentity, ReviewDigest, SessionIdentity,
 };
+
+impl ReviewDigest {
+    /// Hash canonical review lines with unambiguous segment framing.
+    ///
+    /// The byte stream is `shlosilo/review/v2 || u64_le(len) || segment` for
+    /// every segment, in display order. The empty iterator hashes only the
+    /// domain and is the non-review-gated shell case.
+    pub fn from_canonical_segments<'a>(segments: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(b"shlosilo/review/v2");
+        for segment in segments {
+            hasher.update((segment.len() as u64).to_le_bytes());
+            hasher.update(segment);
+        }
+        Self(hasher.finalize().into())
+    }
+}
 
 /// Entropy policy selected by forms preflight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +118,34 @@ impl<'a> ReviewedRequest<'a> {
         if request != identity.payload {
             return Err(ReviewError::RequestPayloadMismatch);
         }
+        Self::review_with_digest(
+            request,
+            identity,
+            sign_input,
+            tail,
+            ReviewDigest::from_canonical_model(review_model),
+            session_id,
+            attempt_nonce,
+        )
+    }
+
+    /// Review a request with a digest already computed from the displayed lines.
+    ///
+    /// Guards and derivation are identical to [`Self::review`]; only the review
+    /// digest source differs. The payload-mismatch guard still runs before
+    /// identity validation or hashing.
+    pub fn review_with_digest(
+        request: &'a [u8],
+        identity: RequestIdentity<'a>,
+        sign_input: SignInput<'a>,
+        tail: TailView,
+        review_digest: ReviewDigest,
+        session_id: SessionIdentity,
+        attempt_nonce: u64,
+    ) -> Result<Self, ReviewError> {
+        if request != identity.payload {
+            return Err(ReviewError::RequestPayloadMismatch);
+        }
 
         let request_digest = identity.request_digest()?;
         let type_tag = match core::str::from_utf8(identity.type_tag) {
@@ -109,7 +155,6 @@ impl<'a> ReviewedRequest<'a> {
         if matches!(type_tag, UrTypeTag::Unknown) {
             return Err(ReviewError::UnknownTypeTag);
         }
-        let review_digest = ReviewDigest::from_canonical_model(review_model);
         let attempt_id = AttemptId::derive(request_digest, session_id, attempt_nonce);
         Ok(Self {
             request,

@@ -81,6 +81,7 @@
 //! | 3 | cancelled by the operator |
 //! | 4 | forms refused (the fixed failure words were printed as the page) |
 //! | 5 | flow finished but the artifact could not be written or framed |
+//! | 6 | fresh entropy was required but the carrier could not supply it |
 //!
 //! A transport-level failure (a frame that does not decode, a set that never completes,
 //! an artifact over the framing ceiling) prints forms' fixed words — the same table the
@@ -90,11 +91,14 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use shlosilo::business::review::ReviewStyle;
+use shlosilo::encoding::keccak256::KeccakSink;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text;
 use shlosilo::network::Network;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
 use shlosilo::ur::ur_multipart;
@@ -515,6 +519,21 @@ impl Carrier for DesktopCarrier {
     }
 }
 
+/// Non-secret per-process session identity; request entropy is never consulted.
+fn fresh_session_id() -> SessionIdentity {
+    let mut sink = KeccakSink::new();
+    sink.absorb(b"shlosilo/desktop/session/v1");
+    sink.absorb(&std::process::id().to_le_bytes());
+    sink.absorb(
+        &SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .to_le_bytes(),
+    );
+    SessionIdentity(sink.finalize())
+}
+
 fn main() -> ExitCode {
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(args) => args,
@@ -608,9 +627,9 @@ fn main() -> ExitCode {
         rows_per_page: args.rows,
         review_layout: None,
         // This carrier lends no entropy yet (it is the host TDD face, and its requests are
-        // BTC/ETH, which sign deterministically): an XMR leg would refuse with forms'
-        // `EntropyInjectionInvalid` instead of quietly signing from nothing.
-        entropy: &[],
+        // BTC/ETH, which sign deterministically): randomized legs fail closed until the
+        // desktop entropy adapter lands.
+        session_id: fresh_session_id(),
         // The desktop carrier is handed one request per run (no camera, no re-reads), so the
         // same exchange request cannot arrive twice and there is nothing to dedupe.
         dedupe_exchange: false,
@@ -645,6 +664,10 @@ fn main() -> ExitCode {
         Err(ShellError::Misconfigured) => {
             eprintln!("misconfigured: --rows must be at least 1");
             ExitCode::from(1)
+        }
+        Err(ShellError::EntropyUnavailable) => {
+            eprintln!("entropy unavailable");
+            ExitCode::from(6)
         }
     }
 }

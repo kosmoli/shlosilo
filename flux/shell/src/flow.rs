@@ -5,14 +5,17 @@
 //!     carrier.next_request()            -> (type name, payload)
 //!       type name -> heapless::String<64>, payload -> ws.request[..n]   (borrow ends)
 //!     forms type_table                  -> Exchange | Sign | Unsupported
-//!       Exchange: carve pairing ws from ws.sign_ws, forms pairing leg over
+//!       Exchange: carve pairing ws from ws.sign_ws, profile/workspace validate, dedupe
+//!                 -> carrier.fill_entropy -> forms pairing leg over
 //!                 (payload, ws.pairing_ki)   -> carrier.emit(reply)  -> continue
 //!       Sign:     forms review::build_request_with_style (review_arena / recs / typed / sign_ws)
 //!                 -> lines + break mask
 //!                 forms review::page_count/span                        -> this page's rows
 //!                 carrier.draw(page) / carrier.action()
-//!                   Confirm on last page -> forms sign_reviewed_ws_views (tail, ws.sign_ws, ws.pairing_ki, entropy, ws.out)
-//!                              -> carrier.emit(out piece)        -> return
+//!                   Confirm on last page -> forms review_and_classify
+//!                              -> carrier.fill_entropy (if Once)
+//!                              -> PreparedAttempt::prepare -> sign_prepared
+//!                              -> carrier.sign_finished -> carrier.emit(out piece) -> return
 //!                   refusal -> forms failure_text words          -> carrier.draw(fixed page)
 //!       Unsupported: forms' fixed words                                -> return Err
 //! }
@@ -36,7 +39,10 @@
 use core::ffi::CStr;
 
 use shlosilo::business::review::{self, ReviewStyle};
-use shlosilo::business::sign::{carve_sign_ws, sign_reviewed_ws_views, SignInput, WalletKiRecord};
+use shlosilo::business::sign::{
+    carve_sign_ws, review_and_classify, sign_prepared, SignInput, SigningRequestContext,
+    WalletKiRecord,
+};
 use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
 };
@@ -50,6 +56,8 @@ use shlosilo::error::{ErrorContext, ShlosiloError, ShlosiloErrorCode, ShlosiloEr
 use shlosilo::failure_text;
 use shlosilo::network::Network;
 use shlosilo::profile::{self, profile_current};
+use shlosilo::rng::identity::{registry, ReviewDigest, SessionIdentity};
+use shlosilo::rng::request::{EntropyRequirement, PreparedAttempt, RequestEntropy};
 use shlosilo::types::key_session::KeySession;
 use shlosilo::types::SecretBytes;
 use shlosilo::ur::type_table;
@@ -157,11 +165,10 @@ pub struct ReviewLayout {
 
 /// What the flow needs that no carrier seam provides yet.
 ///
-/// Design §4 freezes four carrier calls and defers `persist`/`entropy`/`now_ms`/
-/// `settings`; key material, the wallet's network and the screen's row count are in
-/// neither list. Until those seams exist, the caller of [`run_once`] lends them here —
-/// which is also why this struct, not the carrier, is where the borrowed key source
-/// and the future `Settings` and `Entropy` seams are threaded through.
+/// Key material, the wallet's network and the screen's row count are not carrier
+/// calls. Until dedicated seams exist, the caller of [`run_once`] lends them here.
+/// Entropy is deliberately absent: [`Carrier::fill_entropy`] supplies it only
+/// after a randomized leg has been reviewed and classified.
 pub struct ShellConfig<'a> {
     /// Key source for this run, borrowed. The current seed-backed flow reads it through
     /// [`ShellKeys::seed`] and never copies it; forms' sign entry takes
@@ -204,16 +211,11 @@ pub struct ShellConfig<'a> {
     /// Unified requires it so wrapped rows, rather than semantic line count, decide
     /// page boundaries; a missing layout is rejected before request staging.
     pub review_layout: Option<ReviewLayout>,
-    /// Entropy lent by the caller for **this run** (design 2026-11-30 §2 I4).
+    /// Per-product-session identity bound into every reviewed attempt.
     ///
-    /// The shell never draws, caches or reuses randomness of its own: this slice is handed
-    /// to forms' derivation once per leg (`signing_rng::export_encrypt_rng` for the pairing
-    /// leg, `sign_with_entropy_ws` for the signing leg), and the stream a leg gets is bound
-    /// to that leg's own request bytes — so the same entropy can never feed two different
-    /// requests the same nonce (Z2.4d-3). Empty is legal: BTC and ETH sign deterministically
-    /// (RFC-6979) and never read it, while an XMR leg refuses with forms'
-    /// `EntropyInjectionInvalid` rather than inventing a source.
-    pub entropy: &'a [u8],
+    /// It is non-secret and must not be reused for a new product session. The shell
+    /// never derives it from request entropy; carriers may use process/time facts.
+    pub session_id: SessionIdentity,
 }
 
 /// What the type table says a request is (design 2026-11-30 §3.1, I3/I8).
@@ -346,6 +348,23 @@ impl ExchangeHistory {
         self.digests.fill([0; 32]);
         self.len = 0;
     }
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// Test-only observation of the exact digest handed to forms by `run_loop`.
+    static OBSERVED_REVIEW_DIGEST: core::cell::RefCell<Option<ReviewDigest>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+#[cfg(all(test, feature = "std"))]
+fn observe_review_digest(digest: ReviewDigest) {
+    OBSERVED_REVIEW_DIGEST.with(|slot| *slot.borrow_mut() = Some(digest));
+}
+
+#[cfg(all(test, feature = "std"))]
+fn observed_review_digest() -> Option<ReviewDigest> {
+    OBSERVED_REVIEW_DIGEST.with(|slot| *slot.borrow())
 }
 
 /// Run one request, retaining pairing key images through the caller's count.
@@ -524,6 +543,7 @@ fn run_loop<C: Carrier>(
         // be a policy this layer has no business making.
         let tag = UrTypeTag::from_name(type_name.as_str());
         let mut tail = TailView::CAKE;
+        let mut review_digest = None;
         // Two gates, one question: does this request get a page? A keyless page (PSBT, ETH)
         // is the table's `review_gated`; an XMR page needs the wallet's view key, which forms
         // obtains from the live session or seed, so it is reviewed here — while a carrier
@@ -566,6 +586,8 @@ fn run_loop<C: Carrier>(
                 Ok(view) => view,
                 Err(e) => return Err(refuse(carrier, e)),
             };
+
+            review_digest = Some(review::review_digest(&view));
 
             // ── 3a. page through the review (forms owns both halves of the geometry) ──
             let break_mask = view.break_mask();
@@ -658,28 +680,68 @@ fn run_loop<C: Carrier>(
                 ),
             ));
         };
-        // `ki_records` is the session's retention from the pairing leg (empty when the
-        // wallet paired in an earlier run — forms then refuses any XMR sign that would need
-        // a placeholder rather than shipping one), and `entropy` is the caller's slice for
-        // this run (I4): both are passed through untouched, never cached by this layer.
-        // S11a: the bytes about to be signed must be the bytes the operator reviewed. The
-        // digest is taken over the same staged slice the review page was built from, and
-        // re-checked here — a carrier that reuses a static buffer across requests cannot
-        // silently sign the previous one.
-        let reviewed = match shlosilo::business::review_binding::ReviewedDigest::of(payload) {
-            Ok(digest) => digest,
-            Err(e) => return Err(refuse(carrier, e)),
+        // Forms owns identity construction and algorithm classification. The digest is
+        // the exact view built above; a non-review-gated request commits to no lines.
+        let review_digest = review_digest
+            .unwrap_or_else(|| ReviewDigest::from_canonical_segments(core::iter::empty()));
+        #[cfg(all(test, feature = "std"))]
+        observe_review_digest(review_digest);
+        let key_source_id = match config.keys {
+            ShellKeys::Seed(_) => registry::KEY_SOURCE_SEED,
+            ShellKeys::Session(_) => registry::KEY_SOURCE_SESSION,
         };
-        let signed = sign_reviewed_ws_views(
-            tail,
+        let (reviewed, requirement) = match review_and_classify(
+            payload,
+            SigningRequestContext {
+                type_tag: tag,
+                type_tag_bytes: type_name.as_bytes(),
+                network: config.network,
+                tail,
+                key_source_id,
+                account_id: None,
+            },
             SignInput::Seed {
                 seed: config.keys.seed(),
             },
-            tag,
-            payload,
-            reviewed,
+            review_digest,
+            config.session_id,
+            0,
+            out.len(),
+            Some(&mut *review_arena),
+            Some(&mut *review_recs),
+        ) {
+            Ok(classified) => classified,
+            Err(e) => return Err(refuse(carrier, e)),
+        };
+
+        // Acquire only after final confirmation and forms' classification. The raw
+        // bytes immediately enter a zeroizing owner, then a one-shot capability bound
+        // to this exact reviewed attempt. Failure drops the review without signing.
+        let entropy = match requirement {
+            EntropyRequirement::None => None,
+            EntropyRequirement::Once => {
+                let mut root = carrier
+                    .fill_entropy()
+                    .ok_or(ShellError::EntropyUnavailable)?;
+                let root = SecretBytes::take(&mut root);
+                Some(RequestEntropy::from_platform(
+                    *root.expose(),
+                    reviewed.attempt_id(),
+                ))
+            }
+        };
+        let attempt = match PreparedAttempt::prepare(reviewed, requirement, entropy) {
+            Ok(attempt) => attempt,
+            Err(_) => {
+                return Err(refuse(
+                    carrier,
+                    ShlosiloError::new(ShlosiloErrorKind::InvariantViolation),
+                ))
+            }
+        };
+        let signed = sign_prepared(
+            attempt,
             &pairing_ki[..*ki_count],
-            config.entropy,
             Some(&mut sign_ws),
             None,
             out,
@@ -752,13 +814,19 @@ fn pairing_leg<C: Carrier>(
         Ok(keys) => keys,
         Err(e) => return Err(refuse_pairing(carrier, e)),
     };
-    // Entropy → RNG, the sanctioned derivation (Z2.4d-3): HKDF over the caller's slice with
-    // a context that absorbs THIS request's container bytes, so two different exports can
-    // never share a nonce/k even if the caller lends the same entropy twice.
-    let mut rng = match export_encrypt_rng(config.entropy, &export_context(payload)) {
+    // Entropy is acquired once for this profile/workspace-validated exchange leg,
+    // immediately before the unchanged export RNG. Duplicate exchanges returned before
+    // this function; payload parsing happens after the RNG is constructed.
+    let mut root = carrier
+        .fill_entropy()
+        .ok_or(ShellError::EntropyUnavailable)?;
+    let root = SecretBytes::take(&mut root);
+    let mut rng = match export_encrypt_rng(root.expose(), &export_context(payload)) {
         Ok(rng) => rng,
         Err(e) => return Err(refuse_pairing(carrier, ShlosiloError::from(e))),
     };
+    // The RNG owns the derived stream; the raw root has no later consumer.
+    drop(root);
     let outcome = match process_output_export_with_records(
         keys.view.expose(),
         keys.spend.expose(),
@@ -960,5 +1028,88 @@ mod tests {
         history.record([0x11; 32]);
         assert_eq!(history.digests[0], [0x11; 32]);
         assert_eq!(history.len, 1);
+    }
+
+    #[cfg(all(test, feature = "std"))]
+    #[test]
+    fn production_flow_binds_the_exact_review_view_digest() {
+        const PAYLOAD: &[u8] =
+            include_bytes!("../../../tests/fixtures/core_regtest_p2sh_p2wpkh_331b.psbt");
+
+        struct OneRequest {
+            taken: bool,
+        }
+        impl Carrier for OneRequest {
+            fn next_request(&mut self) -> Option<Request<'_>> {
+                if self.taken {
+                    return None;
+                }
+                self.taken = true;
+                Some(Request {
+                    type_name: "crypto-psbt",
+                    payload: PAYLOAD,
+                })
+            }
+            fn draw(&mut self, _page: &Page<'_>) {}
+            fn action(&mut self) -> Action {
+                Action::Confirm
+            }
+            fn emit(&mut self, _out: &OutPiece<'_>) {}
+        }
+
+        let session = KeySession::from_entropy(
+            &[
+                0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2,
+                0x29, 0x16,
+            ],
+            b"",
+        )
+        .expect("published fixture session");
+        let config = ShellConfig {
+            keys: ShellKeys::Session(&session),
+            network: Network::BitcoinTestnet,
+            review_style: ReviewStyle::Legacy,
+            master_fingerprint: None,
+            rows_per_page: 6,
+            review_layout: None,
+            session_id: SessionIdentity([0x15; 32]),
+            dedupe_exchange: false,
+            wire_view: WireView::Indexed,
+        };
+        let mut carrier = OneRequest { taken: false };
+        let mut workspaces = Workspaces::owned();
+        let mut ki_count = 0;
+        OBSERVED_REVIEW_DIGEST.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(
+            run_once_single(
+                &mut carrier,
+                &config,
+                &mut workspaces.borrow(),
+                &mut ki_count,
+            ),
+            Ok(SingleOutcome::Signed)
+        );
+
+        let mut arena = vec![0u8; shlosilo::limits::PSBT_ARENA_BYTES];
+        let mut recs =
+            vec![shlosilo::chain::btc::psbt::KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
+        let mut typed = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
+        let expected_view = review::build(
+            UrTypeTag::CryptoPsbt,
+            PAYLOAD,
+            Network::BitcoinTestnet,
+            None,
+            &mut arena,
+            &mut recs,
+            &mut typed,
+        )
+        .expect("independent production review view");
+        let observed = observed_review_digest().expect("flow observed its review digest");
+        assert_eq!(observed, review::review_digest(&expected_view));
+        assert_ne!(
+            observed,
+            ReviewDigest::from_canonical_segments(core::iter::empty()),
+            "a review-gated request must not fall back to the empty non-review digest"
+        );
     }
 }

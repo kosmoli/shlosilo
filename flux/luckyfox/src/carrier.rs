@@ -6631,9 +6631,8 @@ mod tests {
                     body_rows: REVIEW_BODY_ROWS,
                     row_cost: review_row_cost,
                 }),
-                // BTC/ETH sign deterministically (RFC-6979) and never read entropy, so this
-                // anchor lends none: the artifact must not depend on it.
-                entropy: &[],
+                // BTC/ETH sign deterministically (RFC-6979) and never read entropy.
+                session_id: shlosilo::rng::identity::SessionIdentity([0x15; 32]),
                 // One recorded file, read once: no camera re-reads to guard against.
                 dedupe_exchange: false,
                 wire_view: shlosilo_flux_shell::WireView::Indexed,
@@ -6948,11 +6947,8 @@ mod tests {
         seed
     }
 
-    /// One run's config: this seed, this entropy, the board's row count.
-    fn session_config<'a>(
-        seed: &'a [u8; 64],
-        entropy: &'a [u8],
-    ) -> shlosilo_flux_shell::ShellConfig<'a> {
+    /// One run's config: this seed and the board's row count.
+    fn session_config<'a>(seed: &'a [u8; 64]) -> shlosilo_flux_shell::ShellConfig<'a> {
         shlosilo_flux_shell::ShellConfig {
             keys: shlosilo_flux_shell::ShellKeys::Seed(seed),
             network: shlosilo::network::Network::BitcoinTestnet,
@@ -6963,12 +6959,45 @@ mod tests {
                 body_rows: REVIEW_BODY_ROWS,
                 row_cost: review_row_cost,
             }),
-            entropy,
+            session_id: shlosilo::rng::identity::SessionIdentity([0x15; 32]),
             // These sessions are recorded files (the file transport), so a message that appears
             // twice is two messages the recorder captured — the pre-camera semantics, kept here
             // so the pairing tests pin what a file means rather than what a camera needs.
             dedupe_exchange: false,
             wire_view: shlosilo_flux_shell::WireView::Indexed,
+        }
+    }
+
+    /// Test-only carrier adapter: production LuckyFox entropy remains unavailable,
+    /// while these recorded-fixture tests script the exact root they lend to forms.
+    struct ScriptedEntropyCarrier<'a> {
+        inner: LuckyFoxCarrier,
+        entropy: &'a [u8],
+    }
+
+    impl Carrier for ScriptedEntropyCarrier<'_> {
+        fn next_request(&mut self) -> Option<shlosilo_flux_shell::Request<'_>> {
+            self.inner.next_request()
+        }
+
+        fn draw(&mut self, page: &shlosilo_flux_shell::Page<'_>) {
+            self.inner.draw(page);
+        }
+
+        fn action(&mut self) -> shlosilo_flux_shell::Action {
+            self.inner.action()
+        }
+
+        fn fill_entropy(&mut self) -> Option<[u8; 32]> {
+            self.entropy.first_chunk::<32>().copied()
+        }
+
+        fn emit(&mut self, out: &shlosilo_flux_shell::OutPiece<'_>) {
+            self.inner.emit(out);
+        }
+
+        fn sign_finished(&mut self) {
+            self.inner.sign_finished();
         }
     }
 
@@ -7004,13 +7033,17 @@ mod tests {
     ) {
         let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(file));
         let mut memory = crate::memory::ShellMemory::new();
+        let mut scripted = ScriptedEntropyCarrier {
+            inner: carrier,
+            entropy,
+        };
         let result = {
             let mut workspaces = memory.borrow();
-            let mut config = session_config(seed, entropy);
+            let mut config = session_config(seed);
             config.network = network;
-            shlosilo_flux_shell::run_once(&mut carrier, &config, &mut workspaces)
+            shlosilo_flux_shell::run_once(&mut scripted, &config, &mut workspaces)
         };
-        (result, memory, carrier)
+        (result, memory, scripted.inner)
     }
 
     /// One recorded fixture, as text.
@@ -7247,9 +7280,10 @@ mod tests {
     /// * `sign_reviewed_ws` called directly on the same container with the same key material
     ///   and the same entropy, no page built at all.
     ///
-    /// Equality is the statement that building the page touches nothing the signer reads. (The
-    /// absolute digest is NOT pinned: on a host the entropy comes from `/dev/urandom`, so two
-    /// CLI runs legitimately differ. What is pinned is that the *review* does not contribute.)
+    /// Equality is the statement that building the page touches nothing the signer reads. The
+    /// host session injects the fixed `[0x55; 32]` root through `ScriptedEntropyCarrier`, so the
+    /// absolute artifact is deterministic here. What is pinned is that the *review* does not
+    /// contribute to those signed bytes.
     #[test]
     fn the_xmr_review_page_does_not_change_the_signed_artifact() {
         use shlosilo::business::review_binding::ReviewedDigest;

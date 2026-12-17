@@ -70,6 +70,7 @@ use crate::chain::eth::eip712_pool::{self, Eip712Node, Eip712Pool, KIND_ARRAY, K
 use crate::chain::xmr::review_facts::{XmrReviewFacts, XMR_REVIEW_DESTS_MAX};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
+use crate::rng::identity::ReviewDigest;
 use crate::types::key_session::KeySession;
 use crate::ur::ur_encode::UrTypeTag;
 
@@ -307,6 +308,15 @@ impl ReviewView {
         }
         mask
     }
+}
+
+/// Digest the exact semantic lines the operator was shown.
+///
+/// Unified's explicit title is an ordinary first line in [`ReviewView::lines`],
+/// so it is committed here even when a carrier renders it in a separate title
+/// slot. Legacy and keyed XMR views use the same function.
+pub fn review_digest(view: &ReviewView) -> ReviewDigest {
+    ReviewDigest::from_canonical_segments(view.lines().iter().map(|line| line.as_str().as_bytes()))
 }
 
 /// Whether a page may end at line index `at` (i.e. line `at` may open a page).
@@ -755,9 +765,16 @@ pub fn build_btc_with_style(
     let psbt = psbt::parse_psbt_any(psbt_bytes, Some(arena), Some(recs))?;
     // The PSBT is authoritative about its own network: the derivation coin type
     // (BIP-44 second component, 1 = testnet/signet) decides the address prefix,
-    // so a signet wallet's recipients never render as `bc1…`. The caller's
-    // value is only the fallback when no derivation is present.
-    let network = infer_network(&psbt).unwrap_or(network);
+    // so a signet wallet's recipients never render as `bc1…`. With no derivation,
+    // only a BTC fallback is meaningful; a foreign-chain fallback defaults to
+    // Bitcoin mainnet, matching request classification.
+    let network = infer_network(&psbt).unwrap_or_else(|| {
+        if network.chain_kind() == crate::types::chain_kind::ChainKind::Btc {
+            network
+        } else {
+            Network::BitcoinMainnet
+        }
+    });
     let facts = collect_btc_facts(&psbt, network, master_fingerprint)?;
     match style {
         ReviewStyle::Legacy => render_btc_legacy(&facts),
@@ -1330,7 +1347,7 @@ fn script_weight(spk: &[u8], input: bool) -> Option<u32> {
 /// the derivation path they hand the signer, and a mismatched address prefix is
 /// exactly the kind of error the operator would mis-read.
 #[cfg(feature = "chain-btc")]
-fn infer_network(psbt: &Psbt<'_>) -> Option<Network> {
+pub(crate) fn infer_network(psbt: &Psbt<'_>) -> Option<Network> {
     for i in 0..psbt.unsigned_tx.inputs.len() {
         let map = psbt.input_map_checked(i)?;
         let mut coin: Option<u32> = None;

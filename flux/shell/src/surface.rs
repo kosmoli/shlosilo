@@ -5,9 +5,9 @@
 //! arrives through [`Carrier`]; everything the shell knows (what a request means, what
 //! must be shown, when a page ends) stays in forms.
 //!
-//! Seams the design defers ("后面才加：persist / entropy / now_ms / settings") are NOT
-//! present here. Their absence is visible in [`crate::ShellConfig`]: values that will
-//! one day come from a carrier are still handed in by whoever calls the flow.
+//! `persist` / `now_ms` / `settings` are still deferred. Entropy is a narrow
+//! carrier call ([`Carrier::fill_entropy`]) made only for a randomized leg; the
+//! shell never caches or reuses the returned bytes.
 
 /// One decoded request, as the carrier read it off its own transport.
 ///
@@ -116,8 +116,21 @@ pub trait Carrier {
 
     /// Finish the signing attempt, on both success and failure, before anything is shown.
     ///
-    /// Called immediately after `sign_reviewed_ws` returns and before a refusal page or
+    /// Called immediately after `sign_prepared` returns and before a refusal page or
     /// [`Carrier::emit`]. The caller uses this to drop its key session before the artifact
     /// becomes visible. It is not called when review is cancelled before signing.
     fn sign_finished(&mut self) {}
+
+    /// Return fresh bytes for one randomized operation.
+    ///
+    /// The shell calls this at most once per randomized signing or pairing leg.
+    /// Signing calls it only after review/confirmation and preflight classification;
+    /// pairing calls it after profile/workspace validation and key-image deduplication,
+    /// before constructing the pairing RNG and parsing the pairing payload. `None` means
+    /// unavailable or failure and fails closed
+    /// with [`crate::ShellError::EntropyUnavailable`].
+    /// The default keeps carriers unavailable until their platform entropy adapter lands.
+    fn fill_entropy(&mut self) -> Option<[u8; 32]> {
+        None
+    }
 }
