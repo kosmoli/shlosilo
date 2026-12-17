@@ -20,9 +20,10 @@
 //!   - key image export: our computed key images vs the CLI self-computed
 //!     golden images (32B values are deterministic), key-image wire
 //!     parse -> re-serialize identity.
-//!   - our signer's deterministic output vs golden signed containers under
-//!     fixed entropy (whole-tx byte identity where the signer revision
-//!     matches; deterministic vin region where it does not).
+//!   - our signer's deterministic output vs internal golden signed
+//!     containers under fixed entropy (whole-container byte identity for
+//!     the current signer revision), plus the deterministic vin/key-image
+//!     region vs external wallet2/device signed artifacts.
 //!   - deterministic region of the signed plaintext vs wallet2's own
 //!     `sign_transfer` gold (vin region: ring offsets + key image).
 //!
@@ -41,18 +42,15 @@
 //!     derived from the signer entropy), so the vout region of wallet2 gold
 //!     vs our plaintext diverges by design. See
 //!     `golden_ours_vs_wallet2_gold_deterministic_region`.
-//!   - our signed output vs ARCHIVED golds from older signer revisions: the
-//!     only sanctioned divergence is the `key_images` fill policy (gold =
-//!     per-tx, current writer = wallet-transfer-indexed; see
-//!     `pin_signed_key_images_wallet_indexed`). The September dev gold
-//!     (`golden_resign_dev_1in_fresh_matches_signed_gold`) is reproduced
-//!     byte-for-byte up to that array — the old "r derivation drift" note was
-//!     misattributed: the divergence WAS the pool #39 extra drop (the per-tx
-//!     context digest absorbs `extra`, and that digest feeds the derived tx
-//!     key `r`). The fa gold was regenerated 2026-10-20 with the SAME fixed
-//!     entropy after the extra fix (its 2026-10-16 revision dropped `extra`
-//!     in the digest, so its whole wire is superseded) — see
-//!     `golden_resign_fa_matches_archived_our_container`.
+//!   - our current signed output vs ARCHIVED signed golds from older signer
+//!     revisions: fixed-entropy business golds are revision-bound. The
+//!     2026-12-17 RNG-context security fix binds the TxKey, BP+ and CLSAG
+//!     streams to the complete canonical construction digest, intentionally
+//!     changing signed bytes. Older full-byte signed golds are therefore
+//!     superseded for current determinism; external wallet2/device golds
+//!     remain protocol and vin/key-image oracles. Current full-container
+//!     pins are `ours_signed_dev_1in_fresh_rngctx.bin` and the regenerated
+//!     `ours_signed_fa.bin`.
 //!
 //! Run: cargo test --release --test golden_wallet2_bytes (sign pins are slow
 //! in debug builds; `make test` runs them anyway).
@@ -725,37 +723,34 @@ fn fixture_entropies_reproduce_public_fixture_keys() {
     );
 }
 
-/// Fixed-entropy re-sign of the DEV 1-input fixture vs
-/// fixtures/signed_txset_1in_fresh.bin — the archived, wallet2-accepted
-/// `signed_monero_tx` produced by the device (fce3d9d) + host A/B on
-/// 2026-09-15 (`submit_transfer` accepted it, chain tx 2d2c40d1…).
+/// Fixed-entropy re-sign of the DEV 1-input fixture.
 ///
-/// Byte-compared: the WHOLE transaction — framing + vin (ring offsets + key
-/// image) + vout output keys + CLSAG + ptx fields — reproduces the September
-/// gold byte-for-byte up to the `key_images` array (offset 3794). This also
-/// settles the old "r derivation drift" note (pool #40): the divergence at
-/// the first vout key WAS the pool #39 extra drop — the per-tx context digest
-/// absorbs `extra`, and that digest feeds the derived tx secret key r; the
-/// September signer absorbed the field, the pre-fix signer lost it. With the
-/// extra preserved the re-sign reproduces the September output exactly.
+/// `fixtures/signed_txset_1in_fresh.bin` is the historical, wallet2-accepted
+/// device artifact (fce3d9d + host A/B on 2026-09-15, chain tx 2d2c40d1…).
+/// It remains an external protocol/vin/key-image oracle: its decrypted
+/// plaintext's first 78B (framing + ring offsets + key image) must stay
+/// byte-identical to the current signer, and the key image is compared
+/// explicitly as well.
 ///
-/// Known tail divergence (documented, shape-pinned): at offset 3794 the
-/// `key_images` outer array differs — the gold writes the per-tx key image
-/// (count 1), while the current writer applies the wallet-transfer-indexed
-/// fill policy (pin_signed_key_images_wallet_indexed: one entry per wallet
-/// transfer position — 4 here). Both are wallet2-parse-clean; the policy
-/// change postdates the gold.
+/// The full current signed container is pinned to the internal golden
+/// `fixtures/ours_signed_dev_1in_fresh_rngctx.bin`. The 2026-12-17
+/// RNG-context security fix binds TxKey, BP+ and CLSAG streams to the
+/// complete canonical construction digest, intentionally changing signed
+/// bytes; the September full-byte expectation is superseded for current
+/// determinism.
 #[test]
 fn golden_resign_dev_1in_fresh_matches_signed_gold() {
     let enc: &[u8] = include_bytes!("fixtures/unsigned_txset_1in_fresh.bin");
-    let gold: &[u8] = include_bytes!("fixtures/signed_txset_1in_fresh.bin");
-    let gold_plain = decrypt_signed_txset(gold, &DEV_VIEW_SK).expect("decrypt archived gold");
+    let external_gold: &[u8] = include_bytes!("fixtures/signed_txset_1in_fresh.bin");
+    let current_gold: &[u8] = include_bytes!("fixtures/ours_signed_dev_1in_fresh_rngctx.bin");
+    let gold_plain =
+        decrypt_signed_txset(external_gold, &DEV_VIEW_SK).expect("decrypt archived external gold");
     // v2 gap policy (2026-10-21): the recordless sign refuses gaps. The
     // archived receipt carries the v1 fill shape (4 slots = the source-derived
     // key image repeated), so feed exactly that value as the gap-covering
-    // records: the re-sign reproduces the archive byte-for-byte and the pin
-    // keeps measuring signer determinism (the fill POLICY is pinned by the
-    // red-pin suite).
+    // records: the re-sign preserves that fill shape and the pin keeps
+    // measuring signer determinism (the fill POLICY is pinned by the red-pin
+    // suite).
     let src_ki = signed_plain_first_key_image(&gold_plain);
     let fp = wallet_fp_of(&DEV_WALLET_ENTROPY);
     let records: Vec<shlosilo::business::sign::WalletKiRecord> = (0..4u32)
@@ -769,88 +764,68 @@ fn golden_resign_dev_1in_fresh_matches_signed_gold() {
     let out = sign_with_fixed_entropy_records(enc, &DEV_WALLET_ENTROPY, &records);
     let ours_plain = decrypt_signed_txset(&out, &DEV_VIEW_SK).expect("decrypt our re-sign");
     assert_eq!(
-        &ours_plain[..3794],
-        &gold_plain[..3794],
-        "the whole transaction (framing + vin + vout keys + CLSAG + ptx fields) must \
-         reproduce the wallet2-accepted September gold byte-for-byte"
+        &ours_plain[..78],
+        &gold_plain[..78],
+        "the deterministic vin region (framing + ring offsets + key image) must remain \
+         byte-identical to the historical wallet2-accepted device gold"
     );
     assert_eq!(
         signed_plain_first_key_image(&ours_plain),
         signed_plain_first_key_image(&gold_plain),
         "key image must match the wallet2-accepted gold byte-for-byte"
     );
-    let first_diff = ours_plain
-        .iter()
-        .zip(gold_plain.iter())
-        .position(|(a, b)| a != b)
-        .expect("re-sign must diverge from the gold at the key_images policy boundary");
     assert_eq!(
-        first_diff, 3794,
-        "the only sanctioned divergence is the `key_images` fill policy at offset 3794 \
-         (gold per-tx vs ours wallet-indexed); any earlier divergence is a NEW drift \
-         in the deterministic part of the signer"
-    );
-    // Tail shape: `key_images` count 0x04 (ours, wallet-indexed) vs 0x01
-    // (gold, per-tx), then the entries; everything after the array is
-    // identical shifted by the 3 extra 32B entries (96B).
-    assert_eq!(
-        gold_plain[3794], 1,
-        "gold: per-tx key_images fill (1 input)"
-    );
-    assert_eq!(
-        ours_plain[3794], 4,
-        "ours: wallet-indexed key_images fill (4 entries)"
-    );
-    assert_eq!(
-        &gold_plain[3795..3827],
-        &ours_plain[3795..3827],
-        "the first key_images entry (the true per-tx image) must match byte-for-byte"
-    );
-    // Second sanctioned divergence (2026-10-31, I12 fix): beyond the
-    // key_images array sits the tx_key_images section, and its fill POLICY
-    // changed from the historical amount-based filter to the wallet2
-    // is_out_to_acc view (tests/tx_key_images_wallet2_view.rs — the fill
-    // policy pin). The September gold predates the fix, so the tail is shape-
-    // pinned here instead of byte-compared: both sides must stay well-formed
-    // tki sections (varint count + 65B entries).
-    fn tki_shape_ok(tail: &[u8]) -> usize {
-        assert!(
-            !tail.is_empty() && tail[0] < 0x80,
-            "tki count: single-byte varint"
-        );
-        let n = tail[0] as usize;
-        assert_eq!(
-            tail.len(),
-            1 + n * 65,
-            "tki section geometry: varint + 65B entries"
-        );
-        n
-    }
-    let g = tki_shape_ok(&gold_plain[3827..]);
-    let o = tki_shape_ok(&ours_plain[3795 + 128..]);
-    assert!(
-        o >= g,
-        "the new fill never records FEWER entries than the old one on this fixture shape"
+        &out[..],
+        current_gold,
+        "the whole current signed container must reproduce the RNG-context golden \
+         byte-for-byte (same fixed entropy and gap-record shape)"
     );
 }
 
-/// Fixed-entropy re-sign of the stagenet fa fixture vs fixtures/ours_signed_fa.bin
-/// (the archived shlosilo output of
-/// tests/xmr_subaddr_sign_roundtrip.rs::sign_real_fixture_for_wallet2_compare).
-/// Full determinism pin: the signer is a pure function of
-/// (container, wallet entropy, signer entropy), and the whole signed
+/// Regen tool (2026-12-17): regenerate the current DEV 1-input container gold
+/// from the real signer under the same fixed entropy and gap-record shape as
+/// `golden_resign_dev_1in_fresh_matches_signed_gold`. Run:
+///   SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test golden_wallet2_bytes dump_ours_signed_dev_1in_fresh_rngctx_gold -- --ignored --nocapture
+#[test]
+#[ignore = "host tool: regenerate the current DEV container gold"]
+fn dump_ours_signed_dev_1in_fresh_rngctx_gold() {
+    let enc: &[u8] = include_bytes!("fixtures/unsigned_txset_1in_fresh.bin");
+    let external_gold: &[u8] = include_bytes!("fixtures/signed_txset_1in_fresh.bin");
+    let gold_plain =
+        decrypt_signed_txset(external_gold, &DEV_VIEW_SK).expect("decrypt archived external gold");
+    let src_ki = signed_plain_first_key_image(&gold_plain);
+    let fp = wallet_fp_of(&DEV_WALLET_ENTROPY);
+    let records: Vec<shlosilo::business::sign::WalletKiRecord> = (0..4u32)
+        .map(|i| shlosilo::business::sign::WalletKiRecord {
+            transfer_idx: i,
+            wallet_fp: fp,
+            key_image: src_ki,
+            out_pub: [i as u8; 32],
+        })
+        .collect();
+    let out = sign_with_fixed_entropy_records(enc, &DEV_WALLET_ENTROPY, &records);
+    std::fs::write("tests/fixtures/ours_signed_dev_1in_fresh_rngctx.bin", &out)
+        .expect("write current DEV gold");
+    println!(
+        "regenerated tests/fixtures/ours_signed_dev_1in_fresh_rngctx.bin ({} bytes)",
+        out.len()
+    );
+}
+
+/// Fixed-entropy re-sign of the stagenet fa fixture vs the current internal
+/// golden fixtures/ours_signed_fa.bin.
+/// Full determinism pin: the signer is a pure function of (container, wallet
+/// entropy, signer entropy, gap-record input shape), and the whole signed
 /// CONTAINER — envelope, tx_bytes (vout output keys + CLSAG), construction
 /// data (incl. the `extra` field) and the key_images tail — reproduces the
 /// gold byte-for-byte.
 ///
-/// Gold regenerated 2026-10-20 on the host with the SAME fixed entropy after
-/// the pool #39 `construction_data.extra` fix: the signed wire changed (the
-/// per-tx context digest absorbs `extra`, and that digest feeds the derived tx
-/// key `r`), and the current writer applies the wallet-transfer-indexed
-/// `key_images` fill policy (pin_signed_key_images_wallet_indexed) that
-/// postdates the previous 2026-10-16 gold. The old gold's shape pins (prefix
-/// identity up to offset 3745, per-tx 1-entry vs wallet-indexed 2-entry
-/// `key_images` tail) are retired together with that gold.
+/// Gold regenerated 2026-12-17 on the host with the SAME fixed entropy and
+/// gap-record shape after the RNG-context security fix: TxKey, BP+ and CLSAG
+/// streams now bind to the complete canonical construction digest, so signed
+/// bytes intentionally changed. The previous full-byte gold is superseded
+/// for current determinism; external wallet2 golds remain protocol and
+/// vin/key-image oracles.
 #[test]
 fn golden_resign_fa_matches_archived_our_container() {
     let enc: &[u8] = include_bytes!("fixtures/unsigned_fa_subaddr.bin");
@@ -859,7 +834,7 @@ fn golden_resign_fa_matches_archived_our_container() {
     // records (see golden_resign_dev_1in_fresh_matches_signed_gold). 0..8
     // oversupplies the span on purpose — span-excess records are dropped by
     // the fix37 span tightening.
-    let gold_plain = decrypt_signed_txset(gold, &LAB_VIEW_SK).expect("decrypt archived gold");
+    let gold_plain = decrypt_signed_txset(gold, &LAB_VIEW_SK).expect("decrypt current fa gold");
     let src_ki = signed_plain_first_key_image(&gold_plain);
     let fp = wallet_fp_of(&LAB_WALLET_ENTROPY);
     let records: Vec<shlosilo::business::sign::WalletKiRecord> = (0..8u32)
@@ -875,20 +850,20 @@ fn golden_resign_fa_matches_archived_our_container() {
         &out[..],
         gold,
         "the whole signed container must reproduce the regenerated gold byte-for-byte \
-         (same fixed entropy; construction_data.extra preserved)"
+         (same fixed entropy and gap records; complete-construction RNG context)"
     );
 }
 
-/// Regen tool (10-20 precedent, re-run 2026-10-31 for the I12 fill-policy
-/// fix): regenerate tests/fixtures/ours_signed_fa.bin from the CURRENT signer
-/// under the same fixed entropy and the same gap-record input shape. Run:
-///   cargo test --test golden_wallet2_bytes -- --ignored --nocapture dump_ours_signed_fa_gold
+/// Regen tool (2026-12-17 RNG-context fix): regenerate
+/// tests/fixtures/ours_signed_fa.bin from the CURRENT signer under the same
+/// fixed entropy and the same gap-record input shape. Run:
+///   SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test golden_wallet2_bytes dump_ours_signed_fa_gold -- --ignored --nocapture
 #[test]
-#[ignore = "host tool: regenerate the archived fa container gold"]
+#[ignore = "host tool: regenerate the current fa container gold"]
 fn dump_ours_signed_fa_gold() {
     let enc: &[u8] = include_bytes!("fixtures/unsigned_fa_subaddr.bin");
     let gold: &[u8] = include_bytes!("fixtures/ours_signed_fa.bin");
-    let gold_plain = decrypt_signed_txset(gold, &LAB_VIEW_SK).expect("decrypt archived gold");
+    let gold_plain = decrypt_signed_txset(gold, &LAB_VIEW_SK).expect("decrypt current fa gold");
     let src_ki = signed_plain_first_key_image(&gold_plain);
     let fp = wallet_fp_of(&LAB_WALLET_ENTROPY);
     let records: Vec<shlosilo::business::sign::WalletKiRecord> = (0..8u32)

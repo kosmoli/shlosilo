@@ -108,12 +108,32 @@
   `transfer 0.0006 → p2in` 生成 unsigned；设备（fce3d9d）签名产出 signed。
 - **unsigned**: 1,970 B；sha256 `f97b60ac…`；**单输入**（0.0009）/ 2 输出（0.0006 + 找零 0.00026942；
   fee 30,580）。
-- **signed**: 3,986 B；sha256 `c89ba0fc…`；固定熵（0x77×32）A/B —— **设备输出与 host 参考逐字节一致**。
+- **signed（历史外部 oracle）**: 3,986 B；sha256
+  `c89ba0fcbf2aae1c2b7e40d0b262776a517358f70b6374b2a0eafd9024b7316b`；固定熵（0x77×32）A/B
+  —— **设备输出与 host 参考逐字节一致**。
 - **链上记录**: `submit_transfer` 提交 → 打包 **h=3763123**，tx
   `2d2c40d1c22d9a4cb140d46b46fd5114f389a864f1767d872e1a862f55ce5ca3`（收款方 p2in 0.0006 已确认；
   发送方输入 spent=True、找零入账）。
-- **用途**: 单输入回归 vector + 设备固件输出对照（signed 文件是设备签名回归的期望值）。
+- **用途**: unsigned 是单输入回归 vector；signed 保留为 wallet2/设备**外部协议、vin 与 key-image
+  oracle**（解密明文中前 78B 的 framing + ring offsets + key image 必须与当前 signer 逐字节一致）。
+  **2026-12-17 完整 construction digest RNG 绑定修复后，它不再是当前 signer 的全字节期望输出**；
+  当前全容器固定熵金标见 `ours_signed_dev_1in_fresh_rngctx.bin`。
 - **隐私**: 主网小额测试钱包数据，无真实资金。
+
+## ours_signed_dev_1in_fresh_rngctx.bin
+
+- **来源**: 2026-12-17 由 `golden_wallet2_bytes::dump_ours_signed_dev_1in_fresh_rngctx_gold`
+  从**真实当前 signer** 重生成；wallet 熵 `DEV_WALLET_ENTROPY`、签名固定熵 `0x77×32`、与
+  `golden_resign_dev_1in_fresh_matches_signed_gold` 相同的 0..4 gap-record 形状。
+- **网络**: Monero mainnet
+- **大小**: 4,082 bytes
+- **SHA-256**: `697f600798cc09b9fc458e440e0ac223b3fc5cab92486519ff9843a0d0cd0af9`
+- **用途**: `tests/golden_wallet2_bytes.rs` —— DEV 单输入固定熵 re-sign 的**当前全容器逐字节金标**。
+  2026-12-17 RNG-context 安全修复让 TxKey/BP+/CLSAG 流绑定完整 canonical construction digest，
+  signed bytes 有意改变；旧 `signed_txset_1in_fresh.bin` 仅保留外部协议/vin/key-image oracle 职责。
+- **隐私**: 主网小额测试钱包数据，无真实资金；加密于公开 DEV fixture view key 下。
+- **⚠️ 入库**: `.gitignore` 的 `*.bin` 会吞掉新 fixture，必须 `git add -f` 后用
+  `git ls-files` 核实真在索引里。
 
 ## tx2_cake_real_unsigned.bin
 
@@ -209,17 +229,17 @@
 
 ## ours_signed_fa.bin
 
-- **来源**: `signed_rt/fa/ours_signed.bin` 一脉的我方产出 ——
-  `xmr_subaddr_sign_roundtrip::sign_real_fixture_for_wallet2_compare` 同路径
-  （`business::sign::sign_with_entropy`，wallet 熵 `[0x22;32]`、签名固定熵
-  `0x77×32`）host 侧重生成。**2026-10-20 重生成**（construction_data.extra
-  修复后 signed wire 变更：per-tx context digest 吸收 `extra`，该 digest 参与
-  派生 tx key `r`，故整笔 tx 全变；同时现 writer 的 `key_images` 为
-  wallet-indexed 填充）。旧件（2026-10-16，3,937 B，sha256 `253f1a68…`，
-  `submit_transfer` 全流程接受）已退役。
+- **来源**: `signed_rt/fa/ours_signed.bin` 一脉的我方产出，当前由
+  `golden_wallet2_bytes::dump_ours_signed_fa_gold` 同产品签名径生成
+  （`business::sign::sign_with_entropy_records`，wallet 熵 `[0x22;32]`、签名固定熵
+  `0x77×32`、0..8 gap records）。**2026-12-17 重生成**：#125 RNG-context 安全修复让
+  TxKey/BP+/CLSAG 流绑定完整 canonical construction digest，signed bytes 有意改变，
+  旧 full-byte gold 对当前确定性已失效。归档前工作树实际旧件为 4,078 B、sha256
+  `a54286dd84015adc7ba387253d1d343485cc39d889ce444fc0ad8360fc7cb703`，已退役并归档到
+  `~/works/shlosilo-acceptance/clsag-rng-125-20261217/`。
 - **网络**: Monero stagenet
-- **大小**: 4,013 bytes
-- **SHA-256**: `e582f0f9e0649bbe523f3c3c1d702cb65f34267afa71207b78103aa8e022a0d4`
+- **大小**: 4,078 bytes
+- **SHA-256**: `c97cb04ede8b817ba05b25d1a6cb54957329495a6ba882044ee246e95f87b3a4`
 - **用途**: `tests/golden_wallet2_bytes.rs` — 固定熵 re-sign 确定性金标：
   **整容器逐字节恒等**（信封 + tx_bytes（vout keys + CLSAG）+ construction
   data（含 `extra`）+ key_images 尾部）。跨实现对拍的「我方」一侧亦取此件。
