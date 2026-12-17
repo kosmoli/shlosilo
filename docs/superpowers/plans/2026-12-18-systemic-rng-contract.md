@@ -198,11 +198,12 @@
 **Steps:**
 1. Create a separate, workspace-excluded dev-only crate providing fixed and scripted public test roots. Keep it dependency-free to avoid a root dev-dependency cycle and Cargo feature unification; root tests construct `RequestEntropy` only through `from_platform`.
 2. Add it as a root dev-dependency; keep it out of workspace members and every production manifest.
-3. Add a gate that parses dependency tables and runs `cargo tree -e normal,build --workspace`, proving the crate is absent from production graphs and referenced only by the root dev-dependency table.
-4. Add support-crate tests for ordering/exhaustion and a root integration test that wraps fixed/scripted roots with `RequestEntropy::from_platform` and verifies attempt binding.
-5. Run the gate and tests; mutate a disposable manifest copy to place the crate in production dependencies and prove the gate fails, then restore and re-green.
+3. Add a gate that parses every non-support Cargo manifest (including probes/fuzz/vendor), rejects all dependency references except the root dev-dependency, verifies workspace membership through `cargo metadata`, scans build/firmware files, and runs `cargo tree -e normal,build --workspace`.
+4. Add support-crate tests for ordering/exhaustion, a root integration test that wraps fixed/scripted roots with `RequestEntropy::from_platform`, and gate helper self-tests for alias/target/tree-node detection.
+5. Run the gate and tests; mutate disposable manifests/files to add a support-crate dependency, a target-table reference, and a firmware literal, proving each is rejected; restore and re-green.
 
 **Verification:**
+- `python3 scripts/check_rng_test_support.py --self-test` — expected: PASS.
 - `python3 scripts/check_rng_test_support.py` — expected: PASS.
 - `cargo tree --offline -p shlosilo-flux-luckyfox -e normal,build` — expected: no test-support crate.
 - `SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test rng_capability_contract` — expected: PASS using dev-only support.
