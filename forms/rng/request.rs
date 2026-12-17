@@ -1,0 +1,249 @@
+//! Affine request, entropy, and prepared-attempt capabilities.
+//!
+//! Capabilities are one-shot values: preparation consumes both the reviewed
+//! request and any supplied entropy. Request entropy is zeroizing and its root
+//! is exposed only to the crate-internal signer.
+
+use core::fmt;
+
+use zeroize::Zeroizing;
+
+use super::identity::{
+    AttemptId, IdentityError, RequestDigest, RequestIdentity, ReviewDigest, SessionIdentity,
+};
+
+/// Entropy policy selected by forms preflight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntropyRequirement {
+    /// The operation is deterministic and must not consume request entropy.
+    None,
+    /// The operation requires exactly one request-bound entropy capability.
+    Once,
+}
+
+/// One-shot request entropy obtained at the platform trust boundary.
+///
+/// Construction does not prove freshness. The platform/source layer is
+/// responsible for obtaining fresh bytes for each attempt. The owned root is
+/// zeroized on drop as a best-effort secret-lifetime measure.
+pub struct RequestEntropy {
+    root: Zeroizing<[u8; 32]>,
+    attempt_id: AttemptId,
+}
+
+impl RequestEntropy {
+    /// Construct request entropy for an already-derived attempt identifier.
+    ///
+    /// This is the only production constructor. It binds the supplied root to
+    /// `attempt_id` but does not establish that the root is fresh.
+    pub fn from_platform(root: [u8; 32], attempt_id: AttemptId) -> Self {
+        Self {
+            root: Zeroizing::new(root),
+            attempt_id,
+        }
+    }
+
+    /// Return the attempt identifier to which this entropy is bound.
+    pub fn attempt_id(&self) -> AttemptId {
+        self.attempt_id
+    }
+
+    /// Borrow the root for the crate-internal signer.
+    ///
+    /// Reserved for Task 1.3; the root is not part of the public API.
+    pub(crate) fn root(&self) -> &[u8; 32] {
+        &self.root
+    }
+}
+
+impl fmt::Debug for RequestEntropy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestEntropy")
+            .field("attempt_id", &self.attempt_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An immutable reviewed request bound to its canonical identity and attempt.
+///
+/// The request slice, identity payload, review digest, request digest, and
+/// attempt identifier all describe the same review. The value is affine and
+/// cannot be cloned or copied.
+pub struct ReviewedRequest<'a> {
+    request: &'a [u8],
+    review_digest: ReviewDigest,
+    request_digest: RequestDigest,
+    identity: RequestIdentity<'a>,
+    attempt_id: AttemptId,
+}
+
+impl<'a> ReviewedRequest<'a> {
+    /// Review a request and derive its canonical digests and attempt identifier.
+    ///
+    /// `request` must byte-match `identity.payload`. The mismatch guard runs
+    /// before identity validation or hashing so a capability can never carry
+    /// request bytes different from those committed by its identity.
+    pub fn review(
+        request: &'a [u8],
+        identity: RequestIdentity<'a>,
+        review_model: &[u8],
+        session_id: SessionIdentity,
+        attempt_nonce: u64,
+    ) -> Result<Self, ReviewError> {
+        if request != identity.payload {
+            return Err(ReviewError::RequestPayloadMismatch);
+        }
+
+        let request_digest = identity.request_digest()?;
+        let review_digest = ReviewDigest::from_canonical_model(review_model);
+        let attempt_id = AttemptId::derive(request_digest, session_id, attempt_nonce);
+        Ok(Self {
+            request,
+            review_digest,
+            request_digest,
+            identity,
+            attempt_id,
+        })
+    }
+
+    /// Return the exact reviewed request bytes.
+    pub fn request(&self) -> &'a [u8] {
+        self.request
+    }
+
+    /// Return the digest of the canonical semantic review model.
+    pub fn review_digest(&self) -> ReviewDigest {
+        self.review_digest
+    }
+
+    /// Return the digest of the complete canonical request identity and payload.
+    pub fn request_digest(&self) -> RequestDigest {
+        self.request_digest
+    }
+
+    /// Return the identity used to derive the request digest.
+    pub fn identity(&self) -> RequestIdentity<'a> {
+        self.identity
+    }
+
+    /// Return the one-shot attempt identifier bound to this review.
+    pub fn attempt_id(&self) -> AttemptId {
+        self.attempt_id
+    }
+}
+
+impl fmt::Debug for ReviewedRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReviewedRequest")
+            .field("request_len", &self.request.len())
+            .field("review_digest", &self.review_digest)
+            .field("request_digest", &self.request_digest)
+            .field("attempt_id", &self.attempt_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A prepared one-shot attempt consumed by the signer.
+///
+/// The public variants preserve the frozen interface and can be constructed
+/// directly. The production `sign_prepared` entry must therefore revalidate
+/// request/entropy attempt binding instead of assuming [`Self::prepare`] ran.
+#[derive(Debug)]
+pub enum PreparedAttempt<'a> {
+    /// Deterministic attempt carrying only its reviewed request.
+    Deterministic(ReviewedRequest<'a>),
+    /// Randomized attempt carrying review and same-attempt request entropy.
+    Randomized {
+        /// Reviewed request bound to this attempt.
+        reviewed: ReviewedRequest<'a>,
+        /// Request entropy bound to the same attempt identifier.
+        entropy: RequestEntropy,
+    },
+}
+
+impl<'a> PreparedAttempt<'a> {
+    /// Consume a review and optional entropy according to the preflight policy.
+    ///
+    /// Deterministic preparation rejects supplied entropy. Randomized
+    /// preparation requires entropy and rejects a different attempt identifier.
+    pub fn prepare(
+        reviewed: ReviewedRequest<'a>,
+        requirement: EntropyRequirement,
+        entropy: Option<RequestEntropy>,
+    ) -> Result<Self, PrepareError> {
+        match (requirement, entropy) {
+            (EntropyRequirement::None, None) => Ok(Self::Deterministic(reviewed)),
+            (EntropyRequirement::None, Some(_)) => Err(PrepareError::UnexpectedEntropy),
+            (EntropyRequirement::Once, None) => Err(PrepareError::MissingEntropy),
+            (EntropyRequirement::Once, Some(entropy)) => {
+                let expected = reviewed.attempt_id;
+                let actual = entropy.attempt_id;
+                if expected != actual {
+                    return Err(PrepareError::AttemptMismatch { expected, actual });
+                }
+                Ok(Self::Randomized { reviewed, entropy })
+            }
+        }
+    }
+
+    /// Borrow the reviewed request carried by this attempt.
+    pub fn reviewed(&self) -> &ReviewedRequest<'a> {
+        match self {
+            Self::Deterministic(reviewed) | Self::Randomized { reviewed, .. } => reviewed,
+        }
+    }
+
+    /// Borrow request entropy for a randomized attempt, if present.
+    pub fn entropy(&self) -> Option<&RequestEntropy> {
+        match self {
+            Self::Deterministic(_) => None,
+            Self::Randomized { entropy, .. } => Some(entropy),
+        }
+    }
+}
+
+/// Rejection reasons for constructing a reviewed request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewError {
+    /// The canonical request identity was invalid.
+    Identity(IdentityError),
+    /// The request bytes differed from the identity payload.
+    RequestPayloadMismatch,
+}
+
+impl From<IdentityError> for ReviewError {
+    fn from(error: IdentityError) -> Self {
+        Self::Identity(error)
+    }
+}
+
+/// Rejection reasons for preparing an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrepareError {
+    /// Randomized preparation was requested without entropy.
+    MissingEntropy,
+    /// Deterministic preparation was given entropy.
+    UnexpectedEntropy,
+    /// Request entropy belonged to a different attempt.
+    AttemptMismatch {
+        /// Attempt identifier derived from the reviewed request.
+        expected: AttemptId,
+        /// Attempt identifier carried by the supplied entropy.
+        actual: AttemptId,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RequestEntropy;
+    use crate::rng::identity::AttemptId;
+
+    #[test]
+    fn request_entropy_root_is_available_to_the_crate_signer() {
+        let root = [0x5a; 32];
+        let attempt_id = AttemptId([0x24; 32]);
+        let entropy = RequestEntropy::from_platform(root, attempt_id);
+        assert_eq!(entropy.root(), &root);
+        assert_eq!(entropy.attempt_id(), attempt_id);
+    }
+}
