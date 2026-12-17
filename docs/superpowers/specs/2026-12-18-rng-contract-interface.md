@@ -75,7 +75,7 @@ pub fn review_and_classify<'a>(
 ) -> Result<(ReviewedRequest<'a>, EntropyRequirement)>;
 ```
 
-`review_and_classify` owns algorithm classification and identity construction so carriers do not duplicate PSBT rules. BTC uses the ECDSA algorithm ID for ECDSA-only inputs and the BIP-340 ID whenever any input is P2TR; the complete payload still distinguishes mixed from all-Taproot requests. The shell profile leaves `derivation_path` empty because the complete payload is authoritative, and passes `account_id = None` unless the carrier supplies a stable account identity. `type_tag_bytes` preserves the raw UR type bytes.
+`review_and_classify` owns algorithm classification and identity construction so carriers do not duplicate PSBT rules. BTC uses the ECDSA algorithm ID for ECDSA-only inputs and the BIP-340 ID whenever any input is P2TR; the complete payload still distinguishes mixed from all-Taproot requests. The shell profile leaves `derivation_path` empty because the complete payload is authoritative. `account_id = None` means the high-level signing API derives a stable account commitment from the bound `SignInput` and `key_source_id`; it does not select the low-level accountless domain. The commitment is `Keccak256("shlosilo/account/v1" || key_source_id || seed)`. `type_tag_bytes` preserves the raw UR type bytes.
 
 `ReviewDigest::from_canonical_segments` hashes `shlosilo/review/v2 || u64_le(len) || segment` for each segment. `business::review::review_digest(&ReviewView)` applies it to the exact displayed lines. Non-review-gated requests use the empty segment list; authorization remains the shell flow's decision.
 
