@@ -54,6 +54,7 @@ members = [
 exclude = [
     "fuzz",
     "probes/noalloc",
+    "tests/support/rng-test-support",
     "vendor/monero-clsag",
     "vendor/curve25519-dalek",
     "vendor/cryptonight",
@@ -120,6 +121,9 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }  # 
 sha2 = { version = "0.10", default-features = false }
 
 [dev-dependencies]
+# Dev-only fixed/scripted entropy helpers; production isolation is enforced by
+# scripts/check_rng_test_support.py.
+rng-test-support = { path = "tests/support/rng-test-support" }
 # QR pipeline host validation (pico2 camera path): encoder + decoder used
 # together, feeding the decoder synthetic camera-like frames.
 qrcodegen-no-heap = "1.8.1"

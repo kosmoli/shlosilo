@@ -10,6 +10,10 @@ bash scripts/check_fixtures.sh > /tmp/g_fixt.log 2>&1; echo "FIXTURES=$?"
 # Dependency versions: every resolvable Cargo.lock must be current (`--locked`); CI
 # passes the same flag to its cargo commands and re-checks the locks after the build.
 bash scripts/check_locks.sh > /tmp/g_locks.log 2>&1; echo "LOCKS=$?"
+# Fixed/scripted RNG helpers are dev-only: reject production, build, target,
+# flux, and firmware references, then prove the normal/build graph is clean.
+( python3 scripts/check_rng_test_support.py --self-test \
+  && python3 scripts/check_rng_test_support.py ) > /tmp/g_rngtestsupport.log 2>&1; echo "RNGTESTSUPPORT=$?"
 # forms/ must answer every input with a Result: panic-class macros are budget 0
 # (recoverable failures like an oversized request are BufferTooSmall, never abort).
 python3 scripts/check_no_panic.py > /tmp/g_nopanic.log 2>&1; echo "NOPANIC=$?"
