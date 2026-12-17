@@ -789,13 +789,15 @@ static void gencache_prepare(void)
 /* ---------------- sign session (product XMR sign, A) ---------------- */
 
 /* Verification key material: mirrors the smoke battery's idx12 fixture
- * (shlosilo_smoke_task.c; also xmr_device_peak_fixture.rs SMOKE_IDX12) and
- * the fixed 0x77x32 entropy, so the product-run signature is byte-comparable
- * with the smoke anchor. Real key provisioning + TRNG entropy are P4/P5. */
+ * (shlosilo_smoke_task.c; also xmr_device_peak_fixture.rs SMOKE_IDX12).
+ * Request entropy is acquired separately from the checked TRNG for every
+ * signing attempt below. */
 static const uint16_t k_sign_idx12[12] = {
     136, 1092, 546, 273, 136, 1092, 546, 273, 136, 1092, 546, 283
 };
 #define SIGN_ENTROPY_LEN          32
+#define SIGN_TRNG_TIMEOUT_MS      1000u
+#define SIGN_ENTROPY_FAIL_TEXT    "sign failed\nplease try again"
 #define SIGN_OUT_MAX              SHLOSILO_LIMITS_SIGN_OUTPUT_BYTES /* limits profile
  * (64 KiB + 512 B container slack). One arithmetic, one home: this used to repeat
  * the expression, so a change on the Rust side would have left the carrier sizing
@@ -1490,8 +1492,6 @@ static void sign_run(const char *uri, const char *type,
     uint8_t *bp_scratch = NULL;
     unsigned bp_scratch_len = 0;
 
-    memset(entropy, 0x77, sizeof(entropy));
-
     if (g_sign_out != NULL) {
         ExtFree(g_sign_out);
         g_sign_out = NULL;
@@ -1565,7 +1565,31 @@ static void sign_run(const char *uri, const char *type,
                ? ((g_key_from_se != 0) ? "se unlock"
                                        : ((g_key_console != 0) ? "key new" : "plate session"))
                : "fixture idx12");
+    /* The watchdog guard must cover acquisition as well as the blocking
+     * signer: TrngFillChecked polls under one overall deadline and may wait.
+     * No signer call is made unless the complete healthy fill succeeds. */
     g_sign_busy = 1;
+    if (TrngFillChecked(entropy, sizeof(entropy), SIGN_TRNG_TIMEOUT_MS) != 0) {
+        g_sign_busy = 0;
+        wipe_volatile_bytes(entropy, sizeof(entropy));
+        out_len = 0;
+        g_sign_out_len = 0;
+        g_last_sign_known = 0;
+        g_reviewed_valid = 0;
+        UiSetSignMs(g_last_sign_ms, 0);
+        printf("sign: entropy fill failed\r\n");
+        ExtFree(ws);
+        ExtFree(g_sign_out);
+        g_sign_out = NULL;
+        /* Same attempt teardown as an FFI outcome: the reviewed request and
+         * key session cannot survive into a retry. */
+        key_session_close();
+        ur_intake_reset();
+        UiSetPayload(SIGN_ENTROPY_FAIL_TEXT,
+                     (uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT));
+        hold_failure_page();
+        return;
+    }
     t0 = osKernelGetTickCount();
     if (g_key_session != NULL) {
         /* Task 5b: live plate session -> the seed-less session entry (the
@@ -1601,6 +1625,7 @@ static void sign_run(const char *uri, const char *type,
     }
     dt = osKernelGetTickCount() - t0;
     g_sign_busy = 0;
+    wipe_volatile_bytes(entropy, sizeof(entropy));
     /* Consumed: whatever happened, that digest described this attempt only. */
     g_reviewed_valid = 0;
     /* Footer datum (QR page): publish this run's wall clock ONLY when the call
@@ -1808,10 +1833,6 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
         return;
     }
 
-    /* Same §B.5 fixed stream as sign_run (byte-comparable with the smoke
-     * anchor; real TRNG entropy is the P4/P5 provisioning item). */
-    memset(entropy, 0x77, sizeof(entropy));
-
     /* Crash forensics phase trail (0 = enter pairing): sealed to the blackbox
      * append log before each key phase so a silent hang pins the hang point.
      * Retired (leg-returned marker) on EVERY return below - a surviving pin
@@ -1878,6 +1899,26 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
      * window the 2 s hardware WDT kills it mid-compute (2026-10-15 root
      * cause: T5 added this call without the feed window). */
     g_sign_busy = 1;
+    if (TrngFillChecked(entropy, sizeof(entropy), SIGN_TRNG_TIMEOUT_MS) != 0) {
+        g_sign_busy = 0;
+        wipe_volatile_bytes(entropy, sizeof(entropy));
+        out_len = 0;
+        g_sign_out_len = 0;
+        g_last_sign_known = 0;
+        UiSetSignMs(g_last_sign_ms, 0);
+        printf("pairing: entropy fill failed\r\n");
+        /* Pairing keeps the live key session across beats; only this
+         * request's workspace/output/intake are torn down, matching the
+         * existing pairing FFI-failure path and leaving scanning retryable. */
+        g_ur_latch = 1;
+        ExtFree(ws_raw);
+        ExtFree(g_sign_out);
+        g_sign_out = NULL;
+        crash_bb_phase_clear();
+        ur_intake_reset();
+        scan_notice_sticky("pairing failed", "please try again", "keep scanning...");
+        return;
+    }
     unsigned int pair_n = 0;
     rc = shlosilo_xmr_pairing_ffi(g_key_session, payload, plen,
                                   entropy, sizeof(entropy),
@@ -1900,6 +1941,7 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
                                     g_pairing_ki_tmp, pair_n);
     }
     g_sign_busy = 0;
+    wipe_volatile_bytes(entropy, sizeof(entropy));
     crash_bb_phase(CRASH_PHASE_PAIR_FFI_OUT);   /* 4 = ffi back (3 is marked
                                                  * in-core before the
                                                  * per-output loop) */
