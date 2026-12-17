@@ -215,22 +215,34 @@
 **Objective:** Acquire entropy after confirmation and branch explicitly by `EntropyRequirement`.
 
 **Files:**
+- Modify: `forms/rng/request.rs`
+- Modify: `forms/business/review.rs`
+- Modify: `forms/business/sign.rs`
+- Create: `tests/rng_review_classify_contract.rs`
+- Modify: `flux/shell/Cargo.toml`
+- Modify: `flux/shell/src/error.rs`
 - Modify: `flux/shell/src/surface.rs`
 - Modify: `flux/shell/src/flow.rs`
 - Modify: `flux/shell/src/lib.rs`
 - Create: `flux/shell/tests/rng_lifecycle.rs`
+- Modify: all `ShellConfig` constructors and shell test carriers under `flux/`
 
 **Steps:**
-1. Write tests for cancel-before-acquire, deterministic zero-fill, randomized one-fill, source failure, duplicate exchange, duplicate sign, and retry.
-2. Run tests; confirm red.
-3. Add `Carrier::fill_entropy` with a default `Unavailable` implementation.
-4. Replace `ShellConfig.entropy: &[u8]` with a source/provider boundary; shell creates `RequestEntropy` bound to the reviewed attempt.
-5. Implement explicit `EntropyRequirement::{None, Once}` branches and `PreparedAttempt` creation.
-6. Run shell tests and device-face checks.
+1. Add `ReviewDigest::from_canonical_segments`, `ReviewedRequest::review_with_digest`, `business::review::review_digest`, and `business::sign::review_and_classify` exactly per interface §1.1. Keep the existing low-level `review` API for callers that already own a canonical model.
+2. Add tests proving mixed BTC classification, raw type-tag preservation, canonical review-line hashing, empty-review behavior, and zero entropy reads on classification failure.
+3. Run tests; confirm red.
+4. Add `Carrier::fill_entropy() -> Option<[u8; 32]>` with a default `None`, add `ShellError::EntropyUnavailable`, remove `ShellConfig.entropy`, and add `ShellConfig.session_id`.
+5. In the shell, build the review digest from the exact `ReviewView`, call `review_and_classify` only after confirmation, branch explicitly on `EntropyRequirement`, wrap fresh carrier entropy with the reviewed attempt ID, and call `sign_prepared`.
+6. Pairing acquires entropy only after dedupe; deterministic signing never calls the source; cancel/classification/source failure drops the review token without signing; signing failure consumes the prepared attempt and publishes no artifact.
+7. Update every `ShellConfig` constructor and shell test carrier. LuckyFox removes the process-lifetime entropy handoff; its per-request source implementation is Task 1.6. Use non-secret process/time-derived session IDs where a carrier needs a fresh session value.
+8. Run shell tests and device-face checks.
 
 **Verification:**
+- `SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test rng_review_classify_contract` — expected: PASS.
+- `SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test rng_preflight_contract` — expected: PASS.
 - `SHLOSILO_LIMITS=luckyfox cargo test --offline -p shlosilo-flux-shell` — expected: PASS.
 - `SHLOSILO_LIMITS=pico2 cargo check --offline -p shlosilo-flux-shell --no-default-features --target thumbv7em-none-eabihf` — expected: PASS.
+- `SHLOSILO_LIMITS=host cargo check --offline --workspace` — expected: PASS after constructor migration.
 
 ### Task 1.6 — LuckyFox per-request entropy
 

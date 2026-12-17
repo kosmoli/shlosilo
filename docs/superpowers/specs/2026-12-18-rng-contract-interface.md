@@ -50,6 +50,35 @@ Construction rules:
 - `preflight(reviewed, output_cap, psbt_arena, psbt_recs) -> Result<EntropyRequirement>` validates the request and classifies entropy use before acquisition. It requires `output_cap >= SIGN_OUTPUT_BUF_MAX_LEN`, rejects missing BTC prevouts with `PrevoutMissing`, and scans all BTC inputs before returning the aggregate entropy policy.
 - `sign_prepared(attempt, ki_records, ws, scratch, output) -> Result<usize>` is the only production signing entry. It revalidates the prepared attempt and consumes the bound request/key material. BTC requires `ws = Some(...)`; the no-workspace alloc-fallback convenience path is rejected to avoid double parsing and double pool leakage.
 
+### 1.1 High-level review/classification for carriers
+
+```rust
+pub struct SigningRequestContext<'a> {
+    pub type_tag: UrTypeTag,
+    pub type_tag_bytes: &'a [u8],
+    pub network: Network,
+    pub tail: TailView,
+    pub key_source_id: u8,
+    pub account_id: Option<[u8; 32]>,
+}
+
+pub fn review_and_classify<'a>(
+    request: &'a [u8],
+    context: SigningRequestContext<'a>,
+    sign_input: SignInput<'a>,
+    review_digest: ReviewDigest,
+    session_id: SessionIdentity,
+    attempt_nonce: u64,
+    output_cap: usize,
+    psbt_arena: Option<&mut [u8]>,
+    psbt_recs: Option<PreflightRecs<'_>>,
+) -> Result<(ReviewedRequest<'a>, EntropyRequirement)>;
+```
+
+`review_and_classify` owns algorithm classification and identity construction so carriers do not duplicate PSBT rules. BTC uses the ECDSA algorithm ID for ECDSA-only inputs and the BIP-340 ID whenever any input is P2TR; the complete payload still distinguishes mixed from all-Taproot requests. The shell profile leaves `derivation_path` empty because the complete payload is authoritative, and passes `account_id = None` unless the carrier supplies a stable account identity. `type_tag_bytes` preserves the raw UR type bytes.
+
+`ReviewDigest::from_canonical_segments` hashes `shlosilo/review/v2 || u64_le(len) || segment` for each segment. `business::review::review_digest(&ReviewView)` applies it to the exact displayed lines. Non-review-gated requests use the empty segment list; authorization remains the shell flow's decision.
+
 ## 2. C-ABI handles
 
 ```c
