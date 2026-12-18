@@ -389,9 +389,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 **Objective:** Move every Rust/C host caller to the handle chain while legacy exports still exist.
 
 **Files (complete inventory; includes callers found after the Phase 2 base):**
-- Create: `tests/support/rng-ffi-support/` (shared host FFI helper crate)
-- Modify: `Cargo.toml` (dev-dependency and workspace exclude for the helper)
-- Modify: `flux/keysource/Cargo.toml` (dev-dependency for keysource FFI tests)
+- Create: `tests/common/rng_ffi.rs` (shared host FFI test/example helper module; no new crate or dependency)
 - Modify: `tests/p002_ffi_boundary.rs`
 - Modify: `tests/ffi_scratch_contract.rs`
 - Modify: `tests/review_view.rs`
