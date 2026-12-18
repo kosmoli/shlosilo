@@ -333,6 +333,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 **Files:**
 - Create: `forms/ffi/rng_source.rs`
+- Modify: `forms/ffi/rng_handle.rs` (typed raw take/consume helpers for moving review/entropy payloads into an attempt)
 - Modify: `forms/ffi/c_abi.rs`
 - Modify: `forms/ffi/error_code.rs`
 - Modify: `forms/ffi/mod.rs`
@@ -349,12 +350,13 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 **Steps:**
 1. Write C-host/Rust tests for callback count, pure-probe zero-call, callback failure, all-zero rejection, re-entry, review context classification, exact review lines plus handle, requirement query, attempt mismatch, prepared sign, request mutation after callback, pairing attempt-id derivation, and pairing entropy consumption.
 2. Run tests; confirm red.
-3. Implement §9.4 functions, runtime workspace queries (`shlosilo_entropy_source_ws_len`, `shlosilo_request_entropy_ws_len`, `shlosilo_review_handle_ws_len`, `shlosilo_attempt_ws_len`), `ShlosiloSigningRequestContext`, error codes `-41..-50`, and the §9.6 pairing attempt binding. Keep the legacy no-argument `shlosilo_review_ws_len(void)` until Task 2.3d.
+3. Implement §9.4 functions, runtime workspace queries (`shlosilo_entropy_source_ws_len`, `shlosilo_request_entropy_ws_len`, `shlosilo_review_handle_ws_len`, `shlosilo_attempt_ws_len`), `ShlosiloSigningRequestContext`, error codes `-41..-50`, and the §9.6 pairing attempt binding. Keep the legacy no-argument `shlosilo_review_ws_len(void)` until Task 2.3d. Add typed raw take/consume helpers to `rng_handle.rs`: validate the handle, move the payload with `ptr::read`, clear ownership, volatile-wipe the vacated bytes, and transition to `Consumed` without dropping the moved value.
 4. Add the forms-owned pairing `RequestEntropy` consumer used by both shell and C-ABI.
 5. Regenerate header/keep and inspect the diff.
 
 **Verification:**
 - `cargo test --offline -p shlosilo --test ffi_rng_source_contract --test ffi_rng_review_contract --test ffi_rng_pairing_contract` — each target reports nonzero passed.
+- `cargo test --offline -p shlosilo --test ffi_rng_handle_contract` — typed raw take/consume regression stays green.
 - `cargo clippy --offline -p shlosilo --all-targets -- -D warnings`.
 - `cargo check --offline --no-default-features --features chain-btc,chain-eth,chain-xmr`.
 - `bash scripts/check_header.sh`.
