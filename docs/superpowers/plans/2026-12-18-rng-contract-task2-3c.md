@@ -52,6 +52,7 @@ Replace the product flow's legacy raw-entropy review/sign/pairing calls with per
 ### Pairing
 
 - Derive the pairing attempt ID with `shlosilo_pairing_attempt_id_ffi`.
+- Query the exact pairing workspace through a helper using the frozen prepared-pairing pure probe (`ws = NULL`); do not assume `sign_ws >= pairing_ws` across profiles.
 - Open/acquire/close a fresh source per exchange and call `shlosilo_xmr_pairing_prepared_ffi`.
 - Close request entropy only on retryable pre-pairing failure (`-20`); clear the consumed slot after actual pairing.
 - Preserve KI-store merge, beat-2 QR ownership, session survival across beats, and failure/retry behavior.
