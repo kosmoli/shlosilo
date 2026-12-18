@@ -506,7 +506,7 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 
 ### Task 2.3c — Migrate ForgeBox C product flow
 
-**Status:** In progress. Task 2.3c-pre restored BTC MFP semantics in `e9275f8a`; the product flow still uses legacy raw-entropy review/sign/pairing entries and the no-session fixture fallback.
+**Status:** Complete in `20a3e71c`. The ForgeBox product flow now uses session-bound review/source/request-entropy/prepared-attempt handles; the no-session fixture fallback and console arm are removed. Clean-tree host gate, ForgeBox build, chain-subset, and root all-features (149 suites / 1905 passed / 0 failed / 45 ignored) are green; spec re-review PASS and quality re-review APPROVED.
 
 Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-task2-3c.md`.
 
@@ -514,13 +514,14 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 **Files:**
 - Modify: `flux/forgebox/src/tasks/product_task.c`
+- Modify: `flux/forgebox/src/tasks/se_smoke.c`
 - Modify: `flux/forgebox/scripts/test_product_entropy.py`
 - Modify: `flux/forgebox/scripts/test_pairing_flow.py`
 - Modify: `flux/forgebox/scripts/test_carousel_ffi.py`
 - Modify: `flux/forgebox/scripts/test_review_session_route.py`
-- Modify: `flux/forgebox/tests/host_keystore/` tests as required
-- Modify: `flux/forgebox/staticlib/src/lib.rs` (keep table)
-- Modify: `scripts/check_forgebox_host_scripts.sh` only if a new gate is needed
+- Modify: `flux/forgebox/scripts/test_no_session_sign_guard.py`
+- Add: `flux/forgebox/scripts/test_product_workspace.py`
+- Modify: `scripts/check_forgebox_host_scripts.sh`
 
 **Steps:**
 1. Update C-host tests to assert handle lifecycle, callback count, no raw entropy buffer, review close on cancel, and no signer/pairing call on acquisition failure.
@@ -532,9 +533,10 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 7. Run ForgeBox C-host regressions and the full ForgeBox build.
 
 **Verification:**
-- `bash scripts/check_forgebox_host_scripts.sh`.
-- `bash flux/forgebox/build.sh`.
+- `bash scripts/check_forgebox_host_scripts.sh` (includes the executable workspace helper test).
+- `bash flux/forgebox/build.sh no_sign`.
 - `bash scripts/check_c_chain_subset.sh`.
+- `cargo test --offline -p shlosilo --all-features --no-fail-fast`.
 
 ### Task 2.3d — Remove legacy production exports
 
