@@ -282,6 +282,10 @@ int shlosilo_review_close_ffi(ShlosiloReviewedRequest **reviewed);
 int shlosilo_review_entropy_requirement_ffi(
     const ShlosiloReviewedRequest *reviewed); /* 0=None, 1=Once, negative=error */
 
+int shlosilo_review_attempt_id_ffi(
+    const ShlosiloReviewedRequest *reviewed,
+    uint8_t out_attempt_id[32]);
+
 int shlosilo_attempt_prepare_ffi(
     ShlosiloReviewedRequest *reviewed,
     ShlosiloRequestEntropy *entropy, /* NULL for deterministic */
@@ -322,6 +326,7 @@ Lifecycle details:
 - Once actual signing/pairing begins, the attempt/entropy is consumed on every outcome. Failure sets lengths to zero and sanitizes written output. `out_cap < SIGN_OUTPUT_BUF_MAX_LEN` is `-49`; workspace under-capacity remains `-20`.
 - `prepare` moves review/entropy state into the attempt workspace. The review and entropy workspaces may be closed/freed after successful prepare; the attempt workspace must remain live until sign/close.
 - `review_open` writes the exact review lines/flags and the one-shot review handle in the same call. The handle does not authorize signing; the product state machine still owns confirmation.
+- `review_attempt_id` is a pure query over the live review handle: it validates the handle, zeros `out_attempt_id` before validation, writes the stored 32-byte signing attempt id on success, and never calls entropy, parses the request, accesses key material, or consumes the review. C callers use it to acquire request entropy bound to the exact reviewed request before `attempt_prepare`.
 
 ### 9.5 Callback and error contract
 

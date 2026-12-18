@@ -384,6 +384,33 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 - `cargo test --offline -p shlosilo-flux-shell`.
 - `SHLOSILO_LIMITS=pico2 cargo check --offline -p shlosilo-flux-shell --no-default-features --target thumbv7em-none-eabihf`.
 
+### Task 2.3b-pre — Expose reviewed signing attempt ID
+
+**Status:** Approved 2026-12-18 after the C caller inventory proved that `review_open` has no signing attempt-id query. Required for randomized C signing and Task 2.3c.
+
+**Objective:** Add a pure query that returns the signing attempt id already stored in a live review handle, so C callers can acquire request entropy bound to the exact reviewed request without duplicating forms classification/digest logic.
+
+**Files:**
+- Modify: `forms/ffi/rng_source.rs`
+- Modify: `tests/ffi_rng_review_contract.rs`
+- Modify: `cbindgen.toml`
+- Modify: `shlosilo.h` (regenerated)
+- Modify: `flux/forgebox/staticlib/src/lib.rs` (regenerated keep table)
+- Modify: `flux/host-sim/staticlib/src/lib.rs` (regenerated keep table)
+- Modify: `docs/superpowers/specs/2026-12-18-rng-contract-interface.md` (§9.4/§9.7)
+
+**Steps:**
+1. Add contract tests for successful 32-byte output, null output, null/stale/consumed review handles, zeroized output on failure, no entropy callback, no review consumption, and repeated queries.
+2. Implement `shlosilo_review_attempt_id_ffi(const ShlosiloReviewedRequest *, uint8_t out_attempt_id[32])` using the existing validated review-handle read path.
+3. Regenerate header and keep tables; inspect the exact diff.
+4. Run the review/handle/source contracts, no-panic scan, default/all-features panic-clippy, header/keep checks, and BTC/ETH/XMR-only contract targets.
+
+**Verification:**
+- `cargo test --offline -p shlosilo --test ffi_rng_review_contract --test ffi_rng_handle_contract --test ffi_rng_source_contract`.
+- `python3 scripts/check_no_panic.py`.
+- `cargo clippy --offline -p shlosilo --lib --no-deps -- -D clippy::panic` and the `--all-features` variant.
+- `bash scripts/check_header.sh` and `python3 scripts/gen_ffi_keep.py --check`.
+
 ### Task 2.3b — Migrate Rust FFI tests, host-sim, and probes
 
 **Status:** Shared helper and dedicated contract target landed in `a0767331` (helper 4/0, existing RNG contracts 41/0, external smoke 17/0; spec/quality PASS). Caller migration is in progress.
@@ -411,12 +438,24 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 - Modify: `tests/psbt_type_alias.rs`
 - Modify: `examples/review_eth_erc20.rs`
 - Modify: `flux/host-sim/sim_l3.c`
+- Modify: `flux/host-sim/staticlib/Cargo.toml` (internal `shlosilo-flux-keysource` dependency for a real test KeySession)
 - Modify: `flux/host-sim/staticlib/src/lib.rs`
 - Modify: `flux/forgebox/staticlib/src/lib.rs` (verify/regenerate if needed)
 - Modify: `flux/forgebox/src/tasks/shlosilo_smoke_task.c`
 - Modify: `flux/keysource/tests/qr_ffi.rs`
 
 Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/retire with the legacy exports in Task 2.3d. `flux/forgebox/src/tasks/product_task.c` remains Task 2.3c.
+
+**Legacy-only coverage deferred to Task 2.3d (approved 2026-12-18):**
+- `tests/p002_ffi_boundary.rs`: legacy sign count/null/network/out-param/`u32::MAX` boundary tests; export coverage stays unchanged.
+- `tests/review_view.rs`: `review_ffi_rejects_xmr_types` only; the glue-mask and line/meta FFI tests still migrate to `review_open`.
+- `tests/session_review.rs`: `review_needs_key_ffi_*`, `review_session_ws_len_*`, and legacy probe/short-workspace tests tied to the old signatures; behavior-equivalent `review_open` tests still migrate.
+- `tests/ffi_len_ceiling.rs`: `review_ffi_accepts_misaligned_workspace` only.
+- `tests/key_session_ffi.rs`: typed/session byte-parity tests and `session_sign_xmr_short_entropy_hits_misuse_guard` only.
+- `flux/keysource/tests/qr_ffi.rs`: `qr_session_sign_matches_typed_entry_byte_for_byte` only.
+- `tests/f1_cabi_sign_smoke.rs`: `f1_typed_entry_refuses_xmr_without_records` only; real-fixture/tamper coverage migrates after Task 2.3b-pre.
+
+**Still blocked on Task 2.3b-pre:** ForgeBox randomized XMR smoke and the real XMR fixture/tamper path in `tests/f1_cabi_sign_smoke.rs`. Host-sim additionally needs the approved internal keysource dependency and a fixed CompactSeedQR test session.
 
 **Steps:**
 1. Add a small shared test helper that opens a real `KeySession` and executes review → optional entropy → prepare → sign/pairing through the new FFI, plus a dedicated helper contract target for RAII, consumed-handle, and retryability regressions.
@@ -448,9 +487,10 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 1. Update C-host tests to assert handle lifecycle, callback count, no raw entropy buffer, review close on cancel, and no signer/pairing call on acquisition failure.
 2. Add the `TrngFillChecked` callback wrapper and per-request source open/acquire/close.
 3. Keep the review handle alive across review pages; close it on every cancel/refusal/failure path.
-4. Route signing and pairing through prepare/sign and pairing-prepared handles.
-5. Remove the no-session fixture signing fallback from production.
-6. Run ForgeBox C-host regressions and the full ForgeBox build.
+4. For `Once`, query `shlosilo_review_attempt_id_ffi` and acquire request entropy bound to that id before prepare; deterministic requests pass NULL entropy.
+5. Route signing and pairing through prepare/sign and pairing-prepared handles.
+6. Remove the no-session fixture signing fallback from production.
+7. Run ForgeBox C-host regressions and the full ForgeBox build.
 
 **Verification:**
 - `bash scripts/check_forgebox_host_scripts.sh`.
@@ -473,6 +513,7 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 - Modify: `scripts/check_header_per_combo.sh`
 - Modify: `scripts/check_c_chain_subset.sh`
 - Modify: `probes/noalloc/forgebox_report.json` only if the repository tracks the regenerated report
+- Modify/retire legacy-only tests: `tests/p002_ffi_boundary.rs`, `tests/review_view.rs`, `tests/session_review.rs`, `tests/ffi_len_ceiling.rs`, `tests/key_session_ffi.rs`, `tests/f1_cabi_sign_smoke.rs`, `flux/keysource/tests/qr_ffi.rs`
 
 **Steps:**
 1. Add a surface gate asserting the old symbols are absent from source/header/keep/linked staticlib and the §9.4 symbols are present. Include the legacy no-argument `shlosilo_review_ws_len(void)` in the absence set; the handle-backed `shlosilo_review_handle_ws_len(const char *)` remains.
