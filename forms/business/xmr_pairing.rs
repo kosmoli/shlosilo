@@ -445,6 +445,45 @@ pub fn process_output_export_with_entropy(
     ki_written: &mut usize,
     trace: crate::types::phase_trace::PhaseTrace,
 ) -> core::result::Result<OutputExportOutcome, PairingEntropyError> {
+    let keys = session.monero();
+    process_output_export_with_entropy_keys(
+        keys.view_sk.expose(),
+        keys.spend_sk.expose(),
+        payload,
+        session_identity,
+        attempt_nonce,
+        expected_attempt_id,
+        entropy,
+        ws,
+        out,
+        ki_out,
+        ki_written,
+        trace,
+    )
+}
+
+/// Keys-based pairing consumer for one request-bound entropy capability.
+///
+/// This is the shared implementation behind the frozen KeySession face and the
+/// Rust shell. Forms owns the canonical attempt-id check and export RNG context;
+/// the caller supplies derived key borrows and a [`RequestEntropy`] value, never
+/// a raw root. The entropy is consumed on entry, including mismatch and
+/// business-failure paths.
+#[allow(clippy::too_many_arguments)] // frozen pairing context + caller storage
+pub fn process_output_export_with_entropy_keys(
+    view_sk: &[u8; 32],
+    spend_sk: &[u8; 32],
+    payload: &[u8],
+    session_identity: SessionIdentity,
+    attempt_nonce: u64,
+    expected_attempt_id: AttemptId,
+    entropy: RequestEntropy,
+    ws: &mut PairingWs<'_>,
+    out: &mut [u8],
+    ki_out: &mut [crate::business::sign::WalletKiRecord],
+    ki_written: &mut usize,
+    trace: crate::types::phase_trace::PhaseTrace,
+) -> core::result::Result<OutputExportOutcome, PairingEntropyError> {
     let derived = AttemptId::derive_pairing(payload, session_identity, attempt_nonce);
     let actual = entropy.attempt_id();
     if derived != expected_attempt_id || actual != expected_attempt_id {
@@ -461,8 +500,8 @@ pub fn process_output_export_with_entropy(
         h.finalize()
     };
     let mut rng = crate::chain::xmr::signing_rng::export_encrypt_rng(entropy.root(), &ctx)?;
-    process_output_export_session(
-        session, payload, ws, out, &mut rng, ki_out, ki_written, trace,
+    process_output_export_with_records(
+        view_sk, spend_sk, payload, ws, out, &mut rng, ki_out, ki_written, trace,
     )
     .map_err(PairingEntropyError::Business)
 }
@@ -734,6 +773,163 @@ pub(crate) mod tests {
             out_b[..b.written],
             "session face byte-identical"
         );
+    }
+
+    /// Both request-entropy consumer faces must produce the same bytes and
+    /// retained records for the same payload/session/nonce/root tuple.
+    #[test]
+    fn entropy_consumer_faces_are_byte_identical() {
+        let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();
+        let keys = session.monero();
+        let view_sk = *keys.view_sk.expose();
+        let spend_sk = *keys.spend_sk.expose();
+        let (req, _) = make_request(&view_sk, &spend_sk, 7);
+        let session_identity = SessionIdentity([0xa1; 32]);
+        let attempt_id = AttemptId::derive_pairing(&req, session_identity, 0);
+        let root = [0x42; 32];
+
+        let mut ws_a = ws_buf();
+        let mut wa = carve_pairing_ws(&mut ws_a).unwrap();
+        let mut ws_b = ws_buf();
+        let mut wb = carve_pairing_ws(&mut ws_b).unwrap();
+        let mut out_a = vec![0xa5; 2048];
+        let mut out_b = vec![0x5a; 2048];
+        let mut ki_a = [crate::business::sign::WalletKiRecord {
+            transfer_idx: u32::MAX,
+            wallet_fp: [0xa5; 8],
+            key_image: [0xa5; 32],
+            out_pub: [0xa5; 32],
+        }];
+        let mut ki_b = [crate::business::sign::WalletKiRecord {
+            transfer_idx: u32::MAX,
+            wallet_fp: [0x5a; 8],
+            key_image: [0x5a; 32],
+            out_pub: [0x5a; 32],
+        }];
+        let mut ki_written_a = 0;
+        let mut ki_written_b = 0;
+        let a = process_output_export_with_entropy(
+            &session,
+            &req,
+            session_identity,
+            0,
+            attempt_id,
+            RequestEntropy::from_platform(root, attempt_id),
+            &mut wa,
+            &mut out_a,
+            &mut ki_a,
+            &mut ki_written_a,
+            None,
+        )
+        .unwrap();
+        let b = process_output_export_with_entropy_keys(
+            &view_sk,
+            &spend_sk,
+            &req,
+            session_identity,
+            0,
+            attempt_id,
+            RequestEntropy::from_platform(root, attempt_id),
+            &mut wb,
+            &mut out_b,
+            &mut ki_b,
+            &mut ki_written_b,
+            None,
+        )
+        .unwrap();
+        assert_eq!(a.written, b.written);
+        assert_eq!(a.output_count, b.output_count);
+        assert_eq!(ki_written_a, ki_written_b);
+        assert_eq!(ki_written_a, 1);
+        assert_eq!(
+            &out_a[..a.written],
+            &out_b[..b.written],
+            "entropy consumer faces are byte-identical"
+        );
+        assert_eq!(ki_a[0].transfer_idx, ki_b[0].transfer_idx);
+        assert_eq!(ki_a[0].wallet_fp, ki_b[0].wallet_fp);
+        assert_eq!(ki_a[0].key_image, ki_b[0].key_image);
+        assert_eq!(ki_a[0].out_pub, ki_b[0].out_pub);
+    }
+
+    /// Both sides of the canonical attempt-id guard fail closed on both faces,
+    /// without publishing output or retention records.
+    #[test]
+    fn entropy_consumers_reject_attempt_mismatch_without_writing() {
+        let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();
+        let keys = session.monero();
+        let view_sk = *keys.view_sk.expose();
+        let spend_sk = *keys.spend_sk.expose();
+        let (req, _) = make_request(&view_sk, &spend_sk, 7);
+        let session_identity = SessionIdentity([0xa1; 32]);
+        let canonical = AttemptId::derive_pairing(&req, session_identity, 0);
+
+        for session_face in [true, false] {
+            for expected_is_canonical in [true, false] {
+                let (expected, bound) = if expected_is_canonical {
+                    (canonical, AttemptId([0x99; 32]))
+                } else {
+                    (AttemptId([0x88; 32]), canonical)
+                };
+                let mut ws_raw = ws_buf();
+                let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
+                let mut out = vec![0xa5; 2048];
+                let mut ki = [crate::business::sign::WalletKiRecord {
+                    transfer_idx: u32::MAX,
+                    wallet_fp: [0xa5; 8],
+                    key_image: [0xa5; 32],
+                    out_pub: [0xa5; 32],
+                }];
+                let mut ki_written = 7;
+                let result = if session_face {
+                    process_output_export_with_entropy(
+                        &session,
+                        &req,
+                        session_identity,
+                        0,
+                        expected,
+                        RequestEntropy::from_platform([0x42; 32], bound),
+                        &mut ws,
+                        &mut out,
+                        &mut ki,
+                        &mut ki_written,
+                        None,
+                    )
+                } else {
+                    process_output_export_with_entropy_keys(
+                        &view_sk,
+                        &spend_sk,
+                        &req,
+                        session_identity,
+                        0,
+                        expected,
+                        RequestEntropy::from_platform([0x42; 32], bound),
+                        &mut ws,
+                        &mut out,
+                        &mut ki,
+                        &mut ki_written,
+                        None,
+                    )
+                };
+                match result {
+                    Err(PairingEntropyError::AttemptMismatch {
+                        expected: actual_expected,
+                        actual,
+                    }) => {
+                        assert_eq!(actual_expected, expected);
+                        assert_eq!(actual, bound);
+                    }
+                    Err(other) => panic!("unexpected pairing error: {other:?}"),
+                    Ok(_) => panic!("mismatched attempt id must be refused"),
+                }
+                assert!(out.iter().all(|&byte| byte == 0xa5));
+                assert_eq!(ki[0].transfer_idx, u32::MAX);
+                assert_eq!(ki[0].wallet_fp, [0xa5; 8]);
+                assert_eq!(ki[0].key_image, [0xa5; 32]);
+                assert_eq!(ki[0].out_pub, [0xa5; 32]);
+                assert_eq!(ki_written, 7);
+            }
+        }
     }
 
     /// Workspace discipline: under-capacity never partially carves.

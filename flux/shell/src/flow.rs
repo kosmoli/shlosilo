@@ -44,19 +44,17 @@ use shlosilo::business::sign::{
     WalletKiRecord,
 };
 use shlosilo::business::xmr_pairing::{
-    carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
+    carve_pairing_ws, pairing_ws_len, process_output_export_with_entropy_keys, PairingEntropyError,
 };
 use shlosilo::canonical::TailView;
-use shlosilo::chain::xmr::signing_rng::{export_encrypt_rng, EXPORT_CTX_DOMAIN};
 use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive as derive_monero, MoneroPath};
-use shlosilo::encoding::keccak256::KeccakSink;
 use shlosilo::encoding::sha256;
 use shlosilo::error::{ErrorContext, ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
 use shlosilo::failure_text;
 use shlosilo::network::Network;
 use shlosilo::profile::{self, profile_current};
-use shlosilo::rng::identity::{registry, ReviewDigest, SessionIdentity};
+use shlosilo::rng::identity::{registry, AttemptId, ReviewDigest, SessionIdentity};
 use shlosilo::rng::request::{EntropyRequirement, PreparedAttempt, RequestEntropy};
 use shlosilo::types::key_session::KeySession;
 use shlosilo::types::SecretBytes;
@@ -814,32 +812,40 @@ fn pairing_leg<C: Carrier>(
         Ok(keys) => keys,
         Err(e) => return Err(refuse_pairing(carrier, e)),
     };
-    // Entropy is acquired once for this profile/workspace-validated exchange leg,
-    // immediately before the unchanged export RNG. Duplicate exchanges returned before
-    // this function; payload parsing happens after the RNG is constructed.
+    // The pairing convention fixes nonce zero for this product session. Bind the
+    // one-shot capability to the canonical payload/session attempt before forms
+    // validates it; duplicate exchanges returned before this function.
+    let attempt_id = AttemptId::derive_pairing(payload, config.session_id, 0);
     let mut root = carrier
         .fill_entropy()
         .ok_or(ShellError::EntropyUnavailable)?;
     let root = SecretBytes::take(&mut root);
-    let mut rng = match export_encrypt_rng(root.expose(), &export_context(payload)) {
-        Ok(rng) => rng,
-        Err(e) => return Err(refuse_pairing(carrier, ShlosiloError::from(e))),
-    };
-    // The RNG owns the derived stream; the raw root has no later consumer.
+    let entropy = RequestEntropy::from_platform(*root.expose(), attempt_id);
+    // Only the request-bound capability crosses into forms; the platform root
+    // owner has no later consumer. Forms parses the payload after acquisition.
     drop(root);
-    let outcome = match process_output_export_with_records(
+    let outcome = match process_output_export_with_entropy_keys(
         keys.view.expose(),
         keys.spend.expose(),
         payload,
+        config.session_id,
+        0,
+        attempt_id,
+        entropy,
         &mut pairing_ws,
         out,
-        &mut rng,
         pairing_ki,
         ki_count,
         None,
     ) {
         Ok(outcome) => outcome,
-        Err(e) => return Err(refuse_pairing(carrier, e)),
+        Err(PairingEntropyError::Business(e)) => return Err(refuse_pairing(carrier, e)),
+        Err(PairingEntropyError::AttemptMismatch { .. }) => {
+            return Err(refuse_pairing(
+                carrier,
+                ShlosiloError::new(ShlosiloErrorKind::InvariantViolation),
+            ))
+        }
     };
     Ok(outcome.written)
 }
@@ -871,18 +877,6 @@ struct MoneroKeys {
     spend: SecretBytes<32>,
     /// Monero view key.
     view: SecretBytes<32>,
-}
-
-/// The per-export RNG context: `Keccak(EXPORT_CTX_DOMAIN ‖ request container)`.
-///
-/// Exactly what forms' C-ABI pairing entry builds (`ffi::c_abi::shlosilo_xmr_pairing_ffi`),
-/// so a host run and a board run of the same request derive the same stream from the same
-/// entropy.
-fn export_context(payload: &[u8]) -> [u8; 32] {
-    let mut sink = KeccakSink::new();
-    sink.absorb(EXPORT_CTX_DOMAIN);
-    sink.absorb(payload);
-    sink.finalize()
 }
 
 /// Copy the carrier's request into caller memory.

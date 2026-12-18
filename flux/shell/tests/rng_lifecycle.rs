@@ -3,8 +3,14 @@
 use std::collections::VecDeque;
 
 use shlosilo::business::review::ReviewStyle;
+use shlosilo::business::xmr_pairing::{
+    carve_pairing_ws, pairing_ws_len, process_output_export_with_entropy_keys,
+};
+use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
+use shlosilo::derivation::monero_reduce_scalar::{derive as derive_monero, MoneroPath};
 use shlosilo::network::Network;
-use shlosilo::rng::identity::SessionIdentity;
+use shlosilo::rng::identity::{AttemptId, SessionIdentity};
+use shlosilo::rng::request::RequestEntropy;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_multipart::UrMultipartDecoder;
 use shlosilo_flux_shell::{
@@ -122,6 +128,14 @@ fn cake_seed() -> [u8; 64] {
         .expect("public lab session")
         .seed()
         .expose()
+}
+
+fn pairing_keys(seed: &[u8; 64]) -> ([u8; 32], [u8; 32]) {
+    let keys = derive_monero(seed, &MoneroPath::mainnet(0)).expect("derive lab wallet keys");
+    (
+        scalar_to_bytes(keys.view_priv()),
+        scalar_to_bytes(keys.spend_priv()),
+    )
 }
 
 fn config<'a>(
@@ -327,11 +341,194 @@ fn duplicate_exchange_deduplicates_before_entropy_and_emits_once() {
         carrier.fill_calls, 1,
         "duplicate exchange reads no second token"
     );
+    assert_eq!(carrier.entropy_reads, vec![[0x77; 32]]);
     assert_eq!(
         count(&carrier.events, "emit"),
         1,
         "duplicate exchange emits nothing"
     );
+    assert_eq!(count(&carrier.events, "sign_finished"), 0);
+}
+
+#[test]
+fn pairing_reads_entropy_once_and_matches_forms_keys_consumer() {
+    let payload = real_cake_payload();
+    let seed = cake_seed();
+    let root = [0x77; 32];
+    let mut carrier =
+        LifecycleCarrier::request("xmr-output", &payload, [Some(root), Some([0x88; 32])]);
+    let mut workspaces = Workspaces::owned();
+    let mut ki_count = 0;
+    assert_eq!(
+        run_once_single(
+            &mut carrier,
+            &config(ShellKeys::Seed(&seed), Network::MoneroMainnet, SESSION_A),
+            &mut workspaces.borrow(),
+            &mut ki_count,
+        ),
+        Ok(SingleOutcome::Exchange)
+    );
+    assert_eq!(
+        carrier.fill_calls, 1,
+        "one pairing attempt reads entropy once"
+    );
+    assert_eq!(carrier.entropy_reads, vec![root]);
+    assert_eq!(
+        carrier.entropy.len(),
+        1,
+        "the second scripted root stays untouched"
+    );
+    assert_eq!(count(&carrier.events, "emit"), 1);
+    assert_eq!(count(&carrier.events, "sign_finished"), 0);
+
+    let attempt_id = AttemptId::derive_pairing(&payload, SESSION_A, 0);
+    let (view_sk, spend_sk) = pairing_keys(&seed);
+    let mut ws_raw = vec![0u8; pairing_ws_len()];
+    let mut ws = carve_pairing_ws(&mut ws_raw).expect("direct forms workspace");
+    let mut expected_out = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let mut expected_ki_written = 0;
+    let expected = process_output_export_with_entropy_keys(
+        &view_sk,
+        &spend_sk,
+        &payload,
+        SESSION_A,
+        0,
+        attempt_id,
+        RequestEntropy::from_platform(root, attempt_id),
+        &mut ws,
+        &mut expected_out,
+        &mut [],
+        &mut expected_ki_written,
+        None,
+    )
+    .expect("direct forms keys consumer");
+    assert_eq!(expected_ki_written, 0);
+    assert_eq!(expected.output_count, ki_count);
+    let (out_type, emitted) = &carrier.emitted[0];
+    assert_eq!(out_type, "xmr-keyimage");
+    assert_eq!(emitted.len(), expected.written);
+    assert_eq!(
+        emitted.as_slice(),
+        &expected_out[..expected.written],
+        "shell output is byte-identical to the request-entropy keys consumer"
+    );
+}
+
+#[test]
+fn pairing_source_failure_fails_closed_and_retry_reads_fresh_entropy_once() {
+    let payload = real_cake_payload();
+    let seed = cake_seed();
+    let config = config(ShellKeys::Seed(&seed), Network::MoneroMainnet, SESSION_A);
+    let mut workspaces = Workspaces::owned();
+    let mut ki_count = 0;
+
+    let mut failed = LifecycleCarrier::request("xmr-output", &payload, [None]);
+    assert_eq!(
+        run_once_single(
+            &mut failed,
+            &config,
+            &mut workspaces.borrow(),
+            &mut ki_count,
+        ),
+        Err(ShellError::EntropyUnavailable)
+    );
+    assert_eq!(failed.fill_calls, 1);
+    assert!(failed.entropy_reads.is_empty());
+    assert_eq!(count(&failed.events, "emit"), 0);
+    assert_eq!(count(&failed.events, "sign_finished"), 0);
+
+    let fresh_root = [0x88; 32];
+    let mut retry = LifecycleCarrier::request("xmr-output", &payload, [Some(fresh_root)]);
+    assert_eq!(
+        run_once_single(&mut retry, &config, &mut workspaces.borrow(), &mut ki_count,),
+        Ok(SingleOutcome::Exchange)
+    );
+    assert_eq!(retry.fill_calls, 1);
+    assert_eq!(retry.entropy_reads, vec![fresh_root]);
+    assert_eq!(count(&retry.events, "emit"), 1);
+    assert_eq!(count(&retry.events, "sign_finished"), 0);
+}
+
+#[test]
+fn undersized_pairing_workspace_refuses_before_entropy_or_emit() {
+    let payload = real_cake_payload();
+    let seed = cake_seed();
+    let mut carrier = LifecycleCarrier::request("xmr-output", &payload, [Some([0x77; 32])]);
+    let mut owned = Workspaces::owned();
+    let mut short_sign_ws = vec![0u8; pairing_ws_len() - 1];
+    let mut spans = owned.borrow();
+    spans.sign_ws = &mut short_sign_ws;
+    let mut ki_count = 0;
+    assert_eq!(
+        run_once_single(
+            &mut carrier,
+            &config(ShellKeys::Seed(&seed), Network::MoneroMainnet, SESSION_A),
+            &mut spans,
+            &mut ki_count,
+        ),
+        Err(ShellError::Refused)
+    );
+    assert_eq!(
+        carrier.fill_calls, 0,
+        "workspace refusal precedes acquisition"
+    );
+    assert!(carrier.entropy_reads.is_empty());
+    assert_eq!(count(&carrier.events, "emit"), 0);
+    assert_eq!(count(&carrier.events, "sign_finished"), 0);
+}
+
+#[cfg(feature = "profile-keystone")]
+#[test]
+fn pairing_profile_mismatch_refuses_before_entropy_or_emit() {
+    let payload = real_cake_payload();
+    let mut session = KeySession::from_entropy(&[0x22; 32], b"").expect("public lab session");
+    shlosilo::profile::profile_bind(&mut session, shlosilo::profile::ProfileId::Keystone)
+        .expect("bind Keystone profile");
+    let mut carrier = LifecycleCarrier::request("xmr-output", &payload, [Some([0x77; 32])]);
+    let mut workspaces = Workspaces::owned();
+    let mut ki_count = 0;
+    assert_eq!(
+        run_once_single(
+            &mut carrier,
+            &config(
+                ShellKeys::Session(&session),
+                Network::MoneroMainnet,
+                SESSION_A
+            ),
+            &mut workspaces.borrow(),
+            &mut ki_count,
+        ),
+        Err(ShellError::Refused)
+    );
+    assert_eq!(
+        carrier.fill_calls, 0,
+        "profile refusal precedes acquisition"
+    );
+    assert!(carrier.entropy_reads.is_empty());
+    assert_eq!(count(&carrier.events, "emit"), 0);
+    assert_eq!(count(&carrier.events, "sign_finished"), 0);
+}
+
+#[test]
+fn malformed_pairing_payload_parses_after_entropy_without_emit() {
+    let seed = cake_seed();
+    let root = [0x77; 32];
+    let mut carrier =
+        LifecycleCarrier::request("xmr-output", b"not-an-xmr-output-export", [Some(root)]);
+    let mut workspaces = Workspaces::owned();
+    let mut ki_count = 0;
+    assert_eq!(
+        run_once_single(
+            &mut carrier,
+            &config(ShellKeys::Seed(&seed), Network::MoneroMainnet, SESSION_A),
+            &mut workspaces.borrow(),
+            &mut ki_count,
+        ),
+        Err(ShellError::Refused)
+    );
+    assert_eq!(carrier.fill_calls, 1, "forms parses only after acquisition");
+    assert_eq!(carrier.entropy_reads, vec![root]);
+    assert_eq!(count(&carrier.events, "emit"), 0);
     assert_eq!(count(&carrier.events, "sign_finished"), 0);
 }
 
