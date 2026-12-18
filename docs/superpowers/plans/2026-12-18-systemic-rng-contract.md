@@ -458,6 +458,8 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 
 **Task 2.3b-pre complete:** `shlosilo_review_attempt_id_ffi` is available for ForgeBox randomized XMR smoke and the real XMR fixture/tamper path in `tests/f1_cabi_sign_smoke.rs`. Host-sim still needs the approved internal keysource dependency and a fixed CompactSeedQR test session.
 
+**Host-sim capacity gap:** `limits/host.toml` has `c_header = 0`, while `build.rs` hardcodes the generated limits-header destination to the ForgeBox tree. Enabling the host projection would overwrite ForgeBox's header. Add pure `shlosilo_review_lines_cap_ffi()` and `shlosilo_sign_output_cap_ffi()` queries instead; host-sim uses them for exact output/review-line capacities and sizes its decoded payload buffer from the input URI length. No limits/profile change.
+
 **API-mandated expectation migration:** `sign_prepared` enforces a minimum output capacity, not the legacy exact cap. `out_cap < SIGN_OUTPUT_BUF_MAX_LEN` is `-49`; larger buffers are accepted. `transport_limits` therefore pins the below-minimum refusal and at/above-minimum acceptance instead of the legacy `cap + 1` refusal.
 
 **Steps:**
