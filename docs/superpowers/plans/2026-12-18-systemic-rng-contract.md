@@ -414,7 +414,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 ### Task 2.3b — Migrate Rust FFI tests, host-sim, and probes
 
-**Status:** Shared helper + contract 已提交 `a0767331`；reviewed attempt-id query + alias-safe payload derivation 已提交 `16d0c242`；host capacity queries + host-sim keysource/handle-chain migration 已提交 `957c9dc2`（真实 build/run 绿）。Group A/B 与 ForgeBox ETH smoke 已迁移，root all-features 1902/0/45 ignored；剩余 ForgeBox randomized XMR smoke、`f1_cabi_sign_smoke` real XMR、`review_view`/`session_review` 可迁移 FFI 测试。
+**Status:** Shared helper + contract 已提交 `a0767331`；reviewed attempt-id query + alias-safe payload derivation 已提交 `16d0c242`；host capacity queries + host-sim keysource/handle-chain migration 已提交 `957c9dc2`（真实 build/run 绿）。Group A/B、ForgeBox ETH/XMR smoke、f1 real XMR 与 review_view/session_review 已迁移；root all-features 1902/0/45 ignored，ForgeBox `build.sh no_sign` 编译/link 通过。规格审查 REQUEST_CHANGES：ForgeBox smoke stack/cleanup、KI-count guard、MFP/digest coverage、WP4 legacy caller 五项进入 Task 2.3b-fix1。
 
 **Objective:** Move every Rust/C host caller to the handle chain while legacy exports still exist.
 
@@ -450,11 +450,11 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 **Legacy-only coverage deferred to Task 2.3d (approved 2026-12-18):**
 - `tests/p002_ffi_boundary.rs`: legacy sign count/null/network/out-param/`u32::MAX` boundary tests; export coverage stays unchanged.
 - `tests/review_view.rs`: `review_ffi_rejects_xmr_types` only; the glue-mask and line/meta FFI tests still migrate to `review_open`.
-- `tests/session_review.rs`: `review_needs_key_ffi_*`, `review_session_ws_len_*`, and legacy probe/short-workspace tests tied to the old signatures; behavior-equivalent `review_open` tests still migrate.
+- `tests/session_review.rs`: `review_needs_key_ffi_*`, `review_session_ws_len_*`, and legacy probe/short-workspace tests tied to the old signatures; behavior-equivalent `review_open` tests still migrate. MFP-dependent BTC `CHANGE`-label and legacy digest out-param assertions remain legacy-only regressions; Task 2.3d must port them to a replacement API or explicitly record the semantic loss.
 - `tests/ffi_len_ceiling.rs`: `review_ffi_accepts_misaligned_workspace` only.
 - `tests/key_session_ffi.rs`: typed/session byte-parity tests and `session_sign_xmr_short_entropy_hits_misuse_guard` only.
 - `flux/keysource/tests/qr_ffi.rs`: `qr_session_sign_matches_typed_entry_byte_for_byte` only.
-- `tests/f1_cabi_sign_smoke.rs`: `f1_typed_entry_refuses_xmr_without_records` only; real-fixture/tamper coverage migrates after Task 2.3b-pre.
+- `tests/f1_cabi_sign_smoke.rs`: `f1_typed_entry_refuses_xmr_without_records` only; real-fixture/tamper coverage migrates after Task 2.3b-pre. The A2-06 bound-profile view guard remains a legacy-only regression; Task 2.3d must port it to a replacement API or explicitly record the semantic loss.
 
 **Task 2.3b-pre complete:** `shlosilo_review_attempt_id_ffi` is available for ForgeBox randomized XMR smoke and the real XMR fixture/tamper path in `tests/f1_cabi_sign_smoke.rs`. Host-sim's approved internal keysource dependency and fixed CompactSeedQR test session landed in `957c9dc2`.
 
@@ -473,6 +473,21 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 - `cargo test --offline -p shlosilo --all-features --no-fail-fast`.
 - `bash scripts/check_header.sh`.
 - Host-sim build/link/run through the repository script.
+
+### Task 2.3b-fix1 — Caller migration review remediation
+
+**Status:** In progress. Spec review `deleg_0fdf524a` returned REQUEST_CHANGES; all five findings were verified against source and the pre-migration diff.
+
+**Required fixes:**
+1. **Critical — ForgeBox smoke stack:** move the 61,440-byte decoded payload arrays out of `smoke_sign_eth_prepared` / `smoke_sign_xmr_prepared` stack frames into the existing PSRAM allocation, keep the buffer live through signing, and wipe it before freeing the allocation.
+2. **Important — ForgeBox smoke cleanup:** on multipart workspace allocation failure, close the KeySession and free `ws_raw` before returning.
+3. **Important — KI-count guard:** replace the null-attempt control in `sign_session_rejects_absurd_ki_records_count` with a real deterministic XMR attempt. The absurd count must remain `-2`; the valid-count control must reach a post-count semantic failure (`KeyImageRecordsMissing` / `-34`, or request-identity `-46` if mutation is used) and consume the attempt.
+4. **Important — review semantics/binding coverage:** preserve the MFP-dependent BTC `CHANGE`-label and legacy digest out-param assertions as explicit legacy-only regressions deferred to Task 2.3d. Handle-backed parity remains keyless and must say so; do not silently compare a keyless view as MFP coverage.
+5. **Important — f1 WP4 callers:** migrate unbound Indexed/Keyed/out-of-range view checks to the handle chain. Isolate the A2-06 bound-profile view guard as an explicit legacy-only Task 2.3d regression.
+
+**Allowed files:** `flux/forgebox/src/tasks/shlosilo_smoke_task.c`, `tests/ffi_len_ceiling.rs`, `tests/session_review.rs`, `tests/f1_cabi_sign_smoke.rs`, and this plan. Prefer no shared-helper or production API change.
+
+**Acceptance:** targeted Rust tests; BTC/ETH/XMR-only faces for touched targets; root all-features; ForgeBox `build.sh no_sign`; fmt/diff/no-panic/panic-clippy/header/keep as affected. Spec and quality re-review must both pass before commit.
 
 ### Task 2.3c — Migrate ForgeBox C product flow
 
