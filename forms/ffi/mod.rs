@@ -30,6 +30,8 @@ pub mod generator_cache_ffi;
 pub mod perf_bench_ffi;
 /// BP+ prove-phase timing FFI (device perf decomposition). See module docs.
 pub mod prove_timing_ffi;
+/// Generic ABA-safe handle workspace primitives for the Phase 2 RNG C-ABI.
+pub mod rng_handle;
 pub mod tx_phase_ffi;
 /// UR type-classification FFI (the product flow's type policy table).
 pub mod type_table_abi;

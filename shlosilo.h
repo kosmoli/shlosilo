@@ -594,6 +594,11 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 
 
 /**
+ * Required alignment for every RNG handle workspace.
+ */
+#define SHLOSILO_RNG_HANDLE_ALIGN 8
+
+/**
  * Full shlosilo version (cabi + runtime)
  */
 #define SHLOSILO_VERSION_MAJOR 0
