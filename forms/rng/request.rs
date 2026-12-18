@@ -188,6 +188,16 @@ impl<'a> ReviewedRequest<'a> {
         self.identity
     }
 
+    #[cfg(test)]
+    pub(crate) fn identity_mut(&mut self) -> &mut RequestIdentity<'a> {
+        &mut self.identity
+    }
+
+    #[cfg(test)]
+    pub(crate) fn request_digest_mut(&mut self) -> &mut RequestDigest {
+        &mut self.request_digest
+    }
+
     /// Return the one-shot attempt identifier bound to this review.
     pub fn attempt_id(&self) -> AttemptId {
         self.attempt_id
@@ -201,6 +211,14 @@ impl<'a> ReviewedRequest<'a> {
     /// Return the canonical wire-tail view bound to this review.
     pub(crate) fn tail(&self) -> TailView {
         self.tail
+    }
+
+    /// Return the borrowed seed when this review uses the C handle-backed input.
+    pub(crate) fn seed(&self) -> Option<&'a [u8; 64]> {
+        match &self.sign_input {
+            SignInput::Seed { seed } => Some(*seed),
+            SignInput::Mnemonic { .. } => None,
+        }
     }
 
     /// Consume the review and return its bound signing input.

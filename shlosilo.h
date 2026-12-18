@@ -591,6 +591,56 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  */
 #define ERR_SE_COMM -25
 
+/**
+ * Phase 2 RNG handle contract: entropy source unavailable/timed out.
+ */
+#define ERR_ENTROPY_UNAVAILABLE -41
+
+/**
+ * Phase 2 RNG handle contract: entropy source unhealthy or returned all-zero root.
+ */
+#define ERR_ENTROPY_UNHEALTHY -42
+
+/**
+ * Phase 2 RNG handle contract: null, malformed, or unknown opaque handle.
+ */
+#define ERR_HANDLE_INVALID -43
+
+/**
+ * Phase 2 RNG handle contract: one-shot handle already consumed or closed.
+ */
+#define ERR_HANDLE_CONSUMED -44
+
+/**
+ * Phase 2 RNG handle contract: stale handle generation.
+ */
+#define ERR_HANDLE_GENERATION -45
+
+/**
+ * Phase 2 RNG handle contract: reviewed request bytes/identity changed.
+ */
+#define ERR_REQUEST_IDENTITY -46
+
+/**
+ * Phase 2 RNG handle contract: review/entropy attempt IDs differ.
+ */
+#define ERR_ATTEMPT_MISMATCH -47
+
+/**
+ * Phase 2 RNG handle contract: deterministic/randomized policy mismatch.
+ */
+#define ERR_ENTROPY_REQUIREMENT -48
+
+/**
+ * Phase 2 RNG handle contract: output buffer violates the frozen policy.
+ */
+#define ERR_OUTPUT_POLICY -49
+
+/**
+ * Phase 2 RNG handle contract: callback re-entered a busy handle workspace.
+ */
+#define ERR_HANDLE_REENTRY -50
+
 
 
 /**
@@ -1061,6 +1111,26 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 typedef struct KeySession KeySession;
 
 /**
+ * Opaque C entropy-source handle. The pointer refers to the inline handle in caller workspace memory.
+ */
+typedef struct ShlosiloEntropySource ShlosiloEntropySource;
+
+/**
+ * Opaque C prepared-attempt handle. The pointer refers to the inline handle in caller workspace memory.
+ */
+typedef struct ShlosiloPreparedAttempt ShlosiloPreparedAttempt;
+
+/**
+ * Opaque C request-entropy handle. The pointer refers to the inline handle in caller workspace memory.
+ */
+typedef struct ShlosiloRequestEntropy ShlosiloRequestEntropy;
+
+/**
+ * Opaque C reviewed-request handle. The pointer refers to the inline handle in caller workspace memory.
+ */
+typedef struct ShlosiloReviewedRequest ShlosiloReviewedRequest;
+
+/**
  * The full wire-tail view for one dialect.
  */
 typedef struct TailView TailView;
@@ -1107,6 +1177,51 @@ typedef struct WalletKiRecord {
    */
   uint8_t out_pub[32];
 } WalletKiRecord;
+
+/**
+ * Carrier-staged presentation and key-source facts for one signing request.
+ */
+typedef struct ShlosiloSigningRequestContext {
+  /**
+   * Raw UR type-name bytes, valid only during `shlosilo_review_open_ffi`.
+   */
+  const uint8_t *type_tag;
+  /**
+   * Byte length of `type_tag` (maximum 64).
+   */
+  unsigned int type_tag_len;
+  /**
+   * Existing [`Network`] discriminant used only as a same-chain fallback.
+   */
+  uint8_t network_fallback;
+  /**
+   * `0` indexed, `1` keyed, `255` not applicable.
+   */
+  uint8_t tail_view;
+  /**
+   * Key-source registry discriminant committed by the request identity.
+   */
+  uint8_t key_source_id;
+  /**
+   * Optional 32-byte stable account commitment; NULL derives it from the session seed.
+   */
+  const uint8_t *account_id;
+} ShlosiloSigningRequestContext;
+
+/**
+ * A copyable handle alias: workspace identity plus its issued generation.
+ *
+ * Fields are private. The only constructor is [`HandleWorkspace::handle`].
+ *
+ * ```compile_fail
+ * use shlosilo::ffi::rng_handle::ShlosiloHandle;
+ * let _ = ShlosiloHandle { workspace: core::ptr::null_mut(), generation: 1 };
+ * ```
+ */
+typedef struct ShlosiloHandle {
+  void *workspace;
+  uint64_t generation;
+} ShlosiloHandle;
 
 
 
@@ -2381,6 +2496,255 @@ void shlosilo_bp_timing_reset(void);
  * C-ABI: read one phase's accumulated ms (0 for unknown phase).
  */
 uint32_t shlosilo_bp_timing_phase(uint8_t phase);
+
+/**
+ * Required caller-workspace bytes for one entropy source.
+ */
+unsigned int shlosilo_entropy_source_ws_len(void);
+
+/**
+ * Required caller-workspace bytes for one request-entropy handle.
+ */
+unsigned int shlosilo_request_entropy_ws_len(void);
+
+/**
+ * Required review-handle workspace bytes for a known signing type.
+ *
+ * Returns zero for an unknown type or a chain disabled in this build.
+ *
+ * # Safety
+ *
+ * `type_name` must be NUL-terminated with the NUL inside 65 readable bytes.
+ */
+unsigned int shlosilo_review_handle_ws_len(const char *type_name);
+
+/**
+ * Required caller-workspace bytes for one prepared attempt.
+ */
+unsigned int shlosilo_attempt_ws_len(void);
+
+/**
+ * Open a retryable entropy source without invoking its callback.
+ *
+ * # Safety
+ *
+ * `ws` must be zero-initialized before first use, contain `ws_len` writable,
+ * 8-byte-aligned bytes, and remain live and unaliased until close. After first
+ * use its bytes are opaque and may only be reused through the handle API.
+ * `out_source` must be writable and non-overlapping with `ws`.
+ */
+int shlosilo_entropy_source_open_ffi(uint8_t *ws,
+                                     unsigned int ws_len,
+                                     int (*fill)(uint8_t*, unsigned int, void*),
+                                     void *ctx,
+                                     struct ShlosiloEntropySource **out_source);
+
+/**
+ * Close an entropy source and clear the caller's handle slot first.
+ *
+ * # Safety
+ *
+ * `source` must be a writable handle slot that does not overlap the source
+ * workspace. A non-NULL incoming handle must be live and point into its
+ * original source workspace.
+ */
+int shlosilo_entropy_source_close_ffi(struct ShlosiloEntropySource **source);
+
+/**
+ * Acquire one 32-byte request-bound entropy capability.
+ *
+ * The callback is invoked exactly once. Source failure leaves the source
+ * retryable; request entropy is one-shot.
+ *
+ * # Safety
+ *
+ * `source` must be a live source handle, `attempt_id` 32 readable bytes, and
+ * `ws` `ws_len` writable, 8-byte-aligned bytes. `ws` must be zero-initialized
+ * before first use and remain live and unaliased until close; after first use
+ * its bytes are opaque and may only be reused through the handle API.
+ * `out_entropy` must be writable and non-overlapping with `ws`, `attempt_id`,
+ * and the source workspace. The source workspace must remain live and
+ * immutable while its handle lives.
+ */
+int shlosilo_request_entropy_acquire_ffi(struct ShlosiloEntropySource *source,
+                                         const uint8_t *attempt_id,
+                                         uint8_t *ws,
+                                         unsigned int ws_len,
+                                         struct ShlosiloRequestEntropy **out_entropy);
+
+/**
+ * Close a one-shot request-entropy handle and clear the caller's slot first.
+ *
+ * # Safety
+ *
+ * `entropy` must be a writable handle slot that does not overlap the
+ * request-entropy workspace. A non-NULL incoming handle must be live and point
+ * into its original request-entropy workspace.
+ */
+int shlosilo_request_entropy_close_ffi(struct ShlosiloRequestEntropy **entropy);
+
+/**
+ * Open a reviewed request and publish its exact review lines/flags atomically.
+ *
+ * # Safety
+ *
+ * `session`, `request`, `context`, `session_id`, `ws`, `out_lines`, and all
+ * non-NULL out-params must be live for their stated ranges. `ws` must be
+ * zero-initialized before first use, contain `ws_len` writable, 8-byte-aligned
+ * bytes, and remain live and unaliased until consume/close; after first use its
+ * bytes are opaque and may only be reused through the handle API. Request,
+ * session, and workspace bytes must stay live and immutable for the handle
+ * lifetime. `context.type_tag` is copied during this call and need not outlive
+ * it. All pointer/out-param ranges must be non-overlapping, especially
+ * `out_lines` versus `ws`, `context`, and `request`.
+ */
+int shlosilo_review_open_ffi(const struct KeySession *session,
+                             const uint8_t *request,
+                             unsigned int request_len,
+                             const struct ShlosiloSigningRequestContext *context,
+                             const uint8_t *session_id,
+                             uint64_t attempt_nonce,
+                             uint8_t *ws,
+                             unsigned int ws_len,
+                             uint8_t *out_lines,
+                             unsigned int out_lines_len,
+                             unsigned int *out_used,
+                             unsigned int *out_line_count,
+                             unsigned int *out_flags,
+                             unsigned int *out_in_out,
+                             uint64_t *out_break_mask,
+                             struct ShlosiloReviewedRequest **out_review);
+
+/**
+ * Close a reviewed-request handle and clear the caller's slot first.
+ *
+ * # Safety
+ *
+ * `reviewed` must be a writable handle slot that does not overlap the review
+ * workspace. A non-NULL incoming handle must be live and point into its
+ * original review workspace.
+ */
+int shlosilo_review_close_ffi(struct ShlosiloReviewedRequest **reviewed);
+
+/**
+ * Return the reviewed request's entropy requirement: 0 None, 1 Once.
+ *
+ * # Safety
+ *
+ * `reviewed` must be a live reviewed-request handle or NULL.
+ */
+int shlosilo_review_entropy_requirement_ffi(const struct ShlosiloReviewedRequest *reviewed);
+
+/**
+ * Consume a review and optional entropy into a one-shot prepared attempt.
+ *
+ * # Safety
+ *
+ * Handles must be live and `ws` must contain `ws_len` writable, 8-byte-aligned
+ * bytes. `ws` must be zero-initialized before first use and remain live and
+ * unaliased until sign/close; after first use its bytes are opaque and may only
+ * be reused through the handle API. `out_attempt` must be writable and
+ * non-overlapping with `ws` or either input workspace. After successful
+ * preparation the review/entropy workspaces may be freed; request/session and
+ * the attempt workspace must remain live and immutable until sign/close. All
+ * pointer/out-param ranges must be non-overlapping.
+ */
+int shlosilo_attempt_prepare_ffi(struct ShlosiloReviewedRequest *reviewed,
+                                 struct ShlosiloRequestEntropy *entropy,
+                                 uint8_t *ws,
+                                 unsigned int ws_len,
+                                 struct ShlosiloPreparedAttempt **out_attempt);
+
+/**
+ * Close a prepared-attempt handle and clear the caller's slot first.
+ *
+ * # Safety
+ *
+ * `attempt` must be a writable handle slot that does not overlap the attempt
+ * workspace. A non-NULL incoming handle must be live and point into its
+ * original attempt workspace.
+ */
+int shlosilo_attempt_close_ffi(struct ShlosiloPreparedAttempt **attempt);
+
+/**
+ * Sign one prepared attempt, consuming it on every actual signing outcome.
+ *
+ * `ws == NULL` is a pure capacity probe. Workspace under-capacity and output
+ * policy failures leave the attempt retryable; actual signing consumes it.
+ *
+ * # Safety
+ *
+ * `attempt` must be live unless probing. Its caller-owned workspace must be
+ * 8-byte-aligned, live, unaliased, and immutable for this call; after first use
+ * its bytes are opaque and may only be reused through the handle API. The
+ * request and session borrowed by the attempt must remain live and immutable
+ * until sign/close. `out_len` is required and caller-writable; `out`, `ws`,
+ * `scratch`, and the optional KI record range must be valid for their stated
+ * capacities. `ws` must be zero-initialized before first use and remain live
+ * and unaliased for the call. Every pointer and out-param range must be
+ * non-overlapping, including read-only KI records versus `out`, `ws`, and
+ * `scratch`, and the attempt/request/session ranges versus all writable ranges.
+ */
+int shlosilo_sign_prepared_ffi(struct ShlosiloPreparedAttempt *attempt,
+                               const struct WalletKiRecord *ki_records,
+                               unsigned int ki_records_len,
+                               uint8_t *out,
+                               unsigned int out_cap,
+                               unsigned int *out_len,
+                               uint8_t *ws,
+                               unsigned int ws_len,
+                               uint8_t *scratch,
+                               unsigned int scratch_len);
+
+/**
+ * Derive the canonical pairing attempt ID without consuming entropy.
+ *
+ * # Safety
+ *
+ * `payload`, `session_id`, and `out_attempt_id` must be valid for their stated
+ * ranges. Every pointer range must be non-overlapping; in particular,
+ * `out_attempt_id` must be disjoint from both `payload` and `session_id`.
+ */
+int shlosilo_pairing_attempt_id_ffi(const uint8_t *payload,
+                                    unsigned int payload_len,
+                                    const uint8_t *session_id,
+                                    uint64_t attempt_nonce,
+                                    uint8_t *out_attempt_id);
+
+#if defined(SHLOSILO_CHAIN_XMR)
+/**
+ * Consume request entropy and perform the session-bound XMR pairing receive leg.
+ *
+ * # Safety
+ *
+ * All pointer/length pairs must be valid for their stated ranges. `out_len`
+ * and `ki_records_actual` are required and caller-writable. The entropy handle
+ * and its caller-owned workspace must be live, 8-byte-aligned, unaliased, and
+ * immutable for this call. `ws` must be zero-initialized before first use and
+ * remain live and unaliased for the call; after first use its bytes are opaque
+ * and may only be reused through the handle API. Every pointer and out-param
+ * range must be non-overlapping, including read-only `payload`, `session_id`,
+ * `expected_attempt_id`, and `session` versus `out`, `ki_records_out`, `ws`, and
+ * the entropy workspace, as well as all writable ranges versus each other.
+ * `ws == NULL` is a pure probe. Request entropy is consumed on every actual
+ * pairing outcome.
+ */
+int shlosilo_xmr_pairing_prepared_ffi(const struct KeySession *session,
+                                      const uint8_t *payload,
+                                      unsigned int payload_len,
+                                      const uint8_t *session_id,
+                                      uint64_t attempt_nonce,
+                                      const uint8_t *expected_attempt_id,
+                                      struct ShlosiloRequestEntropy *entropy,
+                                      uint8_t *out,
+                                      unsigned int out_cap,
+                                      unsigned int *out_len,
+                                      uint8_t *ws,
+                                      unsigned int ws_len,
+                                      struct WalletKiRecord *ki_records_out,
+                                      unsigned int ki_records_cap,
+                                      unsigned int *ki_records_actual);
+#endif
 
 /**
  * C-ABI: register the millisecond clock for tx-phase timing.

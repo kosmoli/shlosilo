@@ -21,6 +21,7 @@
 //! entry points.
 
 use core::cell::UnsafeCell;
+use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
 use core::ptr;
@@ -96,14 +97,14 @@ pub struct WorkspaceLayout {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShlosiloHandle {
-    workspace: *mut u8,
+    workspace: *mut c_void,
     generation: u64,
 }
 
 impl ShlosiloHandle {
     /// Workspace pointer stored in this handle value.
     pub const fn workspace_ptr(self) -> *mut u8 {
-        self.workspace
+        self.workspace.cast::<u8>()
     }
 
     /// Generation issued to this handle value.
@@ -176,6 +177,99 @@ impl<T> Drop for PayloadDropGuard<'_, '_, T> {
         header.state = self.state as u8;
         unsafe { ptr::write_volatile(workspace.cast::<HandleHeader>(), header) };
         self.ws.payload_initialized = false;
+    }
+}
+
+/// Unwind-safe full-tail cleanup for a failed capability workspace.
+///
+/// The guard never calls user code. It wipes every byte after the inline
+/// `ShlosiloHandle`, restores that non-secret handle from the guard's own
+/// workspace identity/generation, and transitions the header to `Failed`.
+struct CapabilityFailureGuard<'a, 'b, T> {
+    ws: &'b mut HandleWorkspace<'a, T>,
+    ws_len: usize,
+}
+
+impl<'a, 'b, T> CapabilityFailureGuard<'a, 'b, T> {
+    fn new(ws: &'b mut HandleWorkspace<'a, T>, ws_len: usize) -> Self {
+        Self { ws, ws_len }
+    }
+}
+
+impl<T> Drop for CapabilityFailureGuard<'_, '_, T> {
+    fn drop(&mut self) {
+        let layout = HandleWorkspace::<T>::layout();
+        let workspace = self.ws.workspace_ptr();
+        // SAFETY: fail_capability validated the full workspace length and
+        // alignment before constructing this guard.
+        unsafe { zeroize_payload_after_handle_raw(workspace, layout, self.ws_len) };
+        let handle = ShlosiloHandle {
+            workspace: workspace.cast::<c_void>(),
+            generation: self.ws.generation,
+        };
+        // SAFETY: validation established the inline-handle slot and alignment.
+        unsafe {
+            ptr::write_volatile(
+                workspace
+                    .add(layout.payload_offset)
+                    .cast::<ShlosiloHandle>(),
+                handle,
+            )
+        };
+        // SAFETY: the validated header remains live and unaliased.
+        let mut header = unsafe { ptr::read(workspace.cast::<HandleHeader>()) };
+        header.reserved2 = 0;
+        header.state = HandleState::Failed as u8;
+        unsafe { ptr::write_volatile(workspace.cast::<HandleHeader>(), header) };
+        self.ws.payload_initialized = false;
+    }
+}
+
+/// Unwind-safe full-tail cleanup after a capability payload has been dropped.
+///
+/// The guard never calls user code. It preserves the non-secret inline handle,
+/// volatile-wipes every later byte through the validated workspace length, and
+/// transitions the header to `Consumed`.
+struct CapabilityConsumeGuard {
+    workspace: *mut u8,
+    layout: WorkspaceLayout,
+    ws_len: usize,
+    generation: u64,
+}
+
+impl CapabilityConsumeGuard {
+    fn new(workspace: *mut u8, layout: WorkspaceLayout, ws_len: usize, generation: u64) -> Self {
+        Self {
+            workspace,
+            layout,
+            ws_len,
+            generation,
+        }
+    }
+}
+
+impl Drop for CapabilityConsumeGuard {
+    fn drop(&mut self) {
+        // SAFETY: the guard is constructed only after full typed validation.
+        unsafe { zeroize_payload_after_handle_raw(self.workspace, self.layout, self.ws_len) };
+        let handle = ShlosiloHandle {
+            workspace: self.workspace.cast::<c_void>(),
+            generation: self.generation,
+        };
+        // SAFETY: validation established the inline-handle slot and alignment.
+        unsafe {
+            ptr::write_volatile(
+                self.workspace
+                    .add(self.layout.payload_offset)
+                    .cast::<ShlosiloHandle>(),
+                handle,
+            )
+        };
+        // SAFETY: the validated header remains live and unaliased.
+        let mut header = unsafe { ptr::read(self.workspace.cast::<HandleHeader>()) };
+        header.reserved2 = 0;
+        header.state = HandleState::Consumed as u8;
+        unsafe { ptr::write_volatile(self.workspace.cast::<HandleHeader>(), header) };
     }
 }
 
@@ -306,9 +400,17 @@ impl<'a, T> HandleWorkspace<'a, T> {
     /// Copy this workspace's capability. Validation happens when the alias is used.
     pub fn handle(&mut self) -> ShlosiloHandle {
         ShlosiloHandle {
-            workspace: self.workspace_ptr(),
+            workspace: self.workspace_ptr().cast::<c_void>(),
             generation: self.generation,
         }
+    }
+
+    /// Stable raw workspace pointer for disjoint regions carved by the C-ABI.
+    ///
+    /// The pointer comes from the guard's `UnsafeCell`; callers must preserve
+    /// the workspace's liveness, alignment, and exclusivity preconditions.
+    pub(crate) fn workspace_ptr_raw(&self) -> *mut u8 {
+        self.workspace_ptr()
     }
 
     /// Validate an alias against this guard and the requested capability kind.
@@ -316,7 +418,7 @@ impl<'a, T> HandleWorkspace<'a, T> {
     /// A foreign workspace pointer is rejected without dereferencing it; safe
     /// code cannot prove that a foreign pointer's allocation is live or long enough.
     pub fn validate(&self, handle: ShlosiloHandle, kind: HandleKind) -> Result<(), HandleError> {
-        if !ptr::eq(handle.workspace as *const u8, self.workspace_ptr())
+        if !ptr::eq(handle.workspace.cast::<u8>(), self.workspace_ptr())
             || handle.generation != self.generation
         {
             return Err(HandleError::GenerationMismatch);
@@ -401,6 +503,59 @@ impl<'a, T> HandleWorkspace<'a, T> {
     /// Zeroize the payload and transition to `Failed`.
     pub fn fail(&mut self) -> Result<(), HandleError> {
         self.finish(HandleState::Failed)
+    }
+
+    /// Fail a capability workspace and volatile-wipe its full validated tail.
+    ///
+    /// The initialized payload, if any, is moved out and dropped before the
+    /// wipe. Cleanup is unwind-safe: a panicking destructor still leaves the
+    /// header `Failed` and every byte after the inline handle zeroed. The
+    /// non-secret inline handle is restored from this guard's workspace and
+    /// generation so aliases continue to diagnose `Failed` rather than a null
+    /// workspace. An uninitialized payload is never read or dropped.
+    ///
+    /// `ws_len` must cover the complete capability workspace, including any
+    /// copied tag or scratch tail, and must not exceed the allocation length
+    /// originally borrowed by this guard.
+    ///
+    /// # Safety
+    ///
+    /// `T` must be a capability payload type with an aligned `ShlosiloHandle`
+    /// at offset 0. The payload may be uninitialized; if it is initialized,
+    /// this method moves and drops it exactly once before wiping. The caller
+    /// must guarantee the full workspace length, liveness, and exclusivity.
+    /// This method may write the preserved inline handle and volatile-wipe
+    /// the full workspace tail.
+    ///
+    /// ```compile_fail
+    /// use shlosilo::ffi::rng_handle::{HandleKind, HandleWorkspace};
+    /// let mut ws = [0u8; 128];
+    /// let mut guard = HandleWorkspace::<u8>::open(&mut ws, HandleKind::Source).unwrap();
+    /// let _ = guard.fail_capability(128);
+    /// ```
+    pub unsafe fn fail_capability(&mut self, ws_len: usize) -> Result<(), HandleError> {
+        self.validate_active(self.kind)?;
+        let layout = Self::layout();
+        let handle_end = layout
+            .payload_offset
+            .checked_add(size_of::<ShlosiloHandle>())
+            .ok_or(HandleError::Capacity)?;
+        if ws_len < layout.total || ws_len < handle_end || ws_len > self.len {
+            return Err(HandleError::Capacity);
+        }
+        let workspace = self.workspace_ptr();
+        if !(workspace as usize)
+            .checked_add(layout.payload_offset)
+            .is_some_and(|payload| payload.is_multiple_of(align_of::<ShlosiloHandle>()))
+        {
+            return Err(HandleError::Alignment);
+        }
+        let old = self.take_payload();
+        let _guard = CapabilityFailureGuard::new(self, ws_len);
+        if let Some(old) = old {
+            drop(old);
+        }
+        Ok(())
     }
 
     /// Zeroize the payload and make the workspace terminally poisoned. This is
@@ -543,6 +698,22 @@ pub unsafe fn validate_handle_raw<T>(
     kind: HandleKind,
     generation: u64,
 ) -> Result<(), HandleError> {
+    unsafe {
+        validate_handle_identity_raw::<T>(workspace, ws_len, kind, generation, false).map(|_| ())
+    }
+}
+
+/// Validate typed handle identity while optionally permitting the busy bit.
+///
+/// Returns the frozen header value so busy helpers can update only `reserved2`
+/// bit 0 without forming a reference into caller-owned workspace memory.
+unsafe fn validate_handle_identity_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+    allow_busy: bool,
+) -> Result<HandleHeader, HandleError> {
     if workspace.is_null() {
         return Err(HandleError::NullWorkspace);
     }
@@ -572,7 +743,7 @@ pub unsafe fn validate_handle_raw<T>(
     if header.generation != generation {
         return Err(HandleError::GenerationMismatch);
     }
-    if header.reserved2 & BUSY_FLAG != 0 {
+    if !allow_busy && header.reserved2 & BUSY_FLAG != 0 {
         return Err(HandleError::Reentry);
     }
     let layout = HandleWorkspace::<T>::layout();
@@ -586,10 +757,118 @@ pub unsafe fn validate_handle_raw<T>(
     if header.payload_len as usize != size_of::<T>() {
         return Err(HandleError::BadMagic);
     }
+    Ok(header)
+}
+
+/// Set the busy/re-entry bit after typed raw validation.
+///
+/// Only `reserved2` bit 0 changes; every other header field and the payload are
+/// preserved. A second set is rejected as [`HandleError::Reentry`].
+///
+/// # Safety
+///
+/// `workspace` must be live, uniquely borrowed, aligned, and at least `ws_len`
+/// bytes for the whole call. `T` must match the initialized payload layout.
+pub unsafe fn set_handle_busy_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+) -> Result<(), HandleError> {
+    // SAFETY: the caller guarantees the raw workspace contract.
+    let mut header =
+        unsafe { validate_handle_identity_raw::<T>(workspace, ws_len, kind, generation, true)? };
+    if header.reserved2 & BUSY_FLAG != 0 {
+        return Err(HandleError::Reentry);
+    }
+    header.reserved2 |= BUSY_FLAG;
+    // SAFETY: typed validation established alignment, capacity, and identity.
+    unsafe { ptr::write_volatile(workspace.cast::<HandleHeader>(), header) };
     Ok(())
 }
 
-/// Clear a pointer-to-handle out-slot, then validate and close its incoming handle.
+/// Clear the busy/re-entry bit after typed raw validation.
+///
+/// Only `reserved2` bit 0 changes; every other header field and the payload are
+/// preserved. Clearing an already-clear bit is idempotent.
+///
+/// # Safety
+///
+/// `workspace` must be live, uniquely borrowed, aligned, and at least `ws_len`
+/// bytes for the whole call. `T` must match the initialized payload layout.
+pub unsafe fn clear_handle_busy_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+) -> Result<(), HandleError> {
+    // SAFETY: the caller guarantees the raw workspace contract.
+    let mut header =
+        unsafe { validate_handle_identity_raw::<T>(workspace, ws_len, kind, generation, true)? };
+    header.reserved2 &= !BUSY_FLAG;
+    // SAFETY: typed validation established alignment, capacity, and identity.
+    unsafe { ptr::write_volatile(workspace.cast::<HandleHeader>(), header) };
+    Ok(())
+}
+
+/// Move a typed payload out of a raw handle workspace.
+///
+/// The payload is moved with `ptr::read`, the vacated bytes are volatile-wiped,
+/// and the header transitions to [`HandleState::Consumed`]. The moved value is
+/// not dropped. Every alias is rejected after the transition.
+///
+/// # Safety
+///
+/// `workspace` must be live, uniquely borrowed, aligned, and at least `ws_len`
+/// bytes for the whole call. `T` must match the initialized payload layout and
+/// the caller must not drop or otherwise access the vacated value.
+pub unsafe fn take_handle_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+) -> Result<T, HandleError> {
+    // SAFETY: the caller guarantees the raw workspace contract.
+    unsafe { validate_handle_raw::<T>(workspace, ws_len, kind, generation)? };
+    let layout = HandleWorkspace::<T>::layout();
+    let payload = unsafe { workspace.add(layout.payload_offset).cast::<T>() };
+    // SAFETY: validation established an aligned, live, initialized T slot and
+    // the caller guarantees exclusive access for the whole operation.
+    let moved = unsafe { ptr::read(payload) };
+    // SAFETY: the slot remains live and is no longer owned by the workspace.
+    unsafe { zeroize_payload_raw(workspace, layout) };
+    // SAFETY: validation established header identity, alignment, and capacity.
+    let mut header = unsafe { ptr::read(workspace.cast::<HandleHeader>()) };
+    header.reserved2 = 0;
+    header.state = HandleState::Consumed as u8;
+    // SAFETY: the workspace remains live and uniquely borrowed.
+    unsafe { ptr::write_volatile(workspace.cast::<HandleHeader>(), header) };
+    Ok(moved)
+}
+
+/// Consume a raw handle workspace and drop its moved payload exactly once.
+///
+/// The header is transitioned before the destructor runs, so a panicking
+/// destructor cannot make a retry double-drop the payload.
+///
+/// # Safety
+///
+/// `workspace` must be live, uniquely borrowed, aligned, and at least `ws_len`
+/// bytes for the whole call. `T` must match the initialized payload layout.
+pub unsafe fn consume_handle_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+) -> Result<(), HandleError> {
+    // SAFETY: the caller guarantees the raw workspace contract; take performs
+    // validation and transitions to Consumed before returning ownership.
+    let moved = unsafe { take_handle_raw::<T>(workspace, ws_len, kind, generation)? };
+    drop(moved);
+    Ok(())
+}
+
+/// Close a pointer-to-handle out-slot, then validate and close its incoming handle.
 ///
 /// The slot is set to NULL before any incoming-handle validation. On success the
 /// payload is volatile-wiped and the workspace transitions to `Closed`.
@@ -617,11 +896,14 @@ pub unsafe fn close_handle_slot<T>(
     if handle_ptr.is_null() {
         return Err(HandleError::NullWorkspace);
     }
+    if !(handle_ptr as usize).is_multiple_of(align_of::<ShlosiloHandle>()) {
+        return Err(HandleError::NullWorkspace);
+    }
     // SAFETY: the caller guarantees that the incoming handle pointer is live,
     // aligned, and uniquely borrowed for this call.
     let handle = unsafe { *handle_ptr };
 
-    let workspace = handle.workspace;
+    let workspace = handle.workspace.cast::<u8>();
     if workspace.is_null() {
         return Err(HandleError::NullWorkspace);
     }
@@ -639,6 +921,175 @@ pub unsafe fn close_handle_slot<T>(
     header.state = HandleState::Closed as u8;
     unsafe { ptr::write_volatile(workspace.cast::<HandleHeader>(), header) };
     Ok(())
+}
+
+/// Close a C capability payload while preserving its inline handle value.
+///
+/// C opaque handles point at a `ShlosiloHandle` stored as the first field of a
+/// `#[repr(C)]` payload. Preserving that non-secret value lets stale/consumed
+/// aliases still validate the workspace header and report `Consumed`/`Closed`
+/// instead of degenerating into a null-handle error. All bytes after the handle
+/// through `ws_len` are volatile-wiped; no destructor is run.
+///
+/// # Safety
+///
+/// `slot` must be writable and non-overlapping. A non-NULL incoming handle must
+/// be live and point into a workspace whose payload `T` starts with a
+/// `ShlosiloHandle` field. `T` must not require a destructor for zeroization.
+pub unsafe fn close_handle_capability_slot<T>(
+    slot: *mut *mut ShlosiloHandle,
+    ws_len: usize,
+    kind: HandleKind,
+) -> Result<(), HandleError> {
+    if slot.is_null() {
+        return Err(HandleError::NullWorkspace);
+    }
+    // SAFETY: the caller guarantees a writable, non-overlapping slot.
+    let handle_ptr = unsafe { *slot };
+    // Clear first: stale, malformed, and NULL incoming handles all leave NULL.
+    unsafe { *slot = ptr::null_mut() };
+    if handle_ptr.is_null() {
+        return Err(HandleError::NullWorkspace);
+    }
+    if !(handle_ptr as usize).is_multiple_of(align_of::<ShlosiloHandle>()) {
+        return Err(HandleError::NullWorkspace);
+    }
+    // SAFETY: the caller guarantees the incoming handle pointer is live.
+    let handle = unsafe { *handle_ptr };
+    // SAFETY: the caller guarantees the workspace allocation is live and `T`
+    // matches the capability payload layout.
+    unsafe {
+        close_handle_capability_raw::<T>(
+            handle.workspace.cast::<u8>(),
+            ws_len,
+            kind,
+            handle.generation(),
+        )
+    }
+}
+
+/// Validate and close a capability workspace without touching an out-slot.
+///
+/// The inline handle value is preserved for alias diagnostics; every byte after
+/// it through `ws_len` is volatile-wiped and the header becomes `Closed`.
+///
+/// # Safety
+///
+/// `workspace` must be live, uniquely borrowed, aligned, and at least `ws_len`
+/// bytes. Payload `T` must start with a `ShlosiloHandle` field and be initialized.
+pub unsafe fn close_handle_capability_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+) -> Result<(), HandleError> {
+    // SAFETY: the caller guarantees the raw workspace contract.
+    unsafe { validate_handle_raw::<T>(workspace, ws_len, kind, generation)? };
+    let layout = HandleWorkspace::<T>::layout();
+    // SAFETY: validation established capacity/alignment; wipe the full tail.
+    unsafe { zeroize_payload_after_handle_raw(workspace, layout, ws_len) };
+    // SAFETY: validation established header identity and capacity.
+    let mut header = unsafe { ptr::read(workspace.cast::<HandleHeader>()) };
+    header.reserved2 = 0;
+    header.state = HandleState::Closed as u8;
+    // SAFETY: the workspace remains live and uniquely borrowed.
+    unsafe { ptr::write_volatile(workspace.cast::<HandleHeader>(), header) };
+    Ok(())
+}
+
+/// Move a C capability payload out while preserving its inline handle value.
+///
+/// This is the capability-payload counterpart to [`take_handle_raw`]: the moved
+/// value is not dropped, bytes after the first `ShlosiloHandle` are volatile-
+/// wiped, and the workspace becomes `Consumed`. The preserved handle lets
+/// aliases report the frozen consumed/stale-generation errors.
+///
+/// # Safety
+///
+/// `workspace` must be live, uniquely borrowed, aligned, and at least `ws_len`
+/// bytes. Payload `T` must start with a `ShlosiloHandle` field and be initialized.
+/// `T` must not borrow any byte in the workspace tail that this call wipes. If it
+/// does, first rebind the payload to stable storage outside that tail; otherwise
+/// the returned value would contain invalidated references. The caller must not
+/// drop or otherwise access the vacated value.
+pub unsafe fn take_handle_capability_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+) -> Result<T, HandleError> {
+    // SAFETY: the caller guarantees the raw workspace contract.
+    unsafe { validate_handle_raw::<T>(workspace, ws_len, kind, generation)? };
+    let layout = HandleWorkspace::<T>::layout();
+    let payload = unsafe { workspace.add(layout.payload_offset).cast::<T>() };
+    // SAFETY: validation established an aligned, live, initialized T slot. The
+    // capability contract pins a ShlosiloHandle as T's first field.
+    let preserved_handle = unsafe { ptr::read(payload.cast::<ShlosiloHandle>()) };
+    // SAFETY: the caller guarantees exclusive access for the whole operation.
+    let moved = unsafe { ptr::read(payload) };
+    // SAFETY: the slot remains live; wipe every byte after the inline handle.
+    unsafe { zeroize_payload_after_handle_raw(workspace, layout, ws_len) };
+    // SAFETY: the payload starts with an aligned ShlosiloHandle field.
+    unsafe { ptr::write_volatile(payload.cast::<ShlosiloHandle>(), preserved_handle) };
+    // SAFETY: validation established header identity, alignment, and capacity.
+    let mut header = unsafe { ptr::read(workspace.cast::<HandleHeader>()) };
+    header.reserved2 = 0;
+    header.state = HandleState::Consumed as u8;
+    unsafe { ptr::write_volatile(workspace.cast::<HandleHeader>(), header) };
+    Ok(moved)
+}
+
+/// Discard a C capability payload, dropping it before the full-tail wipe.
+///
+/// This is the failure-path counterpart to [`take_handle_capability_raw`]. The
+/// initialized payload is moved with `ptr::read` and dropped while every borrow
+/// it contains is still valid. Only then does an unwind-safe guard preserve the
+/// inline handle, volatile-wipe the complete validated tail, and transition the
+/// header to [`HandleState::Consumed`]. No payload value is returned, so a
+/// destructor can safely observe borrows into the workspace during destruction.
+///
+/// # Safety
+///
+/// `workspace` must be live, uniquely borrowed, aligned, and at least `ws_len`
+/// bytes. Payload `T` must start with a `ShlosiloHandle` field and be initialized.
+/// The caller must guarantee that no alias is used concurrently. A panicking
+/// destructor still leaves the workspace consumed and fully wiped.
+pub unsafe fn discard_handle_capability_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+) -> Result<(), HandleError> {
+    // SAFETY: the caller guarantees the raw workspace contract.
+    unsafe { validate_handle_raw::<T>(workspace, ws_len, kind, generation)? };
+    let layout = HandleWorkspace::<T>::layout();
+    let payload = unsafe { workspace.add(layout.payload_offset).cast::<T>() };
+    // SAFETY: validation established an aligned, live, initialized T slot. The
+    // capability contract pins a ShlosiloHandle as T's first field.
+    let moved = unsafe { ptr::read(payload) };
+    let _guard = CapabilityConsumeGuard::new(workspace, layout, ws_len, generation);
+    drop(moved);
+    Ok(())
+}
+
+/// Consume a C capability payload and drop its moved value exactly once.
+///
+/// The payload is dropped before the full-tail wipe, so payloads that borrow the
+/// tail remain valid through destruction. The header is transitioned by an
+/// unwind-safe guard after the destructor starts.
+///
+/// # Safety
+///
+/// Same workspace/payload contract as [`discard_handle_capability_raw`].
+pub unsafe fn consume_handle_capability_raw<T>(
+    workspace: *mut u8,
+    ws_len: usize,
+    kind: HandleKind,
+    generation: u64,
+) -> Result<(), HandleError> {
+    // SAFETY: the caller guarantees the capability payload contract; discard
+    // drops before wiping and guards cleanup against destructor panic.
+    unsafe { discard_handle_capability_raw::<T>(workspace, ws_len, kind, generation) }
 }
 
 fn align_up(value: usize, align: usize) -> usize {
@@ -678,6 +1129,24 @@ fn validate_occupied_state(state: u8) -> Result<(), HandleError> {
 unsafe fn zeroize_payload_raw(workspace: *mut u8, layout: WorkspaceLayout) {
     let len = layout.total - layout.payload_offset;
     let mut cursor = unsafe { workspace.add(layout.payload_offset) };
+    for _ in 0..len {
+        // SAFETY: the caller validated the allocation, alignment, and layout.
+        unsafe { ptr::write_volatile(cursor, 0) };
+        cursor = unsafe { cursor.add(1) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+unsafe fn zeroize_payload_after_handle_raw(
+    workspace: *mut u8,
+    layout: WorkspaceLayout,
+    ws_len: usize,
+) {
+    let start = layout
+        .payload_offset
+        .saturating_add(size_of::<ShlosiloHandle>());
+    let len = ws_len.saturating_sub(start);
+    let mut cursor = unsafe { workspace.add(start) };
     for _ in 0..len {
         // SAFETY: the caller validated the allocation, alignment, and layout.
         unsafe { ptr::write_volatile(cursor, 0) };

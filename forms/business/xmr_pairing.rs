@@ -23,6 +23,8 @@ use crate::chain::xmr::key_image_export::{
 };
 use crate::chain::xmr::output_export::{ExportedTransferDetail, KEY_IMAGE_RECORD_LEN};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
+use crate::rng::identity::{AttemptId, SessionIdentity};
+use crate::rng::request::RequestEntropy;
 use crate::types::key_session::KeySession;
 
 /// Worst-case wire size of one parsed detail record: the output/tx pubkeys and
@@ -394,6 +396,75 @@ pub fn process_output_export_session<R: RngCore + CryptoRng>(
         ki_written,
         trace,
     )
+}
+
+/// Failure of the request-entropy-bound pairing consumer.
+#[derive(Debug)]
+pub enum PairingEntropyError {
+    /// The payload/session/nonce derivation or the entropy handle binding did
+    /// not match the caller's expected attempt ID.
+    AttemptMismatch {
+        /// Attempt ID derived from the exact pairing context.
+        expected: AttemptId,
+        /// Attempt ID carried by the supplied request entropy.
+        actual: AttemptId,
+    },
+    /// The underlying export/pairing operation failed.
+    Business(ShlosiloError),
+}
+
+impl From<ShlosiloError> for PairingEntropyError {
+    fn from(error: ShlosiloError) -> Self {
+        Self::Business(error)
+    }
+}
+
+impl From<crate::chain::xmr::signing_rng::RngSeedError> for PairingEntropyError {
+    fn from(error: crate::chain::xmr::signing_rng::RngSeedError) -> Self {
+        Self::Business(ShlosiloError::from(error))
+    }
+}
+
+/// Session-bound pairing consumer for one request-bound entropy capability.
+///
+/// Forms owns the pairing attempt-id derivation and export RNG context. The
+/// caller supplies only the exact payload/session/nonce and a [`RequestEntropy`]
+/// handle value; its raw root never crosses the C ABI. The entropy is consumed
+/// on entry, including mismatch and business-failure paths.
+#[allow(clippy::too_many_arguments)] // frozen pairing context + caller storage
+pub fn process_output_export_with_entropy(
+    session: &KeySession,
+    payload: &[u8],
+    session_identity: SessionIdentity,
+    attempt_nonce: u64,
+    expected_attempt_id: AttemptId,
+    entropy: RequestEntropy,
+    ws: &mut PairingWs<'_>,
+    out: &mut [u8],
+    ki_out: &mut [crate::business::sign::WalletKiRecord],
+    ki_written: &mut usize,
+    trace: crate::types::phase_trace::PhaseTrace,
+) -> core::result::Result<OutputExportOutcome, PairingEntropyError> {
+    let derived = AttemptId::derive_pairing(payload, session_identity, attempt_nonce);
+    let actual = entropy.attempt_id();
+    if derived != expected_attempt_id || actual != expected_attempt_id {
+        return Err(PairingEntropyError::AttemptMismatch {
+            expected: expected_attempt_id,
+            actual,
+        });
+    }
+    let ctx = {
+        use crate::types::push::Sink as _;
+        let mut h = crate::encoding::keccak256::KeccakSink::new();
+        h.put(crate::chain::xmr::signing_rng::EXPORT_CTX_DOMAIN)?;
+        h.put(payload)?;
+        h.finalize()
+    };
+    let mut rng = crate::chain::xmr::signing_rng::export_encrypt_rng(entropy.root(), &ctx)?;
+    process_output_export_session(
+        session, payload, ws, out, &mut rng, ki_out, ki_written, trace,
+    )
+    .map_err(PairingEntropyError::Business)
 }
 
 /// Re-export for the receive-side callers that only need the request magic

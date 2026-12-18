@@ -266,6 +266,25 @@ impl<'a> RequestIdentity<'a> {
 }
 
 impl AttemptId {
+    /// Derive the canonical pairing attempt ID with the v1 pairing domain.
+    ///
+    /// The encoding is `domain || payload_len(u64 LE) || payload || session_id
+    /// || attempt_nonce(u64 LE)`, separating pairing from signing even when the
+    /// product session uses nonce zero.
+    pub fn derive_pairing(
+        payload: &[u8],
+        session_identity: SessionIdentity,
+        attempt_nonce: u64,
+    ) -> Self {
+        let mut sink = KeccakSink::new();
+        sink.absorb(b"shlosilo/pairing-attempt/v1");
+        sink.absorb(&(payload.len() as u64).to_le_bytes());
+        sink.absorb(payload);
+        sink.absorb(&session_identity.0);
+        sink.absorb(&attempt_nonce.to_le_bytes());
+        Self(sink.finalize())
+    }
+
     /// Derive the attempt ID with the canonical v2 attempt domain.
     pub fn derive(
         request_digest: RequestDigest,

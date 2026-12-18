@@ -208,6 +208,21 @@ static KEEP_FFI: &[Addr] = &[
     Addr(shlosilo::ffi::prove_timing_ffi::shlosilo_bp_timing_set_clock as *const ()),
     Addr(shlosilo::ffi::prove_timing_ffi::shlosilo_bp_timing_reset as *const ()),
     Addr(shlosilo::ffi::prove_timing_ffi::shlosilo_bp_timing_phase as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_entropy_source_ws_len as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_request_entropy_ws_len as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_handle_ws_len as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_attempt_ws_len as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_entropy_source_open_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_entropy_source_close_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_request_entropy_acquire_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_request_entropy_close_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_open_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_close_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_entropy_requirement_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_attempt_prepare_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_attempt_close_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_sign_prepared_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_pairing_attempt_id_ffi as *const ()),
     Addr(shlosilo::ffi::tx_phase_ffi::shlosilo_tx_phase_set_clock as *const ()),
     Addr(shlosilo::ffi::tx_phase_ffi::shlosilo_tx_phase_reset as *const ()),
     Addr(shlosilo::ffi::tx_phase_ffi::shlosilo_tx_phase_phase as *const ()),
@@ -231,6 +246,8 @@ static KEEP_FFI: &[Addr] = &[
     Addr(shlosilo::ffi::c_abi::shlosilo_gencache_table_sizes as *const ()),
     #[cfg(feature = "chain-xmr")]
     Addr(shlosilo::ffi::c_abi::shlosilo_gencache_provide_table as *const ()),
+    #[cfg(feature = "chain-xmr")]
+    Addr(shlosilo::ffi::rng_source::shlosilo_xmr_pairing_prepared_ffi as *const ()),
     // present only when: cfg(feature = "se")
     #[cfg(feature = "se")]
     Addr(shlosilo_flux_keysource::keysource::se_ffi::shlosilo_keysource_se_ws_len as *const ()),

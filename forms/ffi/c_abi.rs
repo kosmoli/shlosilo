@@ -84,7 +84,7 @@ const PATH_ELEMS_MAX: usize = crate::derivation::path::MAX_DEPTH;
 ///
 /// A non-null `ptr` must be writable for one `c_uint` (or `(NULL, …)` = "caller does not
 /// want the length"). Null is tolerated because the out-param is genuinely optional here.
-unsafe fn write_actual_len(ptr: *mut c_uint, len: usize) {
+pub(crate) unsafe fn write_actual_len(ptr: *mut c_uint, len: usize) {
     if !ptr.is_null() {
         unsafe {
             *ptr = len as c_uint;
@@ -384,7 +384,7 @@ pub extern "C" fn shlosilo_sign_scratch_len() -> c_uint {
 /// # Safety
 /// `scratch` must point to `scratch_len` writable bytes that stay live and
 /// unaliased for the whole call.
-unsafe fn resolve_scratch(
+pub(crate) unsafe fn resolve_scratch(
     scratch: *mut u8,
     scratch_len: c_uint,
     actual_len: *mut c_uint,
@@ -3411,7 +3411,7 @@ pub unsafe extern "C" fn shlosilo_review_session_ws_len(
     need as c_uint
 }
 
-fn review_session_ws_len_for(type_name: &str) -> usize {
+pub(crate) fn review_session_ws_len_for(type_name: &str) -> usize {
     if crate::ur::type_table::review_needs_key(type_name) {
         shlosilo_sign_ws_len() as usize
     } else {
@@ -3424,7 +3424,7 @@ fn review_session_ws_len_for(type_name: &str) -> usize {
 /// # Safety
 /// `type_name` must point to a NUL-terminated string with the NUL inside 65
 /// readable bytes.
-unsafe fn review_type_str<'a>(
+pub(crate) unsafe fn review_type_str<'a>(
     type_name: *const c_char,
 ) -> core::result::Result<&'a str, ShlosiloError> {
     let mut tlen = 0usize;
@@ -3447,7 +3447,7 @@ unsafe fn review_type_str<'a>(
 /// # Safety
 /// `ws` must point to at least [`review_ws_len`] writable bytes that stay live and
 /// unaliased for the returned borrow.
-unsafe fn carve_review_workspace<'a>(
+pub(crate) unsafe fn carve_review_workspace<'a>(
     ws: *mut u8,
 ) -> core::result::Result<business::review::ReviewWorkspace<'a>, ShlosiloError> {
     // The records span needs `align_of::<KvRec>()` alignment, and the caller's
@@ -3493,13 +3493,13 @@ unsafe fn carve_review_workspace<'a>(
     })
 }
 
-struct PackedReview {
-    used: usize,
-    count: usize,
-    flags: u16,
-    ins: u8,
-    outs: u8,
-    break_mask: u64,
+pub(crate) struct PackedReview {
+    pub(crate) used: usize,
+    pub(crate) count: usize,
+    pub(crate) flags: u16,
+    pub(crate) ins: u8,
+    pub(crate) outs: u8,
+    pub(crate) break_mask: u64,
 }
 
 /// Pack a rendered review into the C line blob and publish its payload digest.
@@ -3509,7 +3509,7 @@ struct PackedReview {
 /// `out_lines` must point to `out_lines_len` writable bytes. A non-NULL
 /// `out_reviewed_digest` must point to 32 writable bytes. Neither may alias any
 /// other live borrow for the call.
-unsafe fn pack_review_view(
+pub(crate) unsafe fn pack_review_view(
     view: &business::review::ReviewView,
     out_lines: *mut u8,
     out_lines_len: c_uint,

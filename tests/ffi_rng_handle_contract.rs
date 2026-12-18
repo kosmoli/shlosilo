@@ -2,8 +2,11 @@
 
 use core::mem::{align_of, size_of};
 use shlosilo::ffi::rng_handle::{
-    close_handle_slot, validate_handle_raw, HandleError, HandleKind, HandleState, HandleWorkspace,
-    ShlosiloHandle, WorkspaceLayout, SHLOSILO_RNG_HANDLE_ALIGN,
+    clear_handle_busy_raw, close_handle_capability_slot, close_handle_slot,
+    consume_handle_capability_raw, consume_handle_raw, discard_handle_capability_raw,
+    set_handle_busy_raw, take_handle_capability_raw, take_handle_raw, validate_handle_raw,
+    HandleError, HandleKind, HandleState, HandleWorkspace, ShlosiloHandle, WorkspaceLayout,
+    SHLOSILO_RNG_HANDLE_ALIGN,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,6 +39,19 @@ struct TestHeader {
     generation: u64,
     payload_len: u32,
     reserved2: u32,
+}
+
+#[repr(C)]
+struct DropCounterPayload {
+    drops: &'static AtomicUsize,
+    marker: u64,
+}
+
+impl Drop for DropCounterPayload {
+    fn drop(&mut self) {
+        let _ = self.marker;
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 #[repr(C)]
@@ -1139,4 +1155,799 @@ fn close_helper_clears_non_null_slot_on_consumed_handle() {
         Err(HandleError::Consumed)
     );
     assert!(slot.is_null(), "consumed close must clear the out-slot");
+}
+
+#[test]
+fn raw_busy_helpers_change_only_bit_zero_and_preserve_payload() {
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws = open(&mut storage.0);
+        ws.payload_write(TestPayload {
+            bytes: [0x6c; 32],
+            marker: 0x1234_9876_abcd_ef01,
+        })
+        .unwrap();
+        ws.handle()
+    };
+    let workspace = handle.workspace_ptr();
+    let mut header = unsafe { core::ptr::read_unaligned(workspace.cast::<TestHeader>()) };
+    header.reserved = 0xbeef;
+    header.reserved2 = 0xffff_fffe;
+    unsafe {
+        workspace
+            .add(core::mem::offset_of!(TestHeader, reserved))
+            .cast::<u16>()
+            .write_volatile(header.reserved);
+        workspace
+            .add(core::mem::offset_of!(TestHeader, reserved2))
+            .cast::<u32>()
+            .write_volatile(header.reserved2);
+    }
+    let sentinel = payload_bytes(&storage.0).to_vec();
+
+    // SAFETY: handle and workspace are live, aligned, and uniquely borrowed.
+    unsafe {
+        set_handle_busy_raw::<TestPayload>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+        .unwrap()
+    };
+    let busy = unsafe { read_header(&storage.0) };
+    assert_eq!(busy.reserved, header.reserved);
+    assert_eq!(busy.reserved2, 0xffff_ffff);
+    assert_eq!(busy.generation, header.generation);
+    assert_eq!(busy.payload_len, header.payload_len);
+    assert_eq!(payload_bytes(&storage.0), sentinel.as_slice());
+
+    // SAFETY: the workspace is live and busy; a second set is re-entry.
+    assert_eq!(
+        unsafe {
+            set_handle_busy_raw::<TestPayload>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Reentry)
+    );
+    assert_eq!(payload_bytes(&storage.0), sentinel.as_slice());
+
+    // SAFETY: the workspace is live; clear preserves every other header field.
+    unsafe {
+        clear_handle_busy_raw::<TestPayload>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+        .unwrap()
+    };
+    let cleared = unsafe { read_header(&storage.0) };
+    assert_eq!(cleared.reserved, header.reserved);
+    assert_eq!(cleared.reserved2, header.reserved2);
+    assert_eq!(cleared.generation, header.generation);
+    assert_eq!(cleared.payload_len, header.payload_len);
+    assert_eq!(payload_bytes(&storage.0), sentinel.as_slice());
+}
+
+#[test]
+fn raw_take_does_not_drop_moved_nonowning_payload() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<DropCounterPayload>::open(&mut storage.0, HandleKind::Source)
+                .unwrap();
+        ws.payload_write(DropCounterPayload {
+            drops: &DROPS,
+            marker: 0x7777,
+        })
+        .unwrap();
+        ws.handle()
+    };
+    // SAFETY: the handle is live and DropCounterPayload is initialized.
+    let moved = unsafe {
+        take_handle_raw::<DropCounterPayload>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+        .unwrap()
+    };
+    assert_eq!(DROPS.load(Ordering::SeqCst), 0, "take must move, not drop");
+    assert!(payload_bytes_for::<DropCounterPayload>(&storage.0)
+        .iter()
+        .all(|byte| *byte == 0));
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Consumed as u8
+    );
+    drop(moved);
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn raw_take_moves_payload_wipes_source_and_never_double_drops() {
+    static TAKE_DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<PanicPayload>::open(&mut storage.0, HandleKind::Source).unwrap();
+        ws.payload_write(PanicPayload::new(&TAKE_DROPS, false, 0x7777))
+            .unwrap();
+        ws.handle()
+    };
+    assert!(payload_bytes_for::<PanicPayload>(&storage.0)
+        .iter()
+        .any(|byte| *byte != 0));
+
+    // SAFETY: the handle is live and PanicPayload is initialized in the workspace.
+    let moved = unsafe {
+        take_handle_raw::<PanicPayload>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+        .unwrap()
+    };
+    assert_eq!(TAKE_DROPS.load(Ordering::SeqCst), 0, "take must not drop");
+    assert!(payload_bytes_for::<PanicPayload>(&storage.0)
+        .iter()
+        .all(|byte| *byte == 0));
+    let header = unsafe { read_header(&storage.0) };
+    assert_eq!(header.state, HandleState::Consumed as u8);
+
+    // SAFETY: the same workspace is now consumed; aliases must be rejected.
+    assert_eq!(
+        unsafe {
+            take_handle_raw::<PanicPayload>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+            .err()
+        },
+        Some(HandleError::Consumed)
+    );
+    assert_eq!(TAKE_DROPS.load(Ordering::SeqCst), 0);
+    drop(moved);
+    assert_eq!(TAKE_DROPS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn raw_consume_drops_once_marks_consumed_and_rejects_aliases() {
+    static CONSUME_DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<PanicPayload>::open(&mut storage.0, HandleKind::Source).unwrap();
+        ws.payload_write(PanicPayload::new(&CONSUME_DROPS, false, 0x8888))
+            .unwrap();
+        ws.handle()
+    };
+
+    // SAFETY: the handle is live and PanicPayload is initialized in the workspace.
+    unsafe {
+        consume_handle_raw::<PanicPayload>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+        .unwrap()
+    };
+    assert_eq!(CONSUME_DROPS.load(Ordering::SeqCst), 1);
+    assert!(payload_bytes_for::<PanicPayload>(&storage.0)
+        .iter()
+        .all(|byte| *byte == 0));
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Consumed as u8
+    );
+
+    // SAFETY: the workspace is consumed; a second consume cannot double-drop.
+    assert_eq!(
+        unsafe {
+            consume_handle_raw::<PanicPayload>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Consumed)
+    );
+    assert_eq!(CONSUME_DROPS.load(Ordering::SeqCst), 1);
+}
+
+#[repr(C)]
+struct CapabilityPayload {
+    handle: ShlosiloHandle,
+    allocation: Option<Box<[u8; 32]>>,
+    drops: &'static AtomicUsize,
+    marker: u64,
+}
+
+impl Drop for CapabilityPayload {
+    fn drop(&mut self) {
+        let _ = self.marker;
+        self.drops.fetch_add(1, Ordering::SeqCst);
+        drop(self.allocation.take());
+    }
+}
+
+#[repr(C)]
+struct BorrowedTailPayload<'a> {
+    handle: ShlosiloHandle,
+    borrowed: &'a [u8],
+    drops: &'static AtomicUsize,
+    panic_on_drop: bool,
+}
+
+impl Drop for BorrowedTailPayload<'_> {
+    fn drop(&mut self) {
+        assert_eq!(
+            self.borrowed, &[0xa5; 32],
+            "tail borrow must be live during drop"
+        );
+        self.drops.fetch_add(1, Ordering::SeqCst);
+        if self.panic_on_drop {
+            panic!("intentional destructor panic");
+        }
+    }
+}
+
+#[repr(C)]
+struct CapabilityClosePayload {
+    handle: ShlosiloHandle,
+    bytes: [u8; 32],
+    marker: u64,
+}
+
+#[test]
+fn capability_take_preserves_handle_wipes_secret_bytes_and_never_double_drops() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<CapabilityPayload>::open(&mut storage.0, HandleKind::Source).unwrap();
+        let handle = ws.handle();
+        ws.payload_write(CapabilityPayload {
+            handle,
+            allocation: Some(Box::new([0x5a; 32])),
+            drops: &DROPS,
+            marker: 0x1234_5678_9abc_def0,
+        })
+        .unwrap();
+        handle
+    };
+    let payload_ptr = unsafe {
+        handle
+            .workspace_ptr()
+            .add(layout_payload_offset::<CapabilityPayload>())
+    };
+    let before_handle = unsafe { core::ptr::read(payload_ptr.cast::<ShlosiloHandle>()) };
+    assert_eq!(before_handle, handle);
+    let payload_total = HandleWorkspace::<CapabilityPayload>::layout().total;
+    // SAFETY: the tail lies inside the live workspace allocation.
+    unsafe {
+        for index in payload_total..ws_len {
+            handle.workspace_ptr().add(index).write(0xa5);
+        }
+    }
+
+    // SAFETY: the capability payload is initialized and starts with its handle.
+    let moved = unsafe {
+        take_handle_capability_raw::<CapabilityPayload>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+    }
+    .unwrap();
+    assert_eq!(moved.marker, 0x1234_5678_9abc_def0);
+    assert_eq!(DROPS.load(Ordering::SeqCst), 0);
+    let after_handle = unsafe { core::ptr::read(payload_ptr.cast::<ShlosiloHandle>()) };
+    assert_eq!(
+        after_handle, handle,
+        "capability handle must remain valid for aliases"
+    );
+    assert!(
+        payload_bytes_for::<CapabilityPayload>(&storage.0)[size_of::<ShlosiloHandle>()..]
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    // SAFETY: the tail lies inside the live workspace allocation.
+    unsafe {
+        for index in payload_total..ws_len {
+            assert_eq!(
+                *handle.workspace_ptr().add(index),
+                0,
+                "tail byte {index} must be wiped"
+            );
+        }
+    }
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Consumed as u8
+    );
+    assert_eq!(
+        unsafe {
+            validate_handle_raw::<CapabilityPayload>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Consumed)
+    );
+    drop(moved);
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn capability_consume_drops_once_and_preserves_consumed_alias() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<CapabilityPayload>::open(&mut storage.0, HandleKind::Source).unwrap();
+        let handle = ws.handle();
+        ws.payload_write(CapabilityPayload {
+            handle,
+            allocation: Some(Box::new([0x3c; 32])),
+            drops: &DROPS,
+            marker: 0x0fed_cba9_8765_4321,
+        })
+        .unwrap();
+        handle
+    };
+
+    // SAFETY: the capability payload is initialized and starts with its handle.
+    unsafe {
+        consume_handle_capability_raw::<CapabilityPayload>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+        .unwrap()
+    };
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        unsafe {
+            validate_handle_raw::<CapabilityPayload>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Consumed)
+    );
+    assert_eq!(
+        unsafe {
+            consume_handle_capability_raw::<CapabilityPayload>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Consumed)
+    );
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn capability_discard_drops_tail_borrow_before_wipe_and_consumes_alias() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<BorrowedTailPayload<'_>>::open(&mut storage.0, HandleKind::Source)
+                .unwrap();
+        let base = ws.handle().workspace_ptr();
+        let tail_offset = HandleWorkspace::<BorrowedTailPayload<'_>>::layout().total;
+        // SAFETY: the 32-byte tail lies inside the live workspace allocation.
+        let borrowed = unsafe {
+            for index in 0..32 {
+                base.add(tail_offset + index).write(0xa5);
+            }
+            core::slice::from_raw_parts(base.add(tail_offset), 32)
+        };
+        let handle = ws.handle();
+        ws.payload_write(BorrowedTailPayload {
+            handle,
+            borrowed,
+            drops: &DROPS,
+            panic_on_drop: false,
+        })
+        .unwrap();
+        handle
+    };
+
+    // SAFETY: the initialized capability payload starts with its handle and its
+    // tail borrow remains live until discard drops it.
+    unsafe {
+        discard_handle_capability_raw::<BorrowedTailPayload<'_>>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+    }
+    .unwrap();
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    assert!(payload_bytes_for::<BorrowedTailPayload<'_>>(&storage.0)
+        [size_of::<ShlosiloHandle>()..]
+        .iter()
+        .all(|byte| *byte == 0));
+    let payload_total = HandleWorkspace::<BorrowedTailPayload<'_>>::layout().total;
+    // SAFETY: the tail lies inside the live workspace allocation.
+    unsafe {
+        for index in payload_total..ws_len {
+            assert_eq!(
+                *handle.workspace_ptr().add(index),
+                0,
+                "discard must wipe tail byte {index}"
+            );
+        }
+    }
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Consumed as u8
+    );
+    assert_eq!(
+        unsafe {
+            validate_handle_raw::<BorrowedTailPayload<'_>>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Consumed)
+    );
+    // SAFETY: the workspace is consumed; retry cannot double-drop.
+    assert_eq!(
+        unsafe {
+            discard_handle_capability_raw::<BorrowedTailPayload<'_>>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Consumed)
+    );
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn capability_discard_destructor_panic_still_wipes_and_marks_consumed() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<BorrowedTailPayload<'_>>::open(&mut storage.0, HandleKind::Source)
+                .unwrap();
+        let base = ws.handle().workspace_ptr();
+        let tail_offset = HandleWorkspace::<BorrowedTailPayload<'_>>::layout().total;
+        // SAFETY: the 32-byte tail lies inside the live workspace allocation.
+        let borrowed = unsafe {
+            for index in 0..32 {
+                base.add(tail_offset + index).write(0xa5);
+            }
+            core::slice::from_raw_parts(base.add(tail_offset), 32)
+        };
+        let handle = ws.handle();
+        ws.payload_write(BorrowedTailPayload {
+            handle,
+            borrowed,
+            drops: &DROPS,
+            panic_on_drop: true,
+        })
+        .unwrap();
+        handle
+    };
+
+    let result = catch_unwind(AssertUnwindSafe(|| unsafe {
+        discard_handle_capability_raw::<BorrowedTailPayload<'_>>(
+            handle.workspace_ptr(),
+            ws_len,
+            HandleKind::Source,
+            handle.generation(),
+        )
+    }));
+    assert!(result.is_err());
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+    assert!(payload_bytes_for::<BorrowedTailPayload<'_>>(&storage.0)
+        [size_of::<ShlosiloHandle>()..]
+        .iter()
+        .all(|byte| *byte == 0));
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Consumed as u8
+    );
+    // SAFETY: the workspace is consumed; retry cannot double-drop.
+    assert_eq!(
+        unsafe {
+            discard_handle_capability_raw::<BorrowedTailPayload<'_>>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Consumed)
+    );
+    assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn capability_close_wipes_secret_bytes_preserves_handle_and_rejects_alias() {
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let mut handle = {
+        let mut ws =
+            HandleWorkspace::<CapabilityClosePayload>::open(&mut storage.0, HandleKind::Source)
+                .unwrap();
+        let handle = ws.handle();
+        ws.payload_write(CapabilityClosePayload {
+            handle,
+            bytes: [0xa5; 32],
+            marker: 0x1111_2222_3333_4444,
+        })
+        .unwrap();
+        handle
+    };
+    let payload_total = HandleWorkspace::<CapabilityClosePayload>::layout().total;
+    // SAFETY: the tail lies inside the live workspace allocation.
+    unsafe {
+        for index in payload_total..ws_len {
+            handle.workspace_ptr().add(index).write(0xa5);
+        }
+    }
+    let mut slot: *mut ShlosiloHandle = &mut handle;
+    // SAFETY: slot and workspace are live; the payload starts with its handle.
+    unsafe {
+        close_handle_capability_slot::<CapabilityClosePayload>(
+            &mut slot,
+            ws_len,
+            HandleKind::Source,
+        )
+        .unwrap()
+    };
+    assert!(slot.is_null());
+    assert!(
+        payload_bytes_for::<CapabilityClosePayload>(&storage.0)[size_of::<ShlosiloHandle>()..]
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    // SAFETY: the tail lies inside the live workspace allocation.
+    unsafe {
+        for index in payload_total..ws_len {
+            assert_eq!(
+                *handle.workspace_ptr().add(index),
+                0,
+                "tail byte {index} must be wiped"
+            );
+        }
+    }
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Closed as u8
+    );
+    let mut alias_slot: *mut ShlosiloHandle = &mut handle;
+    assert_eq!(
+        unsafe {
+            close_handle_capability_slot::<CapabilityClosePayload>(
+                &mut alias_slot,
+                ws_len,
+                HandleKind::Source,
+            )
+        },
+        Err(HandleError::Closed)
+    );
+    assert!(alias_slot.is_null());
+}
+
+#[repr(C)]
+struct CapabilityFailurePayload {
+    handle: ShlosiloHandle,
+    bytes: [u8; 32],
+    drops: &'static AtomicUsize,
+    panic_on_drop: bool,
+}
+
+impl Drop for CapabilityFailurePayload {
+    fn drop(&mut self) {
+        let _ = self.bytes;
+        self.drops.fetch_add(1, Ordering::SeqCst);
+        if self.panic_on_drop {
+            panic!("intentional capability failure destructor panic");
+        }
+    }
+}
+
+fn assert_capability_failure_tail_zero<T>(ws: &[u8], ws_len: usize, handle: ShlosiloHandle) {
+    let layout = HandleWorkspace::<T>::layout();
+    let payload_ptr = unsafe {
+        ws.as_ptr()
+            .add(layout.payload_offset)
+            .cast::<ShlosiloHandle>()
+    };
+    // SAFETY: the failed capability workspace preserves an initialized handle value.
+    let preserved = unsafe { core::ptr::read(payload_ptr) };
+    assert_eq!(
+        preserved, handle,
+        "failed capability must preserve its inline handle"
+    );
+    let start = layout.payload_offset + size_of::<ShlosiloHandle>();
+    assert!(
+        ws[start..ws_len].iter().all(|byte| *byte == 0),
+        "full capability failure tail must be wiped"
+    );
+}
+
+#[test]
+fn capability_fail_wipes_full_tail_drops_once_and_workspace_is_reusable() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<CapabilityFailurePayload>::open(&mut storage.0, HandleKind::Source)
+                .unwrap();
+        let handle = ws.handle();
+        ws.payload_write(CapabilityFailurePayload {
+            handle,
+            bytes: [0x5a; 32],
+            drops: &DROPS,
+            panic_on_drop: false,
+        })
+        .unwrap();
+        let payload_total = HandleWorkspace::<CapabilityFailurePayload>::layout().total;
+        // SAFETY: the tail lies inside the live workspace allocation.
+        unsafe {
+            for index in payload_total..ws_len {
+                handle.workspace_ptr().add(index).write(0xa5);
+            }
+        }
+        // SAFETY: CapabilityFailurePayload starts with ShlosiloHandle and ws_len covers the full workspace.
+        unsafe { ws.fail_capability(ws_len) }.unwrap();
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+        handle
+    };
+    assert_capability_failure_tail_zero::<CapabilityFailurePayload>(&storage.0, ws_len, handle);
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Failed as u8
+    );
+    assert_eq!(
+        unsafe {
+            validate_handle_raw::<CapabilityFailurePayload>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Failed)
+    );
+    let mut ws =
+        HandleWorkspace::<CapabilityFailurePayload>::open(&mut storage.0, HandleKind::Source)
+            .unwrap();
+    assert_eq!(ws.handle().generation(), 2);
+}
+
+#[test]
+fn capability_fail_handles_uninitialized_payload_without_reading_it() {
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    {
+        let mut ws =
+            HandleWorkspace::<CapabilityFailurePayload>::open(&mut storage.0, HandleKind::Source)
+                .unwrap();
+        let handle = ws.handle();
+        let payload_total = HandleWorkspace::<CapabilityFailurePayload>::layout().total;
+        // SAFETY: the tail lies inside the live workspace allocation.
+        unsafe {
+            for index in payload_total..ws_len {
+                handle.workspace_ptr().add(index).write(0xa5);
+            }
+        }
+        // SAFETY: CapabilityFailurePayload starts with ShlosiloHandle and ws_len covers the full workspace.
+        unsafe { ws.fail_capability(ws_len) }.unwrap();
+    }
+    let layout = HandleWorkspace::<CapabilityFailurePayload>::layout();
+    let start = layout.payload_offset + size_of::<ShlosiloHandle>();
+    assert!(
+        storage.0[start..ws_len].iter().all(|byte| *byte == 0),
+        "uninitialized capability failure tail must be wiped"
+    );
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Failed as u8
+    );
+    let mut ws =
+        HandleWorkspace::<CapabilityFailurePayload>::open(&mut storage.0, HandleKind::Source)
+            .unwrap();
+    assert_eq!(ws.handle().generation(), 2);
+}
+
+#[test]
+fn capability_fail_panicking_destructor_still_wipes_tail_and_marks_failed() {
+    static DROPS: AtomicUsize = AtomicUsize::new(0);
+    let mut storage = Workspace::zeroed();
+    let ws_len = storage.0.len();
+    let handle = {
+        let mut ws =
+            HandleWorkspace::<CapabilityFailurePayload>::open(&mut storage.0, HandleKind::Source)
+                .unwrap();
+        let handle = ws.handle();
+        ws.payload_write(CapabilityFailurePayload {
+            handle,
+            bytes: [0x3c; 32],
+            drops: &DROPS,
+            panic_on_drop: true,
+        })
+        .unwrap();
+        let payload_total = HandleWorkspace::<CapabilityFailurePayload>::layout().total;
+        // SAFETY: the tail lies inside the live workspace allocation.
+        unsafe {
+            for index in payload_total..ws_len {
+                handle.workspace_ptr().add(index).write(0xa5);
+            }
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: CapabilityFailurePayload starts with ShlosiloHandle and ws_len covers the full workspace.
+            unsafe { ws.fail_capability(ws_len) }
+        }));
+        assert!(result.is_err());
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1);
+        handle
+    };
+    assert_capability_failure_tail_zero::<CapabilityFailurePayload>(&storage.0, ws_len, handle);
+    assert_eq!(
+        unsafe { read_header(&storage.0) }.state,
+        HandleState::Failed as u8
+    );
+    assert_eq!(
+        unsafe {
+            validate_handle_raw::<CapabilityFailurePayload>(
+                handle.workspace_ptr(),
+                ws_len,
+                HandleKind::Source,
+                handle.generation(),
+            )
+        },
+        Err(HandleError::Failed)
+    );
+    let mut ws =
+        HandleWorkspace::<CapabilityFailurePayload>::open(&mut storage.0, HandleKind::Source)
+            .unwrap();
+    assert_eq!(ws.handle().generation(), 2);
+}
+
+fn layout_payload_offset<T>() -> usize {
+    HandleWorkspace::<T>::layout().payload_offset
 }

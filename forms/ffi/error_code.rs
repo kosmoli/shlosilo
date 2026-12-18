@@ -55,6 +55,27 @@ pub const ERR_AUTH_FAILED: i32 = -24;
 /// key-piece derivation, slot read). Bare code, same style as above.
 pub const ERR_SE_COMM: i32 = -25;
 
+/// Phase 2 RNG handle contract: entropy source unavailable/timed out.
+pub const ERR_ENTROPY_UNAVAILABLE: i32 = -41;
+/// Phase 2 RNG handle contract: entropy source unhealthy or returned all-zero root.
+pub const ERR_ENTROPY_UNHEALTHY: i32 = -42;
+/// Phase 2 RNG handle contract: null, malformed, or unknown opaque handle.
+pub const ERR_HANDLE_INVALID: i32 = -43;
+/// Phase 2 RNG handle contract: one-shot handle already consumed or closed.
+pub const ERR_HANDLE_CONSUMED: i32 = -44;
+/// Phase 2 RNG handle contract: stale handle generation.
+pub const ERR_HANDLE_GENERATION: i32 = -45;
+/// Phase 2 RNG handle contract: reviewed request bytes/identity changed.
+pub const ERR_REQUEST_IDENTITY: i32 = -46;
+/// Phase 2 RNG handle contract: review/entropy attempt IDs differ.
+pub const ERR_ATTEMPT_MISMATCH: i32 = -47;
+/// Phase 2 RNG handle contract: deterministic/randomized policy mismatch.
+pub const ERR_ENTROPY_REQUIREMENT: i32 = -48;
+/// Phase 2 RNG handle contract: output buffer violates the frozen policy.
+pub const ERR_OUTPUT_POLICY: i32 = -49;
+/// Phase 2 RNG handle contract: callback re-entered a busy handle workspace.
+pub const ERR_HANDLE_REENTRY: i32 = -50;
+
 /// Success
 pub const OK: i32 = ShlosiloErrorCode::Ok as i32;
 
@@ -79,6 +100,16 @@ pub fn describe(code: i32) -> &'static str {
         -23 => "Key session slot already occupied",
         -24 => "Auth failed (password rejected)",
         -25 => "Secure element communication failure",
+        ERR_ENTROPY_UNAVAILABLE => "Entropy unavailable",
+        ERR_ENTROPY_UNHEALTHY => "Entropy unhealthy",
+        ERR_HANDLE_INVALID => "Invalid RNG handle",
+        ERR_HANDLE_CONSUMED => "RNG handle already consumed",
+        ERR_HANDLE_GENERATION => "Stale RNG handle generation",
+        ERR_REQUEST_IDENTITY => "Reviewed request identity mismatch",
+        ERR_ATTEMPT_MISMATCH => "Attempt ID mismatch",
+        ERR_ENTROPY_REQUIREMENT => "Entropy requirement mismatch",
+        ERR_OUTPUT_POLICY => "Output policy violation",
+        ERR_HANDLE_REENTRY => "RNG handle re-entry",
         -30 => "Invalid UR payload",
         -31 => "Invalid mnemonic",
         -32 => "Invalid derivation path",

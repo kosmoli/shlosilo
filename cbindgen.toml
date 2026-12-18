@@ -137,6 +137,23 @@ include = [
   "shlosilo_ur_decode_type",
   "shlosilo_ur_decode_uri_ffi",
   "shlosilo_ur_decode_free",
+  "shlosilo_entropy_source_ws_len",
+  "shlosilo_request_entropy_ws_len",
+  "shlosilo_review_handle_ws_len",
+  "shlosilo_attempt_ws_len",
+  "shlosilo_entropy_source_open_ffi",
+  "shlosilo_entropy_source_close_ffi",
+  "shlosilo_request_entropy_acquire_ffi",
+  "shlosilo_request_entropy_close_ffi",
+  "shlosilo_review_open_ffi",
+  "shlosilo_review_close_ffi",
+  "shlosilo_review_entropy_requirement_ffi",
+  "shlosilo_attempt_prepare_ffi",
+  "shlosilo_attempt_close_ffi",
+  "shlosilo_sign_prepared_ffi",
+  "shlosilo_pairing_attempt_id_ffi",
+  "shlosilo_xmr_pairing_prepared_ffi",
+  "ShlosiloHandle",
 ]
 # Same-named constants across multiple mods (crate-internal implementation details, not needed on the C contract surface).
 # exclude resolves the conflicts (old behavior: the generator exits 0 but the output was incomplete / full of ERRORs).
