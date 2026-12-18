@@ -862,61 +862,31 @@ def check_sign(code: str, raw_src: str) -> None:
         and any(call.start > signs[0].end for call in attempt_closes),
         f"close_calls={len(attempt_closes)}",
     )
-    outcome_split = re.search(
-        r"\bif\s*\(\s*rc\s*==\s*0\s*&&\s*out_len\s*>\s*0\s*\)", body
+    post_prepare_success = (
+        body[prepare_failure.end :]
+        if prepare_failure
+        else (body[prepares[0].end :] if prepares else "")
     )
-    sign_success = block_span(body, outcome_split.start()) if outcome_split else None
-    sign_failure = None
-    if sign_success is not None:
-        else_pos = sign_success.end
-        while else_pos < len(body) and body[else_pos].isspace():
-            else_pos += 1
-        if body.startswith("else", else_pos):
-            brace_pos = else_pos + len("else")
-            while brace_pos < len(body) and body[brace_pos].isspace():
-                brace_pos += 1
-            if brace_pos < len(body) and body[brace_pos] == "{":
-                sign_failure = block_span(body, else_pos)
-    common_sign_tail = (
-        body[signs[0].end : outcome_split.start()]
-        if signs and outcome_split and outcome_split.start() > signs[0].end
-        else ""
-    )
-    common_sign_scope = expand_local_helpers(code, common_sign_tail)
-    success_sign_scope = expand_local_helpers(
-        code, body[sign_success.start : sign_success.end] if sign_success else ""
-    )
-    failure_sign_scope = expand_local_helpers(
-        code, body[sign_failure.start : sign_failure.end] if sign_failure else ""
-    )
-
-    def close_covers_both_sign_outcomes(name: str) -> bool:
-        return has_call(common_sign_scope, name) or (
-            sign_failure is not None
-            and has_call(success_sign_scope, name)
-            and has_call(failure_sign_scope, name)
-        )
-
+    post_prepare_scope = expand_local_helpers(code, post_prepare_success)
     pin(
-        "sign_run: request entropy and review handles close for both sign outcomes",
-        len(signs) == 1
-        and outcome_split is not None
-        and sign_failure is not None
-        and re.search(r"\breturn\b", common_sign_tail) is None
-        and close_covers_both_sign_outcomes("shlosilo_request_entropy_close_ffi")
-        and close_covers_both_sign_outcomes("shlosilo_review_close_ffi"),
+        "sign_run: successful prepare clears consumed review/entropy handle slots",
+        len(prepares) == 1
+        and len(signs) == 1
+        and re.search(r"\bg_review_handle\s*=\s*NULL\s*;", post_prepare_scope)
+        is not None
+        and re.search(r"\bentropy\s*=\s*NULL\s*;", post_prepare_scope) is not None
+        and not has_call(post_prepare_scope, "shlosilo_review_close_ffi")
+        and not has_call(post_prepare_scope, "shlosilo_request_entropy_close_ffi"),
     )
     pin(
-        "sign_run: request entropy is closed on every returning path",
-        bool(entropy_closes)
-        and has_call(acquire_scope, "shlosilo_request_entropy_close_ffi")
+        "sign_run: request entropy is closed on acquisition/prepare failure",
+        has_call(acquire_scope, "shlosilo_request_entropy_close_ffi")
         and has_call(prepare_scope, "shlosilo_request_entropy_close_ffi"),
         f"close_calls={len(entropy_closes)}",
     )
     pin(
-        "sign_run: review handle is closed on every returning path",
-        bool(review_closes)
-        and has_call(acquire_scope, "shlosilo_review_close_ffi")
+        "sign_run: review handle is closed on acquisition/prepare failure",
+        has_call(acquire_scope, "shlosilo_review_close_ffi")
         and has_call(prepare_scope, "shlosilo_review_close_ffi"),
         f"close_calls={len(review_closes)}",
     )
