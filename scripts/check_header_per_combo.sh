@@ -31,6 +31,8 @@
 #           it is the assertion that stops #99 from silently regressing).
 #      cbindgen output is still asserted identical across combinations: the parametricity lives in
 #      the `#if`s, not in four different files, and that is worth pinning.
+#   5. The generated header/keep pair carries the handle-backed RNG surface and no legacy
+#      signing/review/pairing export.
 #
 # WHAT IS **NOT** ASSERTED, and why (say it here rather than let a reader assume coverage):
 #   Which macros the C host actually defines - that is flux/forgebox's own configure-time check
@@ -120,6 +122,11 @@ for combo in "${COMBOS[@]}"; do
     fi
     header_fns "$hdr" > "$TMP_DIR/hdrfns-$tag.txt"
     keep_fns "$keep" > "$TMP_DIR/keepfns-$tag.txt"
+    if ! python3 scripts/check_rng_surface.py --header "$hdr" --keep "$keep" --chains "$combo" \
+            > "$TMP_DIR/rngsurface-$tag.log" 2>&1; then
+        bad "$combo: RNG handle surface check failed:"
+        sed 's/^/      /' "$TMP_DIR/rngsurface-$tag.log" | head -12
+    fi
     [ "$combo" = "btc,eth,xmr" ] && cp "$TMP_DIR/keepfns-$tag.txt" "$TMP_DIR/keepfns-allon.txt"
     note "   header: $(wc -l < "$hdr") lines, $(wc -l < "$TMP_DIR/hdrfns-$tag.txt") function decls"
     note "   keep:   $(grep -c 'Addr(' "$keep") entries, $(wc -l < "$TMP_DIR/keepfns-$tag.txt") entry points"

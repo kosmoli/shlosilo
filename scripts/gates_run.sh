@@ -124,6 +124,14 @@ bash scripts/check_hostsim.sh > /tmp/g_sim.log 2>&1; echo "HOSTSIM_RUN=$?"
 # carousel FFI, QR renderer, and wrap parity live in the batch.
 PYTHON="${PYTHON:-python3}" bash scripts/check_forgebox_host_scripts.sh > /tmp/g_forgeboxscripts.log 2>&1; echo "FORGEBOXSCRIPTS=$?"
 bash flux/forgebox/build.sh > /tmp/g_forgebox.log 2>&1; echo "FORGEBOX=$?"
+# Phase 2 RNG surface: legacy signing/review/pairing exports must stay absent
+# from source/header/keep/linked artifacts, and the handle-backed surface must
+# stay present. The host-sim archive is a test harness, so only its legacy
+# absence is asserted here; its required subset is pinned by HOSTSIM_BUILD/RUN.
+( python3 scripts/check_rng_surface.py --self-test \
+  && python3 scripts/check_rng_surface.py \
+       --archive flux/forgebox/shlosilo/libshlosilo.a \
+       --archive-legacy-free target/release/libshlosilo.a ) > /tmp/g_rngsurface.log 2>&1; echo "RNGSURFACE=$?"
 # The reference build must not be a field-diagnosis build. `SIGN_FAIL_HEX` is a CMake `option()`,
 # so it is CACHED: a one-off `SHLOSILO_SIGN_FAIL_HEX=1` build leaves it ON and every later plain
 # `build.sh` silently ships raw error codes on the device's failure pages. build.sh now pins it per

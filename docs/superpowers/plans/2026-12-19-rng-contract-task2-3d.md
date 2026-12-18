@@ -108,8 +108,8 @@ Assertions:
 
 1. Production Rust export names contain every required handle symbol and none of the ten legacy symbols.
 2. The tracked or supplied C header declares every required symbol and none of the legacy symbols.
-3. The ForgeBox and host-sim keep tables reference every required symbol and none of the legacy symbols.
-4. Each supplied linked staticlib/ELF defines every required symbol and none of the legacy symbols.
+3. The ForgeBox keep table references every required symbol and none of the legacy symbols. The host-sim keep table references no legacy symbols; its required subset stays enforced by the host-sim build/run tests.
+4. The ForgeBox linked staticlib defines every required symbol and none of the legacy symbols. The host-sim linked staticlib defines no legacy symbols; its required subset stays enforced by the host-sim build/run tests.
 5. For a supplied subset header/keep/archive, `shlosilo_xmr_pairing_prepared_ffi` is present exactly when `chain-xmr` is declared.
 
 Implementation rules:
