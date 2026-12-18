@@ -11,16 +11,16 @@
 //! this smoke drives the C-ABI entries with the production-class REAL
 //! 4-input capture (the 2026-10-23 D-shape fixture, TEST2 wallet) through
 //! the handle chain (review -> request entropy -> prepared attempt -> sign).
-//! Unbound WP4 Indexed/Keyed/out-of-range checks use that same chain. Only
-//! the legacy typed refusal and the A2-06 bound-profile view guard remain
-//! legacy-only Task 2.3d regressions.
+//! Unbound WP4 Indexed/Keyed/out-of-range checks and the A2-06 bound-profile
+//! view guard use the same handle chain. Only the legacy typed refusal remains
+//! a Task 2.3d regression.
 //!
 //! Pins:
 //! 1. handle-chain happy path: OK + non-trivial signed container
 //! 2. legacy typed XMR entry refuses without pairing records
 //! 3. a tampered payload is REJECTED before entropy, attempt, or sign
 //! 4. the pinned TEST2 key material equals its BIP-39 derivation
-//! 5. unbound WP4 views use the handle chain; only A2-06 keeps raw entropy
+//! 5. unbound WP4 views and the bound-profile guard use the handle chain
 //!
 //! Contract facts found the hard way (kept in comments so nobody re-trips):
 //! - output buffers OVER the contract cap (16384) are REJECTED with
@@ -136,23 +136,6 @@ fn unbound_wp4_source_uses_handle_chain_not_legacy_raw_entropy() {
         "unbound WP4 must reject an invalid view through review_open"
     );
 
-    let legacy_start = source
-        .rfind("// LEGACY_ONLY_A2_06_BEGIN")
-        .expect("legacy A2-06 region start marker");
-    let legacy_end = source
-        .rfind("// LEGACY_ONLY_A2_06_END")
-        .expect("legacy A2-06 region end marker");
-    let legacy_region = &source[legacy_start..legacy_end];
-    assert_eq!(
-        legacy_region
-            .matches("shlosilo_sign_session_view_ffi(")
-            .count(),
-        2,
-        "only the legacy A2-06 mismatch and own-view controls may keep the raw-entropy API"
-    );
-
-    // Count real call lines, not string literals in this source gate, and prove
-    // every legacy view caller in the file lives inside the marked A2-06 region.
     let legacy_call_lines: Vec<usize> = source
         .lines()
         .enumerate()
@@ -162,23 +145,31 @@ fn unbound_wp4_source_uses_handle_chain_not_legacy_raw_entropy() {
                 .then_some(index)
         })
         .collect();
-    assert_eq!(
-        legacy_call_lines.len(),
-        2,
-        "the whole file must contain exactly the two approved legacy view callers"
+    assert!(
+        legacy_call_lines.is_empty(),
+        "the legacy raw-entropy view entry must not be called (lines {:?})",
+        legacy_call_lines
     );
-    let legacy_start_line = source[..legacy_start]
-        .bytes()
-        .filter(|b| *b == b'\n')
-        .count();
-    let legacy_end_line = source[..legacy_end].bytes().filter(|b| *b == b'\n').count();
-    for line in legacy_call_lines {
-        assert!(
-            (legacy_start_line..legacy_end_line).contains(&line),
-            "legacy view caller at line {} escaped the A2-06 region",
-            line + 1
-        );
-    }
+
+    let bound_start = source
+        .rfind("// A2_06_BOUND_BEGIN")
+        .expect("bound A2-06 region start marker");
+    let bound_end = source
+        .rfind("// A2_06_BOUND_END")
+        .expect("bound A2-06 region end marker");
+    let bound_region = &source[bound_start..bound_end];
+    assert!(
+        bound_region.contains("ReviewHandle::open"),
+        "bound-profile own-view control must use the handle chain"
+    );
+    assert!(
+        bound_region.contains("shlosilo_review_open_ffi("),
+        "bound-profile mismatch must be rejected by review_open"
+    );
+    assert!(
+        !bound_region.contains("FRESH_ENTROPY.as_ptr()"),
+        "bound-profile guard must not pass raw entropy"
+    );
 }
 
 fn mnemonic_indices() -> Vec<u16> {
@@ -592,76 +583,99 @@ fn f1_sign_session_ffi_real_fixture_ok() {
     );
     // WP4_UNBOUND_END
 
-    // LEGACY_ONLY_A2_06_BEGIN
-    // Legacy-only Task 2.3d regression: the raw-entropy view entry still enforces
-    // a session's bound profile. The frozen handle context has no equivalent
-    // bound-profile guard, so do not migrate this coverage silently.
-    use shlosilo::ffi::c_abi::r3::shlosilo_sign_session_view_ffi;
+    // A2-06: a session bound to a dialect must not review or sign the other
+    // dialect's tail. The handle path enforces this at review_open, before
+    // any line is published or entropy can be acquired.
+    // A2_06_BOUND_BEGIN
+    use shlosilo::ffi::rng_source::{
+        shlosilo_review_handle_ws_len, shlosilo_review_open_ffi, ShlosiloReviewedRequest,
+        ShlosiloSigningRequestContext,
+    };
     shlosilo::profile::profile_bind(&mut session, shlosilo::profile::ProfileId::CakeCupcake)
         .expect("bind CakeCupcake");
-    let ws_len = shlosilo_sign_ws_len();
-    let mut ws = vec![0u8; ws_len as usize];
-    let mut legacy_out = vec![0u8; OUT_CAP];
-    let mut n_mis: u32 = 99;
-    let rc_mis = unsafe {
-        shlosilo_sign_session_view_ffi(
+    let bad_context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 1, 1, None);
+    let session_id = SessionIdentity([0x36; 32]);
+    let attempt_nonce = 12;
+    let need = unsafe { shlosilo_review_handle_ws_len(bad_context.type_name().as_ptr()) } as usize;
+    let mut ws = AlignedWorkspace::new(need);
+    let mut lines = vec![0xAA; shlosilo::ffi::c_abi::REVIEW_LINES_BUF];
+    let mut review = core::ptr::null_mut::<ShlosiloReviewedRequest>();
+    let mut used = 0xdead_beef;
+    let mut count = 0xdead_beef;
+    let mut flags = 0xdead_beef;
+    let mut in_out = 0xdead_beef;
+    let mut break_mask = 0xdead_beef_dead_beef;
+    let ffi_context = ShlosiloSigningRequestContext {
+        type_tag: bad_context.type_name().as_ptr().cast::<u8>(),
+        type_tag_len: bad_context.type_name().to_bytes().len() as u32,
+        network_fallback: bad_context.network_fallback,
+        tail_view: bad_context.tail_view,
+        key_source_id: bad_context.key_source_id,
+        account_id: core::ptr::null(),
+    };
+    let rc = unsafe {
+        shlosilo_review_open_ffi(
             &session,
-            c"xmr-txunsigned".as_ptr(),
             enc.as_ptr(),
             enc.len() as u32,
-            FRESH_ENTROPY.as_ptr(),
-            FRESH_ENTROPY.len() as u32,
-            legacy_out.as_mut_ptr(),
-            legacy_out.len() as u32,
-            &mut n_mis,
-            ws.as_mut_ptr(),
-            ws_len,
-            records.as_ptr(),
-            records.len() as u32,
-            1,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null(),
+            &ffi_context,
+            session_id.0.as_ptr(),
+            attempt_nonce,
+            ws.as_mut_slice().as_mut_ptr(),
+            need as u32,
+            lines.as_mut_ptr(),
+            lines.len() as u32,
+            &mut used,
+            &mut count,
+            &mut flags,
+            &mut in_out,
+            &mut break_mask,
+            &mut review,
         )
     };
     assert_eq!(
-        rc_mis,
-        shlosilo::error::ShlosiloErrorCode::InvalidArgument as i32,
-        "a CakeCupcake-bound session must refuse the Keyed view (got {rc_mis})"
-    );
-    assert_eq!(n_mis, 0, "a refused call reports no written length");
-    // Control: the bound view still signs.
-    let mut n_ok: u32 = 0;
-    let rc_ok = unsafe {
-        shlosilo_sign_session_view_ffi(
-            &session,
-            c"xmr-txunsigned".as_ptr(),
-            enc.as_ptr(),
-            enc.len() as u32,
-            FRESH_ENTROPY.as_ptr(),
-            FRESH_ENTROPY.len() as u32,
-            legacy_out.as_mut_ptr(),
-            legacy_out.len() as u32,
-            &mut n_ok,
-            ws.as_mut_ptr(),
-            ws_len,
-            records.as_ptr(),
-            records.len() as u32,
-            0,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null(),
-        )
-    };
-    assert_eq!(
-        rc_ok, OK,
-        "the session's own view must still sign (got {rc_ok})"
+        rc,
+        ShlosiloErrorCode::InvalidArgument as i32,
+        "a CakeCupcake-bound session must refuse Keyed review (got {rc})"
     );
     assert!(
-        n_ok > 1000,
-        "the bound own-view control must sign real bytes"
+        review.is_null(),
+        "mismatched review must not publish a handle"
     );
-    // LEGACY_ONLY_A2_06_END
+    assert_eq!(used, 0, "mismatched review must report no written lines");
+    assert_eq!(count, 0, "mismatched review must report no line count");
+    assert_eq!(flags, 0, "mismatched review must report no flags");
+    assert_eq!(
+        in_out, 0,
+        "mismatched review must report no input/output counts"
+    );
+    assert_eq!(break_mask, 0, "mismatched review must report no break mask");
+    assert!(
+        lines.iter().all(|byte| *byte == 0xAA),
+        "mismatched review must not publish or sanitize the caller's line buffer"
+    );
+
+    // Control: the bound own view still reviews and signs real bytes.
+    let good_context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 0, 1, None);
+    let mut review = ReviewHandle::open(&session, &enc, &good_context, session_id, attempt_nonce)
+        .expect("bound CakeCupcake session reviews Indexed");
+    assert!(review.used() > 0, "bound own-view review publishes lines");
+    let mut attempt_id = [0u8; 32];
+    let rc = unsafe { shlosilo_review_attempt_id_ffi(review.as_ptr(), attempt_id.as_mut_ptr()) };
+    assert_eq!(rc, OK, "bound own-view attempt-id query must succeed: {rc}");
+    let mut source = SourceHandle::open(EntropyScript::from_roots([FRESH_ENTROPY]))
+        .expect("scripted entropy source opens");
+    let mut entropy = source
+        .acquire(&attempt_id)
+        .expect("bound own-view request entropy acquires");
+    assert_eq!(source.script().calls(), 1, "acquire calls the source once");
+    assert_eq!(source.close(), 0, "entropy source closes after acquire");
+    let mut attempt = AttemptHandle::prepare(&mut review, Some(&mut entropy))
+        .expect("bound own-view attempt prepares");
+    let signed = sign_prepared(&mut attempt, &records);
+    assert_eq!(signed.rc, OK, "bound own-view prepared sign must return OK");
+    assert!(signed.len > 1000, "bound own-view control signs real bytes");
+    // A2_06_BOUND_END
 
     // The RNG contract derives request-bound entropy, so the legacy raw-entropy
     // entry is not a byte oracle for this path. Pin the deterministic handle-chain

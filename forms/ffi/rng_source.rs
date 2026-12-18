@@ -717,6 +717,15 @@ unsafe fn build_review_handle<'a>(
         .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::NetworkUnrecognized))?;
     let tail = parse_tail(tail_view, tag)
         .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::InvariantViolation))?;
+    // A2-06: a session bound at pairing time must never review or sign the
+    // other dialect's tail. Enforce it before opening the workspace so a
+    // mismatched request cannot publish review lines or advance to entropy.
+    if let Some(bound) = crate::profile::profile_current(session) {
+        let expected = crate::profile::tail_view(bound)?;
+        if expected != tail {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch));
+        }
+    }
     let required_len = review_ws_len_for(type_text)
         .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::UrPayloadUnknownType))?;
     if ws.len() < required_len {
