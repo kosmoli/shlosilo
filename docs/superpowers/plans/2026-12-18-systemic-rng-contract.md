@@ -489,6 +489,21 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 
 **Acceptance:** targeted Rust tests; BTC/ETH/XMR-only faces for touched targets; root all-features; ForgeBox `build.sh no_sign`; fmt/diff/no-panic/panic-clippy/header/keep as affected. Spec and quality re-review must both pass before commit.
 
+### Task 2.3c-pre — Restore BTC MFP in handle-backed review
+
+**Status:** Approved 2026-12-18; in progress. The user selected forms-internal derivation from the live `KeySession`; the C context/ABI stays unchanged.
+
+**Objective:** Prevent the product migration from labeling BTC change as an outgoing payment. `review_open` currently passes `master_fingerprint=None`, and forms classifies every BTC output as foreign in that case. Derive the fingerprint from the bound session inside forms and thread it into BTC review construction.
+
+**Files:** `forms/ffi/rng_source.rs`, `tests/ffi_rng_review_contract.rs`, `tests/session_review.rs`, this plan, and the interface spec. No C-ABI/header/keep change.
+
+**Steps:**
+1. Add a handle-backed BTC regression asserting the session-derived MFP produces the same `CHANGE` classification as the legacy session review with an explicit MFP; run red.
+2. Derive the MFP from `KeySession::seed()` through the existing `master_fingerprint_from_seed` helper and pass it to BTC review construction. Leave XMR/ETH behavior unchanged.
+3. Re-run BTC/ETH/XMR review contracts, single-chain faces, root all-features, no-panic, and fmt/diff checks.
+
+**Acceptance:** Handle-backed BTC review with a live session preserves change/self-payment classification and review-digest binding; keyless behavior remains unchanged; no C-ABI surface change; spec and quality reviews pass before Task 2.3c starts.
+
 ### Task 2.3c — Migrate ForgeBox C product flow
 
 **Objective:** Replace direct `TrngFillChecked` + raw-entropy FFI calls with source/review/entropy/attempt handles.

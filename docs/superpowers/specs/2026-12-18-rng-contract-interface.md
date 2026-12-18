@@ -253,6 +253,8 @@ typedef struct {
 
 `type_tag`, context, and `account_id` need only be valid during `shlosilo_review_open_ffi`; forms copies them into the review workspace. `request` and `session` remain borrowed for the handle lifetime. Forms parses the raw type tag, classifies algorithm/network/tail, derives the stable account commitment when requested, builds the exact `ReviewView`, hashes its canonical lines, and creates the `ReviewedRequest`.
 
+For BTC, `review_open` derives the master fingerprint from the bound `KeySession` when one is present and uses it for output ownership/change classification. The C context and ABI stay unchanged; keyless callers still receive no ownership classification. The derived fingerprint affects review lines and the review digest, not `RequestIdentity` or `AttemptId`.
+
 ### 9.4 Frozen C-ABI functions
 
 ```c
