@@ -304,88 +304,205 @@
 
 ## Phase 2 — C-ABI handles and carrier migration
 
+Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interface.md` §9 (Phase 2 freeze). The provisional identity-bytes review shape in §3 is superseded.
+
 ### Task 2.1 — Generic handle header and generation
 
-**Objective:** Implement ABA-safe opaque handles.
+**Objective:** Implement ABA-safe, one-handle-per-workspace opaque handles.
 
 **Files:**
 - Create: `forms/ffi/rng_handle.rs`
 - Modify: `forms/ffi/mod.rs`
 - Create: `tests/ffi_rng_handle_contract.rs`
+- Modify: `shlosilo.h` (regenerated only if the public alignment constant is projected)
 
 **Steps:**
-1. Write tests for double-consume, stale generation, workspace reuse, generation overflow, alias rejection, and re-entry.
+1. Write tests for double-consume, stale generation, workspace reuse, generation overflow, alias rejection, kind mismatch, callback re-entry, and close out-param clearing from a non-NULL sentinel.
 2. Run tests; confirm red.
-3. Implement `ShlosiloHandle { workspace, generation }`, workspace header, occupancy, and generation checks.
-4. Define overflow as terminal workspace invalidation.
-5. Run tests.
+3. Implement the §9.2 header/state/kind/generation model, `SHLOSILO_RNG_HANDLE_ALIGN`, validation, zeroization, and terminal overflow poisoning using `core` only.
+4. Run tests plus `cargo check --offline --no-default-features --features chain-btc,chain-eth,chain-xmr`.
+5. If cbindgen projects the public alignment constant, regenerate `shlosilo.h`; do not add any `extern "C"` entry in this task.
 
 **Verification:**
-- `SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test ffi_rng_handle_contract` — expected: PASS.
+- `cargo test --offline -p shlosilo --test ffi_rng_handle_contract` — nonzero passed count.
+- `cargo clippy --offline -p shlosilo --all-targets -- -D warnings`.
 
-### Task 2.2 — Source/review/prepare/sign FFI
+### Task 2.2 — Source/review/prepare/sign and pairing FFI
 
-**Objective:** Expose the new production C-ABI surface.
+**Objective:** Add the §9.4 handle-backed production functions without removing the legacy exports yet.
 
 **Files:**
 - Create: `forms/ffi/rng_source.rs`
 - Modify: `forms/ffi/c_abi.rs`
 - Modify: `forms/ffi/error_code.rs`
+- Modify: `forms/ffi/mod.rs`
+- Modify: `forms/rng/identity.rs`
+- Modify: `forms/business/xmr_pairing.rs`
 - Create: `tests/ffi_rng_source_contract.rs`
+- Create: `tests/ffi_rng_review_contract.rs`
+- Create: `tests/ffi_rng_pairing_contract.rs`
+- Modify: `cbindgen.toml`
+- Modify: `shlosilo.h` (regenerated)
+- Modify: `scripts/gen_ffi_keep.py`
+- Modify: `flux/forgebox/staticlib/src/lib.rs` (regenerated keep table)
 
 **Steps:**
-1. Write C-host tests for callback count, pure probe zero-call, failure output length, TOCTOU re-verification, attempt mismatch, and prepared sign.
+1. Write C-host/Rust tests for callback count, pure-probe zero-call, callback failure, all-zero rejection, re-entry, review context classification, exact review lines plus handle, requirement query, attempt mismatch, prepared sign, request mutation after callback, pairing attempt-id derivation, and pairing entropy consumption.
 2. Run tests; confirm red.
-3. Implement the functions from interface note §3 and error codes -41..-49.
-4. Ensure callbacks cannot re-enter and request digest is re-verified after the last callback.
-5. Run tests.
+3. Implement §9.4 functions, runtime workspace queries, `ShlosiloSigningRequestContext`, error codes `-41..-50`, and the §9.6 pairing attempt binding.
+4. Add the forms-owned pairing `RequestEntropy` consumer used by both shell and C-ABI.
+5. Regenerate header/keep and inspect the diff.
 
 **Verification:**
-- `SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test ffi_rng_source_contract` — expected: PASS.
-- `bash scripts/check_header.sh` — expected: PASS after regeneration.
+- `cargo test --offline -p shlosilo --test ffi_rng_source_contract --test ffi_rng_review_contract --test ffi_rng_pairing_contract` — each target reports nonzero passed.
+- `cargo clippy --offline -p shlosilo --all-targets -- -D warnings`.
+- `cargo check --offline --no-default-features --features chain-btc,chain-eth,chain-xmr`.
+- `bash scripts/check_header.sh`.
 
-### Task 2.3 — Remove raw-entropy production FFI and migrate ForgeBox
+### Task 2.3a — Migrate Rust shell pairing to `RequestEntropy`
 
-**Objective:** Delete old raw-entropy entry points and move ForgeBox to handles.
+**Objective:** Remove the shell's raw-root pairing RNG path.
+
+**Files:**
+- Modify: `forms/business/xmr_pairing.rs` (if not completed in Task 2.2)
+- Modify: `flux/shell/src/flow.rs`
+- Modify: `flux/shell/tests/rng_lifecycle.rs`
+
+**Steps:**
+1. Add tests proving pairing uses the forms-owned pairing attempt id, consumes one `RequestEntropy`, performs zero entropy reads on duplicate/refusal, and remains retryable after source failure.
+2. Run tests; confirm red.
+3. Replace direct `export_encrypt_rng(root, ...)` with the forms pairing capability consumer.
+4. Run shell tests and the shell device-face check.
+
+**Verification:**
+- `cargo test --offline -p shlosilo-flux-shell`.
+- `SHLOSILO_LIMITS=pico2 cargo check --offline -p shlosilo-flux-shell --no-default-features --target thumbv7em-none-eabihf`.
+
+### Task 2.3b — Migrate Rust FFI tests, host-sim, and probes
+
+**Objective:** Move every Rust/C host caller to the handle chain while legacy exports still exist.
+
+**Files (inventory from the Phase 2 base):**
+- `tests/p002_ffi_boundary.rs`
+- `tests/ffi_scratch_contract.rs`
+- `tests/review_view.rs`
+- `tests/session_review.rs`
+- `tests/ffi_len_ceiling.rs`
+- `tests/key_session_ffi.rs`
+- `tests/f1_cabi_sign_smoke.rs`
+- `tests/xmr_sign_zero_alloc.rs`
+- `tests/transport_limits.rs`
+- `tests/cake_real_container_probe.rs`
+- `tests/ur_layer_probe.rs`
+- `tests/epee_domain_probe.rs`
+- `tests/pin_pairing_records_cap.rs`
+- `examples/review_eth_erc20.rs`
+- `flux/host-sim/sim_l3.c`
+- `flux/host-sim/staticlib/src/lib.rs`
+- `flux/forgebox/staticlib/src/lib.rs`
+
+**Steps:**
+1. Add a small shared test helper that opens a real `KeySession` and executes review → optional entropy → prepare → sign/pairing through the new FFI.
+2. Migrate each caller; preserve byte goldens, error precedence, probe behavior, and no-alloc evidence.
+3. Run root integration tests, host-sim, and the touched probe targets.
+4. Record any caller that cannot migrate without a production change as a blocker; do not delete coverage to make the tree green.
+
+**Verification:**
+- `cargo test --offline -p shlosilo --all-features --no-fail-fast`.
+- `bash scripts/check_header.sh`.
+- Host-sim build/link/run through the repository script.
+
+### Task 2.3c — Migrate ForgeBox C product flow
+
+**Objective:** Replace direct `TrngFillChecked` + raw-entropy FFI calls with source/review/entropy/attempt handles.
+
+**Files:**
+- Modify: `flux/forgebox/src/tasks/product_task.c`
+- Modify: `flux/forgebox/scripts/test_product_entropy.py`
+- Modify: `flux/forgebox/scripts/test_pairing_flow.py`
+- Modify: `flux/forgebox/scripts/test_carousel_ffi.py`
+- Modify: `flux/forgebox/scripts/test_review_session_route.py`
+- Modify: `flux/forgebox/tests/host_keystore/` tests as required
+- Modify: `flux/forgebox/staticlib/src/lib.rs` (keep table)
+- Modify: `scripts/check_forgebox_host_scripts.sh` only if a new gate is needed
+
+**Steps:**
+1. Update C-host tests to assert handle lifecycle, callback count, no raw entropy buffer, review close on cancel, and no signer/pairing call on acquisition failure.
+2. Add the `TrngFillChecked` callback wrapper and per-request source open/acquire/close.
+3. Keep the review handle alive across review pages; close it on every cancel/refusal/failure path.
+4. Route signing and pairing through prepare/sign and pairing-prepared handles.
+5. Remove the no-session fixture signing fallback from production.
+6. Run ForgeBox C-host regressions and the full ForgeBox build.
+
+**Verification:**
+- `bash scripts/check_forgebox_host_scripts.sh`.
+- `bash flux/forgebox/build.sh`.
+- `bash scripts/check_c_chain_subset.sh`.
+
+### Task 2.3d — Remove legacy production exports
+
+**Objective:** Delete every signing/review/pairing entry listed in interface §9.1 after all callers migrate.
 
 **Files:**
 - Modify: `forms/ffi/c_abi.rs`
-- Modify: `flux/forgebox/staticlib/src/lib.rs`
-- Modify: `flux/forgebox/src/tasks/product_task.c`
+- Modify: `forms/ffi/version.rs`
+- Modify: `cbindgen.toml`
+- Modify: `shlosilo.h` (regenerated)
 - Modify: `scripts/gen_ffi_keep.py`
+- Modify: `flux/forgebox/staticlib/src/lib.rs` (regenerated)
+- Modify: `flux/host-sim/staticlib/src/lib.rs`
+- Modify: `scripts/forgebox_noalloc_check.sh`
+- Modify: `scripts/check_header_per_combo.sh`
+- Modify: `scripts/check_c_chain_subset.sh`
+- Modify: `probes/noalloc/forgebox_report.json` only if the repository tracks the regenerated report
 
 **Steps:**
-1. Add a compile/link gate asserting old raw-entropy symbols are absent from default production builds.
-2. Run it and confirm it fails.
-3. Migrate ForgeBox sign/pairing to source/review/prepared handles.
-4. Remove old raw-entropy production functions and declarations.
-5. Regenerate header and keep table; inspect the exact diff before committing.
-6. Run ForgeBox build and C-host regressions.
+1. Add a surface gate asserting the old symbols are absent from source/header/keep/linked staticlib and the §9.4 symbols are present.
+2. Run it and confirm red.
+3. Remove the legacy exports and their declarations.
+4. Regenerate header/keep/noalloc entries and inspect the exact diff.
+5. Run root tests, host-sim, header/keep/per-combo, chain-subset, and ForgeBox no-alloc checks.
 
 **Verification:**
-- `bash scripts/check_header.sh` — expected: PASS.
-- `bash scripts/check_forgebox_host_scripts.sh` — expected: PASS.
-- `bash flux/forgebox/build.sh` — expected: PASS.
+- New surface gate PASS.
+- `bash scripts/check_header.sh`.
+- `bash scripts/check_header_per_combo.sh`.
+- `bash scripts/forgebox_noalloc_check.sh`.
 
 ### Task 2.4 — ABI version and production gates
 
-**Objective:** Freeze the new exported surface and prevent test-support leakage.
+**Objective:** Freeze the new exported surface and prevent regression/leakage.
 
 **Files:**
 - Modify: `forms/ffi/version.rs`
-- Modify: `scripts/check_header.sh`
 - Modify: `scripts/gates_run.sh`
 - Modify: `.github/workflows/ci.yml`
+- Modify: `scripts/check_header.sh` or the new surface gate from Task 2.3d
 
 **Steps:**
-1. Bump ABI version according to removed/changed exports.
-2. Add gates for raw-symbol absence, test-support absence, handle lifecycle, and source/review entry presence.
+1. Bump ABI `v0.8.0 -> v0.9.0` and update version tests/header.
+2. Wire handle lifecycle, source/review presence, legacy absence, and test-support isolation into local gates and CI.
 3. Run header/keep/version tests and the relevant CI job locally where possible.
 
 **Verification:**
-- `bash scripts/check_header.sh` — expected: PASS.
-- `cargo test --offline -p shlosilo --lib ffi::version` — expected: PASS.
-- `git diff --check` — expected: clean.
+- `bash scripts/check_header.sh`.
+- `cargo test --offline -p shlosilo --lib ffi::version`.
+- `git diff --check`.
+
+### Task 2.5 — Unsafe/FFI boundary audit
+
+**Objective:** Independently audit the final Phase 2 diff against interface §9.
+
+**Scope:**
+- Handle type mismatch and alias rejection.
+- Workspace reinitialization, alignment, capacity, and generation overflow.
+- Memory overlap and out-param clearing.
+- Callback re-entry and TOCTOU request mutation.
+- Zeroization on every close/consume/failure path.
+- No legacy production entry remains.
+
+**Verification:**
+- Read-only spec review followed by quality review; both must PASS/APPROVE before full gates.
 
 ---
 
