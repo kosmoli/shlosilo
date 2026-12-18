@@ -29,10 +29,10 @@ Replace the product flow's legacy raw-entropy review/sign/pairing calls with per
 
 ### Per request
 
-- Allocate one zero-initialized, 16-byte-aligned PSRAM block and carve disjoint review/source/request-entropy/attempt/sign/scratch workspaces from it.
+- Allocate each phase's workspaces from a zero-initialized, 16-byte-aligned PSRAM allocation. The review allocation stays live across pages into `sign_run`; sign/pairing allocate their own source/entropy/attempt/compute block. Keep allocations disjoint and live until handles are consumed/closed.
 - Keep the request payload and `KeySession` live until every review/attempt handle is consumed or closed.
 - Size output with `shlosilo_sign_output_cap_ffi()` and review lines with `shlosilo_review_lines_cap_ffi()`.
-- Close live handles, clear consumed handle slots, then wipe/free the block on every exit.
+- Close live handles, clear consumed handle slots, then wipe/free the allocations on every exit.
 
 ### Review
 
