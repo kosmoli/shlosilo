@@ -379,6 +379,24 @@ pub extern "C" fn shlosilo_attempt_ws_len() -> c_uint {
     attempt_ws_len() as c_uint
 }
 
+/// Required caller-buffer bytes for the packed review-line blob.
+///
+/// Pure, unconditional profile-derived capacity query: it does not acquire
+/// entropy, access handles or keys, parse requests, or depend on the chain axis.
+#[no_mangle]
+pub extern "C" fn shlosilo_review_lines_cap_ffi() -> c_uint {
+    c_abi::REVIEW_LINES_BUF as c_uint
+}
+
+/// Required caller-buffer bytes for one signed output artifact.
+///
+/// Pure, unconditional profile-derived capacity query: it does not acquire
+/// entropy, access handles or keys, parse requests, or depend on the chain axis.
+#[no_mangle]
+pub extern "C" fn shlosilo_sign_output_cap_ffi() -> c_uint {
+    SIGN_OUTPUT_BUF_MAX_LEN as c_uint
+}
+
 /// Open a retryable entropy source without invoking its callback.
 ///
 /// # Safety

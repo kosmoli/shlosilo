@@ -2528,6 +2528,22 @@ unsigned int shlosilo_review_handle_ws_len(const char *type_name);
 unsigned int shlosilo_attempt_ws_len(void);
 
 /**
+ * Required caller-buffer bytes for the packed review-line blob.
+ *
+ * Pure, unconditional profile-derived capacity query: it does not acquire
+ * entropy, access handles or keys, parse requests, or depend on the chain axis.
+ */
+unsigned int shlosilo_review_lines_cap_ffi(void);
+
+/**
+ * Required caller-buffer bytes for one signed output artifact.
+ *
+ * Pure, unconditional profile-derived capacity query: it does not acquire
+ * entropy, access handles or keys, parse requests, or depend on the chain axis.
+ */
+unsigned int shlosilo_sign_output_cap_ffi(void);
+
+/**
  * Open a retryable entropy source without invoking its callback.
  *
  * # Safety

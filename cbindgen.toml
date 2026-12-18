@@ -141,6 +141,8 @@ include = [
   "shlosilo_request_entropy_ws_len",
   "shlosilo_review_handle_ws_len",
   "shlosilo_attempt_ws_len",
+  "shlosilo_review_lines_cap_ffi",
+  "shlosilo_sign_output_cap_ffi",
   "shlosilo_entropy_source_open_ffi",
   "shlosilo_entropy_source_close_ffi",
   "shlosilo_request_entropy_acquire_ffi",

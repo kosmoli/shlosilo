@@ -19,4 +19,5 @@ crate-type = ["staticlib"]
 [dependencies]
 # Chain axis: the POSIX simulator stands in for the product carriers, so it carries
 # the same three chains they do.
+shlosilo-flux-keysource = { path = "../../keysource", default-features = false, features = ["chain-btc", "chain-eth", "chain-xmr"] }
 shlosilo = { path = "../../..", default-features = false, features = ["chain-btc", "chain-eth", "chain-xmr"] }

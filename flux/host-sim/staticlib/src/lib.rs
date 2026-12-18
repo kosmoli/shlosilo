@@ -27,7 +27,7 @@ unsafe impl Sync for Addr {}
 // encoder -> frame stream -> decoder round-trip at the firmware's buffer
 // size, plus the FRAME_BUF_MAX_LEN contract check).
 #[used]
-static KEEP_FFI: [Addr; 20] = [
+static KEEP_FFI: [Addr; 34] = [
     Addr(shlosilo::ffi::c_abi::shlosilo_create_account_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_export_readonly_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_sign_ur_ffi as *const ()),
@@ -50,4 +50,20 @@ static KEEP_FFI: [Addr; 20] = [
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_complete as *const ()),
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_payload as *const ()),
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_free as *const ()),
+    // Handle-backed host signing: single-frame UR decode, real QR KeySession,
+    // review -> requirement -> prepare -> sign, and every matching close/query.
+    Addr(shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_uri_ffi as *const ()),
+    Addr(shlosilo_flux_keysource::keysource::ffi::shlosilo_keysource_qr_ws_len as *const ()),
+    Addr(shlosilo_flux_keysource::keysource::ffi::shlosilo_keysource_qr_open_ffi as *const ()),
+    Addr(shlosilo_flux_keysource::keysource::ffi::shlosilo_keysource_qr_close_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_handle_ws_len as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_lines_cap_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_sign_output_cap_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_open_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_entropy_requirement_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_close_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_attempt_ws_len as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_attempt_prepare_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_attempt_close_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_sign_prepared_ffi as *const ()),
 ];

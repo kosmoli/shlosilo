@@ -11,8 +11,8 @@ use shlosilo::ffi::rng_source::{
     shlosilo_attempt_ws_len, shlosilo_entropy_source_close_ffi, shlosilo_entropy_source_open_ffi,
     shlosilo_entropy_source_ws_len, shlosilo_pairing_attempt_id_ffi,
     shlosilo_request_entropy_acquire_ffi, shlosilo_request_entropy_close_ffi,
-    shlosilo_request_entropy_ws_len, shlosilo_review_handle_ws_len, ShlosiloEntropySource,
-    ShlosiloRequestEntropy,
+    shlosilo_request_entropy_ws_len, shlosilo_review_handle_ws_len, shlosilo_review_lines_cap_ffi,
+    shlosilo_sign_output_cap_ffi, ShlosiloEntropySource, ShlosiloRequestEntropy,
 };
 
 const ERR_ENTROPY_UNAVAILABLE: c_int = -41;
@@ -82,6 +82,50 @@ fn open_source(ctx: &mut FillContext) -> (Vec<u128>, *mut ShlosiloEntropySource)
     let start = ws as usize;
     assert!((start..start + need).contains(&(source as usize)));
     (storage, source)
+}
+
+#[test]
+fn review_lines_capacity_query_returns_exact_abi_capacity() {
+    assert_eq!(
+        shlosilo_review_lines_cap_ffi(),
+        shlosilo::ffi::c_abi::REVIEW_LINES_BUF as c_uint
+    );
+}
+
+#[test]
+fn sign_output_capacity_query_returns_exact_abi_capacity() {
+    assert_eq!(
+        shlosilo_sign_output_cap_ffi(),
+        shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN as c_uint
+    );
+}
+
+#[test]
+fn capacity_queries_are_pure_with_and_without_an_open_source() {
+    let mut ctx = FillContext {
+        calls: Cell::new(0),
+        mode: Cell::new(0),
+        root: [0x5a; 32],
+        reenter: Cell::new(false),
+        source_alias: Cell::new(ptr::null_mut()),
+        reentry_rc: Cell::new(99),
+    };
+    let (_storage, mut source) = open_source(&mut ctx);
+
+    for _ in 0..4 {
+        assert!(shlosilo_review_lines_cap_ffi() > 0);
+        assert!(shlosilo_sign_output_cap_ffi() > 0);
+        assert_eq!(ctx.calls.get(), 0, "capacity queries must not call fill");
+    }
+
+    assert_eq!(unsafe { shlosilo_entropy_source_close_ffi(&mut source) }, 0);
+    assert!(shlosilo_review_lines_cap_ffi() > 0);
+    assert!(shlosilo_sign_output_cap_ffi() > 0);
+    assert_eq!(
+        ctx.calls.get(),
+        0,
+        "closed-source queries must not call fill"
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@
  * the screen layer lands in P6.1d):
  *   1. create_account: dice rolls → mnemonic (P1-04: the seed no longer crosses the FFI)
  *   2. export_readonly: mnemonic → ur:crypto-hdkey (read-only credential)
- *   3. sign: mnemonic + crypto-psbt UR → signed PSBT
+ *   3. sign: fixed CompactSeedQR KeySession + eth-sign-request UR → signature
  *
  * Links: target/release/libshlosilo.a (3.37 MB after strip)
  * Build: make -C simulator-l3, or compile directly with gcc (see the footer comment)
@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <limits.h>
 
 #include "shlosilo.h"
 /* Chain axis batch 2 (L5): the generated build identity - which chains this build
@@ -44,6 +45,187 @@ static void hexdump(const char *label, const uint8_t *buf, unsigned len) {
             printf("\n  ");
     }
     printf("\n");
+}
+
+#define HOST_WS_ALIGN 8u
+#define ERR_HOST_ALLOCATION -100
+
+/* The handle ABI requires zero-initialized, 8-byte-aligned storage. Keep the
+ * original allocation separately because the aligned pointer may be interior. */
+static void *alloc_zeroed_aligned(size_t len, void **raw) {
+    if (len == 0 || len > SIZE_MAX - (HOST_WS_ALIGN - 1u)) {
+        return NULL;
+    }
+    uint8_t *base = calloc(1, len + HOST_WS_ALIGN - 1u);
+    if (base == NULL) {
+        return NULL;
+    }
+    *raw = base;
+    uintptr_t aligned = ((uintptr_t)base + HOST_WS_ALIGN - 1u) &
+                        ~(uintptr_t)(HOST_WS_ALIGN - 1u);
+    return (void *)aligned;
+}
+
+/* Deterministic ETH fixture: decode -> real QR KeySession -> review ->
+ * requirement -> prepare(NULL entropy) -> sign. Request/session/workspaces stay
+ * live until the attempt is closed; every allocated buffer is released here. */
+static int sign_eth_uri(const char *uri) {
+    void *payload_raw = NULL;
+    void *review_lines_raw = NULL;
+    void *signed_out_raw = NULL;
+    void *keysource_raw = NULL;
+    void *review_raw = NULL;
+    void *attempt_raw = NULL;
+    void *sign_raw = NULL;
+    uint8_t *payload = NULL;
+    uint8_t *review_lines = NULL;
+    uint8_t *signed_out = NULL;
+    uint8_t *keysource_ws = NULL;
+    uint8_t *review_ws = NULL;
+    uint8_t *attempt_ws = NULL;
+    uint8_t *sign_ws = NULL;
+    const KeySession *session = NULL;
+    ShlosiloReviewedRequest *review = NULL;
+    ShlosiloPreparedAttempt *attempt = NULL;
+    ShlosiloSigningRequestContext context;
+    uint8_t type_name[65] = {0};
+    uint8_t entropy[16];
+    uint8_t session_id[32] = {0};
+    unsigned payload_len = 0;
+    unsigned actual = 0;
+    unsigned review_used = 0;
+    unsigned review_count = 0;
+    unsigned review_flags = 0;
+    unsigned review_in_out = 0;
+    uint64_t review_break_mask = 0;
+    unsigned keysource_ws_len;
+    unsigned review_ws_len;
+    unsigned attempt_ws_len;
+    unsigned sign_ws_len;
+    unsigned review_lines_cap;
+    unsigned sign_output_cap;
+    size_t uri_len;
+    size_t payload_cap;
+    int requirement;
+    int rc = ERR_HOST_ALLOCATION;
+
+    memset(entropy, 0x11, sizeof(entropy));
+
+    review_lines_cap = shlosilo_review_lines_cap_ffi();
+    sign_output_cap = shlosilo_sign_output_cap_ffi();
+    if (review_lines_cap == 0 || sign_output_cap == 0) {
+        rc = ERR_HANDLE_INVALID;
+        goto cleanup;
+    }
+    uri_len = strlen(uri);
+    if (uri_len == SIZE_MAX || uri_len + 1u > UINT_MAX) {
+        rc = ERR_HOST_ALLOCATION;
+        goto cleanup;
+    }
+    /* Bytewords decoding cannot expand beyond the URI text; retain one extra
+     * byte so the caller-owned decode buffer also has a terminator slot. */
+    payload_cap = uri_len + 1u;
+
+    payload = alloc_zeroed_aligned(payload_cap, &payload_raw);
+    if (payload == NULL) {
+        goto cleanup;
+    }
+    rc = shlosilo_ur_decode_uri_ffi(uri, type_name, sizeof(type_name),
+                                    payload, (unsigned)payload_cap,
+                                    &payload_len);
+    if (rc != 0) {
+        goto cleanup;
+    }
+
+    keysource_ws_len = shlosilo_keysource_qr_ws_len();
+    review_ws_len = shlosilo_review_handle_ws_len((const char *)type_name);
+    attempt_ws_len = shlosilo_attempt_ws_len();
+    sign_ws_len = shlosilo_sign_ws_len();
+    if (keysource_ws_len == 0 || review_ws_len == 0 ||
+        attempt_ws_len == 0 || sign_ws_len == 0) {
+        rc = ERR_HANDLE_INVALID;
+        goto cleanup;
+    }
+
+    rc = ERR_HOST_ALLOCATION;
+    keysource_ws = alloc_zeroed_aligned(keysource_ws_len, &keysource_raw);
+    review_ws = alloc_zeroed_aligned(review_ws_len, &review_raw);
+    attempt_ws = alloc_zeroed_aligned(attempt_ws_len, &attempt_raw);
+    sign_ws = alloc_zeroed_aligned(sign_ws_len, &sign_raw);
+    review_lines = alloc_zeroed_aligned(review_lines_cap, &review_lines_raw);
+    signed_out = alloc_zeroed_aligned(sign_output_cap, &signed_out_raw);
+    if (keysource_ws == NULL || review_ws == NULL || attempt_ws == NULL ||
+        sign_ws == NULL || review_lines == NULL || signed_out == NULL) {
+        goto cleanup;
+    }
+
+    rc = shlosilo_keysource_qr_open_ffi(keysource_ws, keysource_ws_len,
+                                        entropy, (unsigned)sizeof(entropy),
+                                        &session);
+    if (rc != 0) {
+        goto cleanup;
+    }
+
+    context.type_tag = type_name;
+    context.type_tag_len = (unsigned)strlen((const char *)type_name);
+    context.network_fallback = 0; /* ETH payload chain id is authoritative. */
+    context.tail_view = TAIL_VIEW_NOT_APPLICABLE;
+    context.key_source_id = KEY_SOURCE_SESSION;
+    context.account_id = NULL;
+
+    rc = shlosilo_review_open_ffi(
+        session, payload, payload_len, &context, session_id, 0,
+        review_ws, review_ws_len, review_lines, review_lines_cap,
+        &review_used, &review_count, &review_flags, &review_in_out,
+        &review_break_mask, &review);
+    if (rc != 0) {
+        goto cleanup;
+    }
+
+    requirement = shlosilo_review_entropy_requirement_ffi(review);
+    if (requirement < 0) {
+        rc = requirement;
+        goto cleanup;
+    }
+    if (requirement != 0) {
+        rc = ERR_ENTROPY_REQUIREMENT;
+        goto cleanup;
+    }
+
+    rc = shlosilo_attempt_prepare_ffi(review, NULL, attempt_ws,
+                                      attempt_ws_len, &attempt);
+    if (rc != 0) {
+        goto cleanup;
+    }
+    /* Successful prepare consumed the review capability. */
+    review = NULL;
+
+    rc = shlosilo_sign_prepared_ffi(
+        attempt, NULL, 0, signed_out, sign_output_cap,
+        &actual, sign_ws, sign_ws_len, NULL, 0);
+    if (rc == 0) {
+        hexdump("eth-signature container", signed_out, actual);
+    }
+
+cleanup:
+    if (attempt != NULL) {
+        (void)shlosilo_attempt_close_ffi(&attempt);
+    }
+    if (review != NULL) {
+        (void)shlosilo_review_close_ffi(&review);
+    }
+    if (keysource_ws != NULL) {
+        (void)shlosilo_keysource_qr_close_ffi(keysource_ws);
+    }
+    memset(entropy, 0, sizeof(entropy));
+    free(sign_raw);
+    free(attempt_raw);
+    free(review_raw);
+    free(keysource_raw);
+    free(signed_out_raw);
+    free(review_lines_raw);
+    free(payload_raw);
+    return rc;
 }
 
 /* ── Test fixture: build a minimal P2WPKH PSBT and wrap it as crypto-psbt CBOR ── */
@@ -223,11 +405,7 @@ int main(void) {
     uint8_t payload[1024];
     (void)build_crypto_psbt_payload(psbt, psbt_len, payload, sizeof(payload));
 
-    /* ── Step 4: sign via UR (P6.1d: L3 feeds the UR string directly) ── */
-    uint8_t signed_out[4096];
-    unsigned actual = 0;
-    /* Z3.3b: sign workspace — capacity stays a runtime query (never frozen
-       into the ABI); the host provisions the memory. */
+    /* ── Step 4: sign via the handle chain (P6.1d: L3 feeds the UR string directly) ── */
     /* Z5.2b: decompressed generator table storage (BP+), static lifetime. */
     {
         static uint8_t gen_g[163840 + 64] __attribute__((aligned(8)));
@@ -241,45 +419,30 @@ int main(void) {
         }
     }
 
-    /* Z5.3: the ws grew with the BP+ prove scratch pool (~384 KB) — sized
-       with headroom; the runtime `shlosilo_sign_ws_len()` remains the single
-       source of truth for the actual requirement. */
-    static uint8_t sign_ws[12 * 1024 * 1024];
-    unsigned ws_need = shlosilo_sign_ws_len();
-    if (ws_need > sizeof(sign_ws)) {
-        printf("sign workspace too small: need %u\n", ws_need);
-        return 1;
-    }
-
     /* Feeding the crypto-hdkey UR from export_readonly would be rejected as
        Unknown — so use a crypto-psbt UR pre-generated on the Python/Rust side
        (fixture) to exercise the L3 shape. The fixture is produced by the tests:
        see docs. This exercises both the decode-failure and the success path. */
 
-    /* 4a. non-UR input → error code */
+    /* 4a. non-UR input → decode error before any session/review is opened. */
     const char *bad_uri = "not-a-ur";
-    rc = shlosilo_sign_ur_ffi(bad_uri, indices, 12, NULL, 0, 0, NULL, 0,
-                              signed_out, sizeof(signed_out), &actual,
-                              sign_ws, ws_need, NULL, 0);
-    printf("sign_ur(bad) rc=%d (expected != 0)\n", rc);
+    uint8_t bad_type[65] = {0};
+    uint8_t bad_payload[1] = {0};
+    unsigned bad_len = 0;
+    rc = shlosilo_ur_decode_uri_ffi(bad_uri, bad_type, sizeof(bad_type),
+                                    bad_payload, sizeof(bad_payload), &bad_len);
+    CHECK(rc != 0, "bad URI accepted");
+    printf("ur_decode(bad) rc=%d (expected != 0)\n", rc);
 
     /* 4b. Real UR: the sim can build the payload internally but cannot run
        bytewords encoding on the C side, so use a fixed test vector (a
-       single-part eth-sign-request UR produced by the Rust tests). Once P6.1d
-       lands, this vector is replaced by a real Sparrow/MetaMask export. */
+       single-part eth-sign-request UR produced by the Rust tests). The sign
+       step uses the approved fixed CompactSeedQR session, not the mnemonic
+       exported above; the simulator only hexdumps the resulting signature. */
     const char *fixture_uri =
         "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
-    rc = shlosilo_sign_ur_ffi(fixture_uri, indices, 12, NULL, 0, 0, NULL, 0,
-                              signed_out, sizeof(signed_out), &actual,
-                              sign_ws, ws_need, NULL, 0);
-    if (rc == 0) {
-        hexdump("eth-signature container", signed_out, actual);
-    } else {
-        printf("sign_ur(fixture) rc=%d (a fixture/mnemonic mismatch against "
-               "create_account is expected; the real flow takes the mnemonic "
-               "from the scanned QR)\n",
-               rc);
-    }
+    rc = sign_eth_uri(fixture_uri);
+    CHECK(rc == 0, "prepared ETH sign");
 
     /* P6.4 v2-security §5: wipe sensitive C L3 buffers after use */
     memset(mnemonic_buf, 0, sizeof(mnemonic_buf));

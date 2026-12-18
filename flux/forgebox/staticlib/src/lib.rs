@@ -212,6 +212,8 @@ static KEEP_FFI: &[Addr] = &[
     Addr(shlosilo::ffi::rng_source::shlosilo_request_entropy_ws_len as *const ()),
     Addr(shlosilo::ffi::rng_source::shlosilo_review_handle_ws_len as *const ()),
     Addr(shlosilo::ffi::rng_source::shlosilo_attempt_ws_len as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_review_lines_cap_ffi as *const ()),
+    Addr(shlosilo::ffi::rng_source::shlosilo_sign_output_cap_ffi as *const ()),
     Addr(shlosilo::ffi::rng_source::shlosilo_entropy_source_open_ffi as *const ()),
     Addr(shlosilo::ffi::rng_source::shlosilo_entropy_source_close_ffi as *const ()),
     Addr(shlosilo::ffi::rng_source::shlosilo_request_entropy_acquire_ffi as *const ()),
