@@ -386,7 +386,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 ### Task 2.3b-pre — Expose reviewed signing attempt ID
 
-**Status:** Approved 2026-12-18 after the C caller inventory proved that `review_open` has no signing attempt-id query. Required for randomized C signing and Task 2.3c.
+**Status:** ✅ 完成，commit `16d0c242`；pure query + alias-safe payload derivation 落地。四 contracts 106/0、BTC 75/0、ETH 85/0、XMR 80/0、root all-features 1899/0/45 ignored、真实集成测试 Miri review/source 2/2，规格/质量双审 PASS。证据：`~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-3b-pre/REPORT-alias-soundness.md`。
 
 **Objective:** Add a pure query that returns the signing attempt id already stored in a live review handle, so C callers can acquire request entropy bound to the exact reviewed request without duplicating forms classification/digest logic.
 
@@ -414,7 +414,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 ### Task 2.3b — Migrate Rust FFI tests, host-sim, and probes
 
-**Status:** Shared helper and dedicated contract target landed in `a0767331` (helper 4/0, existing RNG contracts 41/0, external smoke 17/0; spec/quality PASS). Caller migration is in progress.
+**Status:** Shared helper + contract 已提交 `a0767331`；reviewed attempt-id query + alias-safe payload derivation 已提交 `16d0c242`。Group A/B 与 ForgeBox ETH smoke 已迁移，root all-features 1899/0/45 ignored；剩余 host-sim keysource 接入、ForgeBox randomized XMR smoke、`f1_cabi_sign_smoke` real XMR、`review_view`/`session_review` 可迁移 FFI 测试。
 
 **Objective:** Move every Rust/C host caller to the handle chain while legacy exports still exist.
 
@@ -456,7 +456,7 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 - `flux/keysource/tests/qr_ffi.rs`: `qr_session_sign_matches_typed_entry_byte_for_byte` only.
 - `tests/f1_cabi_sign_smoke.rs`: `f1_typed_entry_refuses_xmr_without_records` only; real-fixture/tamper coverage migrates after Task 2.3b-pre.
 
-**Still blocked on Task 2.3b-pre:** ForgeBox randomized XMR smoke and the real XMR fixture/tamper path in `tests/f1_cabi_sign_smoke.rs`. Host-sim additionally needs the approved internal keysource dependency and a fixed CompactSeedQR test session.
+**Task 2.3b-pre complete:** `shlosilo_review_attempt_id_ffi` is available for ForgeBox randomized XMR smoke and the real XMR fixture/tamper path in `tests/f1_cabi_sign_smoke.rs`. Host-sim still needs the approved internal keysource dependency and a fixed CompactSeedQR test session.
 
 **API-mandated expectation migration:** `sign_prepared` enforces a minimum output capacity, not the legacy exact cap. `out_cap < SIGN_OUTPUT_BUF_MAX_LEN` is `-49`; larger buffers are accepted. `transport_limits` therefore pins the below-minimum refusal and at/above-minimum acceptance instead of the legacy `cap + 1` refusal.
 
