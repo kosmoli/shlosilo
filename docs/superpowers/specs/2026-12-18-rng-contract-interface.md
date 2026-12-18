@@ -215,6 +215,7 @@ Status: frozen for implementation. This section supersedes the provisional ident
 - The caller zero-initializes the workspace before first use and aligns it to `SHLOSILO_RNG_HANDLE_ALIGN = 8`. `open` initializes a zero header; reusing a closed/consumed/failed workspace increments its generation and invalidates every old alias. An occupied workspace, wrong kind, bad magic, or poisoned state is rejected.
 - Generation `u64::MAX` is terminal: the workspace becomes `Poisoned`; wraparound is forbidden.
 - Every opaque handle stores the workspace pointer and the generation issued at open. Every access checks pointer, alignment, minimum length, magic, kind, state, and both generations.
+- Opaque handle pointers are copyable aliases. After reading and validating the handle value, implementations must derive payload access from the handle's stored workspace and typed payload offset; they must not cast the caller's alias pointer itself to a payload type.
 - Capacity is a runtime query, never an ABI constant:
   ```c
   unsigned shlosilo_entropy_source_ws_len(void);

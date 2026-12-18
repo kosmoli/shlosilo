@@ -396,7 +396,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 - Modify: `cbindgen.toml`
 - Modify: `shlosilo.h` (regenerated)
 - Modify: `flux/forgebox/staticlib/src/lib.rs` (regenerated keep table)
-- Modify: `flux/host-sim/staticlib/src/lib.rs` (regenerated keep table)
+- Modify: `flux/host-sim/staticlib/src/lib.rs` (only if a migrated host-sim caller uses the query; current deterministic host-sim does not)
 - Modify: `docs/superpowers/specs/2026-12-18-rng-contract-interface.md` (§9.4/§9.7)
 
 **Steps:**
@@ -404,6 +404,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 2. Implement `shlosilo_review_attempt_id_ffi(const ShlosiloReviewedRequest *, uint8_t out_attempt_id[32])` using the existing validated review-handle read path.
 3. Regenerate header and keep tables; inspect the exact diff.
 4. Run the review/handle/source contracts, no-panic scan, default/all-features panic-clippy, header/keep checks, and BTC/ETH/XMR-only contract targets.
+5. Quality rework: audit every handle-consuming FFI cast. Derive payload pointers from the validated handle's stored workspace (aliases are copyable), cover copied-handle aliases at the public boundary, and add targeted real-code Miri evidence.
 
 **Verification:**
 - `cargo test --offline -p shlosilo --test ffi_rng_review_contract --test ffi_rng_handle_contract --test ffi_rng_source_contract`.
