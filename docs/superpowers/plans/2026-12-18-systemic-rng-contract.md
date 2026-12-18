@@ -414,7 +414,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 ### Task 2.3b — Migrate Rust FFI tests, host-sim, and probes
 
-**Status:** Shared helper + contract 已提交 `a0767331`；reviewed attempt-id query + alias-safe payload derivation 已提交 `16d0c242`；host capacity queries + host-sim keysource/handle-chain migration 已提交 `957c9dc2`（真实 build/run 绿）。Group A/B、ForgeBox ETH/XMR smoke、f1 real XMR 与 review_view/session_review 已迁移；root all-features 1902/0/45 ignored，ForgeBox `build.sh no_sign` 编译/link 通过。规格审查 REQUEST_CHANGES：ForgeBox smoke stack/cleanup、KI-count guard、MFP/digest coverage、WP4 legacy caller 五项进入 Task 2.3b-fix1。
+**Status:** Complete in `82209d0b`. Shared helper + contract `a0767331`; reviewed attempt-id query + alias-safe payload derivation `16d0c242`; host capacity queries + host-sim keysource/handle-chain migration `957c9dc2`; remaining Rust/C callers, ForgeBox smoke PSRAM payloads, and explicit Task 2.3d legacy-only regressions `82209d0b`. Root all-features 1905/0/45 ignored; default ForgeBox `build.sh no_sign` and host-sim build/run green; spec and quality reviews PASS/APPROVED.
 
 **Objective:** Move every Rust/C host caller to the handle chain while legacy exports still exist.
 
@@ -476,7 +476,7 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 
 ### Task 2.3b-fix1 — Caller migration review remediation
 
-**Status:** In progress. Spec review `deleg_0fdf524a` returned REQUEST_CHANGES; all five findings were verified against source and the pre-migration diff.
+**Status:** Complete in `82209d0b`. All five findings are fixed; the later WP4 golden/source-gate/null-slot quality findings are also closed. Targeted 28/0, XMR-only 11/0, root all-features 1905/0/45 ignored, default ForgeBox build green; four quality mutations red with cp/SHA restore; spec PASS and quality APPROVED. Smoke-enabled full link remains the documented pre-existing source-set blocker.
 
 **Required fixes:**
 1. **Critical — ForgeBox smoke stack:** move the 61,440-byte decoded payload arrays out of `smoke_sign_eth_prepared` / `smoke_sign_xmr_prepared` stack frames into the existing PSRAM allocation, keep the buffer live through signing, and wipe it before freeing the allocation.
