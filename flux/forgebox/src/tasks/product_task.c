@@ -95,6 +95,9 @@ static void scan_exit(void);
 static void hold_failure_page(void);
 static void seed_confirm_step(void);
 static void key_session_close(void);
+static void wipe_volatile_bytes(void *buf, unsigned n);
+static void review_workspace_free(void);
+static void review_request_release(void);
 /* Task 5b seed-flow state (full definition below with the seed helpers;
  * tentative declaration here because ProductTask's exit leg consults it). */
 static const struct KeySession *g_key_session;
@@ -289,30 +292,21 @@ static unsigned g_review_pages;
 /* Line i must not open a page when bit i is set (label/value pairs). Comes from the
  * library so the paginator never re-derives semantics; the geometry below is the
  * library's too (`shlosilo_review_page_count` / `_page_span`). */
-/* S11a: the digest of the bytes the review page was built from, and whether it is
- * still about the request we are holding. 36 bytes of .bss buys the operator the
- * guarantee that the signature covers what they read - the two-call FFI shape
- * (review, then sign) otherwise only implies it by convention.
- *
- * Validity is set by a successful review and consumed (cleared) at the next
- * request boundary and after every sign attempt, so a digest can never outlive
- * the payload it describes. A stale digest could only ever cause a refusal, never
- * a wrong signature, but a refusal for a request the operator never reviewed is
- * still a lie to the user - hence the explicit reset rather than a longer life. */
-static uint8_t g_reviewed_digest[32];
-static int g_reviewed_valid;
 static uint64_t g_review_break_mask;
 static unsigned g_review_count;
-/* Sized from the row budget: a 43-input PSBT needs more rows than the old 16 x 48
- * fit, and running out here surfaced as "request too large" *after* the whole
- * request had been scanned and decoded (2026-11-17). */
-static char g_review_lines[SHLOSILO_LIMITS_REVIEW_LINES_MAX * (REVIEW_LINE_MAX + 1) + 1];
+/* Review storage is per-request: the packed lines are freed once rendered, while
+ * the handle workspace stays live across the pages and into sign_run. */
+static char *g_review_lines;
+static unsigned g_review_lines_len;
 /* Physical rows shown on the current review page. They contain wrapped copies
  * of recipient/data text, so they live at file scope only so review_render_wipe
  * can explicitly zero both the bytes and the UI-facing pointers on every exit. */
 static char g_review_rows[UI_RV_LINES][REVIEW_WRAP_COLS + 1];
 static const char *g_review_row_ptrs[UI_RV_LINES];
 static uint8_t *g_review_ws;
+static uint8_t *g_review_ws_raw;
+static unsigned g_review_ws_len;
+static struct ShlosiloReviewedRequest *g_review_handle;
 
 /* Sample touch once; record a fresh press on `back` for whichever session is
  * active. Safe to call at any point (task context only - the touch read is a
@@ -339,7 +333,11 @@ static void product_touch_poll(void)
             g_back_press_y = ty;
             /* WP4 UX `home`: one action — leave for welcome AND zeroize the
              * session, on every page (scan and carousel live here, the plain
-             * UI pages route through handle_press). */
+             * UI pages route through handle_press). A live review borrows that
+             * session, so release it before the KeySession disappears. */
+            if (g_review_active) {
+                review_request_release();
+            }
             key_session_close();
             if (g_scan == SCAN_ACTIVE) {
                 g_scan_abort_req = 1;
@@ -788,26 +786,8 @@ static void gencache_prepare(void)
 
 /* ---------------- sign session (product XMR sign, A) ---------------- */
 
-/* Verification key material: mirrors the smoke battery's idx12 fixture
- * (shlosilo_smoke_task.c; also xmr_device_peak_fixture.rs SMOKE_IDX12).
- * Request entropy is acquired separately from the checked TRNG for every
- * signing attempt below. */
-static const uint16_t k_sign_idx12[12] = {
-    136, 1092, 546, 273, 136, 1092, 546, 273, 136, 1092, 546, 283
-};
-#define SIGN_ENTROPY_LEN          32
 #define SIGN_TRNG_TIMEOUT_MS      1000u
 #define SIGN_ENTROPY_FAIL_TEXT    "sign failed\nplease try again"
-#define SIGN_OUT_MAX              SHLOSILO_LIMITS_SIGN_OUTPUT_BYTES /* limits profile
- * (64 KiB + 512 B container slack). One arithmetic, one home: this used to repeat
- * the expression, so a change on the Rust side would have left the carrier sizing
- * a smaller buffer than the FFI contract allows.
- * The signed container carries ptx + key_images + tx_key_images; the measured E case
- * (9-in/2-out) is 21,420 B and the size model 722 + 2131*N_in + 711*N_out puts a
- * 29-input spend at ~64 KiB. This is the OUTBOUND direction: we choose the fragment
- * length, so the wallet's decoder - not our slot count - is the limit. It used to be
- * 16896 (the inbound reassembly budget plus slack), which refused every request past
- * ~6 inputs. */
 /* Inbound reassembly budget. NOT a memory budget: the fountain decoder completes
  * at decoded_count >= ceil(message / fragment), and it has UR_WS_DECODED_SLOTS
  * slots. With the 130-character fragments wallets send by default (bytewords
@@ -969,9 +949,11 @@ static void key_wallet_wipe(void)
 }
 /* The live session pointer from shlosilo_keysource_qr_open_ffi /
  * shlosilo_keysource_se_open_ffi - valid until the matching close. NULL = no
- * session (old sign path runs). SE sessions and QR sessions ride this SAME
- * sign route. */
+ * session. SE sessions and QR sessions ride this SAME sign route. */
 static const struct KeySession *g_key_session = NULL;
+/* Per-product-session identifier. It binds review/attempt lifetimes but is never
+ * used as signing entropy. */
+static uint8_t g_session_id[32];
 
 /* WP4 (2026-11-02): the signed-set wire VIEW the device materializes.
  * 0 = INDEXED (wallet2 positional key_images array; the legacy shape),
@@ -1049,6 +1031,7 @@ static void key_session_close(void)
     g_key_session = NULL;
     g_key_from_se = 0;
     g_key_console = 0;
+    wipe_volatile_bytes(g_session_id, sizeof(g_session_id));
     /* Pairing KI retention DELIBERATELY survives (fix36): a transfer's key
      * image is immutable, and the sign-side selected-index mismatch guard
      * rejects wrong-wallet records. Clearing here made every sign after the
@@ -1110,6 +1093,7 @@ int ProductKeySeUnlock(const char *password)
         key_session_close();
         return rc;
     }
+    TrngGet(g_session_id, sizeof(g_session_id));
     g_key_from_se = 1;
     printf("se unlock: key session live (account 0)\r\n");
     return 0;
@@ -1202,6 +1186,7 @@ int ProductKeyNew(const char *arg)
         key_wallet_wipe();
         return (rc != 0) ? rc : -3;
     }
+    TrngGet(g_session_id, sizeof(g_session_id));
     g_key_from_se = 0;
     g_key_console = 1;
     printf("key new: wallet live (%u words), session open\r\n",
@@ -1365,6 +1350,7 @@ static void seed_confirm_step(void)
         UiGotoPage(UI_PAGE_SCAN);
         return;
     }
+    TrngGet(g_session_id, sizeof(g_session_id));
     printf("seed: key session live (plate %u bytes)\r\n", g_seed_plate_len);
     /* Plate consumed: the session holds the derived keys now. */
     seed_plate_wipe();
@@ -1418,6 +1404,74 @@ static void wipe_volatile_bytes(void *buf, unsigned n)
     for (i = 0; i < n; i++) {
         p[i] = 0;
     }
+}
+
+/* The source callback is the only direct checked-TRNG call in this file. The
+ * handle pipeline fixes the root size at 32 bytes. */
+static int product_trng_fill(uint8_t *out, unsigned len, void *ctx)
+{
+    (void)ctx;
+    if (out == NULL || len != 32u) {
+        return -41;
+    }
+    return TrngFillChecked(out, len, SIGN_TRNG_TIMEOUT_MS);
+}
+
+/* Allocate one zeroed, 16-byte-aligned PSRAM block and retain the original
+ * pointer for free. The extra 15 bytes cover alignment slack. */
+static uint8_t *product_ws_alloc(unsigned need, uint8_t **raw_out)
+{
+    uint8_t *raw;
+    uint8_t *ws;
+
+    if (raw_out == NULL) {
+        return NULL;
+    }
+    *raw_out = NULL;
+    if (need == 0u || need > (unsigned)-1 - 15u) {
+        return NULL;
+    }
+    raw = (uint8_t *)ExtMalloc(need + 15u);
+    if (raw == NULL) {
+        return NULL;
+    }
+    ws = (uint8_t *)(((uintptr_t)raw + 15u) & ~(uintptr_t)15u);
+    memset(ws, 0, need);
+    *raw_out = raw;
+    return ws;
+}
+
+static void product_ws_free(uint8_t **raw_out, uint8_t *ws, unsigned len)
+{
+    if (raw_out == NULL || *raw_out == NULL) {
+        return;
+    }
+    if (ws != NULL) {
+        wipe_volatile_bytes(ws, len);
+    }
+    ExtFree(*raw_out);
+    *raw_out = NULL;
+}
+
+/* Carve one disjoint, 16-byte-aligned region from an already aligned block. */
+static int product_ws_carve(unsigned *offset, unsigned len, uint8_t *base,
+                            uint8_t **region)
+{
+    unsigned pad;
+
+    if (offset == NULL || region == NULL || base == NULL || len == 0u) {
+        return 0;
+    }
+    pad = (16u - (*offset & 15u)) & 15u;
+    if (*offset > (unsigned)-1 - pad) {
+        return 0;
+    }
+    if (len > (unsigned)-1 - *offset - pad) {
+        return 0;
+    }
+    *region = base + *offset + pad;
+    *offset += pad + len;
+    return 1;
 }
 
 /* Drop every trace of the request intake: the decoder object, its workspace and the
@@ -1475,55 +1529,131 @@ static uint32_t product_tick_ms(void)
     return osKernelGetTickCount();
 }
 
-/* Run one sign on this task's stack: uri != NULL is the single-frame path
- * (shlosilo_sign_ur_ffi), otherwise the multipart path
- * (shlosilo_sign_typed_ffi over the reassembled (type, payload)). */
-static void sign_run(const char *uri, const char *type,
-                     const uint8_t *payload, unsigned plen)
+/* Free the per-attempt block and the review storage without touching any
+ * consumed handle slot. */
+static void sign_workspaces_free(uint8_t **ws_raw, uint8_t *ws, unsigned ws_len)
+{
+    product_ws_free(ws_raw, ws, ws_len);
+    review_workspace_free();
+}
+
+/* Pre-prepare failures may still own input handles. Close any that remain
+ * live here; this helper is not called after successful prepare and never
+ * prepares or signs. */
+static void sign_prepare_failure_cleanup(ShlosiloEntropySource **source,
+                                         ShlosiloRequestEntropy **entropy,
+                                         ShlosiloPreparedAttempt **attempt,
+                                         uint8_t **ws_raw, uint8_t *ws,
+                                         unsigned ws_len)
+{
+    if (source != NULL && *source != NULL) {
+        (void)shlosilo_entropy_source_close_ffi(source);
+    }
+    if (entropy != NULL && *entropy != NULL) {
+        (void)shlosilo_request_entropy_close_ffi(entropy);
+    }
+    if (attempt != NULL && *attempt != NULL) {
+        (void)shlosilo_attempt_close_ffi(attempt);
+    }
+    if (g_review_handle != NULL) {
+        (void)shlosilo_review_close_ffi(&g_review_handle);
+        g_review_handle = NULL;
+    }
+    product_ws_free(ws_raw, ws, ws_len);
+    review_workspace_free();
+}
+
+/* Run one typed sign through the reviewed-request/prepared-attempt handle chain. */
+static void sign_run(const char *type, const uint8_t *payload, unsigned plen)
 {
     char l1[48], l2[48], l3[48], result[256];
-    uint8_t entropy[SIGN_ENTROPY_LEN];
-    unsigned ws_need = shlosilo_sign_ws_len();
+    unsigned out_cap;
     unsigned out_len = 0;
+    unsigned source_len, entropy_len, attempt_len, sign_len;
+    unsigned ws_len = 0, ws_offset = 0;
+    uint8_t *ws_raw = NULL;
+    uint8_t *ws = NULL;
+    uint8_t *source_ws = NULL;
+    uint8_t *entropy_ws = NULL;
+    uint8_t *attempt_ws = NULL;
+    uint8_t *sign_ws = NULL;
     uint32_t t0, dt;
     int rc;
     /* Carrier BP+ table region (see g_bp_scratch): resolved once from the
      * signer's own probe, then handed to every sign entry that accepts it. */
     uint8_t *bp_scratch = NULL;
     unsigned bp_scratch_len = 0;
+    struct ShlosiloEntropySource *source = NULL;
+    struct ShlosiloRequestEntropy *entropy = NULL;
+    struct ShlosiloPreparedAttempt *attempt = NULL;
+
+    if (g_review_handle == NULL || g_key_session == NULL) {
+        out_len = 0;
+        g_sign_out_len = 0;
+        g_last_sign_known = 0;
+        UiSetSignMs(g_last_sign_ms, 0);
+        g_sign_busy = 0;
+        review_request_release();
+        key_session_close();
+        ur_intake_reset();
+        UiSetPayload(SIGN_ENTROPY_FAIL_TEXT,
+                     (uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT));
+        hold_failure_page();
+        return;
+    }
 
     if (g_sign_out != NULL) {
         ExtFree(g_sign_out);
         g_sign_out = NULL;
         g_sign_out_len = 0;
     }
-    g_sign_out = (uint8_t *)ExtMalloc(SIGN_OUT_MAX);
-    uint8_t *ws = (uint8_t *)ExtMalloc(ws_need);
-    if (g_sign_out == NULL || ws == NULL) {
-        printf("sign: ws alloc fail (out=%u ws=%u)\r\n",
-               (unsigned)SIGN_OUT_MAX, ws_need);
-        UiSetLast("sign: ws alloc fail");
+    out_cap = shlosilo_sign_output_cap_ffi();
+    source_len = shlosilo_entropy_source_ws_len();
+    entropy_len = shlosilo_request_entropy_ws_len();
+    attempt_len = shlosilo_attempt_ws_len();
+    sign_len = shlosilo_sign_ws_len();
+    {
+        uint64_t total = (uint64_t)source_len + (uint64_t)entropy_len +
+                         (uint64_t)attempt_len + (uint64_t)sign_len + 63u;
+        if (out_cap == 0u || source_len == 0u || entropy_len == 0u ||
+            attempt_len == 0u || sign_len == 0u ||
+            total > (uint64_t)((unsigned)-1)) {
+            review_request_release();
+            key_session_close();
+            ur_intake_reset();
+            UiSetPayload(SIGN_ENTROPY_FAIL_TEXT,
+                         (uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT));
+            hold_failure_page();
+            return;
+        }
+        ws_len = (unsigned)total;
+    }
+    g_sign_out = (uint8_t *)ExtMalloc(out_cap);
+    ws = product_ws_alloc(ws_len, &ws_raw);
+    if (g_sign_out == NULL || ws == NULL ||
+        !product_ws_carve(&ws_offset, source_len, ws, &source_ws) ||
+        !product_ws_carve(&ws_offset, entropy_len, ws, &entropy_ws) ||
+        !product_ws_carve(&ws_offset, attempt_len, ws, &attempt_ws) ||
+        !product_ws_carve(&ws_offset, sign_len, ws, &sign_ws)) {
+        printf("sign: ws alloc fail (out=%u ws=%u)\r\n", out_cap, ws_len);
+        review_request_release();
+        product_ws_free(&ws_raw, ws, ws_len);
+        ws = NULL;
         ExtFree(g_sign_out);
         g_sign_out = NULL;
-        ExtFree(ws);
+        g_sign_out_len = 0;
+        key_session_close();
+        ur_intake_reset();
+        UiSetLast("sign: ws alloc fail");
         UiGotoPage(UI_PAGE_WELCOME);
         return;
     }
 
-    if (uri != NULL) {
-        snprintf(l1, sizeof(l1), "single-frame ur");
-        snprintf(l2, sizeof(l2), "request %u chars", (unsigned)strlen(uri));
-    } else {
-        snprintf(l1, sizeof(l1), "%s", type);
-        snprintf(l2, sizeof(l2), "payload %u bytes", plen);
-    }
-    if (g_key_session != NULL) {
-        snprintf(l3, sizeof(l3), "key: %s",
-                 (g_key_from_se != 0) ? "se unlock"
-                                      : ((g_key_console != 0) ? "key new" : "plate scan"));
-    } else {
-        snprintf(l3, sizeof(l3), "key: fixture idx12");
-    }
+    snprintf(l1, sizeof(l1), "%s", type);
+    snprintf(l2, sizeof(l2), "payload %u bytes", plen);
+    snprintf(l3, sizeof(l3), "key: %s",
+             (g_key_from_se != 0) ? "se unlock"
+                                  : ((g_key_console != 0) ? "key new" : "plate scan"));
     UiSignInfo(l1, l2, l3);
     UiGotoPage(UI_PAGE_SIGN);
 
@@ -1560,29 +1690,26 @@ static void sign_run(const char *uri, const char *type,
         }
     }
 
-    printf("sign: start (ws=%u bp=%u) key=%s\r\n", ws_need, bp_scratch_len,
-           (g_key_session != NULL)
-               ? ((g_key_from_se != 0) ? "se unlock"
-                                       : ((g_key_console != 0) ? "key new" : "plate session"))
-               : "fixture idx12");
-    /* The watchdog guard must cover acquisition as well as the blocking
-     * signer: TrngFillChecked polls under one overall deadline and may wait.
-     * No signer call is made unless the complete healthy fill succeeds. */
+    printf("sign: start (ws=%u bp=%u) key=%s\r\n", sign_len, bp_scratch_len,
+           (g_key_from_se != 0) ? "se unlock"
+                                : ((g_key_console != 0) ? "key new" : "plate session"));
+    /* The watchdog guard covers classification, acquisition, preparation, and
+     * the blocking signer. No signer call is made unless every prior step passes. */
     g_sign_busy = 1;
-    if (TrngFillChecked(entropy, sizeof(entropy), SIGN_TRNG_TIMEOUT_MS) != 0) {
+    int requirement = shlosilo_review_entropy_requirement_ffi(g_review_handle);
+    if (requirement < 0) {
         g_sign_busy = 0;
-        wipe_volatile_bytes(entropy, sizeof(entropy));
         out_len = 0;
         g_sign_out_len = 0;
         g_last_sign_known = 0;
-        g_reviewed_valid = 0;
         UiSetSignMs(g_last_sign_ms, 0);
-        printf("sign: entropy fill failed\r\n");
-        ExtFree(ws);
+        printf("sign: entropy requirement failed\r\n");
+        sign_prepare_failure_cleanup(&source, &entropy, &attempt,
+                                     &ws_raw, ws, ws_len);
+        ws = NULL;
+        wipe_volatile_bytes(g_sign_out, out_cap);
         ExtFree(g_sign_out);
         g_sign_out = NULL;
-        /* Same attempt teardown as an FFI outcome: the reviewed request and
-         * key session cannot survive into a retry. */
         key_session_close();
         ur_intake_reset();
         UiSetPayload(SIGN_ENTROPY_FAIL_TEXT,
@@ -1590,44 +1717,119 @@ static void sign_run(const char *uri, const char *type,
         hold_failure_page();
         return;
     }
-    t0 = osKernelGetTickCount();
-    if (g_key_session != NULL) {
-        /* Task 5b: live plate session -> the seed-less session entry (the
-         * scanned key never crosses the FFI again). Routing guarantees a
-         * typed (type, payload) pair here; a NULL type would be refused by
-         * the entry itself (-2), never signed with a fallback key. */
-        /* WP4: the view entry — g_wire_view selects Indexed (legacy,
-         * byte-identical) or Keyed (keystone-ecosystem shape). */
-        rc = shlosilo_sign_session_view_ffi(g_key_session, type, payload, plen,
-                                      entropy, sizeof(entropy),
-                                      g_sign_out, SIGN_OUT_MAX, &out_len,
-                                      ws, ws_need,
-                                      g_pairing_ki, g_pairing_ki_n,
-                                      g_wire_view,
-                                      bp_scratch, bp_scratch_len,
-                                      /* reviewed_digest (S11a): the digest the review
-                                       * gate published, or NULL when this request never
-                                       * went through a review page (an ungated type, or a
-                                       * path that signs without asking). One-shot: consumed
-                                       * right after the call below. */
-                                      (g_reviewed_valid != 0) ? g_reviewed_digest : NULL);
-    } else if (uri != NULL) {
-        rc = shlosilo_sign_ur_ffi(uri, k_sign_idx12, 12, NULL, 0, 0,
-                                  entropy, sizeof(entropy),
-                                  g_sign_out, SIGN_OUT_MAX, &out_len,
-                                  ws, ws_need, bp_scratch, bp_scratch_len);
-    } else {
-        rc = shlosilo_sign_typed_ffi(type, payload, plen,
-                                     k_sign_idx12, 12, NULL, 0, 0,
-                                     entropy, sizeof(entropy),
-                                     g_sign_out, SIGN_OUT_MAX, &out_len,
-                                     ws, ws_need, bp_scratch, bp_scratch_len);
+
+    uint8_t attempt_id[32];
+    rc = shlosilo_review_attempt_id_ffi(g_review_handle, attempt_id);
+    if (rc != 0) {
+        g_sign_busy = 0;
+        out_len = 0;
+        g_sign_out_len = 0;
+        g_last_sign_known = 0;
+        UiSetSignMs(g_last_sign_ms, 0);
+        printf("sign: attempt id query failed\r\n");
+        sign_prepare_failure_cleanup(&source, &entropy, &attempt,
+                                     &ws_raw, ws, ws_len);
+        ws = NULL;
+        wipe_volatile_bytes(g_sign_out, out_cap);
+        ExtFree(g_sign_out);
+        g_sign_out = NULL;
+        key_session_close();
+        ur_intake_reset();
+        UiSetPayload(SIGN_ENTROPY_FAIL_TEXT,
+                     (uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT));
+        hold_failure_page();
+        return;
     }
+
+    entropy = NULL;
+    if (requirement == 1) {
+        rc = shlosilo_entropy_source_open_ffi(source_ws, source_len,
+                                               product_trng_fill, NULL, &source);
+        if (rc != 0) {
+            g_sign_busy = 0;
+            out_len = 0;
+            g_sign_out_len = 0;
+            g_last_sign_known = 0;
+            UiSetSignMs(g_last_sign_ms, 0);
+            printf("sign: entropy source open failed\r\n");
+            sign_prepare_failure_cleanup(&source, &entropy, &attempt,
+                                         &ws_raw, ws, ws_len);
+            ws = NULL;
+            wipe_volatile_bytes(g_sign_out, out_cap);
+            ExtFree(g_sign_out);
+            g_sign_out = NULL;
+            key_session_close();
+            ur_intake_reset();
+            UiSetPayload(SIGN_ENTROPY_FAIL_TEXT,
+                         (uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT));
+            hold_failure_page();
+            return;
+        }
+        rc = shlosilo_request_entropy_acquire_ffi(source, attempt_id,
+                                                   entropy_ws, entropy_len,
+                                                   &entropy);
+        (void)shlosilo_entropy_source_close_ffi(&source);
+        if (rc != 0) {
+            g_sign_busy = 0;
+            out_len = 0;
+            g_sign_out_len = 0;
+            g_last_sign_known = 0;
+            UiSetSignMs(g_last_sign_ms, 0);
+            printf("sign: entropy acquire failed\r\n");
+            sign_prepare_failure_cleanup(&source, &entropy, &attempt,
+                                         &ws_raw, ws, ws_len);
+            ws = NULL;
+            wipe_volatile_bytes(g_sign_out, out_cap);
+            ExtFree(g_sign_out);
+            g_sign_out = NULL;
+            key_session_close();
+            ur_intake_reset();
+            UiSetPayload(SIGN_ENTROPY_FAIL_TEXT,
+                         (uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT));
+            hold_failure_page();
+            return;
+        }
+    }
+
+    rc = shlosilo_attempt_prepare_ffi(g_review_handle, entropy,
+                                      attempt_ws, attempt_len, &attempt);
+    if (rc != 0) {
+        g_sign_busy = 0;
+        out_len = 0;
+        g_sign_out_len = 0;
+        g_last_sign_known = 0;
+        UiSetSignMs(g_last_sign_ms, 0);
+        printf("sign: attempt prepare failed rc=%d\r\n", rc);
+        sign_prepare_failure_cleanup(&source, &entropy, &attempt,
+                                     &ws_raw, ws, ws_len);
+        ws = NULL;
+        wipe_volatile_bytes(g_sign_out, out_cap);
+        ExtFree(g_sign_out);
+        g_sign_out = NULL;
+        key_session_close();
+        ur_intake_reset();
+        UiSetPayload(SIGN_ENTROPY_FAIL_TEXT,
+                     (uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT));
+        hold_failure_page();
+        return;
+    }
+    /* prepare consumed both inputs on success. */
+    g_review_handle = NULL;
+    entropy = NULL;
+
+    t0 = osKernelGetTickCount();
+    rc = shlosilo_sign_prepared_ffi(attempt, g_pairing_ki, g_pairing_ki_n,
+                                    g_sign_out, out_cap, &out_len,
+                                    sign_ws, sign_len,
+                                    bp_scratch, bp_scratch_len);
     dt = osKernelGetTickCount() - t0;
+    if ((rc == -20 || rc == -49) && attempt != NULL) {
+        (void)shlosilo_attempt_close_ffi(&attempt);
+    }
+    attempt = NULL;
     g_sign_busy = 0;
-    wipe_volatile_bytes(entropy, sizeof(entropy));
-    /* Consumed: whatever happened, that digest described this attempt only. */
-    g_reviewed_valid = 0;
+    sign_workspaces_free(&ws_raw, ws, ws_len);
+    ws = NULL;
     /* Footer datum (QR page): publish this run's wall clock ONLY when the call
      * produced a signature. Any other outcome — refused, buffer too small, key
      * error — clears the "known" flag so the page reads `sign -` instead of
@@ -1639,7 +1841,6 @@ static void sign_run(const char *uri, const char *type,
         g_last_sign_known = 0;
     }
     UiSetSignMs(g_last_sign_ms, g_last_sign_known != 0);
-    ExtFree(ws);
     /* Stack readings, hoisted: the success `last:` line and the failure text both
      * carry them (phase 7 measurement). */
     const unsigned hwm_w = (unsigned)uxTaskGetStackHighWaterMark(NULL);
@@ -1656,21 +1857,6 @@ static void sign_run(const char *uri, const char *type,
                rc, out_len, (unsigned)dt, used_k, hwm_w);
         if (rc == 0 && out_len > 0) {
             const char *in_type = type;
-            char it_buf[32];
-            if (uri != NULL) {
-                /* "ur:<type>/..." -> <type> */
-                const char *start = uri + 3;
-                const char *end = strchr(start, '/');
-                unsigned n = (end != NULL)
-                    ? (unsigned)(end - start)
-                    : (unsigned)strlen(start);
-                if (n >= sizeof(it_buf)) {
-                    n = sizeof(it_buf) - 1;
-                }
-                memcpy(it_buf, start, n);
-                it_buf[n] = '\0';
-                in_type = it_buf;
-            }
             g_sign_out_len = out_len;
             sign_out_type_for(in_type);
             snprintf(result, sizeof(result),
@@ -1688,6 +1874,9 @@ static void sign_run(const char *uri, const char *type,
                      (unsigned)(PRODUCT_TASK_STACK_BYTES / 1024u));
         } else {
             g_sign_out_len = 0;
+            wipe_volatile_bytes(g_sign_out, out_cap);
+            ExtFree(g_sign_out);
+            g_sign_out = NULL;
             /* User-facing failure text is a FIXED template (2026-10-09
              * injection red line): no rc codes, no QR-derived
              * strings, no payload bytes on screen -- the full diagnostic
@@ -1718,11 +1907,11 @@ static void sign_run(const char *uri, const char *type,
 #endif
             printf("sign FAIL: rc=%d type=%s len %u head=%02x%02x%02x%02x "
                    "fr=%u dup=%u frag=%u stk=%uK\r\n",
-                   rc, (uri != NULL) ? "single-frame" : g_ur_type, plen,
-                   (plen > 0) ? g_ur_payload[0] : 0u,
-                   (plen > 1) ? g_ur_payload[1] : 0u,
-                   (plen > 2) ? g_ur_payload[2] : 0u,
-                   (plen > 3) ? g_ur_payload[3] : 0u,
+                   rc, type, plen,
+                   (plen > 0) ? payload[0] : 0u,
+                   (plen > 1) ? payload[1] : 0u,
+                   (plen > 2) ? payload[2] : 0u,
+                   (plen > 3) ? payload[3] : 0u,
                    g_ur_feed_cnt, g_ur_dup_cnt,
                    (unsigned)(g_ur_dec != NULL
                                   ? shlosilo_ur_decode_fragment_len(g_ur_dec)
@@ -1795,9 +1984,9 @@ static void sign_run(const char *uri, const char *type,
 
 /* Beat 1->2 of the four-beat cold-sign flow: the Cake `xmr-output` receive
  * leg. The device answers Cake DIRECTLY -- key images + accompanying
- * signatures are computed through the seed-less session entry
- * (shlosilo_xmr_pairing_ffi; keys are borrowed from the live session, never
- * across the FFI), and the `xmr-keyimage` container goes onto the F3 QR
+ * signatures are computed through the handle-backed pairing entry
+ * (shlosilo_xmr_pairing_prepared_ffi; keys are borrowed from the live session,
+ * never across the FFI), and the `xmr-keyimage` container goes onto the F3 QR
  * carousel for Cake's "scan QR code" step.
  *
  *   (1) scan Cake's xmr-output animation -> this function;
@@ -1806,8 +1995,8 @@ static void sign_run(const char *uri, const char *type,
  *   (4) xmr-txsigned QR on the carousel.
  *
  * Failure (any kind) = prompt + KEEP SCANNING: the frames cycle, so the next
- * animation round retries. There is NO fixture-key fallback on this leg (unlike
- * the sign face) -- a keyless device must not answer Cake at all. */
+ * animation round retries. There is no fixture-key fallback -- a keyless
+ * device must not answer Cake at all. */
 /* The Cake pairing leg is XMR's own exchange: it turns an `xmr-output` request into an
  * `xmr-keyimage` container through an entry point that a build without `chain-xmr` does not
  * carry. Compiled out here rather than stubbed, because "XMR is not in this build" is not a
@@ -1815,16 +2004,67 @@ static void sign_run(const char *uri, const char *type,
  * takes the same path as any chain this firmware does not implement (report the type, keep
  * scanning; a sign request is refused by the library with the unsupported-chain class). */
 #if defined(SHLOSILO_CHAIN_XMR)
+static void pairing_request_cleanup(ShlosiloEntropySource **source,
+                                    ShlosiloRequestEntropy **entropy,
+                                    uint8_t **ws_raw, uint8_t *ws,
+                                    unsigned ws_len)
+{
+    if (source != NULL && *source != NULL) {
+        (void)shlosilo_entropy_source_close_ffi(source);
+    }
+    if (entropy != NULL && *entropy != NULL) {
+        (void)shlosilo_request_entropy_close_ffi(entropy);
+    }
+    product_ws_free(ws_raw, ws, ws_len);
+}
+
+/* Pure capacity probe: no session, payload, entropy, or output is touched. */
+static unsigned product_pairing_ws_len(void)
+{
+    unsigned need = 0;
+    unsigned ki_actual = 0;
+    int rc = shlosilo_xmr_pairing_prepared_ffi(
+        NULL, NULL, 0u, NULL, 0u, NULL, NULL,
+        NULL, 0u, &need, NULL, 0u, NULL, 0u, &ki_actual);
+    return rc == 0 ? need : 0u;
+}
+
+/* Early pairing failures keep the key session alive for the next beat. */
+static void pairing_fail_keep_session(void)
+{
+    unsigned out_cap = shlosilo_sign_output_cap_ffi();
+    if (g_sign_out != NULL) {
+        if (out_cap != 0u) {
+            wipe_volatile_bytes(g_sign_out, out_cap);
+        }
+        ExtFree(g_sign_out);
+        g_sign_out = NULL;
+    }
+    g_sign_out_len = 0;
+    g_last_sign_known = 0;
+    UiSetSignMs(g_last_sign_ms, 0);
+    g_ur_latch = 1;
+    crash_bb_phase_clear();
+    ur_intake_reset();
+    scan_notice_sticky("pairing failed", "please try again", "keep scanning...");
+}
+
 static void pairing_run(const uint8_t *payload, unsigned plen)
 {
     char l3[40];
-    uint8_t entropy[SIGN_ENTROPY_LEN];
+    uint8_t attempt_id[32];
     uint8_t *ws_raw = NULL;
     uint8_t *ws = NULL;
-    unsigned ws_need = 0;
-    unsigned out_len = 0;
+    uint8_t *source_ws = NULL;
+    uint8_t *entropy_ws = NULL;
+    uint8_t *compute_ws = NULL;
+    unsigned ws_len = 0, ws_offset = 0;
+    unsigned out_cap, out_len = 0;
+    unsigned source_len, entropy_len, compute_len;
     uint32_t t0, dt;
     int rc;
+    struct ShlosiloEntropySource *source = NULL;
+    struct ShlosiloRequestEntropy *entropy = NULL;
 
     if (g_key_session == NULL) {
         printf("pairing: no key session (payload %u), keep scanning\r\n", plen);
@@ -1839,43 +2079,53 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
      * means the leg never returned. */
     crash_bb_phase(CRASH_PHASE_PAIR_ENTER);
 
-    /* Workspace requirement through the PURE PROBE (ws == NULL reports the
-     * need in actual_len and touches nothing -- no key access, no parse). */
-    rc = shlosilo_xmr_pairing_ffi(g_key_session, NULL, 0, NULL, 0,
-                                  NULL, 0, &ws_need, NULL, 0,
-                                  NULL, 0, NULL);
-    if (rc != 0 || ws_need == 0) {
-        printf("pairing: ws probe fail rc=%d need=%u\r\n", rc, ws_need);
-        scan_notice_sticky("pairing: ws probe FAIL", "keep scanning...", "");
-        crash_bb_phase_clear();
-        ur_intake_reset();
+    rc = shlosilo_pairing_attempt_id_ffi(payload, plen, g_session_id, 0u,
+                                         attempt_id);
+    if (rc != 0) {
+        printf("pairing: attempt id failed rc=%d\r\n", rc);
+        out_len = 0;
+        pairing_fail_keep_session();
         return;
     }
 
+    out_cap = shlosilo_sign_output_cap_ffi();
+    source_len = shlosilo_entropy_source_ws_len();
+    entropy_len = shlosilo_request_entropy_ws_len();
+    /* The pairing compute layout is profile-derived; query its pure probe
+     * instead of assuming the sign workspace is always large enough. */
+    compute_len = product_pairing_ws_len();
+    {
+        uint64_t total = (uint64_t)source_len + (uint64_t)entropy_len +
+                         (uint64_t)compute_len + 63u;
+        if (out_cap == 0u || source_len == 0u || entropy_len == 0u ||
+            compute_len == 0u || total > (uint64_t)((unsigned)-1)) {
+            printf("pairing: capacity query failed\r\n");
+            out_len = 0;
+            pairing_fail_keep_session();
+            return;
+        }
+        ws_len = (unsigned)total;
+    }
     if (g_sign_out != NULL) {
         ExtFree(g_sign_out);
         g_sign_out = NULL;
         g_sign_out_len = 0;
     }
-    g_sign_out = (uint8_t *)ExtMalloc(SIGN_OUT_MAX);
-    /* The ws contract wants a u128-aligned base (the carve places the CN
-     * scratch slot at u128 alignment relative to the base and the CN core
-     * validates the ABSOLUTE address): over-allocate and align up; the free
-     * below goes to the original block. */
-    ws_raw = (uint8_t *)ExtMalloc(ws_need + 15u);
-    if (ws_raw != NULL) {
-        ws = (uint8_t *)(((uintptr_t)ws_raw + 15u) & ~(uintptr_t)15u);
-    }
-    if (g_sign_out == NULL || ws == NULL) {
-        printf("pairing: alloc fail (out=%u ws=%u)\r\n",
-               (unsigned)SIGN_OUT_MAX, ws_need);
-        scan_notice_sticky("pairing: alloc FAIL", "keep scanning...", "");
+    g_sign_out = (uint8_t *)ExtMalloc(out_cap);
+    ws = product_ws_alloc(ws_len, &ws_raw);
+    if (g_sign_out == NULL || ws == NULL ||
+        !product_ws_carve(&ws_offset, source_len, ws, &source_ws) ||
+        !product_ws_carve(&ws_offset, entropy_len, ws, &entropy_ws) ||
+        !product_ws_carve(&ws_offset, compute_len, ws, &compute_ws)) {
+        printf("pairing: alloc fail (out=%u ws=%u)\r\n", out_cap, ws_len);
+        product_ws_free(&ws_raw, ws, ws_len);
+        ws = NULL;
         ExtFree(g_sign_out);
         g_sign_out = NULL;
         g_sign_out_len = 0;
-        ExtFree(ws_raw);
         crash_bb_phase_clear();
         ur_intake_reset();
+        scan_notice_sticky("pairing: alloc FAIL", "keep scanning...", "");
         return;
     }
     crash_bb_phase(CRASH_PHASE_PAIR_ALLOC);     /* 1 = alloc done */
@@ -1885,33 +2135,25 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
                                   : ((g_key_console != 0) ? "key new" : "plate scan"));
     UiScanInfo("pairing: output received", "computing key images...",
                "hold steady...", l3);
-    printf("pairing: start (payload=%u ws=%u)\r\n", plen, ws_need);
+    printf("pairing: start (payload=%u ws=%u)\r\n", plen, compute_len);
     t0 = osKernelGetTickCount();
-    crash_bb_phase(CRASH_PHASE_PAIR_FFI_IN);    /* 2 = ffi enter */
-    /* Final paint immediately before the FFI (2026-10-14): the frozen frame
-     * must carry the firmware tag AND the death point. If the freeze still
-     * shows the previous 'computing key images...' text, the paint/redraw
-     * path itself is the hang (not the FFI). */
-    UiScanInfo("P2 ffi-in", "starting ffi...", "", "");
-    UiGotoPage(UiGetPage());
-    /* The pairing FFI is the same class of blocking compute-bound call as
-     * the sign FFI (CN-V0 alone is multi-second): without the g_sign_busy
-     * window the 2 s hardware WDT kills it mid-compute (2026-10-15 root
-     * cause: T5 added this call without the feed window). */
+
+    /* The pairing FFI is the same class of blocking compute-bound call as the
+     * sign FFI. Keep the watchdog guard fed across acquisition and compute. */
     g_sign_busy = 1;
-    if (TrngFillChecked(entropy, sizeof(entropy), SIGN_TRNG_TIMEOUT_MS) != 0) {
+    rc = shlosilo_entropy_source_open_ffi(source_ws, source_len,
+                                           product_trng_fill, NULL, &source);
+    if (rc != 0) {
         g_sign_busy = 0;
-        wipe_volatile_bytes(entropy, sizeof(entropy));
         out_len = 0;
         g_sign_out_len = 0;
         g_last_sign_known = 0;
         UiSetSignMs(g_last_sign_ms, 0);
-        printf("pairing: entropy fill failed\r\n");
-        /* Pairing keeps the live key session across beats; only this
-         * request's workspace/output/intake are torn down, matching the
-         * existing pairing FFI-failure path and leaving scanning retryable. */
+        printf("pairing: entropy source open failed\r\n");
         g_ur_latch = 1;
-        ExtFree(ws_raw);
+        pairing_request_cleanup(&source, &entropy, &ws_raw, ws, ws_len);
+        ws = NULL;
+        wipe_volatile_bytes(g_sign_out, out_cap);
         ExtFree(g_sign_out);
         g_sign_out = NULL;
         crash_bb_phase_clear();
@@ -1919,13 +2161,45 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
         scan_notice_sticky("pairing failed", "please try again", "keep scanning...");
         return;
     }
+    rc = shlosilo_request_entropy_acquire_ffi(source, attempt_id,
+                                               entropy_ws, entropy_len,
+                                               &entropy);
+    (void)shlosilo_entropy_source_close_ffi(&source);
+    if (rc != 0) {
+        g_sign_busy = 0;
+        out_len = 0;
+        g_sign_out_len = 0;
+        g_last_sign_known = 0;
+        UiSetSignMs(g_last_sign_ms, 0);
+        printf("pairing: entropy acquire failed\r\n");
+        /* Pairing keeps the live key session across beats; only this
+         * request's workspace/output/intake are torn down. */
+        g_ur_latch = 1;
+        pairing_request_cleanup(&source, &entropy, &ws_raw, ws, ws_len);
+        ws = NULL;
+        wipe_volatile_bytes(g_sign_out, out_cap);
+        ExtFree(g_sign_out);
+        g_sign_out = NULL;
+        crash_bb_phase_clear();
+        ur_intake_reset();
+        scan_notice_sticky("pairing failed", "please try again", "keep scanning...");
+        return;
+    }
+
     unsigned int pair_n = 0;
-    rc = shlosilo_xmr_pairing_ffi(g_key_session, payload, plen,
-                                  entropy, sizeof(entropy),
-                                  g_sign_out, SIGN_OUT_MAX, &out_len,
-                                  ws, ws_need,
-                                  g_pairing_ki_tmp, PAIRING_KI_MAX,
-                                  &pair_n);
+    crash_bb_phase(CRASH_PHASE_PAIR_FFI_IN);    /* 2 = ffi enter */
+    /* Final paint immediately before the FFI (2026-10-14): the frozen frame
+     * must carry the firmware tag AND the death point. */
+    UiScanInfo("P2 ffi-in", "starting ffi...", "", "");
+    UiGotoPage(UiGetPage());
+    rc = shlosilo_xmr_pairing_prepared_ffi(
+        g_key_session, payload, plen, g_session_id, 0u, attempt_id, entropy,
+        g_sign_out, out_cap, &out_len, compute_ws, compute_len,
+        g_pairing_ki_tmp, PAIRING_KI_MAX, &pair_n);
+    if (rc == -20 && entropy != NULL) {
+        (void)shlosilo_request_entropy_close_ffi(&entropy);
+    }
+    entropy = NULL;
     if (rc == 0) {
         /* Union-merge by (wallet fingerprint, wallet transfer index) — the
          * fix37 store policy lives in forms (business::ki_store: I1 wallet-
@@ -1935,24 +2209,29 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
          * only the storage. A partial export scanned after a full one must
          * not drop coverage; a scan from a DIFFERENT wallet (plate swapped
          * without a power cycle) voids the stale store first (the sign leg
-         * additionally filters by the session fingerprint). */
+         * additionally filters by the session fingerprint). Keep the merge
+         * inside the legacy watchdog/timing window. */
         shlosilo_ki_store_merge_ffi(g_pairing_ki, (unsigned int)PAIRING_KI_MAX,
                                     &g_pairing_ki_n,
                                     g_pairing_ki_tmp, pair_n);
     }
     g_sign_busy = 0;
-    wipe_volatile_bytes(entropy, sizeof(entropy));
     crash_bb_phase(CRASH_PHASE_PAIR_FFI_OUT);   /* 4 = ffi back (3 is marked
                                                  * in-core before the
                                                  * per-output loop) */
     dt = osKernelGetTickCount() - t0;
-    ExtFree(ws_raw);
-    if (rc != 0 || out_len == 0 || out_len > SIGN_OUT_MAX) {
+    product_ws_free(&ws_raw, ws, ws_len);
+    ws = NULL;
+
+    if (rc != 0 || out_len == 0 || out_len > out_cap) {
         printf("pairing: FAIL rc=%d out=%u dt=%ums\r\n", rc, out_len, (unsigned)dt);
         scan_notice_sticky(
             "pairing failed", shlosilo_pairing_failure_reason(rc),
             shlosilo_pairing_failure_hint(rc));
         g_ur_latch = 1;
+        g_last_sign_known = 0;
+        UiSetSignMs(g_last_sign_ms, 0);
+        wipe_volatile_bytes(g_sign_out, out_cap);
         ExtFree(g_sign_out);
         g_sign_out = NULL;
         g_sign_out_len = 0;
@@ -2087,8 +2366,8 @@ static const char *ur_type_display(const char *type)
  * dispatch: only these types reach sign_run. Every other collected type
  * (the Cake exchange legs -- xmr-output is routed to pairing_run earlier,
  * xmr-keyimage is a device-OUT leg -- and anything unknown) is
- * prompt + keep scanning: the typed sign FFI refuses foreign types, and
- * the sign FAIL leg closes the plate session underneath -- a session
+ * prompt + keep scanning: the handle-backed sign path refuses foreign types,
+ * and the sign FAIL leg closes the plate session underneath -- a session
  * must survive a stray exchange-leg QR (spec: prompt + keep scanning). */
 static int ur_type_is_sign(const char *type)
 {
@@ -2107,30 +2386,6 @@ static int ur_type_unsupported(const char *type)
 {
     return shlosilo_ur_type_unsupported_ffi((const uint8_t *)type,
                                             type ? (unsigned)strlen(type) : 0u) != 0;
-}
-
-/* Bug A (2026-10-09): the legacy fixture-key sign path (k_sign_idx12) used to
- * be the silent FALLBACK whenever a sign UR was scanned with NO session --
- * the device signed with the smoke-anchor fixture key and the wallet rejected
- * the result (Cake rc=-21, wrong key). No-session sign requests now prompt
- * "scan seed plate first" prompt + keep scanning.
- *
- * The legacy path is preserved as an EXPLICIT one-shot entry instead: the
- * smoke/acceptance anchor run ('sign fixture' dev console, se_smoke.c) arms
- * it, the next sign UR signs with the fixture key exactly as before
- * (byte-parity with the smoke anchor), then the arm clears. Off by default,
- * never a fallback.
- *
- * `volatile`: written by the dev-console task (se_smoke.c), read + cleared by
- * the scan task -- a plain int is a cross-task flag, not task-local state. */
-static volatile int g_fixture_sign_ok;
-
-/* 'sign fixture' (dev console): arm the one-shot legacy fixture-key sign. */
-int ProductSignFixtureArm(void)
-{
-    g_fixture_sign_ok = 1;
-    printf("sign: fixture arm SET (next sign UR -> idx12 fixture key)\r\n");
-    return 0;
 }
 
 /* ---------------- W0-1: sign-request review gate ---------------- */
@@ -2167,7 +2422,7 @@ static int review_type_gated(const char *type)
 static const char *review_line(unsigned idx)
 {
     const char *p = g_review_lines;
-    const char *end = g_review_lines + sizeof(g_review_lines);
+    const char *end = g_review_lines + g_review_lines_len;
     unsigned n = 0;
 
     /* Bounded walk: a short or malformed blob must yield an empty line, never a
@@ -2188,6 +2443,34 @@ static void review_render_wipe(void)
 {
     memset(g_review_rows, 0, sizeof(g_review_rows));
     memset(g_review_row_ptrs, 0, sizeof(g_review_row_ptrs));
+}
+
+static void review_lines_free(void)
+{
+    if (g_review_lines != NULL) {
+        wipe_volatile_bytes(g_review_lines, g_review_lines_len);
+        ExtFree(g_review_lines);
+        g_review_lines = NULL;
+    }
+    g_review_lines_len = 0;
+}
+
+/* Free request-owned storage without closing the review handle. */
+static void review_workspace_free(void)
+{
+    product_ws_free(&g_review_ws_raw, g_review_ws, g_review_ws_len);
+    g_review_ws = NULL;
+    g_review_ws_len = 0;
+    review_lines_free();
+}
+
+static void review_request_release(void)
+{
+    if (g_review_handle != NULL) {
+        (void)shlosilo_review_close_ffi(&g_review_handle);
+        g_review_handle = NULL;
+    }
+    review_workspace_free();
 }
 
 static int review_render(void)
@@ -2252,11 +2535,6 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
     int rc;
     int confirmed = 0;
 
-    /* No digest from this point until this call earns one (see g_reviewed_valid). */
-    g_reviewed_valid = 0;
-    if (!review_type_gated(type)) {
-        return 1;                       /* unchanged flow */
-    }
     int needs_key = shlosilo_ur_type_review_needs_key_ffi(
         (const uint8_t *)type, type ? (unsigned)strlen(type) : 0u) != 0;
     unsigned network = needs_key ? SHLOSILO_XMR_NETWORK : 0u;
@@ -2265,59 +2543,53 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
         UiSetLast("review unavailable - not signed");
         return 0;                       /* fail closed: XMR needs the live view key */
     }
-    ws_need = shlosilo_review_session_ws_len((const uint8_t *)type,
-                                              type ? (unsigned)strlen(type) : 0u);
-    g_review_ws = (uint8_t *)ExtMalloc(ws_need);
-    if (g_review_ws == NULL) {
-        printf("review: ws alloc fail (%u)\r\n", ws_need);
+
+    ws_need = shlosilo_review_handle_ws_len(type);
+    g_review_lines_len = shlosilo_review_lines_cap_ffi();
+    if (ws_need == 0u || g_review_lines_len == 0u) {
+        printf("review: capacity query failed (ws=%u lines=%u)\r\n",
+               ws_need, g_review_lines_len);
         UiSetLast("review: out of memory - not signed");
-        return 0;                       /* fail closed */
+        return 0;
     }
+    g_review_ws = product_ws_alloc(ws_need, &g_review_ws_raw);
+    g_review_ws_len = ws_need;
+    g_review_lines = (char *)ExtMalloc(g_review_lines_len);
+    if (g_review_ws == NULL || g_review_lines == NULL) {
+        printf("review: ws alloc fail (ws=%u lines=%u)\r\n",
+               ws_need, g_review_lines_len);
+        review_workspace_free();
+        UiSetLast("review: out of memory - not signed");
+        return 0;
+    }
+    memset(g_review_lines, 0, g_review_lines_len);
+
     /* BTC/ETH keep network 0 and infer it from the request. XMR review uses the
      * compile-time network byte selected by SHLOSILO_XMR_NETWORK. */
     {
-        /* Our own master fingerprint lets the review mark the change output
-         * instead of pretending every output is a payment. Derived from the
-         * live key session; absent session -> NULL (no marking, still safe). */
-        uint8_t fp[4];
-        const uint8_t *fp_ptr = NULL;
-        if (g_key_session != NULL &&
-            shlosilo_key_session_fingerprint(g_key_session, fp, sizeof(fp)) == 0) {
-            fp_ptr = fp;
-        }
+        ShlosiloSigningRequestContext ctx;
+        ctx.type_tag = (const uint8_t *)type;
+        ctx.type_tag_len = type ? (unsigned)strlen(type) : 0u;
+        ctx.network_fallback = (uint8_t)network;
+        ctx.tail_view = (uint8_t)g_wire_view;
+        ctx.key_source_id = (uint8_t)(g_key_session != NULL ? 1u : 255u);
+        ctx.account_id = NULL;
+
         /* XMR review runs multi-second CryptoNight. Keep the independent WDT
-         * guard feeding across either review FFI branch until the page data is
-         * ready to paint. */
+         * guard feeding until the page data is ready to paint. */
+        g_review_handle = NULL;
         g_sign_busy = 1;
-        if (g_key_session != NULL) {
-            rc = shlosilo_review_session_ffi(g_key_session, type, payload, plen, network, fp_ptr,
-                                             g_review_ws, ws_need,
-                                             (uint8_t *)g_review_lines, sizeof(g_review_lines),
-                                             &used, &count, &flags, &in_out,
-                                             &g_review_break_mask,
-                                             /* out_reviewed_digest (S11a): the digest of the exact
-                                              * bytes this page was built from. Only published when
-                                              * the review itself succeeds (see below), so a failed
-                                              * summary cannot leave a usable binding behind. */
-                                             g_reviewed_digest);
-        } else {
-            rc = shlosilo_review_ffi(type, payload, plen, 0, fp_ptr,
-                                     g_review_ws, ws_need,
-                                     (uint8_t *)g_review_lines, sizeof(g_review_lines),
-                                     &used, &count, &flags, &in_out,
-                                     &g_review_break_mask,
-                                     /* out_reviewed_digest (S11a): the digest of the exact
-                                      * bytes this page was built from. Only published when
-                                      * the review itself succeeds (see below), so a failed
-                                      * summary cannot leave a usable binding behind. */
-                                     g_reviewed_digest);
-        }
+        rc = shlosilo_review_open_ffi(
+            g_key_session, payload, plen, &ctx, g_session_id, 0u,
+            g_review_ws, g_review_ws_len,
+            (uint8_t *)g_review_lines, g_review_lines_len,
+            &used, &count, &flags, &in_out,
+            &g_review_break_mask, &g_review_handle);
         g_sign_busy = 0;
     }
-    ExtFree(g_review_ws);
-    g_review_ws = NULL;
     if (rc != 0 || count == 0) {
         printf("review: summary failed rc=%d count=%u\r\n", rc, count);
+        review_request_release();
         if (rc != 0) {
             /* A request the device already knows it cannot sign (e.g. a PSBT whose
              * input carries no prevout, so the spent script is unknowable) must not
@@ -2339,17 +2611,21 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
         UiSetLast("review unavailable - not signed");
         return 0;                       /* fail closed */
     }
-    /* The page below is what the operator will authorise, and the digest covers exactly
-     * the payload this call rendered from. Publish it now: past this point the only exits
-     * are the render loop and the confirmation prompt. */
-    g_reviewed_valid = 1;
+
+    /* Every signing type owns a review handle, including ungated types. The
+     * latter skip rendering but sign_run still consumes the handle below. */
+    if (!review_type_gated(type)) {
+        review_lines_free();
+        return 1;
+    }
+
     printf("review: %u lines flags=0x%x in=%u out=%u\r\n", (unsigned)count,
            (unsigned)flags, in_out >> 16, in_out & 0xffffu);
 
     /* Phase 7 readout: the inbound fragment length and frame count ride the status line of
      * the review page, which is the screen a *successful* run leaves on the device. That is
-     * the only place an operator can photograph them - the sign path goes straight to the
-     * QR carousel - and they are what `ur_inbound_fragment_max` should be sized from
+     * the only place an operator can photograph them - the sign path goes straight to
+     * the QR carousel - and they are what `ur_inbound_fragment_max` should be sized from
      * (pool #71) instead of from indirect evidence. */
     {
         char d[40];
@@ -2373,10 +2649,10 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
      * UiGotoPage below the gate ran invisibly — the screen kept showing the
      * frozen scan page while the loop waited for `wire` (2026-11-05). */
     if (!review_render()) {
-        g_reviewed_valid = 0;
         g_review_active = 0;
         review_render_wipe();
         UiTouchReset();
+        review_request_release();
         return 0;
     }
     UiGotoPage(UI_PAGE_REVIEW);
@@ -2396,9 +2672,10 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
             }
             g_review_page++;
             if (!review_render()) {
-                g_reviewed_valid = 0;
                 g_review_active = 0;
                 review_render_wipe();
+                UiTouchReset();
+                review_request_release();
                 break;
             }
         }
@@ -2409,9 +2686,15 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
     g_review_active = 0;
     g_review_wire_req = 0;
     g_review_cancel_req = 0;
-    /* The blob and the wrapped physical rows can contain recipient/data text —
-     * wipe both copies on every exit after rendering. */
-    memset(g_review_lines, 0, sizeof(g_review_lines));
+    if (!confirmed) {
+        review_request_release();
+        review_render_wipe();
+        UiTouchReset();
+        return 0;
+    }
+    /* The rendered copies die here; the review handle and its workspace remain
+     * live for sign_run to classify, prepare, and consume. */
+    review_lines_free();
     review_render_wipe();
     g_review_count = 0;
     UiTouchReset();
@@ -2563,10 +2846,8 @@ static void scan_ur_hit(const char *text)
         /* T5 beat 1 (single-frame form): a Cake pairing request. Decode the
          * (type, payload) pair and answer the pairing leg -- the session
          * check lives inside pairing_run, so a keyless device prompts and
-         * keeps scanning instead of falling into the fixture sign path.
-         * Prefix is 13 chars ("ur:xmr-output") so the slash-less form is
-         * covered too -- anything that claims to be xmr-output must never
-         * reach the fixture sign path (no fixture fallback on this leg). */
+         * keeps scanning. Prefix is 13 chars ("ur:xmr-output") so the
+         * slash-less form is covered too. */
         unsigned plen = 0;
         if (ur_single_decode(text, &plen) == 0) {
             printf("ur: single-frame type=%s payload=%u (pairing)\r\n",
@@ -2582,13 +2863,8 @@ static void scan_ur_hit(const char *text)
         return;
     }
     if (slash2 == NULL && g_key_session == NULL) {
-        /* Bug A (2026-10-09): no session -> never fall silently into the
-         * legacy fixture-key sign path (wrong key, wallet rejects rc=-21).
-         * Prompt + keep scanning. The legacy path survives ONLY behind the
-         * explicit one-shot 'sign fixture' arm (smoke/acceptance anchor).
-         *
-         * Follow-up (2026-10-09): the type filter runs BEFORE the no-session
-         * guard, aligned with the multipart completion leg below -- a
+        /* No session: prompt and keep scanning. The type filter runs BEFORE
+         * this guard, aligned with the multipart completion leg below -- a
          * non-sign single frame (xmr-keyimage, unknown, ...) with no session
          * is "not a sign request" + keep scanning, NOT "import a wallet
          * first". Only an actual sign request prompts the import. */
@@ -2627,12 +2903,6 @@ static void scan_ur_hit(const char *text)
             ur_intake_reset();
             return;
         }
-        if (g_fixture_sign_ok) {
-            g_fixture_sign_ok = 0;      /* one-shot */
-            scan_exit();
-            sign_run(text, NULL, NULL, 0);
-            return;
-        }
         no_session_prompt();
         return;
     }
@@ -2658,8 +2928,8 @@ static void scan_ur_hit(const char *text)
                     return;
                 }
                 /* Exchange legs (xmr-keyimage, ...) and unknown types: the
-                 * typed sign FFI would refuse and the FAIL leg closes the
-                 * plate session underneath. Prompt + keep scanning instead
+                 * handle-backed sign path would refuse and the FAIL leg closes
+                 * the plate session underneath. Prompt + keep scanning instead
                  * so the session survives until the sign request shows up. */
                 char l1[48];
                 snprintf(l1, sizeof(l1), "collected: %s", ur_type_display(g_ur_type));
@@ -2694,7 +2964,7 @@ static void scan_ur_hit(const char *text)
                 hold_failure_page();
                 return;
             }
-            sign_run(NULL, g_ur_type, g_ur_payload, plen);
+            sign_run(g_ur_type, g_ur_payload, plen);
         }
         return;
     }
@@ -2859,17 +3129,8 @@ static void scan_ur_hit(const char *text)
             return;
         }
         if (g_key_session == NULL) {
-            /* Bug A (2026-10-09): same no-session guard on the multipart
-             * completion leg -- a reassembled sign request must never fall
-             * into the legacy fixture-key path (wrong key, rc=-21). Prompt +
-             * reset the intake + keep scanning; the explicit one-shot
-             * 'sign fixture' arm keeps the smoke/acceptance anchor reachable. */
-            if (g_fixture_sign_ok) {
-                g_fixture_sign_ok = 0;  /* one-shot */
-                scan_exit();
-                sign_run(NULL, g_ur_type, g_ur_payload, plen);
-                return;
-            }
+            /* A reassembled sign request must never reach a signer without a
+             * live session. Prompt, reset the completed intake, and keep scanning. */
             no_session_prompt();
             ur_intake_reset();
             return;
@@ -2893,7 +3154,7 @@ static void scan_ur_hit(const char *text)
             }
             return;
         }
-        sign_run(NULL, g_ur_type, g_ur_payload, plen);
+        sign_run(g_ur_type, g_ur_payload, plen);
     }
 }
 

@@ -16,8 +16,8 @@ Pinned contract:
   * each Once request opens a source, acquires request entropy bound to the
     reviewed attempt id, then closes the source before prepare/sign;
   * deterministic requests prepare with NULL entropy;
-  * review/attempt handles and caller workspaces are closed and wiped on
-    failure, and the prepared attempt is closed after every sign outcome;
+  * live handles are closed on failure, consumed slots are cleared, and
+    caller workspaces are wiped;
   * output/review capacities come from the FFI queries;
   * existing fixed UI copy, QR routing, session/intake teardown, timing
     diagnostics, KI merge, and pairing-beat ownership remain intact.
@@ -285,6 +285,23 @@ def failure_span_for_call(code: str, call: Call) -> Span | None:
     return None
 
 
+def containing_if_condition(code: str, call: Call) -> str:
+    """Return the innermost if condition whose block contains call."""
+    best_start = -1
+    condition = ""
+    for match in re.finditer(r"\bif\s*\(", code):
+        opening = match.end() - 1
+        try:
+            parens = balanced_paren_span(code, opening)
+            span = block_span(code, match.start())
+        except AssertionError:
+            continue
+        if span.start <= call.start < span.end and match.start() > best_start:
+            best_start = match.start()
+            condition = code[opening + 1 : parens.end - 1]
+    return condition
+
+
 def once_span_for_requirement(code: str, requirement_call: Call) -> Span | None:
     """Find the Once branch for an assigned entropy-requirement query."""
     var = assignment_var_for_call(code, requirement_call)
@@ -494,6 +511,20 @@ def check_workspace_carving(code: str) -> None:
             f"{name}: workspace is zero-initialized before handle use",
             bool(zero_calls),
         )
+
+    review_opens = iter_calls(review, "shlosilo_review_open_ffi")
+    review_line_zeroes = [
+        call
+        for call in iter_calls(review, "memset")
+        if len(split_args(call.args)) == 3
+        and compact(split_args(call.args)[0]) == "g_review_lines"
+        and compact(split_args(call.args)[1]) == "0"
+    ]
+    pin(
+        "review_gate: packed review lines are zeroed before review_open",
+        len(review_opens) == 1
+        and any(call.end < review_opens[0].start for call in review_line_zeroes),
+    )
 
 
 def check_sign(code: str, raw_src: str) -> None:
@@ -862,6 +893,18 @@ def check_sign(code: str, raw_src: str) -> None:
         and any(call.start > signs[0].end for call in attempt_closes),
         f"close_calls={len(attempt_closes)}",
     )
+    sign_close = next(
+        (call for call in attempt_closes if signs and call.start > signs[0].end),
+        None,
+    )
+    sign_close_guard = (
+        compact(containing_if_condition(body, sign_close)) if sign_close else ""
+    )
+    pin(
+        "sign_run: retryable close is guarded by both RCs and a live attempt",
+        sign_close_guard == "(rc==-20||rc==-49)&&attempt!=NULL",
+        sign_close_guard,
+    )
     pin(
         "sign_run: prepared attempt slot is cleared after sign_prepared",
         len(signs) == 1
@@ -970,6 +1013,75 @@ def check_pairing(code: str, raw_src: str) -> None:
         has_call(body, "shlosilo_sign_output_cap_ffi")
         and count_identifier(body, "SIGN_OUT_MAX") == 0,
     )
+    capacity_queries = [
+        call
+        for name in (
+            "shlosilo_sign_output_cap_ffi",
+            "shlosilo_entropy_source_ws_len",
+            "shlosilo_request_entropy_ws_len",
+            "product_pairing_ws_len",
+        )
+        for call in iter_calls(body, name)
+    ]
+    old_output_frees = [
+        call
+        for call in iter_calls(body, "ExtFree")
+        if has_arg(call, "g_sign_out")
+    ]
+    new_output_alloc = next(
+        (
+            call
+            for call in iter_calls(body, "ExtMalloc")
+            if split_args(call.args) and compact(split_args(call.args)[0]) == "out_cap"
+        ),
+        None,
+    )
+    capacity_guard = re.search(
+        r"if\s*\([^)]*out_cap\s*==\s*0[^)]*compute_len\s*==\s*0",
+        body,
+    )
+    capacity_span = block_span(body, capacity_guard.start()) if capacity_guard else None
+    pin(
+        "pairing_run: old output is freed after capacity validation and before allocation",
+        len(capacity_queries) == 4
+        and capacity_span is not None
+        and bool(old_output_frees)
+        and new_output_alloc is not None
+        and capacity_span.end < old_output_frees[0].start < new_output_alloc.start,
+        f"queries={len(capacity_queries)} old_frees={len(old_output_frees)}",
+    )
+    pairing_ws_queries = iter_calls(body, "product_pairing_ws_len")
+    pairing_ws_allocs = iter_calls(body, "product_ws_alloc")
+    pin(
+        "pairing_run: product_pairing_ws_len is queried once before allocation",
+        len(pairing_ws_queries) == 1
+        and len(pairing_ws_allocs) == 1
+        and pairing_ws_queries[0].end < pairing_ws_allocs[0].start,
+        f"queries={len(pairing_ws_queries)} allocs={len(pairing_ws_allocs)}",
+    )
+    pairing_ws_helper = function_body(code, "product_pairing_ws_len")
+    pairing_probes = iter_calls(pairing_ws_helper, "shlosilo_xmr_pairing_prepared_ffi")
+    probe_args = split_args(pairing_probes[0].args) if pairing_probes else []
+    pin(
+        "product_pairing_ws_len: one pure fifteen-argument pairing probe",
+        len(pairing_probes) == 1
+        and len(probe_args) == 15
+        and all(compact(probe_args[index]) == "NULL" for index in (0, 1, 3, 5, 6, 7, 10, 12))
+        and all(is_zero_literal(probe_args[index]) for index in (2, 4, 8, 11, 13))
+        and compact(probe_args[9]) != "NULL"
+        and compact(probe_args[14]) != "NULL"
+        and re.search(
+            r"\breturn\s+rc\s*==\s*0\s*\?\s*need\s*:\s*0u\s*;",
+            pairing_ws_helper,
+        )
+        is not None,
+        f"probes={len(pairing_probes)} args={len(probe_args)}",
+    )
+    pin(
+        "pairing_run: direct prepared pairing call remains exactly one",
+        len(pairings) == 1,
+        f"count={len(pairings)}",
+    )
     pin(
         "pairing_run: derives the attempt id from payload/session/nonce zero",
         len(attempt_ids) == 1
@@ -1041,6 +1153,24 @@ def check_pairing(code: str, raw_src: str) -> None:
         and has_call(post_pairing_scope, "shlosilo_request_entropy_close_ffi"),
         f"close_calls={len(entropy_closes)}",
     )
+    pairing_entropy_close = next(
+        (
+            call
+            for call in entropy_closes
+            if pairings and call.start > pairings[0].end
+        ),
+        None,
+    )
+    pairing_close_guard = (
+        compact(containing_if_condition(body, pairing_entropy_close))
+        if pairing_entropy_close
+        else ""
+    )
+    pin(
+        "pairing_run: retryable entropy close is guarded by rc and a live handle",
+        pairing_close_guard == "rc==-20&&entropy!=NULL",
+        pairing_close_guard,
+    )
     pin(
         "pairing_run: request entropy slot is cleared after prepared pairing",
         len(pairings) == 1
@@ -1085,6 +1215,20 @@ def check_pairing(code: str, raw_src: str) -> None:
         "pairing_run: KI merge remains on successful prepared pairing",
         has_call(body, "shlosilo_ki_store_merge_ffi")
         and re.search(r"if\s*\(\s*rc\s*==\s*0\s*\)", body) is not None,
+    )
+    ki_merges = iter_calls(body, "shlosilo_ki_store_merge_ffi")
+    post_pairing_busy_clears = [
+        match
+        for match in re.finditer(r"\bg_sign_busy\s*=\s*0\s*;", body)
+        if pairings and match.start() > pairings[0].end
+    ]
+    pin(
+        "pairing_run: KI merge completes before the watchdog window closes",
+        len(ki_merges) == 1
+        and len(post_pairing_busy_clears) == 1
+        and bool(pairings)
+        and pairings[0].end < ki_merges[0].start < post_pairing_busy_clears[0].start(),
+        f"merges={len(ki_merges)} clears={len(post_pairing_busy_clears)}",
     )
     pin(
         "pairing_run: existing failure vocabulary preserved",

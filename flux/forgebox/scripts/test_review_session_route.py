@@ -251,8 +251,39 @@ def main() -> int:
         ),
     )
 
+    touch = function_body(src, "product_touch_poll")
+    back_match = re.search(r"if\s*\(\s*UiIsBackButton\s*\(", touch)
+    back = touch[block_span(touch, back_match.start()).start : block_span(touch, back_match.start()).end] if back_match else ""
+    review_releases = iter_calls(back, "review_request_release")
+    session_closes = iter_calls(back, "key_session_close")
+    release_guarded = False
+    for guard in re.finditer(r"if\s*\(\s*g_review_active\s*\)", back):
+        guarded = back[block_span(back, guard.start()).start : block_span(back, guard.start()).end]
+        release_guarded = release_guarded or has_call(guarded, "review_request_release")
+    pin(
+        "Home/back releases the live review handle before closing its KeySession",
+        len(review_releases) == 1
+        and len(session_closes) == 1
+        and review_releases[0].end < session_closes[0].start
+        and release_guarded,
+        f"releases={len(review_releases)} closes={len(session_closes)} guarded={release_guarded}",
+    )
+
     opens = iter_calls(gate, "shlosilo_review_open_ffi")
-    closes = iter_calls(gate, "shlosilo_review_close_ffi")
+    closes = sorted(
+        iter_calls(gate, "shlosilo_review_close_ffi")
+        + iter_calls(gate, "review_request_release"),
+        key=lambda call: call.start,
+    )
+    release_body = function_body(src, "review_request_release")
+    release_scope = expand_local_helpers(src, release_body)
+    pin(
+        "review_request_release closes the handle and frees every review workspace",
+        has_call(release_scope, "shlosilo_review_close_ffi")
+        and has_call(release_scope, "review_workspace_free")
+        and has_call(release_scope, "product_ws_free")
+        and has_call(release_scope, "review_lines_free"),
+    )
     pin(
         "review_gate opens exactly one review handle",
         len(opens) == 1,
@@ -321,9 +352,13 @@ def main() -> int:
     )
     ungated_scope = expand_local_helpers(src, ungated)
     pin(
-        "ungated review keeps the handle live and returns confirmed without rendering",
+        "ungated review frees lines but keeps the handle live without rendering",
         bool(ungated)
+        and has_call(ungated, "review_lines_free")
         and not has_call(ungated_scope, "shlosilo_review_close_ffi")
+        and not has_call(ungated_scope, "review_workspace_free")
+        and not has_call(ungated_scope, "product_ws_free")
+        and not has_call(ungated, "review_request_release")
         and re.search(r"\breturn\s+1\s*;", ungated) is not None
         and not has_call(ungated, "review_render")
         and "UI_PAGE_REVIEW" not in ungated,
@@ -376,12 +411,23 @@ def main() -> int:
     first_render = gate.find("review_render(")
     review_page = gate.find("UiGotoPage(UI_PAGE_REVIEW)")
     loop_match = re.search(r"while\s*\(\s*g_review_active\s*\)", gate)
+    open_failure_match = re.search(
+        r"if\s*\(\s*rc\s*!=\s*0\s*\|\|\s*count\s*==\s*0\s*\)", gate
+    )
+    open_failure_span = block_span(gate, open_failure_match.start()) if open_failure_match else None
     pin(
         "review handle stays live until the first rendered page",
         bool(opens)
         and 0 < first_render
         and opens[0].end < first_render < review_page
-        and not any(opens[0].end < call.start < first_render for call in closes),
+        and not any(
+            opens[0].end < call.start < first_render
+            and not (
+                open_failure_span is not None
+                and open_failure_span.start <= call.start < open_failure_span.end
+            )
+            for call in closes
+        ),
     )
     pin(
         "review handle stays live across the review page loop",
@@ -408,8 +454,10 @@ def main() -> int:
     pin(
         "confirmed review keeps the handle live for sign_run",
         bool(cancel_span)
-        and not has_call(
-            after_loop[: cancel_span.start], "shlosilo_review_close_ffi"
+        and loop is not None
+        and not any(
+            loop.end <= call.start < loop.end + cancel_span.start
+            for call in closes
         )
         and re.search(r"\breturn\s+confirmed\s*;", after_loop) is not None,
     )

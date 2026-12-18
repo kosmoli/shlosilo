@@ -9,7 +9,7 @@ PYTHON="${PYTHON:-python3}"
 # here so a missing/stale artifact fails before any source-level check runs.
 cargo build --offline --locked -p shlosilo-host-sim --release
 
-for script in test_wrap.py test_no_session_sign_guard.py test_review_session_route.py test_pairing_flow.py test_carousel_ffi.py test_product_entropy.py; do
+for script in test_wrap.py test_no_session_sign_guard.py test_review_session_route.py test_pairing_flow.py test_carousel_ffi.py test_product_entropy.py test_product_workspace.py; do
     echo "== ForgeBox host regression: ${script} =="
     "${PYTHON}" "flux/forgebox/scripts/${script}"
 done
