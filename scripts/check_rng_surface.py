@@ -159,6 +159,7 @@ def self_test() -> int:
                         "/*",
                         "pub extern \"C\" fn shlosilo_sign_ur_ffi() {}",
                         "*/",
+                        "/* outer /* inner */ pub extern \"C\" fn shlosilo_sign_session_ffi() {} */",
                         "const _: &str = r#\"",
                         "pub extern \"C\" fn shlosilo_sign_typed_ffi() {}",
                         "\"#;",
@@ -173,8 +174,17 @@ def self_test() -> int:
             assert "shlosilo_review_open_ffi" in names, names
             assert "shlosilo_sign_ffi" not in names, names
             assert "shlosilo_sign_ur_ffi" not in names, names
+            assert "shlosilo_sign_session_ffi" not in names, names
             assert "shlosilo_sign_typed_ffi" not in names, names
             assert "shlosilo_test_only" not in names, names
+
+        comment_only = gen_ffi_keep.mask_comments_and_strings(
+            'let marker = "// not a comment"; // real comment',
+            mask_strings=False,
+            rust=True,
+        )
+        assert '"// not a comment"' in comment_only, comment_only
+        assert "real comment" not in comment_only, comment_only
 
         header = header_names(
             "\n".join(

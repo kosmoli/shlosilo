@@ -90,9 +90,6 @@ def mask_comments_and_strings(
             blank(i, end)
             i = end
             continue
-        if not mask_strings:
-            i += 1
-            continue
         if rust and text[i] == "r":
             end = i + 1
             while end < n and text[end] == "#":
@@ -102,7 +99,8 @@ def mask_comments_and_strings(
                 marker = '"' + "#" * hashes
                 close = text.find(marker, end + 1)
                 end = n if close < 0 else close + len(marker)
-                blank(i, end)
+                if mask_strings:
+                    blank(i, end)
                 i = end
                 continue
         if text[i] == "'":
@@ -113,7 +111,8 @@ def mask_comments_and_strings(
                 end += 1
             if end < n and text[end] == "'":
                 end += 1
-                blank(i, end)
+                if mask_strings:
+                    blank(i, end)
                 i = end
                 continue
             # A lifetime such as 'a or 'static is code, not a char literal.
@@ -127,7 +126,9 @@ def mask_comments_and_strings(
                     end += 1
                     break
                 end += 1
-            if preserve_extern_c and text[:i].rstrip().endswith("extern"):
+            if not mask_strings or (
+                preserve_extern_c and text[:i].rstrip().endswith("extern")
+            ):
                 i = end
                 continue
             blank(i, end)
