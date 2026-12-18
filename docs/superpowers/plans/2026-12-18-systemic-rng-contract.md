@@ -508,6 +508,8 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 
 **Status:** In progress. Task 2.3c-pre restored BTC MFP semantics in `e9275f8a`; the product flow still uses legacy raw-entropy review/sign/pairing entries and the no-session fixture fallback.
 
+Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-task2-3c.md`.
+
 **Objective:** Replace direct `TrngFillChecked` + raw-entropy FFI calls with source/review/entropy/attempt handles.
 
 **Files:**
