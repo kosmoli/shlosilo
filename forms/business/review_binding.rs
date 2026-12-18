@@ -7,15 +7,18 @@
 //! two payloads were the same buffer — the invariant rested on the carrier's discipline, which is
 //! exactly the kind of guarantee that survives until someone refactors a buffer.
 //!
-//! This module gives the invariant a shape that can be checked: the review step hands back a
-//! [`ReviewedDigest`] of the exact bytes it rendered, and [`sign_reviewed`] refuses to sign unless
-//! the payload it was given hashes to that digest. A mismatch is `ReviewedPayloadMismatch` — the
-//! dedicated kind for a request changing between review and signing.
+//! This module gives the invariant a shape that can be checked: the digest-based review step
+//! supplies a [`ReviewedDigest`] of the exact bytes it rendered, and [`sign_reviewed`] refuses to
+//! sign unless the payload it was given hashes to that digest. A mismatch is
+//! `ReviewedPayloadMismatch` — the dedicated kind for a request changing between review and
+//! signing.
 //!
-//! Migration note: [`ReviewedDigest`] is the migration-only payload digest. The
-//! new production path is [`crate::rng::request::ReviewedRequest`] plus
-//! [`crate::business::sign::sign_prepared`], which binds the complete request
-//! identity, signing input, parsed type tag, and tail view before signing.
+//! Production C-ABI note: the handle-backed path publishes a
+//! [`crate::rng::request::ReviewedRequest`] and uses
+//! [`crate::business::sign::sign_prepared`] via
+//! `ffi/rng_source.rs::shlosilo_sign_prepared_ffi`. It exposes the signing attempt ID through
+//! `shlosilo_review_attempt_id_ffi` rather than returning a raw digest. [`ReviewedDigest`] remains
+//! the canonical review data used to bind the request bytes.
 //!
 //! # What this deliberately does NOT do (Kosmo's ruling, 2026-11-26)
 //!
@@ -42,7 +45,9 @@ use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 /// SHA-256 of exactly the request bytes the review face rendered.
 ///
 /// Deliberately opaque and `Copy`: it is data about the request, not a capability. Carrying it
-/// costs 32 bytes and no allocation, and it crosses an FFI boundary as a plain `[u8; 32]`.
+/// costs 32 bytes and no allocation. The handle-backed production FFI retains it inside
+/// [`crate::rng::request::ReviewedRequest`] and exposes the attempt ID instead of returning this
+/// digest as a raw `[u8; 32]`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ReviewedDigest([u8; 32]);
 
@@ -57,8 +62,7 @@ impl ReviewedDigest {
         Ok(Self(digest))
     }
 
-    /// Wrap a digest that arrived from outside (a carrier that stored it across a reboot, a C
-    /// host that kept it in `.bss`).
+    /// Wrap a digest supplied by a legacy review/sign caller, such as one retained across a reboot.
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }

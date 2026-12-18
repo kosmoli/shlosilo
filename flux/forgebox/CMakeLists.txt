@@ -157,7 +157,7 @@ endif()
 # feature set and this declaration from SHLOSILO_CHAINS.
 #
 # Verification is deliberately asymmetric, and says so rather than implying coverage it lacks:
-# XMR is the only chain with chain-exclusive entry points (shlosilo_xmr_pairing_ffi and the
+# XMR is the only chain with chain-exclusive entry points (shlosilo_xmr_pairing_prepared_ffi and the
 # generator-cache pair), so the archive can confirm or refute that half in BOTH directions.
 # BTC and ETH carry no exclusive symbol, so their declaration is taken on trust - inventing a
 # check that cannot see them would only manufacture confidence. The loud signal for a wrong
@@ -174,7 +174,7 @@ foreach(_chain ${SHLOSILO_CHAINS})
 endforeach()
 
 if(EXISTS "${SHLOSILO_PATH}/libshlosilo.a")
-    if(SHLOSILO_LIB_SYMBOLS MATCHES "shlosilo_xmr_pairing_ffi")
+    if(SHLOSILO_LIB_SYMBOLS MATCHES "shlosilo_xmr_pairing_prepared_ffi")
         set(SHLOSILO_LIB_HAS_XMR TRUE)
     else()
         set(SHLOSILO_LIB_HAS_XMR FALSE)

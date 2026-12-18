@@ -6,12 +6,13 @@
 //! - catch_unwind kept (zero-cost fallback: under release panic = abort it is a no-op)
 //!
 //! **v2 §4.1 invariants**:
-//! - ❌ seed never crosses the FFI — sign only accepts mnemonic indices
+//! - ❌ seed never crosses the FFI — handle-backed signing borrows a
+//!   `KeySession`; mnemonic indices remain only on non-signing export/create
+//!   entries
 //! - ✅ FFI accepts public material and returns public output
-//! - ✅ Task 3: `shlosilo_sign_session_ffi` signs from a `KeySession` handle —
-//!   still no seed/mnemonic parameter (the session is flux-constructed in
-//!   caller-owned storage; the handle is dropped in place via
-//!   `shlosilo_session_free_ffi`)
+//! - ✅ handle-backed signing borrows a flux-constructed `KeySession`; no
+//!   seed/mnemonic parameter crosses the FFI, and the session is dropped in
+//!   place via `shlosilo_session_free_ffi`
 
 #[cfg(feature = "std")]
 extern crate std;
@@ -64,13 +65,10 @@ fn err(kind: ShlosiloErrorKind) -> ShlosiloError {
 const PASSPHRASE_MAX_LEN: usize = 256;
 /// dice rolls cap: 24 words = 256 bit entropy, a 6-sided die needs ≥ 99 rolls; 1024 already exceeds the margin
 const ROLLS_MAX_COUNT: usize = 1024;
-/// Legacy sign_ffi payload cap (aligned with UR_PSBT_MAX_LEN)
-const LEGACY_PSBT_MAX_LEN: usize = 2048;
 /// Audit #5 P0-03: output-side budget — signature output ≤ payload + 512 overhead (unified at the 16KiB scale)
 /// Caller-buffer budget for a signed artifact. Deliberately NOT tied to the
-///(inbound) reassembly cap: the outbound direction is bounded by our own fragment
+/// (inbound) reassembly cap: the outbound direction is bounded by our own fragment
 /// choice, see `types::caps::SIGN_OUTPUT_BUF_MAX_LEN`.
-use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
 /// export_readonly output upper bound (a CryptoHDKey UR is ≈ 500B; unified with sign output to guard against over-declared capacity)
 const EXPORT_OUTPUT_BUF_MAX_LEN: usize = crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN + 512;
 /// mnemonic output buffer (create_account: 24 words × 2B)
@@ -200,148 +198,6 @@ unsafe fn required_bytes_in(p: *const u8, len: usize, max_len: usize) -> Option<
 /// Returns None → the caller returns InvalidMnemonic (word-count domain error).
 fn mnemonic_count_usize(count: c_int) -> Option<usize> {
     usize::try_from(count).ok()
-}
-
-/// shlosilo_sign_ffi — mnemonic + UR payload → signature
-///
-/// Returns 0 = Ok (length written to *actual_len), negative = error code.
-///
-/// # Safety
-///
-/// - `mnemonic_indices` must point to `mnemonic_count` readable `u16` word indices.
-/// - `passphrase` must be either `(NULL, 0)` or a non-NULL pointer to `passphrase_len` readable bytes.
-/// - `ur_payload` must point to `ur_payload_len` readable bytes.
-/// - `output_buf` must point to `output_buf_len` writable bytes.
-/// - `actual_len` must be writable and must not overlap any other argument.
-/// - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
-/// - `scratch` must be either `(NULL, 0)` (carve the temporary tables out of `ws`) or a non-NULL region of `scratch_len >= shlosilo_sign_scratch_len()` writable bytes aligned to `SHLOSILO_SIGN_SCRATCH_ALIGN`, live and unaliased for the whole call.
-#[no_mangle]
-pub unsafe extern "C" fn shlosilo_sign_ffi(
-    mnemonic_indices: *const u16,
-    mnemonic_count: c_int, // 12 / 15 / 18 / 21 / 24
-    passphrase: *const u8,
-    passphrase_len: c_uint,
-    ur_payload: *const u8,
-    ur_payload_len: c_uint,
-    network: c_uint,
-    output_buf: *mut u8,
-    output_buf_len: c_uint,
-    actual_len: *mut c_uint,
-    ws: *mut u8,
-    ws_len: c_uint,
-    scratch: *mut u8,
-    scratch_len: c_uint,
-) -> c_int {
-    unsafe { write_actual_len(actual_len, 0) }; // P0-02 #4: prologue zeroes the out-param (also covers the null early-return)
-                                                // Z3.3b workspace contract (2026-09-25): ws == NULL is a PURE PROBE —
-                                                // reports the workspace requirement and returns before input parsing, key
-                                                // derivation, or any RNG use; no output side effects (output_buf untouched).
-    if ws.is_null() {
-        unsafe { write_actual_len(actual_len, shlosilo_sign_ws_len() as usize) };
-        return OK;
-    }
-    // Capacity is validated BEFORE execution; under-capacity reports the
-    // required length through actual_len (documented exception to the
-    // zero-on-failure rule — the caller needs the number to resize).
-    let ws_need = shlosilo_sign_ws_len() as usize;
-    if (ws_len as usize) < ws_need {
-        unsafe { write_actual_len(actual_len, ws_need) };
-        return to_ffi_code(&ShlosiloError::with_context(
-            ShlosiloErrorKind::BufferTooSmall,
-            crate::error::ErrorContext::RequiredLength(ws_need),
-        ));
-    }
-    if mnemonic_indices.is_null() || ur_payload.is_null() || output_buf.is_null() {
-        return ERR_NULL_POINTER;
-    }
-    // P0-02 #1: count domain validation happens **before** any unsafe construction — negatives/invalid word counts are rejected outright
-    let word_count = match mnemonic_count_usize(mnemonic_count).and_then(WordCount::try_from_count)
-    {
-        Some(wc) => wc,
-        None => return ShlosiloErrorCode::InvalidMnemonic as c_int,
-    };
-    let result = ffi_catch_unwind!(|| -> Result<usize, ShlosiloError> {
-        // v2-安全 §6: the caller-provided BP scratch is validated inside the
-        // closure (a `&mut [u8]` is not UnwindSafe, so it cannot be caught by
-        // the guard from outside).
-        let scratch_slice = unsafe { resolve_scratch(scratch, scratch_len, actual_len)? };
-        // P0-03: mnemonic goes through checked_slice (u16 elements, budget 24 = whitelist cap)
-        let mnem_slice = unsafe { checked_slice(mnemonic_indices, word_count as usize, 24, false) }
-            .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-        if ur_payload_len as usize > LEGACY_PSBT_MAX_LEN {
-            return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
-        }
-        // P0-03: payload goes through checked_slice (budget LEGACY_PSBT_MAX_LEN=2048, validated before allocation)
-        let payload_slice = unsafe {
-            checked_slice(
-                ur_payload,
-                ur_payload_len as usize,
-                LEGACY_PSBT_MAX_LEN,
-                false,
-            )
-        }
-        .ok_or(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-        // P0-03: output buffer goes through checked_slice_mut (budget SIGN_OUTPUT_BUF_MAX_LEN, guards against over-declared capacity)
-        let out_slice = unsafe {
-            checked_slice_mut(output_buf, output_buf_len as usize, SIGN_OUTPUT_BUF_MAX_LEN)
-        }
-        .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
-        // P0-02 #2: (NULL, len>0) rejected — a wrong passphrase pointer must not silently become an empty passphrase
-        let pass_slice =
-            unsafe { optional_bytes_in(passphrase, passphrase_len as usize, PASSPHRASE_MAX_LEN) }
-                .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-        if pass_slice.len() > PASSPHRASE_MAX_LEN {
-            return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
-        }
-
-        let mnemonic = Mnemonic::from_indices(mnem_slice, word_count)
-            .map_err(|_| err(ShlosiloErrorKind::MnemonicInvalidWord))?;
-
-        // P0-02 #3: network `as u8` narrowing wraparound (256→0) replaced by full-value validation via u8::try_from
-        let n8 = u8::try_from(network).map_err(|_| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-        let _network =
-            Network::try_from_u8(n8).ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-
-        let input = business::sign::SignInput::Mnemonic {
-            mnemonic,
-            passphrase: pass_slice,
-        };
-        // Legacy interface (no type tag): first-byte inference survives only in this FFI; new callers use shlosilo_sign_ur_ffi
-        let legacy_tag = crate::ur::ur_encode::UrTypeTag::from_bytes(payload_slice);
-        let ws_slice = unsafe { core::slice::from_raw_parts_mut(ws, ws_need) };
-        let mut ws = crate::business::sign::carve_sign_ws(ws_slice).ok_or_else(|| {
-            ShlosiloError::with_context(
-                ShlosiloErrorKind::BufferTooSmall,
-                crate::error::ErrorContext::RequiredLength(ws_need),
-            )
-        })?;
-        business::sign::sign_with_entropy_ws(
-            input,
-            legacy_tag,
-            payload_slice,
-            &[],
-            &[],
-            Some(&mut ws),
-            scratch_slice,
-            out_slice,
-        )
-    });
-
-    match result {
-        Ok(Ok(length)) => {
-            unsafe { write_actual_len(actual_len, length) };
-            OK
-        }
-        Ok(Err(e)) => {
-            // R2: failure path zeroes actual_len — the caller must never read a stale value
-            unsafe { write_actual_len(actual_len, 0) };
-            to_ffi_code(&e)
-        }
-        Err(_) => {
-            unsafe { write_actual_len(actual_len, 0) };
-            ERR_PANIC
-        }
-    }
 }
 
 /// Z3.3b: sign workspace capacity query (C-ABI workspace contract v1 — the
@@ -649,176 +505,6 @@ pub unsafe extern "C" fn shlosilo_seed_qr_encode_ffi(
     }
 }
 
-/// shlosilo_sign_ur_ffi — full UR string + mnemonic → signature (P6.1d)
-///
-/// L3 feeds `ur:crypto-psbt/...` / `ur:eth-sign-request/...` / `ur:xmr-txunsigned/...` directly;
-/// UR decoding + type tag validation both happen inside the library (thin L3, thick L1).
-///
-/// **§B.5 RNG injection extension (2026-08-28)**: new entropy_ptr / entropy_len parameters —
-/// REQUIRED for XMR signing (≥16B; L3 commits to the source and min-entropy); for BTC/ETH deterministic
-/// backends, pass NULL/0. Same (keys, tx, entropy) → same signature (deterministic retry).
-///
-/// Returns 0 = Ok, negative = error code; signature bytes are written to output_buf.
-///
-/// # Safety
-///
-/// - `uri` must be a NUL-terminated string with the NUL inside 4097 readable bytes.
-/// - `mnemonic_indices` must point to `mnemonic_count` readable `u16` word indices.
-/// - `passphrase` must be either `(NULL, 0)` or a non-NULL pointer to `passphrase_len` readable bytes.
-/// - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes (XMR signing requires at least 16).
-/// - `output_buf` must point to `output_buf_len` writable bytes.
-/// - `actual_len` must be writable and must not overlap any other argument.
-/// - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
-/// - `scratch` must be either `(NULL, 0)` (carve the temporary tables out of `ws`) or a non-NULL region of `scratch_len >= shlosilo_sign_scratch_len()` writable bytes aligned to `SHLOSILO_SIGN_SCRATCH_ALIGN`, live and unaliased for the whole call.
-#[no_mangle]
-pub unsafe extern "C" fn shlosilo_sign_ur_ffi(
-    uri: *const c_char, // null-terminated C string
-    mnemonic_indices: *const u16,
-    mnemonic_count: c_int,
-    passphrase: *const u8,
-    passphrase_len: c_uint,
-    network: c_uint,
-    entropy_ptr: *const u8, // §B.5: may be NULL (BTC/ETH do not need it)
-    entropy_len: c_uint,
-    output_buf: *mut u8,
-    output_buf_len: c_uint,
-    actual_len: *mut c_uint,
-    ws: *mut u8,
-    ws_len: c_uint,
-    scratch: *mut u8,
-    scratch_len: c_uint,
-) -> c_int {
-    unsafe { write_actual_len(actual_len, 0) }; // P0-02 #4: prologue zeroes the out-param
-                                                // Z3.3b workspace contract (2026-09-25): ws == NULL is a PURE PROBE —
-                                                // reports the workspace requirement and returns before input parsing, key
-                                                // derivation, or any RNG use; no output side effects (output_buf untouched).
-    if ws.is_null() {
-        unsafe { write_actual_len(actual_len, shlosilo_sign_ws_len() as usize) };
-        return OK;
-    }
-    // Capacity is validated BEFORE execution; under-capacity reports the
-    // required length through actual_len (documented exception to the
-    // zero-on-failure rule — the caller needs the number to resize).
-    let ws_need = shlosilo_sign_ws_len() as usize;
-    if (ws_len as usize) < ws_need {
-        unsafe { write_actual_len(actual_len, ws_need) };
-        return to_ffi_code(&ShlosiloError::with_context(
-            ShlosiloErrorKind::BufferTooSmall,
-            crate::error::ErrorContext::RequiredLength(ws_need),
-        ));
-    }
-    if uri.is_null() || mnemonic_indices.is_null() || output_buf.is_null() {
-        return ERR_NULL_POINTER;
-    }
-    // P0-02 #1: count domain validation precedes any unsafe construction
-    let word_count = match mnemonic_count_usize(mnemonic_count).and_then(WordCount::try_from_count)
-    {
-        Some(wc) => wc,
-        None => return ShlosiloErrorCode::InvalidMnemonic as c_int,
-    };
-    let result = ffi_catch_unwind!(|| -> Result<usize, ShlosiloError> {
-        // v2-安全 §6: caller-provided BP scratch, validated inside the closure
-        // (`&mut [u8]` is not UnwindSafe).
-        let scratch_slice = unsafe { resolve_scratch(scratch, scratch_len, actual_len)? };
-        // C string → &str (no alloc: scan directly to \0)
-        let mut len = 0usize;
-        unsafe {
-            while *uri.add(len) != 0 {
-                len += 1;
-                if len > 4096 {
-                    return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
-                }
-            }
-        }
-        let uri_slice = unsafe { checked_slice(uri.cast::<u8>(), len, 4096, false) }
-            .ok_or(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-        let uri_str = core::str::from_utf8(uri_slice)
-            .map_err(|_| err(ShlosiloErrorKind::EncodingInvalidFormat))?;
-
-        // UR decoding
-        let t_ur = crate::device_timing::Mark::start(crate::device_timing::STAGE_UR_DECODE);
-        let decoded = crate::ur::ur_decode::decode(uri_str)?;
-        t_ur.end();
-
-        // §B.5 entropy injection (NULL → empty slice; the XMR branch does an internal ≥16B misuse guard)
-        // P0-02 #2: (NULL, len>0) rejected
-        let entropy_slice = unsafe {
-            optional_bytes_in(
-                entropy_ptr,
-                entropy_len as usize,
-                crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-            )
-        }
-        .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-
-        // P0-03: mnemonic goes through checked_slice
-        let mnem_slice = unsafe { checked_slice(mnemonic_indices, word_count as usize, 24, false) }
-            .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-        // P0-03: output buffer goes through checked_slice_mut (budget SIGN_OUTPUT_BUF_MAX_LEN)
-        let out_slice = unsafe {
-            checked_slice_mut(output_buf, output_buf_len as usize, SIGN_OUTPUT_BUF_MAX_LEN)
-        }
-        .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
-        // P0-02 #2: (NULL, len>0) rejected
-        let pass_slice =
-            unsafe { optional_bytes_in(passphrase, passphrase_len as usize, PASSPHRASE_MAX_LEN) }
-                .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-        if pass_slice.len() > PASSPHRASE_MAX_LEN {
-            return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
-        }
-
-        let mnemonic = Mnemonic::from_indices(mnem_slice, word_count)
-            .map_err(|_| err(ShlosiloErrorKind::MnemonicInvalidWord))?;
-
-        // P0-02 #3: network narrowing wraparound replaced by full-value validation via u8::try_from
-        let n8 = u8::try_from(network).map_err(|_| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-        let network_parsed =
-            Network::try_from_u8(n8).ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-
-        let input = business::sign::SignInput::Mnemonic {
-            mnemonic,
-            passphrase: pass_slice,
-        };
-        // P1-02: network enters the decision (BTC mainnet-only / ETH chain_id mapping validation)
-        business::sign::check_network(decoded.type_tag(), decoded.as_ref(), network_parsed)?;
-        // P1-01: UR type tag threaded through to the business layer (no longer inferred from the payload's first byte)
-        // §B.5: entropy passthrough (XMR REQUIRED / BTC-ETH NOT REQUIRED)
-        let ws_slice = unsafe { core::slice::from_raw_parts_mut(ws, ws_need) };
-        let mut ws = crate::business::sign::carve_sign_ws(ws_slice).ok_or_else(|| {
-            ShlosiloError::with_context(
-                ShlosiloErrorKind::BufferTooSmall,
-                crate::error::ErrorContext::RequiredLength(ws_need),
-            )
-        })?;
-        business::sign::sign_with_entropy_ws(
-            input,
-            decoded.type_tag(),
-            decoded.as_ref(),
-            &[],
-            entropy_slice,
-            Some(&mut ws),
-            scratch_slice,
-            out_slice,
-        )
-    });
-
-    match result {
-        Ok(Ok(length)) => {
-            unsafe { write_actual_len(actual_len, length) };
-            OK
-        }
-        Ok(Err(e)) => {
-            // R2: failure path zeroes actual_len — the caller must never read a stale value
-            unsafe { write_actual_len(actual_len, 0) };
-            to_ffi_code(&e)
-        }
-        Err(_) => {
-            unsafe { write_actual_len(actual_len, 0) };
-            ERR_PANIC
-        }
-    }
-}
-
 /// shlosilo_export_readonly_ffi — mnemonic + path → read-only credential UR
 ///
 /// **P1-04 (2026-08-29)**: seed no longer crosses the FFI. The entry takes mnemonic indices + passphrase,
@@ -1103,14 +789,6 @@ pub unsafe extern "C" fn shlosilo_supported_protocols_ffi(
 const _: c_int = ERR_NULL_POINTER;
 const _: c_int = ERR_BUFFER_TOO_SMALL;
 
-/// S11a: SHA-256 output width — the reviewed-digest wire size between
-/// `shlosilo_review_ffi` (out) and `shlosilo_sign_session_view_ffi` (in).
-///
-/// Deliberately `const`, not `pub`: `pub` items are projected into `shlosilo.h`
-/// as `#define`s, and the C side takes this width from the two entries' own
-/// documentation, not from a constant it would then have to keep in sync.
-const REVIEWED_DIGEST_LEN: usize = 32;
-
 // --- R3 typed multipart FFI (2026-08-31) ---------------------------------
 pub mod r3 {
     use super::*;
@@ -1122,7 +800,7 @@ pub mod r3 {
     // --- R3: typed multipart FFI (finalized 2026-08-31 — replaces legacy first-byte type guessing) ---
     //
     // Dual-channel architecture (aligned with the keystone gui_model.c pattern):
-    //   single large QR frame = existing shlosilo_sign_ur_ffi / ur_encode::encode (payload ≤ UR_PSBT_MAX_LEN)
+    //   single large QR frame = ur_encode::encode (payload ≤ profile-derived inbound cap)
     //   animated multipart     = this group of three functions (payload ≤ profile-derived inbound cap, frame stream `ur:<type>/<seq>-<count>/<bw>`)
     //
     // Handle contract:
@@ -1654,8 +1332,8 @@ pub mod r3 {
     /// into the typed face's input pair — no key material anywhere in this
     /// entry (the payload is an unsigned request).
     ///
-    /// Why a separate entry: the session sign face (`shlosilo_sign_session_ffi`)
-    /// is typed-only, and the R3 fountain decoder deliberately rejects single
+    /// Why a separate entry: the prepared-sign face is typed-only, and the
+    /// R3 fountain decoder deliberately rejects single
     /// frames ("single frames go through ur_decode::decode"). The C scan flow
     /// hits exactly that gap when a keysource QR session is live and a
     /// single-frame sign request is scanned — multipart frames keep using the
@@ -1754,664 +1432,6 @@ pub mod r3 {
         }
     }
 
-    /// R3/P0-C (2026-09-01): typed sign — vertical pass-through signing of the (type, payload) reassembled from multipart.
-    /// type_name must be a known signable UrTypeTag (Unknown/arbitrary strings are rejected);
-    /// payload budget = MULTIPART_PAYLOAD_MAX_LEN (the profile-derived inbound reassembly cap).
-    ///
-    /// **Deprecated (Task 3, 2026-10-07)** — kept for one deprecation cycle for
-    /// existing C callers; new integrations use [`shlosilo_sign_session_ffi`]
-    /// (seed-less `KeySession` handle). Behavior is byte-for-byte unchanged:
-    /// the body now delegates to the shared sign core (`sign_typed_core`) that
-    /// the session entry also uses.
-    ///
-    /// # Safety
-    ///
-    /// - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
-    /// - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
-    /// - `mnemonic_indices` must point to `mnemonic_count` readable `u16` word indices.
-    /// - `passphrase` must be either `(NULL, 0)` or a non-NULL pointer to `passphrase_len` readable bytes.
-    /// - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
-    /// - `output_buf` must point to `output_buf_len` writable bytes.
-    /// - `actual_len` must be writable and must not overlap any other argument.
-    /// - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
-    /// - `scratch` must be either `(NULL, 0)` (carve the temporary tables out of `ws`) or a non-NULL region of `scratch_len >= shlosilo_sign_scratch_len()` writable bytes aligned to `SHLOSILO_SIGN_SCRATCH_ALIGN`, live and unaliased for the whole call.
-    #[no_mangle]
-    pub unsafe extern "C" fn shlosilo_sign_typed_ffi(
-        type_name: *const c_char,
-        payload: *const u8,
-        payload_len: c_uint,
-        mnemonic_indices: *const u16,
-        mnemonic_count: c_int,
-        passphrase: *const u8,
-        passphrase_len: c_uint,
-        network: c_uint,
-        entropy_ptr: *const u8,
-        entropy_len: c_uint,
-        output_buf: *mut u8,
-        output_buf_len: c_uint,
-        actual_len: *mut c_uint,
-        ws: *mut u8,
-        ws_len: c_uint,
-        scratch: *mut u8,
-        scratch_len: c_uint,
-    ) -> c_int {
-        unsafe { write_actual_len(actual_len, 0) }; // Gate4 #2: out-param zeroed up front
-                                                    // Z3.3b workspace contract (2026-09-25): ws == NULL is a PURE PROBE —
-                                                    // reports the workspace requirement and returns before input parsing, key
-                                                    // derivation, or any RNG use; no output side effects (output_buf untouched).
-        if ws.is_null() {
-            unsafe { write_actual_len(actual_len, shlosilo_sign_ws_len() as usize) };
-            return OK;
-        }
-        // Capacity is validated BEFORE execution; under-capacity reports the
-        // required length through actual_len (documented exception to the
-        // zero-on-failure rule — the caller needs the number to resize).
-        let ws_need = shlosilo_sign_ws_len() as usize;
-        if (ws_len as usize) < ws_need {
-            unsafe { write_actual_len(actual_len, ws_need) };
-            return to_ffi_code(&ShlosiloError::with_context(
-                ShlosiloErrorKind::BufferTooSmall,
-                crate::error::ErrorContext::RequiredLength(ws_need),
-            ));
-        }
-
-        if type_name.is_null()
-            || payload.is_null()
-            || mnemonic_indices.is_null()
-            || output_buf.is_null()
-        {
-            return ERR_NULL_POINTER;
-        }
-        // P0-02 #1: count domain validation precedes any unsafe construction(same prologue discipline as the main sign family)
-        let word_count =
-            match mnemonic_count_usize(mnemonic_count).and_then(WordCount::try_from_count) {
-                Some(wc) => wc,
-                None => return ShlosiloErrorCode::InvalidMnemonic as c_int,
-            };
-        let result = ffi_catch_unwind!(|| -> Result<usize, ShlosiloError> {
-            // v2-安全 §6: caller-provided BP scratch, validated inside the
-            // closure (`&mut [u8]` is not UnwindSafe).
-            let scratch_slice = unsafe { resolve_scratch(scratch, scratch_len, actual_len)? };
-            // Task 3 (2026-10-07): the deprecated entry delegates to the shared
-            // sign core — the same core `shlosilo_sign_session_ffi` uses (one
-            // signing implementation, no duplicated logic). `Legacy` keeps this
-            // entry's historical validation order and error codes verbatim.
-            unsafe {
-                sign_typed_core(
-                    SignKeySource::Legacy {
-                        mnemonic_indices,
-                        word_count,
-                        passphrase,
-                        passphrase_len,
-                        network,
-                    },
-                    type_name,
-                    payload,
-                    payload_len,
-                    &[], // no pairing retention on the legacy fixture path
-                    entropy_ptr,
-                    entropy_len,
-                    output_buf,
-                    output_buf_len,
-                    ws,
-                    ws_need,
-                    scratch_slice,
-                    crate::canonical::TailView::CAKE,
-                    // S11a: no review digest on the deprecated typed entry — it is a
-                    // single-shot call whose parse and sign share one payload.
-                    None,
-                )
-            }
-        });
-        unsafe { finish_sign_ffi(result, actual_len) }
-    }
-
-    /// Task 3: key face for the shared sign core (internal; not on the C-ABI surface).
-    #[derive(Clone, Copy)]
-    enum SignKeySource {
-        /// A flux-constructed `KeySession` (the FFI side only holds the raw
-        /// pointer). Signing borrows the session's stored BIP-39 seed — no
-        /// seed/mnemonic parameter exists on the session entry (v2 §4.1).
-        Session(*const KeySession),
-        /// The deprecated typed entry's key face: indices + passphrase +
-        /// network, reassembled per call (the old zero-storage flow).
-        Legacy {
-            mnemonic_indices: *const u16,
-            word_count: WordCount,
-            passphrase: *const u8,
-            passphrase_len: c_uint,
-            network: c_uint,
-        },
-    }
-
-    /// Task 3: shared result mapping for the sign family (Gate4 out-param
-    /// discipline: length on success, zeroed on every failure path).
-    ///
-    /// # Safety
-    ///
-    /// `actual_len` must be null or writable for one `c_uint`.
-    unsafe fn finish_sign_ffi<E>(
-        result: Result<Result<usize, ShlosiloError>, E>,
-        actual_len: *mut c_uint,
-    ) -> c_int {
-        match result {
-            Ok(Ok(length)) => {
-                unsafe { write_actual_len(actual_len, length) };
-                OK
-            }
-            Ok(Err(e)) => {
-                unsafe { write_actual_len(actual_len, 0) };
-                to_ffi_code(&e)
-            }
-            Err(_) => {
-                unsafe { write_actual_len(actual_len, 0) };
-                ERR_PANIC
-            }
-        }
-    }
-
-    /// Task 3: the shared sign core — ONE signing implementation for
-    /// `shlosilo_sign_session_ffi` and the deprecated `shlosilo_sign_typed_ffi`.
-    ///
-    /// The step order below is the typed entry's historical validation order,
-    /// preserved verbatim (`SignKeySource::Legacy` runs the same steps at the
-    /// same positions), so the deprecated entry's error precedence cannot move.
-    /// The session face skips the legacy-only steps (5, 7-10): its key material
-    /// is the session's stored seed, and the frozen session signature carries
-    /// no network parameter (chain/network gating for the session path is the
-    /// caller's policy, upstream of this entry).
-    #[allow(clippy::too_many_arguments)] // mirrors the frozen C-ABI face 1:1 (the entries' param lists are fixed by contract)
-    ///
-    /// # Safety
-    ///
-    /// The pointer parameters carry the calling entry's `# Safety` obligations verbatim
-    /// (`type_name` NUL-terminated in range, `payload`/`entropy` readable for the stated
-    /// lengths, `output_buf` writable for `output_buf_len`, `ws` writable for `ws_need`)
-    /// — this helper validates the business layer only, it cannot re-prove them.
-    unsafe fn sign_typed_core(
-        source: SignKeySource,
-        type_name: *const c_char,
-        payload: *const u8,
-        payload_len: c_uint,
-        ki_records: &[crate::business::sign::WalletKiRecord],
-        entropy_ptr: *const u8,
-        entropy_len: c_uint,
-        output_buf: *mut u8,
-        output_buf_len: c_uint,
-        ws: *mut u8,
-        ws_need: usize,
-        // v2-安全 §6: caller-provided BP scratch (None = carve from the ws).
-        scratch: Option<&mut [u8]>,
-        // WP4 (2026-11-02): the wire-tail view the signed set materializes in.
-        // Indexed (wallet2 positional array) is the legacy default; Keyed
-        // (empty positional array + tx_key_images map) is the keystone-ecosystem
-        // shape. Both are canonical views of the same signed artifact.
-        tail: crate::canonical::TailView,
-        // S11a: the review/sign binding. `None` = the caller supplied no digest (the
-        // historical behaviour); `Some` = refuse unless `payload` still hashes to it.
-        // Only the two-call session-view entry can carry one — the single-shot entries
-        // parse and sign in one pass, so their binding holds by construction.
-        reviewed: Option<crate::business::review_binding::ReviewedDigest>,
-    ) -> Result<usize, ShlosiloError> {
-        // (1) C string → &str (≤ 64 chars is enough for a type name)
-        let mut tlen = 0usize;
-        unsafe {
-            while *type_name.add(tlen) != 0 {
-                tlen += 1;
-                if tlen > 64 {
-                    return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
-                }
-            }
-        }
-        let t_slice = (unsafe { checked_slice(type_name.cast::<u8>(), tlen, 64, false) })
-            .ok_or_else(err_type_name)?;
-        let t_str = core::str::from_utf8(t_slice)
-            .map_err(|_| err(ShlosiloErrorKind::EncodingInvalidFormat))?;
-        let tag = crate::ur::ur_encode::UrTypeTag::from_name(t_str);
-        if matches!(tag, crate::ur::ur_encode::UrTypeTag::Unknown) {
-            return Err(err(ShlosiloErrorKind::UrPayloadUnknownType));
-        }
-        // (2) payload budget, (3) payload slice
-        if payload_len as usize > crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN {
-            return Err(err(ShlosiloErrorKind::UrPayloadTooLarge));
-        }
-        let payload_slice = unsafe {
-            checked_slice(
-                payload,
-                payload_len as usize,
-                crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-                false,
-            )
-        }
-        .ok_or(ShlosiloError::new(ShlosiloErrorKind::UrPayloadTooLarge))?;
-        // (3b) S11a review/sign binding: the digest is checked HERE — before the workspace is
-        // carved and before any key material or chain parsing is touched — and through the same
-        // `verify_reviewed` the business entries use, so the ordering guarantee and the error kind
-        // (ReviewedPayloadMismatch) have one implementation. `None` skips it entirely, which is what
-        // makes the digest-less entries byte-for-byte unchanged.
-        if let Some(reviewed) = reviewed {
-            crate::business::review_binding::verify_reviewed(payload_slice, reviewed)?;
-        }
-        // (4) P0-02 #2: (NULL, len>0) rejected
-        let entropy_slice = unsafe {
-            optional_bytes_in(
-                entropy_ptr,
-                entropy_len as usize,
-                crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-            )
-        }
-        .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-        // (5, legacy only) mnemonic slice — kept BEFORE the output slice:
-        // the deprecated entry's historical error precedence.
-        let mnem_slice: Option<&[u16]> = match source {
-            SignKeySource::Legacy {
-                mnemonic_indices,
-                word_count,
-                ..
-            } => Some(
-                unsafe { checked_slice(mnemonic_indices, word_count as usize, 24, false) }
-                    .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?,
-            ),
-            SignKeySource::Session(_) => None,
-        };
-        // SAFETY: output_buf is non-null (excluded in the entry prologue)
-        // (6) P0-03: output buffer goes through checked_slice_mut
-        let out_slice = unsafe {
-            checked_slice_mut(output_buf, output_buf_len as usize, SIGN_OUTPUT_BUF_MAX_LEN)
-        }
-        .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
-        // (7-10) key face → SignInput (+ the legacy network gate)
-        let (sign_input, network): (business::sign::SignInput<'_>, Option<Network>) = match source {
-            SignKeySource::Session(session) => {
-                // SAFETY: the entry prologue excluded the null pointer; handle
-                // validity is the caller's single-owner contract (same as the
-                // R3 encode/decode handles).
-                let session = unsafe { &*session };
-                (
-                    business::sign::SignInput::Seed {
-                        seed: session.seed().expose(),
-                    },
-                    None,
-                )
-            }
-            SignKeySource::Legacy {
-                word_count,
-                passphrase,
-                passphrase_len,
-                network,
-                ..
-            } => {
-                // SAFETY: mnemonic_count has passed the whitelist, null pointer already excluded
-                let mnem_slice =
-                    mnem_slice.ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-                // (7) P0-02 #2: (NULL, len>0) rejected
-                let pass_slice = unsafe {
-                    optional_bytes_in(passphrase, passphrase_len as usize, PASSPHRASE_MAX_LEN)
-                }
-                .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-                if pass_slice.len() > PASSPHRASE_MAX_LEN {
-                    return Err(err(ShlosiloErrorKind::EncodingInvalidFormat));
-                }
-                // (8)
-                let mnemonic = Mnemonic::from_indices(mnem_slice, word_count)
-                    .map_err(|_| err(ShlosiloErrorKind::MnemonicInvalidWord))?;
-                // (9) P0-02 #3: network narrowing wraparound replaced by full-value validation via u8::try_from
-                let n8 = u8::try_from(network)
-                    .map_err(|_| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-                let network_parsed = Network::try_from_u8(n8)
-                    .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-                (
-                    business::sign::SignInput::Mnemonic {
-                        mnemonic,
-                        passphrase: pass_slice,
-                    },
-                    Some(network_parsed),
-                )
-            }
-        };
-        // (10) network gate (legacy face only — see the doc note above)
-        if let Some(network) = network {
-            business::sign::check_network(tag, payload_slice, network)?;
-        }
-        // (11) workspace carve (Z3.3b: capacity validated in the entry prologue)
-        let ws_slice = unsafe { core::slice::from_raw_parts_mut(ws, ws_need) };
-        let mut ws = crate::business::sign::carve_sign_ws(ws_slice).ok_or_else(|| {
-            ShlosiloError::with_context(
-                ShlosiloErrorKind::BufferTooSmall,
-                crate::error::ErrorContext::RequiredLength(ws_need),
-            )
-        })?;
-        // (12) sign — §B.5: entropy_slice feeds the XMR signing randomness stream
-        business::sign::sign_with_entropy_ws_views(
-            tail,
-            sign_input,
-            tag,
-            payload_slice,
-            ki_records,
-            entropy_slice,
-            Some(&mut ws),
-            scratch,
-            out_slice,
-        )
-    }
-
-    /// Task 3 (2026-10-07): session sign — the seed-less signing entry (v2 §4.1).
-    ///
-    /// Frozen signature (interface detail decides): the caller constructs a
-    /// [`KeySession`] on the flux side and passes only the raw handle here —
-    /// NO seed/mnemonic/passphrase parameter exists on this entry, so key
-    /// material cannot cross the FFI boundary even by mistake.
-    ///
-    /// - `session`: flux-constructed `KeySession` handle (single-owner).
-    ///   **Handle storage is the caller's** (R3/Z3.3c caller-workspace
-    ///   contract): the session is constructed IN PLACE in caller memory —
-    ///   Rust glue `ptr::write`s it into a static slot or caller workspace;
-    ///   tests use `MaybeUninit` + `ptr::write` over a workspace buffer (never
-    ///   `Box::into_raw`). Release with [`shlosilo_session_free_ffi`], which
-    ///   drops the value in place and returns the storage to the caller.
-    /// - **Lifetime rule**: the session must stay alive for the whole sign
-    ///   call. While a sign is in flight on a handle, the caller must NOT free
-    ///   it and must NOT use the same handle concurrently — including from
-    ///   another thread or an interrupt (forgebox signs across interrupt
-    ///   context). Free only after every sign call has returned.
-    /// - `type_name` / `payload` / `payload_len`: the typed UR face — identical
-    ///   budget + validation to the typed entry (payload ≤ the profile-derived inbound cap)
-    /// - `entropy_ptr` / `entropy_len`: §B.5 signing-randomness stream for the
-    ///   XMR path (misuse guard unchanged; BTC/ETH ignore it)
-    /// - `output_buf` / `output_buf_len` / `actual_len`: signature bytes out
-    /// - `ws` / `ws_len`: caller workspace — `ws == NULL` is the PURE PROBE
-    ///   (Z3.3b: reports the requirement, touches nothing else)
-    ///
-    /// Returns 0 = Ok (length in `actual_len`), negative = error code.
-    /// The frozen signature carries no network parameter: chain/network gating
-    /// is the caller's policy (the deprecated typed entry keeps its own).
-    ///
-    /// # Safety
-    ///
-    /// - `session` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
-    /// - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
-    /// - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
-    /// - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
-    /// - `output_buf` must point to `output_buf_len` writable bytes.
-    /// - `actual_len` must be writable and must not overlap any other argument.
-    /// - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
-    /// - `ki_records` must be either `(NULL, 0)` or a non-NULL pointer to `ki_records_len` readable `WalletKiRecord` values; it must not overlap `output_buf` or `ws`.
-    #[no_mangle]
-    pub unsafe extern "C" fn shlosilo_sign_session_ffi(
-        session: *const KeySession, // flux-constructed; the FFI side only holds the pointer
-        type_name: *const c_char,
-        payload: *const u8,
-        payload_len: c_uint,
-        entropy_ptr: *const u8,
-        entropy_len: c_uint,
-        output_buf: *mut u8,
-        output_buf_len: c_uint,
-        actual_len: *mut c_uint,
-        ws: *mut u8,
-        ws_len: c_uint,
-        // tx2 wire fix: the pairing-beat wallet key image retention
-        // (repr(C) `WalletKiRecord` array), NULL/0 = none available. The sign
-        // path fills the container's wallet-transfer-indexed `key_images` from
-        // these; an uncovered position refuses the sign.
-        ki_records: *const crate::business::sign::WalletKiRecord,
-        ki_records_len: c_uint,
-    ) -> c_int {
-        unsafe { write_actual_len(actual_len, 0) }; // Gate4 #2: out-param zeroed up front
-                                                    // Z3.3b workspace contract: ws == NULL is a PURE PROBE —
-                                                    // reports the workspace requirement and returns before any
-                                                    // key access, parsing, or RNG use; no output side effects.
-        if ws.is_null() {
-            unsafe { write_actual_len(actual_len, shlosilo_sign_ws_len() as usize) };
-            return OK;
-        }
-        // Capacity is validated BEFORE execution; under-capacity reports the
-        // required length through actual_len (documented exception to the
-        // zero-on-failure rule — the caller needs the number to resize).
-        let ws_need = shlosilo_sign_ws_len() as usize;
-        if (ws_len as usize) < ws_need {
-            unsafe { write_actual_len(actual_len, ws_need) };
-            return to_ffi_code(&ShlosiloError::with_context(
-                ShlosiloErrorKind::BufferTooSmall,
-                crate::error::ErrorContext::RequiredLength(ws_need),
-            ));
-        }
-        // Gate4: required pointers rejected up front (same discipline as the
-        // typed entry — the session handle takes the mnemonic_indices slot).
-        if session.is_null() || type_name.is_null() || payload.is_null() || output_buf.is_null() {
-            return ERR_NULL_POINTER;
-        }
-        let result = ffi_catch_unwind!(|| -> Result<usize, ShlosiloError> {
-            // (13) wallet KI records: NULL/0 = no retention; a non-NULL
-            // pointer with count 0 is likewise empty. Layout-compatible zero
-            // copy (repr(C) WalletKiRecord); the sign path's span check bounds
-            // what the records can cover (BufferTooSmall beyond ws.ki).
-            if ki_records.is_null() && ki_records_len != 0 {
-                return Err(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch));
-            }
-            // F-1: the record count is clamped through `checked_slice` before any
-            // slice exists (the sign path can cover at most `SIGN_WS_KI` records).
-            let ki_slice: &[crate::business::sign::WalletKiRecord] = if ki_records.is_null() {
-                &[]
-            } else {
-                unsafe {
-                    checked_slice(
-                        ki_records,
-                        ki_records_len as usize,
-                        crate::types::caps::SIGN_WS_KI,
-                        false,
-                    )
-                }
-                .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?
-            };
-            unsafe {
-                sign_typed_core(
-                    SignKeySource::Session(session),
-                    type_name,
-                    payload,
-                    payload_len,
-                    ki_slice,
-                    entropy_ptr,
-                    entropy_len,
-                    output_buf,
-                    output_buf_len,
-                    ws,
-                    ws_need,
-                    None, // session entry: caller scratch not wired yet (ws carve)
-                    crate::canonical::TailView::CAKE,
-                    // S11a: the plain session entry carries no digest parameter — the
-                    // binding lives on the VIEW entry, which is what the two-call
-                    // carrier flow (review, then sign) uses.
-                    None,
-                )
-            }
-        });
-        unsafe { finish_sign_ffi(result, actual_len) }
-    }
-
-    /// WP4 (2026-11-02): session sign with an explicit wire-tail VIEW.
-    ///
-    /// Identical contract to [`shlosilo_sign_session_ffi`] (same arguments,
-    /// same probe/capacity rules) plus one trailing discriminant:
-    /// - `wire_view = 0` — INDEXED: wallet2 positional `key_images` array
-    ///   (the legacy shape; byte-identical to the old entry);
-    /// - `wire_view = 1` — KEYED: EMPTY positional array + `tx_key_images`
-    ///   keyed map (the keystone-ecosystem shape, validated A/B on real
-    ///   hardware 2026-11-02);
-    /// - any other value: `EncodingInvalidFormat` (never a silent fallback).
-    ///
-    /// `reviewed_digest` (S11a) is the review/sign binding for the two-call flow: pass
-    /// the 32 bytes `shlosilo_review_ffi` returned and the sign refuses with
-    /// `ReviewedPayloadMismatch` unless `payload` still hashes to it — before the workspace is
-    /// carved, before any key material is touched. `NULL` = no binding (the historical
-    /// behaviour, byte-identical). The single-shot entries (`shlosilo_sign_ur_ffi`,
-    /// `shlosilo_sign_typed_ffi`) carry no such parameter: they parse and sign inside one
-    /// call, so there is no second look at the bytes for a carrier to get wrong.
-    ///
-    /// # Safety
-    ///
-    /// - `session` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
-    /// - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
-    /// - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
-    /// - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
-    /// - `output_buf` must point to `output_buf_len` writable bytes.
-    /// - `actual_len` must be writable and must not overlap any other argument.
-    /// - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
-    /// - `ki_records` must be either `(NULL, 0)` or a non-NULL pointer to `ki_records_len` readable `WalletKiRecord` values; it must not overlap `output_buf` or `ws`.
-    /// - `scratch` must be either `(NULL, 0)` (carve the temporary tables out of `ws`) or a non-NULL region of `scratch_len >= shlosilo_sign_scratch_len()` writable bytes aligned to `SHLOSILO_SIGN_SCRATCH_ALIGN`, live and unaliased for the whole call.
-    /// - `reviewed_digest` must be either `NULL` or a pointer to 32 readable bytes (the digest a review call produced); it must not overlap any output buffer.
-    #[no_mangle]
-    pub unsafe extern "C" fn shlosilo_sign_session_view_ffi(
-        session: *const KeySession, // flux-constructed; the FFI side only holds the pointer
-        type_name: *const c_char,
-        payload: *const u8,
-        payload_len: c_uint,
-        entropy_ptr: *const u8,
-        entropy_len: c_uint,
-        output_buf: *mut u8,
-        output_buf_len: c_uint,
-        actual_len: *mut c_uint,
-        ws: *mut u8,
-        ws_len: c_uint,
-        // tx2 wire fix: the pairing-beat wallet key image retention
-        // (repr(C) `WalletKiRecord` array), NULL/0 = none available. The sign
-        // path fills the container's wallet-transfer-indexed `key_images` from
-        // these; an uncovered position refuses the sign.
-        ki_records: *const crate::business::sign::WalletKiRecord,
-        ki_records_len: c_uint,
-        // WP4 (2026-11-02): wire-tail view — 0 = Indexed (wallet2 positional
-        // array, byte-identical to the legacy entry), 1 = Keyed (empty
-        // positional array + tx_key_images map, the keystone-ecosystem shape).
-        wire_view: c_uint,
-        // v2-安全 §6: caller-provided BP+ multiexp table scratch. NULL/0 = carve
-        // the temporary tables out of `ws` (the historical, slower tier).
-        scratch: *mut u8,
-        scratch_len: c_uint,
-        // S11a: the digest the review call returned. NULL = no binding (legacy). Non-NULL must point
-        // to 32 readable bytes; the signer refuses with ReviewedPayloadMismatch when the payload does not
-        // hash to it.
-        reviewed_digest: *const u8, // 32 readable bytes, or NULL
-    ) -> c_int {
-        let tail = match crate::canonical::TailView::from_abi(wire_view) {
-            Some(t) => t,
-            None => {
-                unsafe { write_actual_len(actual_len, 0) };
-                return to_ffi_code(&ShlosiloError::new(
-                    ShlosiloErrorKind::EncodingInvalidFormat,
-                ));
-            }
-        };
-        unsafe { write_actual_len(actual_len, 0) }; // Gate4 #2: out-param zeroed up front
-                                                    // Z3.3b workspace contract: ws == NULL is a PURE PROBE —
-                                                    // reports the workspace requirement and returns before any
-                                                    // key access, parsing, or RNG use; no output side effects.
-        if ws.is_null() {
-            unsafe { write_actual_len(actual_len, shlosilo_sign_ws_len() as usize) };
-            return OK;
-        }
-        // Capacity is validated BEFORE execution; under-capacity reports the
-        // required length through actual_len (documented exception to the
-        // zero-on-failure rule — the caller needs the number to resize).
-        let ws_need = shlosilo_sign_ws_len() as usize;
-        if (ws_len as usize) < ws_need {
-            unsafe { write_actual_len(actual_len, ws_need) };
-            return to_ffi_code(&ShlosiloError::with_context(
-                ShlosiloErrorKind::BufferTooSmall,
-                crate::error::ErrorContext::RequiredLength(ws_need),
-            ));
-        }
-        // Gate4: required pointers rejected up front (same discipline as the
-        // typed entry — the session handle takes the mnemonic_indices slot).
-        if session.is_null() || type_name.is_null() || payload.is_null() || output_buf.is_null() {
-            return ERR_NULL_POINTER;
-        }
-        // A2-06, option (1) - decided by Kosmo 2026-11-20 (2026-11-19 audit): a session that declared
-        // its dialect at pairing time must not be usable with a different wire-tail view. The view
-        // argument used to be taken at face value, so one bound session could sign out the OTHER
-        // dialect's shape. An unbound session (profile_id 0) keeps the historical behaviour: it selects
-        // explicitly per call because it never declared a dialect that could be contradicted.
-        if let Some(bound) = crate::profile::profile_current(unsafe { &*session }) {
-            let expected = match crate::profile::tail_view(bound) {
-                Ok(v) => v,
-                Err(e) => return to_ffi_code(&e),
-            };
-            if expected != tail {
-                unsafe { write_actual_len(actual_len, 0) };
-                return to_ffi_code(&ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch));
-            }
-        }
-        let result = ffi_catch_unwind!(|| -> Result<usize, ShlosiloError> {
-            // v2-安全 §6: caller-provided BP+ scratch, validated inside the
-            // closure (`&mut [u8]` is not UnwindSafe) — NULL/0 keeps the
-            // historical ws-carve tier, and a short or misaligned region is
-            // refused rather than silently downgraded.
-            let scratch_slice = unsafe { resolve_scratch(scratch, scratch_len, actual_len)? };
-            // S11a: the review/sign binding, resolved HERE for the same reason
-            // (`&[u8]` built outside would have to be captured by the closure).
-            // NULL keeps the legacy byte-for-byte behaviour; a non-NULL pointer
-            // that is not 32 readable bytes is refused, never truncated.
-            let reviewed: Option<crate::business::review_binding::ReviewedDigest> =
-                if reviewed_digest.is_null() {
-                    None
-                } else {
-                    let d = unsafe {
-                        checked_slice(
-                            reviewed_digest,
-                            REVIEWED_DIGEST_LEN,
-                            REVIEWED_DIGEST_LEN,
-                            false,
-                        )
-                    }
-                    .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-                    let mut bytes = [0u8; REVIEWED_DIGEST_LEN];
-                    bytes.copy_from_slice(d);
-                    Some(crate::business::review_binding::ReviewedDigest::from_bytes(
-                        bytes,
-                    ))
-                };
-            // (13) wallet KI records: NULL/0 = no retention; a non-NULL
-            // pointer with count 0 is likewise empty. Layout-compatible zero
-            // copy (repr(C) WalletKiRecord); the sign path's span check bounds
-            // what the records can cover (BufferTooSmall beyond ws.ki).
-            if ki_records.is_null() && ki_records_len != 0 {
-                return Err(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch));
-            }
-            // F-1: the record count is clamped through `checked_slice` before any
-            // slice exists (the sign path can cover at most `SIGN_WS_KI` records).
-            let ki_slice: &[crate::business::sign::WalletKiRecord] = if ki_records.is_null() {
-                &[]
-            } else {
-                unsafe {
-                    checked_slice(
-                        ki_records,
-                        ki_records_len as usize,
-                        crate::types::caps::SIGN_WS_KI,
-                        false,
-                    )
-                }
-                .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?
-            };
-            unsafe {
-                sign_typed_core(
-                    SignKeySource::Session(session),
-                    type_name,
-                    payload,
-                    payload_len,
-                    ki_slice,
-                    entropy_ptr,
-                    entropy_len,
-                    output_buf,
-                    output_buf_len,
-                    ws,
-                    ws_need,
-                    scratch_slice, // v2-安全 §6: caller BP+ table region (ws carve when NULL/0)
-                    tail,
-                    reviewed, // S11a: Some = refuse unless the payload still hashes to it
-                )
-            }
-        });
-        unsafe { finish_sign_ffi(result, actual_len) }
-    }
-
     /// Task 3 (2026-10-07): session reclaim — the handle lifecycle contract.
     ///
     /// `session` is a POINTER TO the caller's handle slot (C: `KeySession **`).
@@ -2473,189 +1493,6 @@ pub mod r3 {
             core::ptr::drop_in_place(handle);
         }
         OK
-    }
-
-    /// Cake direct pairing (T6): the `xmr-output` receive leg — seed-less
-    /// session entry, frozen signature shape mirroring [`shlosilo_sign_session_ffi`].
-    ///
-    /// Chain: decrypt the `Monero output export\x04` container → epee parse →
-    /// pk1/pk2 ownership check → key image + signature per output → write the
-    /// `Monero key image export\x03` container (`xmr-keyimage` UR payload) to
-    /// `output_buf`. Encode it with `UrTypeTag::XmrKeyImage`.
-    ///
-    /// Contract (same discipline as the sign session entry):
-    /// - `session`: flux-constructed `KeySession` handle (single-owner,
-    ///   caller-workspace placement; see [`shlosilo_sign_session_ffi`]). Keys
-    ///   are borrowed from the session's read port — **no seed or key parameter
-    ///   exists on this entry**, so key material cannot cross the FFI boundary.
-    ///   **Lifetime rule**: the session must stay alive for the whole call; no
-    ///   concurrent free/use (including from interrupt context).
-    /// - `payload` / `payload_len`: the `xmr-output` UR payload bytes (the
-    ///   encrypted container as decoded from the UR), ≤ the profile-derived inbound cap.
-    /// - `entropy_ptr` / `entropy_len`: §B.5 signing-randomness stream for the
-    ///   export envelope + key-image signatures — REQUIRED for the XMR pairing
-    ///   path (< 16 B raises `EntropyInjectionInvalid` at the first RNG
-    ///   derivation, same misuse guard as the XMR sign path).
-    /// - `output_buf` / `output_buf_len` / `actual_len`: response container out.
-    /// - `ws` / `ws_len`: caller workspace — the ws base address MUST be
-    ///   **u128-aligned** (the carve places the CryptoNight scratch slot at
-    ///   u128 alignment *relative to the base*; the CN core validates the
-    ///   absolute address). `ws == NULL` is the PURE PROBE
-    ///   (reports the workspace requirement in `actual_len`, touches nothing).
-    ///
-    /// Response wire: `magic ‖ nonce(8) ‖ ChaCha(u32le tag ‖ pk1 ‖ pk2 ‖
-    /// count×96B records) ‖ sig(64)`; each record is `[32B image][64B sig]` —
-    /// isomorphic to keystone `KeyImages::to_bytes` (the Cake pairing link's
-    /// wire), NOT the boost-archive `wallet2::export_key_images_str` blob.
-    ///
-    /// Returns 0 = Ok (length in `actual_len`), negative = error code.
-    ///
-    /// # Safety
-    ///
-    /// - `session` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
-    /// - `payload` must point to `payload_len` readable bytes (the xmr-output container, within the profile-derived inbound payload cap).
-    /// - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
-    /// - `output_buf` must point to `output_buf_len` writable bytes.
-    /// - `ws` must point to `ws_len` writable bytes (`ws_len >=` the pairing workspace query) and must be **u128-aligned**: the CryptoNight scratch slot is carved at u128 alignment relative to the base and the core validates the absolute address. The address must stay stable for the call.
-    /// - `ki_records_out` must be either `(NULL, 0)` or a non-NULL pointer to `ki_records_cap` writable `WalletKiRecord` slots; it must not overlap `output_buf`, `ws` or the other out-params.
-    /// - `ki_records_actual` and `actual_len` must be writable and must not overlap any other argument.
-    ///
-    /// Chain axis: the pairing legs are Monero wire (`xmr-output` to `xmr-keyimage`),
-    /// so this entry does not exist without the `chain-xmr` switch.
-    #[cfg(feature = "chain-xmr")]
-    #[no_mangle]
-    pub unsafe extern "C" fn shlosilo_xmr_pairing_ffi(
-        session: *const KeySession, // flux-constructed; the FFI side only holds the pointer
-        payload: *const u8,
-        payload_len: c_uint,
-        entropy_ptr: *const u8,
-        entropy_len: c_uint,
-        output_buf: *mut u8,
-        output_buf_len: c_uint,
-        actual_len: *mut c_uint,
-        ws: *mut u8,
-        ws_len: c_uint,
-        // tx2 wire fix: wallet key image retention out (repr(C)
-        // `WalletKiRecord` array). NULL = no retention requested;
-        // `ki_records_actual` (nullable) reports the record count the export
-        // produced either way. Entry `i` is the TRUE key image of wallet
-        // transfer `export offset + i` — the flow retains these for the sign
-        // leg's wallet-transfer-indexed `key_images` fill.
-        ki_records_out: *mut crate::business::sign::WalletKiRecord,
-        ki_records_cap: c_uint,
-        ki_records_actual: *mut c_uint,
-    ) -> c_int {
-        unsafe { write_actual_len(actual_len, 0) }; // Gate4 #2: out-param zeroed up front
-        let ws_need = crate::business::xmr_pairing::pairing_ws_len();
-        // Z3.3b workspace contract: ws == NULL is a PURE PROBE — reports the
-        // workspace requirement and returns before any key access or parsing.
-        if ws.is_null() {
-            unsafe { write_actual_len(actual_len, ws_need) };
-            return OK;
-        }
-        // Capacity validated BEFORE execution; under-capacity reports the
-        // required length through actual_len (documented exception to the
-        // zero-on-failure rule).
-        if (ws_len as usize) < ws_need {
-            unsafe { write_actual_len(actual_len, ws_need) };
-            return to_ffi_code(&ShlosiloError::with_context(
-                ShlosiloErrorKind::BufferTooSmall,
-                crate::error::ErrorContext::RequiredLength(ws_need),
-            ));
-        }
-        if session.is_null() || payload.is_null() || output_buf.is_null() {
-            return ERR_NULL_POINTER;
-        }
-        let result = ffi_catch_unwind!(|| -> Result<usize, ShlosiloError> {
-            // (1) payload budget + slice (the xmr-output UR payload = container bytes)
-            if payload_len as usize > crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN {
-                return Err(err(ShlosiloErrorKind::UrPayloadTooLarge));
-            }
-            let payload_slice = unsafe {
-                checked_slice(
-                    payload,
-                    payload_len as usize,
-                    crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-                    false,
-                )
-            }
-            .ok_or(ShlosiloError::new(ShlosiloErrorKind::UrPayloadTooLarge))?;
-            // (2) entropy (§B.5): the export randomness stream. (NULL,0) is
-            // accepted here and rejected by the misuse guard below — same
-            // behavior as the XMR sign path.
-            let entropy_slice = unsafe {
-                optional_bytes_in(
-                    entropy_ptr,
-                    entropy_len as usize,
-                    crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-                )
-            }
-            .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch))?;
-            // (3) output buffer through the checked constructor
-            let out_slice = unsafe {
-                checked_slice_mut(output_buf, output_buf_len as usize, SIGN_OUTPUT_BUF_MAX_LEN)
-            }
-            .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
-            // SAFETY: ws is non-null (the probe returned above) and ws_len >=
-            // ws_need (checked above) — the carve validates the exact size.
-            let ws_slice = unsafe { core::slice::from_raw_parts_mut(ws, ws_need) };
-            let mut pws =
-                crate::business::xmr_pairing::carve_pairing_ws(ws_slice).ok_or_else(|| {
-                    ShlosiloError::with_context(
-                        ShlosiloErrorKind::BufferTooSmall,
-                        crate::error::ErrorContext::RequiredLength(ws_need),
-                    )
-                })?;
-            // (4) per-export RNG context: Keccak(EXPORT_CTX_DOMAIN ‖ request
-            // container) — Z2.4d-3 derivation, bound to this exact request.
-            let ctx = {
-                use crate::types::push::Sink as _;
-                let mut h = crate::encoding::keccak256::KeccakSink::new();
-                h.put(crate::chain::xmr::signing_rng::EXPORT_CTX_DOMAIN)?;
-                h.put(payload_slice)?;
-                h.finalize()
-            };
-            let mut rng = crate::chain::xmr::signing_rng::export_encrypt_rng(entropy_slice, &ctx)?;
-            // (5) key source: the KeySession read port — plaintext key bytes
-            // never cross the boundary (v2 §4.1).
-            // SAFETY: the entry prologue excluded the null pointer; handle
-            // validity is the caller's single-owner contract (as above).
-            let session_ref = unsafe { &*session };
-            if ki_records_out.is_null() && ki_records_cap != 0 {
-                return Err(ShlosiloError::new(ShlosiloErrorKind::BufferKindMismatch));
-            }
-            // F-1: the capacity claim is clamped through `checked_slice_mut` before any
-            // slice exists; one export can produce at most `PAIRING_DETAILS_MAX` records.
-            let ki_slice: &mut [crate::business::sign::WalletKiRecord] = if ki_records_out.is_null()
-            {
-                &mut []
-            } else {
-                unsafe {
-                    checked_slice_mut(
-                        ki_records_out,
-                        ki_records_cap as usize,
-                        crate::business::xmr_pairing::PAIRING_DETAILS_MAX,
-                    )
-                }
-                .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?
-            };
-            let mut ki_written = 0usize;
-            // Crash forensics: the ABI layer owns the registered host hook; the chain layer
-            // only sees a plain fn pointer (external audit 2026-11-19 A3a-18).
-            let outcome = crate::business::xmr_pairing::process_output_export_session(
-                session_ref,
-                payload_slice,
-                &mut pws,
-                out_slice,
-                &mut rng,
-                ki_slice,
-                &mut ki_written,
-                Some(crate::ffi::crash_phase::mark),
-            )?;
-            unsafe { write_actual_len(ki_records_actual, outcome.output_count) };
-            Ok(outcome.written)
-        });
-        unsafe { finish_sign_ffi(result, actual_len) }
     }
 
     /// Pairing retention store merge (pool §53 extraction, 2026-10-21): the
@@ -2877,34 +1714,20 @@ pub mod r3 {
             unsafe { shlosilo_ur_decode_free(core::ptr::null_mut()) };
         }
 
-        /// P0-C E2E (2026-09-01): multipart (real Sparrow signet PSBT ~12KB) → decode_type
-        /// → shlosilo_sign_typed_ffi full chain. The peer emits the registry
-        /// shape — message = CBOR bytes item wrapping the PSBT; since
-        /// 2026-10-12 the decode exit strips the shell, so the delivered
-        /// payload is the RAW PSBT (what sign_btc consumes either way).
+        /// P0-C E2E: multipart (real Sparrow signet PSBT ~12KB) → decode_type
+        /// → payload equals the raw PSBT. Handle-backed signing is pinned by
+        /// `ffi_ws_path_matches_shell_path` below.
         #[cfg(feature = "chain-btc")]
         #[test]
-        fn p0c_typed_sign_vertical_slice() {
+        fn p0c_multipart_vertical_slice() {
             use alloc::ffi::CString;
             const PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
-            // The multipart encoder owns the CBOR shell (bytes-type UR
-            // semantics) -- feed the RAW PSBT; the old manual pre-wrap would
-            // double-shell the message (2026-10-12).
             let ur_payload = alloc::vec::Vec::from(PSBT);
             assert!(
                 ur_payload.len() > 4096,
                 "fixture must exceed single-frame legacy budget"
             );
 
-            // mnemonic indices (same origin as p63: entropy f284fb... → 12 words)
-            let ent: [u8; 16] = [
-                0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2,
-                0x29, 0x16,
-            ];
-            let mnem = crate::entropy::mnemonic::Mnemonic::from_entropy(&ent).unwrap();
-            let idx: Vec<u16> = mnem.indices().to_vec();
-
-            // multipart encode
             let tname = c"crypto-psbt".as_ptr();
             let mut enc_ws = alloc::vec![0u8; shlosilo_ur_encode_ws_len() as usize];
             let enc = unsafe {
@@ -2941,7 +1764,6 @@ pub mod r3 {
             }
             assert_eq!(unsafe { shlosilo_ur_decode_complete(dec) }, 1);
 
-            // type extraction
             let mut tbuf = [0u8; 64];
             let mut tlen: c_uint = 0;
             let rc = unsafe {
@@ -2950,8 +1772,6 @@ pub mod r3 {
             assert_eq!(rc, OK);
             assert_eq!(&tbuf[..tlen as usize - 1], b"crypto-psbt");
 
-            // payload extraction — the reassembled message's byte-string shell
-            // is stripped: the delivered bytes are the RAW PSBT
             let mut pbuf = [0u8; 16384];
             let mut plen: c_uint = 0;
             let rc = unsafe {
@@ -2961,37 +1781,6 @@ pub mod r3 {
             assert_eq!(plen as usize, PSBT.len());
             assert_eq!(&pbuf[..plen as usize], PSBT);
 
-            // typed sign: check_network requires BitcoinMainnet(u8=0) for crypto-psbt
-            let tname_c = CString::new("crypto-psbt").unwrap();
-            let mut out = [0u8; 16384 + 512];
-            let mut olen: c_uint = 0;
-            let mut ws_buf = alloc::vec![0u8; shlosilo_sign_ws_len() as usize];
-            let rc = unsafe {
-                shlosilo_sign_typed_ffi(
-                    tname_c.as_ptr(),
-                    pbuf.as_ptr(),
-                    plen,
-                    idx.as_ptr(),
-                    idx.len() as c_int,
-                    core::ptr::null(), // passphrase
-                    0,
-                    0, // network: mainnet (PSBT fixture is signet — does check_network require mainnet for crypto-psbt?)
-                    core::ptr::null(),
-                    0, // entropy
-                    out.as_mut_ptr(),
-                    out.len() as c_uint,
-                    &mut olen,
-                    ws_buf.as_mut_ptr(),
-                    shlosilo_sign_ws_len(),
-                    core::ptr::null_mut(),
-                    0,
-                )
-            };
-            assert_eq!(rc, OK, "typed sign rc={rc}");
-            assert!(
-                olen as usize > PSBT.len(),
-                "signed output larger than unsigned"
-            );
             unsafe { shlosilo_ur_encode_free(enc) };
             unsafe { shlosilo_ur_decode_free(dec) };
         }
@@ -3350,8 +2139,8 @@ pub const REVIEW_WS_RECS: usize = crate::limits::PSBT_RECS_MAX;
 /// E-3: the review page re-parses the request into the same zero-heap containers the
 /// signing path uses, so the review workspace carries one EIP-712 pool region and the
 /// scratch the page formats atom values into (EIP-55 addresses, decimal uints). Only the
-/// sum is on the ABI surface (`review_ws_len`); the parts stay crate-internal so the
-/// header does not grow a second place to keep in sync.
+/// sum is on the ABI surface (`shlosilo_review_handle_ws_len`); the parts stay
+/// crate-internal so the header does not grow a second place to keep in sync.
 /// Chain axis: the typed-data container is an ETH artefact — with `chain-eth` off the
 /// review page has no EIP-712 arm, so the region (and the scratch it formats into)
 /// leaves the workspace entirely instead of reserving dead bytes.
@@ -3386,31 +2175,6 @@ pub fn review_ws_len() -> usize {
     n
 }
 
-#[no_mangle]
-pub extern "C" fn shlosilo_review_ws_len() -> c_uint {
-    review_ws_len() as c_uint
-}
-
-/// Required workspace for the session-bound review entry.
-///
-/// XMR unsigned containers borrow the live session's view key and use the sign
-/// workspace; BTC/ETH pages remain keyless and use the review workspace. Unknown
-/// types take the keyless budget and are refused by the review builder.
-///
-/// # Safety
-/// See [`crate::ffi::type_table_abi::type_str`].
-#[no_mangle]
-pub unsafe extern "C" fn shlosilo_review_session_ws_len(
-    type_ptr: *const u8,
-    type_len: c_uint,
-) -> c_uint {
-    let need = match unsafe { crate::ffi::type_table_abi::type_str(type_ptr, type_len) } {
-        Some(type_name) => review_session_ws_len_for(type_name),
-        None => review_ws_len(),
-    };
-    need as c_uint
-}
-
 pub(crate) fn review_session_ws_len_for(type_name: &str) -> usize {
     if crate::ur::type_table::review_needs_key(type_name) {
         shlosilo_sign_ws_len() as usize
@@ -3419,7 +2183,7 @@ pub(crate) fn review_session_ws_len_for(type_name: &str) -> usize {
     }
 }
 
-/// Bounded C type-name parser shared by the keyless and session review entries.
+/// Bounded C type-name parser shared by the handle-backed review entries.
 ///
 /// # Safety
 /// `type_name` must point to a NUL-terminated string with the NUL inside 65
@@ -3502,19 +2266,15 @@ pub(crate) struct PackedReview {
     pub(crate) break_mask: u64,
 }
 
-/// Pack a rendered review into the C line blob and publish its payload digest.
-/// Both review entries use this helper so line/meta/digest semantics cannot drift.
+/// Pack a rendered review into the C line blob.
 ///
 /// # Safety
-/// `out_lines` must point to `out_lines_len` writable bytes. A non-NULL
-/// `out_reviewed_digest` must point to 32 writable bytes. Neither may alias any
-/// other live borrow for the call.
+/// `out_lines` must point to `out_lines_len` writable bytes and must not alias
+/// any other live borrow for the call.
 pub(crate) unsafe fn pack_review_view(
     view: &business::review::ReviewView,
     out_lines: *mut u8,
     out_lines_len: c_uint,
-    payload: &[u8],
-    out_reviewed_digest: *mut u8,
 ) -> Result<PackedReview, ShlosiloError> {
     let out = unsafe { checked_slice_mut(out_lines, out_lines_len as usize, REVIEW_LINES_BUF) }
         .ok_or_else(|| err(ShlosiloErrorKind::BufferTooSmall))?;
@@ -3531,12 +2291,6 @@ pub(crate) unsafe fn pack_review_view(
         used += 1;
         count += 1;
     }
-    if !out_reviewed_digest.is_null() {
-        let reviewed = crate::business::review_binding::ReviewedDigest::of(payload)?.to_bytes();
-        unsafe {
-            core::ptr::copy_nonoverlapping(reviewed.as_ptr(), out_reviewed_digest, reviewed.len())
-        };
-    }
     Ok(PackedReview {
         used,
         count,
@@ -3547,326 +2301,10 @@ pub(crate) unsafe fn pack_review_view(
     })
 }
 
-/// Build the review view for a sign request (the data half of the confirm gate).
-///
-/// The platform layer renders `out_lines` and MUST NOT reach a sign entry until
-/// the operator has confirmed. XMR types are rejected here by design — the
-/// Monero legs keep their shipped, wallet-validated flow.
-///
-/// Out-params: `out_used` = bytes written to `out_lines` (NUL-separated),
-/// `out_line_count`, `out_flags` (risk bitmask), `out_in_out` = (in << 16) | out,
-/// `out_break_mask` = line `i` must not open a page when bit `i` is set (a label and
-/// its value travel together). Feed it with `out_line_count` to
-/// [`shlosilo_review_page_count`] / [`shlosilo_review_page_span`]; the paginator must
-/// not compute breaks on its own, or the real-device defect of 2026-11-25 (a page
-/// ending on `spender` with its address on the next page) comes back.
-///
-/// `out_reviewed_digest` (S11a) = SHA-256 of exactly the `payload` bytes this call
-/// rendered. Hand it back as `reviewed_digest` on `shlosilo_sign_session_view_ffi`:
-/// the sign then refuses with `ReviewedPayloadMismatch` unless the bytes it is about to
-/// sign still hash to it. Only the two-call flows need it — the single-shot entries
-/// (`shlosilo_sign_ur_ffi`, `shlosilo_sign_typed_ffi`) parse and sign inside one
-/// call, so the binding holds by construction there.
-///
-/// # Safety
-///
-/// - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
-/// - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
-/// - `master_fingerprint` must be either `NULL` or a pointer to 4 readable bytes.
-/// - `ws` must be either `NULL` (pure probe) or point to `ws_len` writable bytes (`ws_len >= shlosilo_review_ws_len()`) that stay at a stable address for the call.
-/// - `out_lines` must point to `out_lines_len` writable bytes.
-/// - `out_used`, `out_line_count`, `out_flags`, `out_in_out` and `out_break_mask` must each be writable (`out_break_mask` may be `NULL`) and must not overlap each other, `out_lines`, `ws`, or any input buffer.
-/// - `out_reviewed_digest` must be either `NULL` or a pointer to 32 writable bytes that do not overlap any other argument. It is written ONLY on success (the zero-on-failure contract the other out-params follow): a refused call leaves it untouched.
-#[no_mangle]
-pub unsafe extern "C" fn shlosilo_review_ffi(
-    type_name: *const c_char,
-    payload: *const u8,
-    payload_len: c_uint,
-    network: c_uint,
-    master_fingerprint: *const u8,
-    ws: *mut u8,
-    ws_len: c_uint,
-    out_lines: *mut u8,
-    out_lines_len: c_uint,
-    out_used: *mut c_uint,
-    out_line_count: *mut c_uint,
-    out_flags: *mut c_uint,
-    out_in_out: *mut c_uint,
-    out_break_mask: *mut u64,
-    // S11a: SHA-256 over the exact bytes this call rendered, so the carrier can prove later that
-    // it signs those bytes and not a buffer that moved in between. NULL = the caller does not
-    // want it (every existing C caller keeps working unchanged).
-    out_reviewed_digest: *mut u8, // 32 writable bytes
-) -> c_int {
-    unsafe { write_actual_len(out_used, 0) };
-    unsafe { write_actual_len(out_line_count, 0) };
-    unsafe { write_actual_len(out_flags, 0) };
-    unsafe { write_actual_len(out_in_out, 0) };
-    if !out_break_mask.is_null() {
-        unsafe { core::ptr::write(out_break_mask, 0) };
-    }
-    if type_name.is_null() || payload.is_null() || out_lines.is_null() {
-        return ERR_NULL_POINTER;
-    }
-    // ws == NULL is the pure probe (same contract as the sign family).
-    if ws.is_null() {
-        unsafe { write_actual_len(out_used, shlosilo_review_ws_len() as usize) };
-        return OK;
-    }
-    let ws_need = shlosilo_review_ws_len() as usize;
-    if (ws_len as usize) < ws_need {
-        unsafe { write_actual_len(out_used, ws_need) };
-        return to_ffi_code(&ShlosiloError::with_context(
-            ShlosiloErrorKind::BufferTooSmall,
-            crate::error::ErrorContext::RequiredLength(ws_need),
-        ));
-    }
-
-    let result = ffi_catch_unwind!(|| -> Result<PackedReview, ShlosiloError> {
-        let t_str = unsafe { review_type_str(type_name) }?;
-        let tag = crate::ur::ur_encode::UrTypeTag::from_name(t_str);
-
-        let payload_slice = unsafe {
-            checked_slice(
-                payload,
-                payload_len as usize,
-                crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-                false,
-            )
-        }
-        .ok_or_else(|| err(ShlosiloErrorKind::UrPayloadTooLarge))?;
-
-        // optional 4-byte master fingerprint (NULL → no change marking)
-        let mfp: Option<[u8; 4]> = if master_fingerprint.is_null() {
-            None
-        } else {
-            let s = unsafe { checked_slice(master_fingerprint, 4, 4, false) }
-                .ok_or_else(|| err(ShlosiloErrorKind::BufferKindMismatch))?;
-            Some([s[0], s[1], s[2], s[3]])
-        };
-
-        let net = Network::from_u8(u8::try_from(network).unwrap_or(0xff))
-            .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-
-        let review_ws = unsafe { carve_review_workspace(ws) }?;
-        let view = business::review::build(
-            tag,
-            payload_slice,
-            net,
-            mfp.as_ref(),
-            review_ws.arena,
-            review_ws.recs,
-            review_ws.typed_data,
-        )?;
-        unsafe {
-            pack_review_view(
-                &view,
-                out_lines,
-                out_lines_len,
-                payload_slice,
-                out_reviewed_digest,
-            )
-        }
-    });
-
-    match result {
-        Ok(Ok(packed)) => {
-            unsafe { write_actual_len(out_used, packed.used) };
-            unsafe { write_actual_len(out_line_count, packed.count) };
-            unsafe { write_actual_len(out_flags, packed.flags as usize) };
-            unsafe {
-                write_actual_len(
-                    out_in_out,
-                    ((packed.ins as usize) << 16) | packed.outs as usize,
-                )
-            };
-            if !out_break_mask.is_null() {
-                unsafe { core::ptr::write(out_break_mask, packed.break_mask) };
-            }
-            OK
-        }
-        Ok(Err(e)) => to_ffi_code(&e),
-        Err(_) => ERR_PANIC,
-    }
-}
-
-/// Build a review view through a live key session (the data half of the confirm
-/// gate for carriers that hold the wallet's Monero view key).
-///
-/// BTC/ETH delegate to the same keyless builder as [`shlosilo_review_ffi`] and
-/// ignore the session's key material. XMR unsigned containers borrow the
-/// session's stored view key and use the sign workspace. The old keyless entry
-/// keeps its signature and XMR-refusal behavior unchanged.
-///
-/// Out-params and the reviewed digest have the same contract as
-/// [`shlosilo_review_ffi`]. `out_used` is also the workspace probe channel:
-/// `ws == NULL` returns the required [`shlosilo_review_session_ws_len`] budget
-/// before validating the session, payload, or output buffer.
-///
-/// # Safety
-///
-/// - `session` must be a live handle this library constructed in caller memory, valid for the whole call and not used concurrently.
-/// - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
-/// - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
-/// - `master_fingerprint` must be either `NULL` or a pointer to 4 readable bytes.
-/// - `ws` must be either `NULL` (pure probe) or point to `ws_len` writable bytes
-///   sufficient for [`shlosilo_review_session_ws_len`] queried with the same
-///   type-name bytes in `(pointer, length)` form. This entry instead receives
-///   `type_name` as a NUL-terminated string. The workspace must stay live and
-///   unaliased for the call.
-/// - `out_lines` must point to `out_lines_len` writable bytes.
-/// - `out_used`, `out_line_count`, `out_flags`, `out_in_out` and `out_break_mask` must each be writable (`out_break_mask` may be `NULL`) and must not overlap each other, `out_lines`, `ws`, or any input buffer.
-/// - `out_reviewed_digest` must be either `NULL` or a pointer to 32 writable bytes that do not overlap any other argument. It is written only on success.
-#[no_mangle]
-#[allow(clippy::too_many_arguments)] // frozen C-ABI projection of ReviewWorkspace
-pub unsafe extern "C" fn shlosilo_review_session_ffi(
-    session: *const crate::types::key_session::KeySession,
-    type_name: *const c_char,
-    payload: *const u8,
-    payload_len: c_uint,
-    network: c_uint,
-    master_fingerprint: *const u8,
-    ws: *mut u8,
-    ws_len: c_uint,
-    out_lines: *mut u8,
-    out_lines_len: c_uint,
-    out_used: *mut c_uint,
-    out_line_count: *mut c_uint,
-    out_flags: *mut c_uint,
-    out_in_out: *mut c_uint,
-    out_break_mask: *mut u64,
-    out_reviewed_digest: *mut u8,
-) -> c_int {
-    unsafe { write_actual_len(out_used, 0) };
-    unsafe { write_actual_len(out_line_count, 0) };
-    unsafe { write_actual_len(out_flags, 0) };
-    unsafe { write_actual_len(out_in_out, 0) };
-    if !out_break_mask.is_null() {
-        unsafe { core::ptr::write(out_break_mask, 0) };
-    }
-    if type_name.is_null() {
-        return ERR_NULL_POINTER;
-    }
-
-    // The type is the only input the capacity probe needs. Invalid type text
-    // falls back to the keyless budget here; a real call reports the parse error
-    // after the probe/capacity gates.
-    let type_result = unsafe { review_type_str(type_name) };
-    let ws_need = match &type_result {
-        Ok(type_name) => review_session_ws_len_for(type_name),
-        Err(_) => review_ws_len(),
-    };
-    if ws.is_null() {
-        unsafe { write_actual_len(out_used, ws_need) };
-        return OK;
-    }
-    // The session is the new required handle: validate it immediately after
-    // the pure probe so every real NULL-session call reports ERR_NULL_POINTER.
-    if session.is_null() {
-        return ERR_NULL_POINTER;
-    }
-    if (ws_len as usize) < ws_need {
-        unsafe { write_actual_len(out_used, ws_need) };
-        return to_ffi_code(&ShlosiloError::with_context(
-            ShlosiloErrorKind::BufferTooSmall,
-            crate::error::ErrorContext::RequiredLength(ws_need),
-        ));
-    }
-    if payload.is_null() || out_lines.is_null() {
-        return ERR_NULL_POINTER;
-    }
-
-    let result = ffi_catch_unwind!(|| -> Result<PackedReview, ShlosiloError> {
-        let t_str = type_result?;
-        let tag = crate::ur::ur_encode::UrTypeTag::from_name(t_str);
-        let needs_key = crate::ur::type_table::review_needs_key(t_str);
-        let payload_slice = unsafe {
-            checked_slice(
-                payload,
-                payload_len as usize,
-                crate::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,
-                false,
-            )
-        }
-        .ok_or_else(|| err(ShlosiloErrorKind::UrPayloadTooLarge))?;
-        let mfp: Option<[u8; 4]> = if master_fingerprint.is_null() {
-            None
-        } else {
-            let s = unsafe { checked_slice(master_fingerprint, 4, 4, false) }
-                .ok_or_else(|| err(ShlosiloErrorKind::BufferKindMismatch))?;
-            Some([s[0], s[1], s[2], s[3]])
-        };
-        let net = Network::from_u8(u8::try_from(network).unwrap_or(0xff))
-            .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
-        // SAFETY: the prologue only excluded NULL. The caller's public Safety
-        // contract supplies the session handle's liveness and exclusivity; this
-        // dereference relies on that contract.
-        let session_ref = unsafe { &*session };
-        let view = if needs_key {
-            let sign_ws = unsafe { core::slice::from_raw_parts_mut(ws, ws_need) };
-            let mut arena = [];
-            let mut recs = [];
-            let mut typed_data = [];
-            business::review::build_request(
-                business::review::ReviewKeys::Session(session_ref),
-                tag,
-                payload_slice,
-                net,
-                mfp,
-                business::review::ReviewWorkspace {
-                    arena: &mut arena,
-                    recs: &mut recs,
-                    typed_data: &mut typed_data,
-                    sign_ws,
-                },
-            )?
-        } else {
-            let review_ws = unsafe { carve_review_workspace(ws) }?;
-            business::review::build_request(
-                business::review::ReviewKeys::Session(session_ref),
-                tag,
-                payload_slice,
-                net,
-                mfp,
-                review_ws,
-            )?
-        };
-        unsafe {
-            pack_review_view(
-                &view,
-                out_lines,
-                out_lines_len,
-                payload_slice,
-                out_reviewed_digest,
-            )
-        }
-    });
-
-    match result {
-        Ok(Ok(packed)) => {
-            unsafe { write_actual_len(out_used, packed.used) };
-            unsafe { write_actual_len(out_line_count, packed.count) };
-            unsafe { write_actual_len(out_flags, packed.flags as usize) };
-            unsafe {
-                write_actual_len(
-                    out_in_out,
-                    ((packed.ins as usize) << 16) | packed.outs as usize,
-                )
-            };
-            if !out_break_mask.is_null() {
-                unsafe { core::ptr::write(out_break_mask, packed.break_mask) };
-            }
-            OK
-        }
-        Ok(Err(e)) => to_ffi_code(&e),
-        Err(_) => ERR_PANIC,
-    }
-}
-
 /// How many pages the operator will page through for a rendered review.
 ///
 /// Pure: no workspace, no state — `count` and `break_mask` are what
-/// [`shlosilo_review_ffi`] just reported, `page_lines` is the carrier's own layout
+/// [`shlosilo_review_open_ffi`] just reported, `page_lines` is the carrier's own layout
 /// (how many rows its confirm screen shows). The geometry lives in
 /// `business::review` so it is host-tested; the carrier must not re-derive it.
 #[no_mangle]
@@ -3910,33 +2348,26 @@ pub unsafe extern "C" fn shlosilo_review_page_span(
 mod tests {
     use super::*;
     use alloc::format;
-    use alloc::vec::Vec;
-    use core::ptr::{null, null_mut};
+    use core::ptr::null;
 
-    /// Z3.3b contract 1 (2026-09-25): ws == NULL is a PURE PROBE —
-    /// reports the workspace requirement and nothing else. Garbage in every
-    /// other parameter proves the probe precedes input validation, key
-    /// derivation, and any RNG use; the 0xAA sentinel proves output_buf is
-    /// untouched (no output side effects).
+    /// Z3.3b contract 1: `ws == NULL` is a pure capacity probe. Garbage in
+    /// every other parameter proves the probe precedes handle validation and
+    /// signing; the 0xAA sentinel proves the output buffer is untouched.
     #[test]
     fn ffi_ws_probe_is_pure() {
         let mut out = [0xAAu8; 64];
         let mut actual: c_uint = 0xDEAD_BEEF;
         let rc = unsafe {
-            shlosilo_sign_ffi(
-                core::ptr::null(), // invalid: null mnemonic — must NOT be validated in probe mode
-                999,               // invalid word count
+            crate::ffi::rng_source::shlosilo_sign_prepared_ffi(
+                core::ptr::null_mut(),
                 core::ptr::null(),
                 0,
-                core::ptr::null(),
-                0,
-                999_999, // invalid network
                 out.as_mut_ptr(),
                 out.len() as c_uint,
                 &mut actual,
-                core::ptr::null_mut(), // ws == NULL → probe
+                core::ptr::null_mut(),
                 0,
-                core::ptr::null_mut(), // scratch: not validated in probe mode
+                core::ptr::null_mut(),
                 0,
             )
         };
@@ -3955,23 +2386,18 @@ mod tests {
         );
     }
 
-    /// Z3.3b contract 2: capacity is validated BEFORE execution; under-capacity
-    /// reports the required length through actual_len and never runs the flow.
+    /// Z3.3b contract 2: capacity is validated BEFORE execution;
+    /// under-capacity reports the required length and never runs the flow.
     #[test]
     fn ffi_ws_under_capacity_reports_required() {
-        let idx: [u16; 12] = [0; 12];
         let mut out = [0xAAu8; 64];
         let mut actual: c_uint = 0xDEAD_BEEF;
         let need = shlosilo_sign_ws_len();
         let mut ws_buf = alloc::vec![0u8; need as usize - 1];
         let rc = unsafe {
-            shlosilo_sign_ffi(
-                idx.as_ptr(),
-                12,
+            crate::ffi::rng_source::shlosilo_sign_prepared_ffi(
+                core::ptr::null_mut(),
                 core::ptr::null(),
-                0,
-                b"x".as_ptr(),
-                1,
                 0,
                 out.as_mut_ptr(),
                 out.len() as c_uint,
@@ -3982,7 +2408,7 @@ mod tests {
                 0,
             )
         };
-        assert_ne!(rc, OK, "under-capacity must fail");
+        assert_eq!(rc, ERR_BUFFER_TOO_SMALL, "under-capacity must fail");
         assert_eq!(actual, need, "required length must be reported");
         assert!(
             out.iter().all(|&b| b == 0xAA),
@@ -4069,54 +2495,111 @@ mod tests {
         );
     }
 
-    /// End-to-end through the workspace path: the C entry with a carved ws must
-    /// produce byte-identical output to the ws-less shell path (the carve is
-    /// behavior-transparent).
+    /// End-to-end through the handle-backed workspace path: review → prepare
+    /// → sign must produce byte-identical output to the direct business path
+    /// for the same BTC PSBT and seed.
     #[test]
     #[cfg(feature = "alloc-fallback")]
-    #[cfg(feature = "chain-btc")] // signs a BTC PSBT fixture: no btc, no fixture path
+    #[cfg(feature = "chain-btc")]
     fn ffi_ws_path_matches_shell_path() {
+        use crate::ffi::rng_source::{
+            shlosilo_attempt_prepare_ffi, shlosilo_attempt_ws_len, shlosilo_review_handle_ws_len,
+            shlosilo_review_open_ffi, shlosilo_sign_prepared_ffi, ShlosiloSigningRequestContext,
+        };
+        use crate::rng::identity::SessionIdentity;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+        use crate::types::key_session::KeySession;
+
         const PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
-        // the sign payload is the CBOR bytes-item wrapping the PSBT (P1-01: the
-        // payload is the complete CBOR) — same semantics as p0c_typed_sign.
         let payload = crate::encoding::cbor::encode_bytes(PSBT);
-        // the fixture's BIP32 derivations pin the p63 mnemonic (entropy f284fb...)
         let ent: [u8; 16] = [
             0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2,
             0x29, 0x16,
         ];
         let mnem = crate::entropy::mnemonic::Mnemonic::from_entropy(&ent).unwrap();
-        let idx: alloc::vec::Vec<u16> = mnem.indices().to_vec();
-        // legacy entry over the PSBT fixture keeps this independent of UR framing
-        let mut out_ws = [0u8; 16384 + 512];
-        let mut out_shell = [0u8; 16384 + 512];
-        let mut a1: c_uint = 0;
-        let need = shlosilo_sign_ws_len();
-        let mut ws_buf = alloc::vec![0u8; need as usize];
-        let tname = c"crypto-psbt";
-        let rc1 = unsafe {
-            super::r3::shlosilo_sign_typed_ffi(
-                tname.as_ptr(),
+        let session = KeySession::from_entropy(&ent, b"").unwrap();
+
+        let type_name = c"crypto-psbt";
+        let context = ShlosiloSigningRequestContext {
+            type_tag: type_name.as_ptr().cast::<u8>(),
+            type_tag_len: b"crypto-psbt".len() as u32,
+            network_fallback: 0,
+            tail_view: 255,
+            key_source_id: 1,
+            account_id: core::ptr::null(),
+        };
+        let session_id = SessionIdentity([0x36; 32]);
+
+        let review_need = unsafe { shlosilo_review_handle_ws_len(type_name.as_ptr()) } as usize;
+        let mut review_ws = alloc::vec![0u64; review_need.div_ceil(8)];
+        let mut lines = alloc::vec![0u8; REVIEW_LINES_BUF];
+        let mut review = core::ptr::null_mut();
+        let mut used = 0;
+        let mut count = 0;
+        let mut flags = 0;
+        let mut in_out = 0;
+        let mut break_mask = 0;
+        let review_rc = unsafe {
+            shlosilo_review_open_ffi(
+                &session,
                 payload.as_ptr(),
-                payload.len() as c_uint,
-                idx.as_ptr(),
-                idx.len() as c_int,
-                core::ptr::null(),
+                payload.len() as u32,
+                &context,
+                session_id.0.as_ptr(),
                 0,
-                0,
+                review_ws.as_mut_ptr().cast::<u8>(),
+                review_need as u32,
+                lines.as_mut_ptr(),
+                lines.len() as u32,
+                &mut used,
+                &mut count,
+                &mut flags,
+                &mut in_out,
+                &mut break_mask,
+                &mut review,
+            )
+        };
+        assert_eq!(review_rc, OK, "handle review must succeed (rc={review_rc})");
+        assert!(used > 0, "review must publish lines");
+
+        let attempt_need = shlosilo_attempt_ws_len() as usize;
+        let mut attempt_ws = alloc::vec![0u64; attempt_need.div_ceil(8)];
+        let mut attempt = core::ptr::null_mut();
+        let prepare_rc = unsafe {
+            shlosilo_attempt_prepare_ffi(
+                review,
+                core::ptr::null_mut(),
+                attempt_ws.as_mut_ptr().cast::<u8>(),
+                attempt_need as u32,
+                &mut attempt,
+            )
+        };
+        assert_eq!(
+            prepare_rc, OK,
+            "handle prepare must succeed (rc={prepare_rc})"
+        );
+
+        let mut out_ws = [0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let mut out_shell = [0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let mut a1: c_uint = 0;
+        let sign_need = shlosilo_sign_ws_len() as usize;
+        let mut sign_ws = alloc::vec![0u64; sign_need.div_ceil(8)];
+        let sign_rc = unsafe {
+            shlosilo_sign_prepared_ffi(
+                attempt,
                 core::ptr::null(),
                 0,
                 out_ws.as_mut_ptr(),
                 out_ws.len() as c_uint,
                 &mut a1,
-                ws_buf.as_mut_ptr(),
-                need,
+                sign_ws.as_mut_ptr().cast::<u8>(),
+                sign_need as u32,
                 core::ptr::null_mut(),
                 0,
             )
         };
-        assert_eq!(rc1, OK, "ws path must sign OK (rc1={rc1})");
-        // shell path: business::sign directly (the ws == None branch)
+        assert_eq!(sign_rc, OK, "handle sign must succeed (rc={sign_rc})");
+
         let n2 = crate::business::sign::sign(
             crate::business::sign::SignInput::Mnemonic {
                 mnemonic: mnem,
@@ -4131,55 +2614,8 @@ mod tests {
         assert_eq!(
             &out_ws[..a1 as usize],
             &out_shell[..n2],
-            "ws path == shell path"
+            "handle workspace path == direct business path"
         );
-    }
-
-    #[test]
-    fn ffi_sign_signature_exists() {
-        // ⚠️ Any change to the parameter or return shape below is a **CABI-breaking**
-        // change: bump `SHLOSILO_CABI_VERSION_MINOR` in `ffi/version.rs` and regenerate
-        // `shlosilo.h` in the same commit. `shlosilo_cabi_check` compares the version
-        // triple only, so a host built against the old header would otherwise pass the
-        // check and call this entry with the wrong argument list (external audit
-        // 2026-11-19 A2-01: 10 → 12 params shipped without a bump).
-        const _: unsafe extern "C" fn(
-            *const u16,
-            c_int,
-            *const u8,
-            c_uint,
-            *const u8,
-            c_uint,
-            c_uint,
-            *mut u8,
-            c_uint,
-            *mut c_uint,
-            *mut u8,
-            c_uint,
-            *mut u8,
-            c_uint,
-        ) -> c_int = shlosilo_sign_ffi;
-    }
-
-    /// T6 signature pin: the Cake pairing entry's frozen C shape.
-    #[cfg(feature = "chain-xmr")]
-    #[test]
-    fn ffi_xmr_pairing_signature_exists() {
-        const _: unsafe extern "C" fn(
-            *const crate::types::key_session::KeySession,
-            *const u8,
-            c_uint,
-            *const u8,
-            c_uint,
-            *mut u8,
-            c_uint,
-            *mut c_uint,
-            *mut u8,
-            c_uint,
-            *mut crate::business::sign::WalletKiRecord,
-            c_uint,
-            *mut c_uint,
-        ) -> c_int = r3::shlosilo_xmr_pairing_ffi;
     }
 
     /// §53 contract pin: the frozen C-ABI signature of the store-merge entry.
@@ -4301,128 +2737,6 @@ mod tests {
             r3::shlosilo_ki_store_merge_ffi(store.as_mut_ptr(), 4, &mut bad_len, a.as_ptr(), 1)
         };
         assert_eq!(rc, ERR_BUFFER_TOO_SMALL);
-    }
-
-    /// T6 end-to-end through the frozen entry: session handle + valid request
-    /// container → response container decrypts to exactly one key-image record
-    /// whose image matches the independent recomputation.
-    #[cfg(feature = "chain-xmr")]
-    #[cfg(any(feature = "alloc-fallback", test))]
-    #[test]
-    fn ffi_xmr_pairing_e2e() {
-        use crate::types::key_session::KeySession;
-        let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();
-        let keys = session.monero();
-        let view_sk = *keys.view_sk.expose();
-        let spend_sk = *keys.spend_sk.expose();
-        let (req, out_pub) =
-            crate::business::xmr_pairing::tests::make_request_pub(&view_sk, &spend_sk, 7);
-        let entropy = [7u8; 32];
-        let mut out = alloc::vec![0u8; 8192];
-        let mut ws = alloc::vec![0u8; crate::business::xmr_pairing::pairing_ws_len()];
-
-        // PURE PROBE: ws == NULL reports the workspace requirement.
-        let mut actual: c_uint = 0;
-        let rc = unsafe {
-            r3::shlosilo_xmr_pairing_ffi(
-                &session,
-                req.as_ptr(),
-                req.len() as c_uint,
-                entropy.as_ptr(),
-                entropy.len() as c_uint,
-                out.as_mut_ptr(),
-                out.len() as c_uint,
-                &mut actual,
-                core::ptr::null_mut(),
-                0,
-                core::ptr::null_mut(),
-                0,
-                core::ptr::null_mut(),
-            )
-        };
-        assert_eq!(rc, OK);
-        assert_eq!(
-            actual as usize,
-            crate::business::xmr_pairing::pairing_ws_len()
-        );
-
-        // Real call (with the tx2 wire-fix records retention).
-        let mut retained = [crate::business::sign::WalletKiRecord {
-            transfer_idx: 0xFFFF_FFFF,
-            wallet_fp: [0u8; 8],
-            key_image: [0u8; 32],
-            out_pub: [0xFF; 32],
-        }; 8];
-        let mut retained_n: c_uint = 0;
-        let rc = unsafe {
-            r3::shlosilo_xmr_pairing_ffi(
-                &session,
-                req.as_ptr(),
-                req.len() as c_uint,
-                entropy.as_ptr(),
-                entropy.len() as c_uint,
-                out.as_mut_ptr(),
-                out.len() as c_uint,
-                &mut actual,
-                ws.as_mut_ptr(),
-                ws.len() as c_uint,
-                retained.as_mut_ptr(),
-                retained.len() as c_uint,
-                &mut retained_n,
-            )
-        };
-        assert_eq!(rc, OK, "pairing entry must succeed");
-        assert_eq!(retained_n, 1, "one record retained for one output");
-        let n = actual as usize;
-        assert!(n > 0);
-
-        // Hot-side read-back + independent key image recomputation.
-        let (_, _, plain) = crate::chain::xmr::key_image_export::decrypt_export_payload(
-            &out[..n],
-            crate::chain::xmr::key_image_export::KEY_IMAGE_EXPORT_MAGIC,
-            &view_sk,
-        )
-        .unwrap();
-        let mut recs = [([0u8; 32], [0u8; 64]); 8];
-        let cnt = crate::chain::xmr::output_export::deserialize_key_images_into(&plain, &mut recs)
-            .unwrap();
-        assert_eq!(cnt, 1);
-        use curve25519_dalek::scalar::Scalar;
-        use monero_ed25519::Point;
-        let offset =
-            crate::chain::xmr::subaddress::calc_output_key_offset(&view_sk, &[0x22u8; 32], 0, 0, 0)
-                .unwrap();
-        let input_sk =
-            Scalar::from_bytes_mod_order(spend_sk) + Scalar::from_bytes_mod_order(offset);
-        let hp: curve25519_dalek::EdwardsPoint = Point::biased_hash(out_pub).into();
-        assert_eq!(recs[0].0, (hp * input_sk).compress().to_bytes());
-        // retention cross-check: the record handed to the flow is the same
-        // true key image the response carries
-        assert_eq!(
-            retained[0].key_image, recs[0].0,
-            "retained KI == response KI"
-        );
-
-        // Entropy misuse guard: short entropy raises EntropyInjectionInvalid.
-        let mut actual2: c_uint = 0;
-        let rc = unsafe {
-            r3::shlosilo_xmr_pairing_ffi(
-                &session,
-                req.as_ptr(),
-                req.len() as c_uint,
-                entropy.as_ptr(),
-                4,
-                out.as_mut_ptr(),
-                out.len() as c_uint,
-                &mut actual2,
-                ws.as_mut_ptr(),
-                ws.len() as c_uint,
-                core::ptr::null_mut(),
-                0,
-                core::ptr::null_mut(),
-            )
-        };
-        assert_ne!(rc, OK, "short entropy must be rejected");
     }
 
     #[test]
@@ -4623,606 +2937,10 @@ mod tests {
         assert_eq!(rc, crate::error::ShlosiloErrorCode::InvalidDiceRolls as i32);
     }
 
-    /// legacy sign_ffi payload over cap (>2048B) → EncodingInvalidFormat
-    #[test]
-    fn ffi_legacy_payload_over_limit_rejected() {
-        let idx: [u16; 12] = [0; 12];
-        let big_payload = [0u8; 2049];
-        let mut out = [0u8; 4096];
-        let mut actual: c_uint = 0;
-        let mut ws_buf = alloc::vec![0u8; shlosilo_sign_ws_len() as usize];
-        let rc = unsafe {
-            shlosilo_sign_ffi(
-                idx.as_ptr(),
-                12,
-                null(),
-                0,
-                big_payload.as_ptr(),
-                big_payload.len() as c_uint,
-                0, // network
-                out.as_mut_ptr(),
-                out.len() as c_uint,
-                &mut actual,
-                ws_buf.as_mut_ptr(),
-                shlosilo_sign_ws_len(),
-                core::ptr::null_mut(),
-                0,
-            )
-        };
-        assert_eq!(rc, crate::error::ShlosiloErrorCode::EncodingError as i32);
-    }
-
     #[test]
     fn ffi_version_strings_not_null() {
         use super::super::version::*;
         assert!(!shlosilo_version().is_null());
         assert!(!shlosilo_cabi_version().is_null());
-    }
-
-    // -- P6.1d: shlosilo_sign_ur_ffi (takes the full UR string) --
-
-    #[test]
-    fn ffi_sign_ur_signature_exists() {
-        const _: unsafe extern "C" fn(
-            *const c_char, // uri (null-terminated)
-            *const u16,
-            c_int,
-            *const u8,
-            c_uint,
-            c_uint,
-            *const u8, // entropy_ptr (§B.5)
-            c_uint,    // entropy_len
-            *mut u8,
-            c_uint,
-            *mut c_uint,
-            *mut u8,
-            c_uint,
-            *mut u8,
-            c_uint,
-        ) -> c_int = shlosilo_sign_ur_ffi;
-    }
-
-    /// A real `eth-sign-request` CBOR map carrying an EIP-1559 transfer, plus the
-    /// transaction it encodes (a direct-sign reference needs both).
-    ///
-    /// ETH is the right vehicle for byte-equality pins: its signing path is
-    /// deterministic (RFC-6979), so "same length, same bytes" is an assertion a test
-    /// can actually make, where an XMR request would differ run to run.
-    ///
-    /// P1-01: the payload is the ur-registry map
-    /// {1: request_id (tag 37 UUID), 2: sign_data, 3: data_type=4, 4: chain_id=1};
-    /// data_type 4 = TypedTransaction, whose first payload byte (0x02) selects
-    /// EIP-1559 (data_type 1 would mean legacy bare RLP and is not signable).
-    /// The request id the helper's map carries (key 1, tag 37 UUID). The signed
-    /// container echoes it, so the end-to-end pin can check it without rebuilding it.
-    #[cfg(feature = "chain-eth")]
-    const ETH_REQUEST_ID: [u8; 16] = [
-        0x9b, 0x1d, 0xeb, 0x4d, 0x3b, 0x7d, 0x4b, 0xad, 0x9b, 0xdd, 0x2b, 0x0d, 0x7b, 0x3d, 0xcb,
-        0x6d,
-    ];
-
-    /// `amount` is a parameter so a pin can build a SECOND, equally valid request —
-    /// the adversary the review/sign binding exists for is a carrier that swaps the
-    /// transaction between the two calls, not one that corrupts the encoding.
-    #[cfg(feature = "chain-eth")]
-    fn eth1559_request_with(
-        amount: u128,
-    ) -> (
-        Vec<u8>,
-        crate::chain::eth::eip1559::Eip1559Transaction<'static>,
-    ) {
-        use crate::chain::eth::{eip1559, rlp};
-
-        let tx = eip1559::Eip1559Transaction {
-            chain_id: 1,
-            nonce: 0,
-            max_priority_fee_per_gas: 1_000_000_000,
-            max_fee_per_gas: 2_000_000_000,
-            gas_limit: 21_000,
-            destination: Some([0x22u8; 20]),
-            amount,
-            data: Vec::new().into(),
-        };
-        let list = rlp::encode_list(&[
-            rlp::encode_uint(tx.chain_id as u128),
-            rlp::encode_uint(tx.nonce as u128),
-            rlp::encode_uint(tx.max_priority_fee_per_gas),
-            rlp::encode_uint(tx.max_fee_per_gas),
-            rlp::encode_uint(tx.gas_limit as u128),
-            rlp::encode_bytes(&tx.destination.unwrap()),
-            rlp::encode_uint(tx.amount),
-            rlp::encode_bytes(&tx.data),
-            rlp::encode_list(&[]),
-            rlp::encode_bytes(b""),
-            rlp::encode_bytes(b""),
-            rlp::encode_bytes(b""),
-        ]);
-        let mut raw = Vec::new();
-        raw.push(0x02u8);
-        raw.extend_from_slice(&list);
-
-        let request_id = ETH_REQUEST_ID;
-        let pairs = alloc::vec![
-            (
-                crate::encoding::cbor::encode_uint(1),
-                crate::encoding::cbor::encode_tag(
-                    37,
-                    &crate::encoding::cbor::encode_bytes(&request_id)
-                )
-            ),
-            (
-                crate::encoding::cbor::encode_uint(2),
-                crate::encoding::cbor::encode_bytes(&raw)
-            ),
-            (
-                crate::encoding::cbor::encode_uint(3),
-                crate::encoding::cbor::encode_uint(4)
-            ),
-            (
-                crate::encoding::cbor::encode_uint(4),
-                crate::encoding::cbor::encode_uint(1)
-            ),
-        ];
-        (crate::encoding::cbor::encode_map(&pairs), tx)
-    }
-
-    /// End-to-end: ETH raw tx → ur:eth-sign-request/... → FFI returns the
-    /// `ur:eth-signature` container whose r/s/v match a direct sign.
-    ///
-    /// E-1 (2026-11-24): this pin used to assert `out == expected.tx_bytes`, i.e.
-    /// the signed raw transaction. The exit now returns the eth-signature CBOR map
-    /// (r ‖ s ‖ v), so the assertion moved to its fields; the request also carries
-    /// key 1 now, because the container echoes the id and the exit refuses a
-    /// request without one.
-    #[cfg(feature = "chain-eth")]
-    #[test]
-    fn ffi_sign_ur_eth_end_to_end() {
-        use crate::chain::eth::eip1559;
-
-        let (payload, tx) = eth1559_request_with(999);
-        let enc =
-            crate::ur::ur_encode::encode(crate::ur::ur_encode::UrTypeTag::EthSignRequest, &payload)
-                .unwrap();
-        let uri = enc.as_str();
-
-        // Direct-sign reference: mnemonic → seed via an L1 direct call (P1-04: restore_seed_ffi removed, seed does not cross the FFI)
-        // P1-05: the mnemonic must have a valid checksum — use the official vector abandon×11 + about (idx[11]=3)
-        let mut idx: [u16; 12] = [0; 12];
-        idx[11] = 3;
-        let m = Mnemonic::from_indices(&idx, WordCount::Words12).unwrap();
-        let ff_seed = crate::entropy::bip39_passphrase::mnemonic_to_seed(&m, b"").unwrap();
-        let path = crate::derivation::path::DerivationPath::parse("m/44'/60'/0'/0/0").unwrap();
-        let sk =
-            crate::derivation::bip32_secp256k1::derive_from_seed(ff_seed.as_ref(), &path).unwrap();
-        let expected = eip1559::sign_eip1559(&eip1559::Eip1559SignInput {
-            tx,
-            private_key: &crate::types::SecretBytes::new(
-                crate::curve_primitive::secp256k1::scalar_to_bytes(&sk),
-            ),
-        })
-        .unwrap();
-
-        let uri_c = alloc::ffi::CString::new(uri).unwrap();
-        let mut out = [0u8; 512];
-        let mut actual: c_uint = 0;
-        let mut ws_buf = alloc::vec![0u8; shlosilo_sign_ws_len() as usize];
-        let rc = unsafe {
-            shlosilo_sign_ur_ffi(
-                uri_c.as_ptr(),
-                idx.as_ptr(),
-                12,
-                null(),
-                0,
-                10,     // network = EthereumMainnet (P1-02: matches ETH chain_id=1)
-                null(), // entropy (§B.5)
-                0,
-                out.as_mut_ptr(),
-                out.len() as c_uint,
-                &mut actual,
-                ws_buf.as_mut_ptr(),
-                shlosilo_sign_ws_len(),
-                null_mut(),
-                0,
-            )
-        };
-        assert_eq!(rc, OK, "rc={rc}");
-        // E-1: the exit is the eth-signature container, not a signed raw tx
-        let n = actual as usize;
-        assert_ne!(out[0], 0x02, "E-1: the exit must not return a tx");
-        let sig = crate::ur::codec::eth_signature::parse_eth_signature(&out[..n])
-            .expect("eth-signature container");
-        assert_eq!(
-            sig.request_id, ETH_REQUEST_ID,
-            "the request id must be echoed"
-        );
-        assert_eq!(&sig.signature[..32], &expected.r[..], "r");
-        assert_eq!(&sig.signature[32..64], &expected.s[..], "s");
-        assert_eq!(sig.signature[64], expected.y_parity, "v = yParity (0/1)");
-    }
-
-    /// Non-UR string → error code, no crash
-    #[test]
-    fn ffi_sign_ur_invalid_uri_rejected() {
-        let uri_c = alloc::ffi::CString::new("not-a-ur").unwrap();
-        let idx: [u16; 12] = [0; 12];
-        let mut out = [0u8; 64];
-        let mut actual: c_uint = 0;
-        let mut ws_buf = alloc::vec![0u8; shlosilo_sign_ws_len() as usize];
-        let rc = unsafe {
-            shlosilo_sign_ur_ffi(
-                uri_c.as_ptr(),
-                idx.as_ptr(),
-                12,
-                null(),
-                0,
-                0,
-                null(), // entropy (§B.5)
-                0,
-                out.as_mut_ptr(),
-                out.len() as c_uint,
-                &mut actual,
-                ws_buf.as_mut_ptr(),
-                shlosilo_sign_ws_len(),
-                null_mut(),
-                0,
-            )
-        };
-        assert_ne!(rc, OK);
-    }
-
-    /// null URI pointer rejected
-    #[test]
-    fn ffi_sign_ur_null_rejected() {
-        let idx: [u16; 12] = [0; 12];
-        let mut out = [0u8; 64];
-        let mut ws_buf = alloc::vec![0u8; shlosilo_sign_ws_len() as usize];
-        let rc = unsafe {
-            shlosilo_sign_ur_ffi(
-                null(),
-                idx.as_ptr(),
-                12,
-                null(),
-                0,
-                0,
-                null(), // entropy (§B.5)
-                0,
-                out.as_mut_ptr(),
-                out.len() as c_uint,
-                null_mut(),
-                ws_buf.as_mut_ptr(),
-                shlosilo_sign_ws_len(),
-                null_mut(),
-                0,
-            )
-        };
-        assert_eq!(rc, ERR_NULL_POINTER);
-    }
-    // ── S11a: the review/sign byte binding, across the C ABI ─────────────────
-    //
-    // The two-call carrier flow (`shlosilo_review_ffi`, then
-    // `r3::shlosilo_sign_session_view_ffi`) hands the payload through C memory in
-    // between, so "the bytes signed are the bytes reviewed" used to rest on the
-    // carrier's discipline. These pins make it a mechanism: the review reports a
-    // SHA-256 of exactly what it rendered, the sign refuses anything that does not
-    // hash to it, and both NULL directions stay byte-for-byte unchanged.
-
-    /// The two frozen C shapes this batch changed. Any further change to the
-    /// parameter list below is CABI-breaking: bump `SHLOSILO_CABI_VERSION_MINOR`
-    /// in `ffi/version.rs` and regenerate `shlosilo.h` in the same commit (an old
-    /// host would otherwise pass the ABI check and call with the wrong arity).
-    #[test]
-    fn ffi_review_signature_pin() {
-        const _: unsafe extern "C" fn(
-            *const c_char, // type_name
-            *const u8,     // payload
-            c_uint,        // payload_len
-            c_uint,        // network
-            *const u8,     // master_fingerprint
-            *mut u8,       // ws
-            c_uint,        // ws_len
-            *mut u8,       // out_lines
-            c_uint,        // out_lines_len
-            *mut c_uint,   // out_used
-            *mut c_uint,   // out_line_count
-            *mut c_uint,   // out_flags
-            *mut c_uint,   // out_in_out
-            *mut u64,      // out_break_mask
-            *mut u8,       // out_reviewed_digest (S11a, 32 writable bytes or NULL)
-        ) -> c_int = shlosilo_review_ffi;
-    }
-
-    #[test]
-    fn ffi_sign_session_view_signature_pin() {
-        const _: unsafe extern "C" fn(
-            *const crate::types::key_session::KeySession, // session
-            *const c_char,                                // type_name
-            *const u8,                                    // payload
-            c_uint,                                       // payload_len
-            *const u8,                                    // entropy_ptr
-            c_uint,                                       // entropy_len
-            *mut u8,                                      // output_buf
-            c_uint,                                       // output_buf_len
-            *mut c_uint,                                  // actual_len
-            *mut u8,                                      // ws
-            c_uint,                                       // ws_len
-            *const crate::business::sign::WalletKiRecord, // ki_records
-            c_uint,                                       // ki_records_len
-            c_uint,                                       // wire_view
-            *mut u8,                                      // scratch
-            c_uint,                                       // scratch_len
-            *const u8, // reviewed_digest (S11a, 32 readable bytes or NULL)
-        ) -> c_int = r3::shlosilo_sign_session_view_ffi;
-    }
-
-    /// One review call through the C entry, with the caller's buffers.
-    #[cfg(feature = "chain-eth")]
-    struct ReviewedPage {
-        rc: c_int,
-        used: c_uint,
-        count: c_uint,
-        flags: c_uint,
-        in_out: c_uint,
-        break_mask: u64,
-        lines: Vec<u8>,
-    }
-
-    /// `digest_out` = NULL means "the caller does not want the digest" (the legacy
-    /// call shape); `lines_cap` lets a test hand the entry a buffer that is too small.
-    #[cfg(feature = "chain-eth")]
-    fn run_review(payload: &[u8], digest_out: *mut u8, lines_cap: usize) -> ReviewedPage {
-        let ty = alloc::ffi::CString::new("eth-sign-request").unwrap();
-        let ws_need = review_ws_len() as c_uint;
-        let mut ws = alloc::vec![0u8; ws_need as usize];
-        let mut line_buf = alloc::vec![0u8; lines_cap];
-        let mut page = ReviewedPage {
-            rc: 0,
-            used: 0,
-            count: 0,
-            flags: 0,
-            in_out: 0,
-            break_mask: 0,
-            lines: Vec::new(),
-        };
-        page.rc = unsafe {
-            shlosilo_review_ffi(
-                ty.as_ptr(),
-                payload.as_ptr(),
-                payload.len() as c_uint,
-                10,     // EthereumMainnet (the payload's own chain id is 1)
-                null(), // no master fingerprint
-                ws.as_mut_ptr(),
-                ws_need,
-                line_buf.as_mut_ptr(),
-                line_buf.len() as c_uint,
-                &mut page.used,
-                &mut page.count,
-                &mut page.flags,
-                &mut page.in_out,
-                &mut page.break_mask,
-                digest_out,
-            )
-        };
-        page.lines = line_buf;
-        page
-    }
-
-    #[cfg(feature = "chain-eth")]
-    struct SignOutcome {
-        rc: c_int,
-        actual: c_uint,
-        buffer: Vec<u8>,
-    }
-
-    #[cfg(feature = "chain-eth")]
-    impl SignOutcome {
-        fn signed(&self) -> &[u8] {
-            &self.buffer[..self.actual as usize]
-        }
-    }
-
-    /// The two-call sign entry. `reviewed` = NULL is the legacy shape.
-    #[cfg(feature = "chain-eth")]
-    fn run_sign_view(
-        session: &crate::types::key_session::KeySession,
-        payload: &[u8],
-        reviewed: *const u8,
-    ) -> SignOutcome {
-        let ty = alloc::ffi::CString::new("eth-sign-request").unwrap();
-        let ws_need = shlosilo_sign_ws_len();
-        let mut ws = alloc::vec![0u8; ws_need as usize];
-        let mut buffer = alloc::vec![0u8; 1024];
-        let mut actual: c_uint = 0xDEAD_BEEF;
-        let rc = unsafe {
-            r3::shlosilo_sign_session_view_ffi(
-                session,
-                ty.as_ptr(),
-                payload.as_ptr(),
-                payload.len() as c_uint,
-                null(), // entropy: the ETH path is deterministic (RFC-6979)
-                0,
-                buffer.as_mut_ptr(),
-                buffer.len() as c_uint,
-                &mut actual,
-                ws.as_mut_ptr(),
-                ws_need,
-                null(), // no pairing key-image retention (XMR only)
-                0,
-                0,          // wire_view = Indexed (the shipped legacy shape)
-                null_mut(), // scratch: carve the BP+ tables out of ws
-                0,
-                reviewed,
-            )
-        };
-        SignOutcome { rc, actual, buffer }
-    }
-
-    /// The plain session entry — the same core, no digest parameter at all. It is the
-    /// backward-compatibility reference: a NULL digest must produce exactly its bytes.
-    #[cfg(feature = "chain-eth")]
-    fn run_sign_plain(
-        session: &crate::types::key_session::KeySession,
-        payload: &[u8],
-    ) -> SignOutcome {
-        let ty = alloc::ffi::CString::new("eth-sign-request").unwrap();
-        let ws_need = shlosilo_sign_ws_len();
-        let mut ws = alloc::vec![0u8; ws_need as usize];
-        let mut buffer = alloc::vec![0u8; 1024];
-        let mut actual: c_uint = 0xDEAD_BEEF;
-        let rc = unsafe {
-            r3::shlosilo_sign_session_ffi(
-                session,
-                ty.as_ptr(),
-                payload.as_ptr(),
-                payload.len() as c_uint,
-                null(),
-                0,
-                buffer.as_mut_ptr(),
-                buffer.len() as c_uint,
-                &mut actual,
-                ws.as_mut_ptr(),
-                ws_need,
-                null(),
-                0,
-            )
-        };
-        SignOutcome { rc, actual, buffer }
-    }
-
-    /// Pin 1: the review hands back the SHA-256 of exactly the bytes it rendered, and
-    /// signing those same bytes with that digest is byte-identical to signing them
-    /// without one — the binding reports agreement, it does not change the signature.
-    // `chain-xmr` is required even though the request is ETH: the session entry needs a
-    // `KeySession`, and since the primitive axis exists (S9) its derivation is gated on
-    // `prim-scalar-reduce`, which only `chain-xmr` implies. Without the gate this test panics on
-    // `from_entropy(...).unwrap()` on a chain subset — measured, not guessed.
-    #[cfg(all(feature = "chain-eth", feature = "chain-xmr"))]
-    #[test]
-    fn ffi_review_digest_binds_the_sign_to_the_reviewed_bytes() {
-        let (payload, _tx) = eth1559_request_with(999);
-        let mut digest = [0u8; 32];
-        let page = run_review(&payload, digest.as_mut_ptr(), REVIEW_LINES_BUF);
-        assert_eq!(page.rc, OK, "review must build");
-        assert!(page.count > 0, "a page with no lines proves nothing");
-        assert_eq!(
-            digest,
-            crate::business::review_binding::ReviewedDigest::of(&payload)
-                .unwrap()
-                .to_bytes(),
-            "the out-param must be the SHA-256 of the payload the page was built from"
-        );
-
-        use crate::types::key_session::KeySession;
-        let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();
-        let bound = run_sign_view(&session, &payload, digest.as_ptr());
-        assert_eq!(
-            bound.rc, OK,
-            "the reviewed bytes must sign with their own digest (rc={})",
-            bound.rc
-        );
-        let plain = run_sign_view(&session, &payload, null());
-        assert_eq!(plain.rc, OK);
-        assert!(plain.actual > 0, "the control sign must produce output");
-        assert_eq!(
-            bound.actual, plain.actual,
-            "the digest must not change the signature length"
-        );
-        assert_eq!(
-            bound.signed(),
-            plain.signed(),
-            "the digest must not change the signature bytes"
-        );
-
-        // ... and a refused review must not leave a digest behind (zero-on-failure):
-        let mut untouched = [0xAAu8; 32];
-        let refused = run_review(&payload, untouched.as_mut_ptr(), 8);
-        assert_eq!(
-            refused.rc,
-            crate::error::ShlosiloErrorCode::BufferTooSmall as i32,
-            "a line buffer that cannot hold the page must be refused"
-        );
-        assert_eq!(
-            untouched, [0xAAu8; 32],
-            "a refused review must not write the digest"
-        );
-    }
-
-    /// Pin 2: one flipped payload byte with the ORIGINAL digest is `ReviewedPayloadMismatch`
-    /// — the pre-existing "the library's own contract was broken" kind, no new code —
-    /// and it refuses before anything is written.
-    #[cfg(all(feature = "chain-eth", feature = "chain-xmr"))]
-    #[test]
-    fn ffi_sign_refuses_a_payload_that_is_not_the_reviewed_one() {
-        let (payload, _tx) = eth1559_request_with(999);
-        let mut digest = [0u8; 32];
-        let page = run_review(&payload, digest.as_mut_ptr(), REVIEW_LINES_BUF);
-        assert_eq!(page.rc, OK);
-        use crate::types::key_session::KeySession;
-        let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();
-
-        // control: the reviewed bytes sign
-        assert_eq!(run_sign_view(&session, &payload, digest.as_ptr()).rc, OK);
-
-        // The adversary this exists for: a carrier that swaps the transaction between
-        // the two calls. `moved` is a fully valid request for a DIFFERENT amount, so it
-        // would sign happily on its own — the digest is the only thing that stops it.
-        let (moved, _moved_tx) = eth1559_request_with(1_000_000);
-        assert_ne!(moved, payload, "the two requests must actually differ");
-        assert_eq!(
-            run_sign_view(&session, &moved, null()).rc,
-            OK,
-            "control: the swapped request is signable, so a refusal below is the binding's doing"
-        );
-        let refused = run_sign_view(&session, &moved, digest.as_ptr());
-        assert_eq!(
-            refused.rc,
-            crate::error::ShlosiloErrorCode::ReviewedPayloadMismatch as i32,
-            "a payload that is not the reviewed one must be refused (rc={})",
-            refused.rc
-        );
-        assert_eq!(refused.actual, 0, "a refused sign reports no length");
-        assert!(
-            refused.buffer.iter().all(|&b| b == 0),
-            "a refused sign must not write any output byte"
-        );
-    }
-
-    /// Pin 3: NULL digest = the shipped behaviour, byte for byte. The plain session
-    /// entry shares the same core and never had a digest parameter, so it is the
-    /// reference the bound entry must reproduce exactly when the digest is absent.
-    #[cfg(all(feature = "chain-eth", feature = "chain-xmr"))]
-    #[test]
-    fn ffi_sign_without_a_digest_is_byte_identical() {
-        let (payload, _tx) = eth1559_request_with(999);
-        use crate::types::key_session::KeySession;
-        let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();
-        let view_null = run_sign_view(&session, &payload, null());
-        let plain = run_sign_plain(&session, &payload);
-        assert_eq!(view_null.rc, OK, "NULL digest must still sign");
-        assert_eq!(plain.rc, OK);
-        assert!(plain.actual > 0);
-        assert_eq!(view_null.actual, plain.actual);
-        assert_eq!(view_null.signed(), plain.signed());
-    }
-
-    /// Pin 4: NULL digest on the REVIEW side changes nothing — same lines, same
-    /// metadata — so every carrier that has not opted in keeps rendering the same page.
-    #[cfg(feature = "chain-eth")]
-    #[test]
-    fn ffi_review_without_a_digest_renders_the_same_page() {
-        let (payload, _tx) = eth1559_request_with(999);
-        let mut digest = [0u8; 32];
-        let with = run_review(&payload, digest.as_mut_ptr(), REVIEW_LINES_BUF);
-        let without = run_review(&payload, null_mut(), REVIEW_LINES_BUF);
-        assert_eq!(without.rc, OK, "NULL digest must still render");
-        assert_eq!(with.rc, OK);
-        assert_eq!(with.used, without.used, "same pack length");
-        assert_eq!(with.count, without.count, "same line count");
-        assert_eq!(with.flags, without.flags, "same risk flags");
-        assert_eq!(with.in_out, without.in_out, "same in/out counts");
-        assert_eq!(with.break_mask, without.break_mask, "same glue mask");
-        assert_eq!(
-            with.lines, without.lines,
-            "the page bytes must not depend on whether the digest was requested"
-        );
     }
 }

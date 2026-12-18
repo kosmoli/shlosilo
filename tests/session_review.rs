@@ -5,7 +5,8 @@
 //!
 //! The handle-backed `review_open` context has no master-fingerprint input or
 //! digest out-param. Forms derives the BTC fingerprint from the live session;
-//! the legacy digest output remains pinned by the Task 2.3d regression below.
+//! the published handle owns the canonical review/request digests for the
+//! attempt chain.
 
 #![cfg(all(
     feature = "alloc-fallback",
@@ -483,25 +484,7 @@ fn review_needs_key_ffi_classifies_xmr_and_keyless_types() {
 }
 
 #[test]
-fn review_session_ws_len_matches_the_selected_chain_workspace() {
-    let sign_need = c_abi::shlosilo_sign_ws_len();
-    let review_need = c_abi::shlosilo_review_ws_len();
-    for name in ["xmr-txunsigned", "crypto-monero-tx"] {
-        let need =
-            unsafe { c_abi::shlosilo_review_session_ws_len(name.as_ptr(), name.len() as u32) };
-        assert_eq!(need, sign_need, "{name} uses the sign workspace");
-    }
-    for name in ["crypto-psbt", "psbt", "eth-sign-request", "unknown-type"] {
-        let need =
-            unsafe { c_abi::shlosilo_review_session_ws_len(name.as_ptr(), name.len() as u32) };
-        assert_eq!(need, review_need, "{name} uses the review workspace");
-    }
-    let need = unsafe { c_abi::shlosilo_review_session_ws_len(core::ptr::null(), 0) };
-    assert_eq!(need, review_need, "unknown types use the keyless budget");
-}
-
-#[test]
-fn review_session_ffi_matches_the_rust_xmr_view() {
+fn review_open_matches_the_rust_xmr_view() {
     let session = lab_session();
     for (name, tag) in [
         ("xmr-txunsigned", UrTypeTag::XmrTxUnsigned),
@@ -613,7 +596,7 @@ fn review_open_ffi_derives_btc_mfp_and_matches_legacy_change_labels() {
 }
 
 #[test]
-fn review_session_ffi_rejects_the_wrong_session_seed() {
+fn review_open_rejects_the_wrong_session_seed() {
     let wrong_session =
         KeySession::from_entropy(&[0x23; 32], b"").expect("a different valid session");
     let context = ReviewContext::new("xmr-txunsigned", Network::MoneroStagenet as u8, 0, 1, None);
@@ -630,7 +613,7 @@ fn review_session_ffi_rejects_the_wrong_session_seed() {
 }
 
 #[test]
-fn review_session_ffi_probes_before_validating_the_session() {
+fn review_open_probes_before_validating_the_session() {
     let name = "crypto-psbt";
     let context = ReviewContext::new(name, Network::BitcoinTestnet as u8, 255, 1, None);
     // The handle-backed surface exposes capacity as a pure type query. It must
@@ -659,7 +642,7 @@ fn review_session_ffi_probes_before_validating_the_session() {
 }
 
 #[test]
-fn review_session_ffi_rejects_a_short_workspace_before_execution() {
+fn review_open_rejects_a_short_workspace_before_execution() {
     let session = lab_session();
     for (name, payload, network, tail_view) in [
         (
@@ -691,180 +674,5 @@ fn review_session_ffi_rejects_a_short_workspace_before_execution() {
             "the refusal reports the required length"
         );
         assert_failed_closed(&call.out);
-    }
-}
-
-// ── Legacy-only review semantics deferred to Task 2.3d ───────────────────────
-//
-// Preservation-only regression: the legacy API still accepts an explicit MFP
-// and publishes a digest out-param. Handle-backed review now derives MFP from
-// the session; this module keeps the legacy surface and digest contract pinned
-// until Task 2.3d removes it.
-mod legacy_task_2_3d {
-    use super::*;
-    use shlosilo::business::review_binding::ReviewedDigest;
-
-    #[derive(Debug)]
-    struct FfiReviewOutput {
-        lines: Vec<u8>,
-        used: u32,
-        count: u32,
-        flags: u32,
-        in_out: u32,
-        break_mask: u64,
-        digest: [u8; 32],
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn call_review_session_ffi(
-        session: *const KeySession,
-        type_name: &str,
-        payload: &[u8],
-        network: Network,
-        master_fingerprint: Option<[u8; 4]>,
-        ws: *mut u8,
-        ws_len: u32,
-        out_lines_len: usize,
-    ) -> (i32, FfiReviewOutput) {
-        use core::ffi::c_uint;
-        use std::ffi::CString;
-
-        let type_name = CString::new(type_name).expect("type name has no NUL");
-        let mut lines = vec![0xA5; out_lines_len];
-        let mut used = 0xDEAD_BEEF;
-        let mut count = 0xDEAD_BEEF;
-        let mut flags = 0xDEAD_BEEF;
-        let mut in_out = 0xDEAD_BEEF;
-        let mut break_mask = 0xDEAD_BEEF_DEAD_BEEF;
-        let mut digest = [0xA5; 32];
-        let mfp_storage = master_fingerprint;
-        let mfp_ptr = mfp_storage
-            .as_ref()
-            .map_or(core::ptr::null(), |fp| fp.as_ptr());
-        let rc = unsafe {
-            c_abi::shlosilo_review_session_ffi(
-                session,
-                type_name.as_ptr(),
-                payload.as_ptr(),
-                payload.len() as c_uint,
-                network as u32,
-                mfp_ptr,
-                ws,
-                ws_len,
-                lines.as_mut_ptr(),
-                lines.len() as c_uint,
-                &mut used,
-                &mut count,
-                &mut flags,
-                &mut in_out,
-                &mut break_mask,
-                digest.as_mut_ptr(),
-            )
-        };
-        (
-            rc,
-            FfiReviewOutput {
-                lines,
-                used,
-                count,
-                flags,
-                in_out,
-                break_mask,
-                digest,
-            },
-        )
-    }
-
-    fn packed_lines(out: &FfiReviewOutput) -> Vec<&str> {
-        let blob = &out.lines[..out.used as usize];
-        blob.split(|byte| *byte == 0)
-            .filter(|line| !line.is_empty())
-            .map(|line| core::str::from_utf8(line).expect("FFI lines are UTF-8"))
-            .collect()
-    }
-
-    fn assert_ffi_matches(out: &FfiReviewOutput, expected: &ReviewView, payload: &[u8]) {
-        assert_eq!(packed_lines(out), lines(expected));
-        let expected_used: usize = expected
-            .lines()
-            .iter()
-            .map(|line| line.as_str().len() + 1)
-            .sum();
-        assert_eq!(
-            out.used as usize, expected_used,
-            "used must equal the exact NUL-separated line length"
-        );
-        assert_eq!(out.count as usize, expected.lines().len());
-        assert_eq!(out.flags as u16, expected.flags);
-        assert_eq!(
-            out.in_out,
-            ((u32::from(expected.input_count) << 16) | u32::from(expected.output_count))
-        );
-        assert_eq!(out.break_mask, expected.break_mask());
-        assert_eq!(out.digest, ReviewedDigest::of(payload).unwrap().to_bytes());
-    }
-
-    #[test]
-    fn legacy_review_session_ffi_preserves_mfp_change_label_and_digest_task_2_3d() {
-        let session = lab_session();
-        let cases = vec![
-            (
-                "crypto-psbt",
-                BTC_SPARROW_P2TR.to_vec(),
-                Network::BitcoinTestnet,
-                Some(SPARROW_MFP),
-                UrTypeTag::CryptoPsbt,
-            ),
-            (
-                "eth-sign-request",
-                eth_transaction_payload(),
-                Network::EthereumMainnet,
-                None,
-                UrTypeTag::EthSignRequest,
-            ),
-            (
-                "eth-sign-request",
-                eth_typed_data_payload(),
-                Network::EthereumMainnet,
-                None,
-                UrTypeTag::EthSignRequest,
-            ),
-        ];
-        for (name, payload, network, mfp, tag) in cases {
-            let mut ws = Workspace::new();
-            let expected = review::build_request(
-                ReviewKeys::Session(&session),
-                tag,
-                &payload,
-                network,
-                mfp,
-                ws.as_review(),
-            )
-            .expect("the Rust keyless-chain session review builds");
-            if mfp.is_some() {
-                assert!(
-                    lines(&expected)
-                        .iter()
-                        .any(|line| line.starts_with("CHANGE ")),
-                    "the legacy fixture fingerprint must label the change output"
-                );
-            }
-            let need =
-                unsafe { c_abi::shlosilo_review_session_ws_len(name.as_ptr(), name.len() as u32) };
-            assert_eq!(need, c_abi::shlosilo_review_ws_len());
-            let mut ffi_ws = vec![0u8; need as usize];
-            let (rc, out) = call_review_session_ffi(
-                &session,
-                name,
-                &payload,
-                network,
-                mfp,
-                ffi_ws.as_mut_ptr(),
-                need,
-                c_abi::REVIEW_LINES_BUF,
-            );
-            assert_eq!(rc, 0, "{name} FFI review builds");
-            assert_ffi_matches(&out, &expected, &payload);
-        }
     }
 }

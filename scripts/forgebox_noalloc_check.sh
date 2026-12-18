@@ -28,7 +28,7 @@ fi
 # The product faces the C side calls (grep of flux/forgebox/src/*.c). Signing first: those are the
 # ones the zero-heap claim is about. Review/decode/export sit on the same user-visible path, so a
 # stray allocation there would put the heap back into the product.
-ENTRIES="shlosilo_sign_ur_ffi,shlosilo_sign_typed_ffi,shlosilo_sign_session_view_ffi,shlosilo_review_ffi,shlosilo_ur_decode_uri_ffi,shlosilo_export_readonly_ffi,shlosilo_create_account_ffi"
+ENTRIES="shlosilo_entropy_source_open_ffi,shlosilo_request_entropy_acquire_ffi,shlosilo_review_open_ffi,shlosilo_attempt_prepare_ffi,shlosilo_sign_prepared_ffi,shlosilo_pairing_attempt_id_ffi,shlosilo_xmr_pairing_prepared_ffi,shlosilo_ur_decode_uri_ffi,shlosilo_export_readonly_ffi,shlosilo_create_account_ffi"
 
 echo "== part 1: forgebox product image ($ELF)"
 set +e

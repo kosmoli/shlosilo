@@ -223,8 +223,7 @@ fn validate_review_handle_value(handle: ShlosiloHandle) -> Result<usize, HandleE
     let tag_region_end = payload_total
         .checked_add(TYPE_TAG_MAX)
         .ok_or(HandleError::Capacity)?;
-    let max_scratch =
-        (c_abi::shlosilo_review_ws_len() as usize).max(c_abi::shlosilo_sign_ws_len() as usize);
+    let max_scratch = c_abi::review_ws_len().max(c_abi::shlosilo_sign_ws_len() as usize);
     if stored_len < tag_region_end
         || stored_len
             > tag_region_end
@@ -401,10 +400,12 @@ pub extern "C" fn shlosilo_sign_output_cap_ffi() -> c_uint {
 ///
 /// # Safety
 ///
-/// `ws` must be zero-initialized before first use, contain `ws_len` writable,
-/// 8-byte-aligned bytes, and remain live and unaliased until close. After first
-/// use its bytes are opaque and may only be reused through the handle API.
-/// `out_source` must be writable and non-overlapping with `ws`.
+/// `ws` must be zero-initialized before first use, contain `ws_len` writable
+/// bytes, and remain live and unaliased until close. Successful calls require
+/// 8-byte alignment; a misaligned `ws` is rejected with InvalidArgument before
+/// any workspace access. After first use its bytes are opaque and may only be
+/// reused through the handle API. `out_source` must be writable and
+/// non-overlapping with `ws`.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_entropy_source_open_ffi(
     ws: *mut u8,
@@ -495,11 +496,14 @@ pub unsafe extern "C" fn shlosilo_entropy_source_close_ffi(
 /// # Safety
 ///
 /// `source` must supply a readable live source handle value; copied handle
-/// aliases are allowed. Payload access is derived from the workspace stored in
-/// that validated handle. `attempt_id` must be 32 readable bytes, and `ws`
-/// `ws_len` writable, 8-byte-aligned bytes. `ws` must be zero-initialized
-/// before first use and remain live and unaliased until close; after first use
-/// its bytes are opaque and may only be reused through the handle API.
+/// aliases are allowed. A misaligned source handle is rejected with
+/// ERR_HANDLE_INVALID before dereference. Payload access is derived from the
+/// workspace stored in that validated handle. `attempt_id` must be 32 readable
+/// bytes, and `ws` must contain `ws_len` writable bytes. Successful calls
+/// require 8-byte alignment; a misaligned `ws` is rejected with InvalidArgument
+/// before any workspace access. `ws` must be zero-initialized before first use
+/// and remain live and unaliased until close; after first use its bytes are
+/// opaque and may only be reused through the handle API.
 /// `out_entropy` must be writable and non-overlapping with `ws`, `attempt_id`,
 /// the source workspace, and the storage holding the caller-visible `source`
 /// handle value. The source workspace must remain live and immutable while its
@@ -854,11 +858,9 @@ unsafe fn build_review_handle<'a>(
                 type_tag_len: type_name.len() as u32,
             })
             .map_err(handle_business_error)?;
-        // SAFETY: out_lines is caller-owned and non-overlapping; the digest out
-        // parameter is NULL because the handle owns the canonical request digest.
-        let packed = match unsafe {
-            c_abi::pack_review_view(&view, out_lines, out_lines_len, request, ptr::null_mut())
-        } {
+        // SAFETY: out_lines is caller-owned and non-overlapping; the handle
+        // owns the canonical request digest.
+        let packed = match unsafe { c_abi::pack_review_view(&view, out_lines, out_lines_len) } {
             Ok(packed) => packed,
             Err(error) => {
                 zeroize_region(out_lines, out_lines_len as usize);
@@ -887,13 +889,15 @@ unsafe fn build_review_handle<'a>(
 ///
 /// `session`, `request`, `context`, `session_id`, `ws`, `out_lines`, and all
 /// non-NULL out-params must be live for their stated ranges. `ws` must be
-/// zero-initialized before first use, contain `ws_len` writable, 8-byte-aligned
-/// bytes, and remain live and unaliased until consume/close; after first use its
-/// bytes are opaque and may only be reused through the handle API. Request,
-/// session, and workspace bytes must stay live and immutable for the handle
-/// lifetime. `context.type_tag` is copied during this call and need not outlive
-/// it. All pointer/out-param ranges must be non-overlapping, especially
-/// `out_lines` versus `ws`, `context`, and `request`.
+/// zero-initialized before first use, contain `ws_len` writable bytes, and
+/// remain live and unaliased until consume/close; successful calls require
+/// 8-byte alignment, while a misaligned `ws` is rejected with InvalidArgument
+/// before any workspace access. After first use its bytes are opaque and may
+/// only be reused through the handle API. Request, session, and workspace bytes
+/// must stay live and immutable for the handle lifetime. `context.type_tag` is
+/// copied during this call and need not outlive it. All pointer/out-param ranges
+/// must be non-overlapping, especially `out_lines` versus `ws`, `context`, and
+/// `request`.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)] // frozen C-ABI projection
 pub unsafe extern "C" fn shlosilo_review_open_ffi(
@@ -1039,8 +1043,9 @@ pub unsafe extern "C" fn shlosilo_review_close_ffi(
 /// # Safety
 ///
 /// `reviewed` must supply a readable live reviewed-request handle value or
-/// NULL; copied handle aliases are allowed. Payload access is derived from the
-/// workspace stored in that validated handle.
+/// NULL; copied handle aliases are allowed. A misaligned `reviewed` handle is
+/// rejected with ERR_HANDLE_INVALID before dereference. Payload access is
+/// derived from the workspace stored in that validated handle.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_review_entropy_requirement_ffi(
     reviewed: *const ShlosiloReviewedRequest,
@@ -1078,10 +1083,11 @@ pub unsafe extern "C" fn shlosilo_review_entropy_requirement_ffi(
 /// # Safety
 ///
 /// `reviewed` must supply a readable live reviewed-request handle value or
-/// NULL; copied handle aliases are allowed. Payload access is derived from the
-/// workspace stored in that validated handle. `out_attempt_id` must point to 32
-/// writable bytes that do not overlap either the review workspace or the storage
-/// holding the caller-visible `reviewed` handle value.
+/// NULL; copied handle aliases are allowed. A misaligned `reviewed` handle is
+/// rejected with ERR_HANDLE_INVALID before dereference. Payload access is
+/// derived from the workspace stored in that validated handle. `out_attempt_id`
+/// must point to 32 writable bytes that do not overlap either the review
+/// workspace or the storage holding the caller-visible `reviewed` handle value.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_review_attempt_id_ffi(
     reviewed: *const ShlosiloReviewedRequest,
@@ -1184,13 +1190,16 @@ fn rebind_attempt_slot<'a>(
 ///
 /// # Safety
 ///
-/// Handles must be live and `ws` must contain `ws_len` writable, 8-byte-aligned
-/// bytes. `ws` must be zero-initialized before first use and remain live and
-/// unaliased until sign/close; after first use its bytes are opaque and may only
-/// be reused through the handle API. `out_attempt` must be writable and
-/// non-overlapping with `ws` or either input workspace. After successful
-/// preparation the review/entropy workspaces may be freed; request/session and
-/// the attempt workspace must remain live and immutable until sign/close. All
+/// Handles must be live; misaligned reviewed/entropy handles are rejected with
+/// ERR_HANDLE_INVALID before dereference. `ws` must contain `ws_len` writable
+/// bytes. Successful calls require 8-byte alignment; a misaligned `ws` is
+/// rejected with InvalidArgument before any workspace access. `ws` must be
+/// zero-initialized before first use and remain live and unaliased until
+/// sign/close; after first use its bytes are opaque and may only be reused
+/// through the handle API. `out_attempt` must be writable and non-overlapping
+/// with `ws` or either input workspace. After successful preparation the
+/// review/entropy workspaces may be freed; request/session and the attempt
+/// workspace must remain live and immutable until sign/close. All
 /// pointer/out-param ranges must be non-overlapping.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_attempt_prepare_ffi(
@@ -1454,9 +1463,11 @@ pub unsafe extern "C" fn shlosilo_attempt_close_ffi(
 ///
 /// # Safety
 ///
-/// `attempt` must be live unless probing. Its caller-owned workspace must be
-/// 8-byte-aligned, live, unaliased, and immutable for this call; after first use
-/// its bytes are opaque and may only be reused through the handle API. The
+/// `attempt` must be live unless probing; a misaligned attempt handle is
+/// rejected with ERR_HANDLE_INVALID before dereference. Its caller-owned
+/// workspace must be 8-byte-aligned, live, unaliased, and immutable for this
+/// call; after first use its bytes are opaque and may only be reused through
+/// the handle API. The
 /// request and session borrowed by the attempt must remain live and immutable
 /// until sign/close. `out_len` is required and caller-writable; `out`, `ws`,
 /// `scratch`, and the optional KI record range must be valid for their stated
@@ -1719,10 +1730,11 @@ pub unsafe extern "C" fn shlosilo_pairing_attempt_id_ffi(
 ///
 /// All pointer/length pairs must be valid for their stated ranges. `out_len`
 /// and `ki_records_actual` are required and caller-writable. The entropy handle
-/// pointer must supply a readable live handle value; copied handle aliases are
-/// allowed, and payload access is derived from its validated workspace. The
-/// entropy workspace must be live, 8-byte-aligned, unaliased, and immutable for
-/// this call. `ws` must be zero-initialized before first use and
+/// pointer must supply a readable live handle value; a misaligned entropy
+/// handle is rejected with ERR_HANDLE_INVALID before dereference. Copied handle
+/// aliases are allowed, and payload access is derived from its validated
+/// workspace. The entropy workspace must be live, 8-byte-aligned, unaliased,
+/// and immutable for this call. `ws` must be zero-initialized before first use and
 /// remain live and unaliased for the call; after first use its bytes are opaque
 /// and may only be reused through the handle API. Every pointer and out-param
 /// range must be non-overlapping, including read-only `payload`, `session_id`,

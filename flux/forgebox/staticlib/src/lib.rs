@@ -137,7 +137,6 @@ static KEEP_FFI: &[Addr] = &[
     Addr(shlosilo::device_timing::shlosilo_timing_get_stage as *const ()),
     Addr(shlosilo::device_timing::shlosilo_timing_get_total as *const ()),
     Addr(shlosilo::device_timing::shlosilo_timing_reset as *const ()),
-    Addr(shlosilo::ffi::c_abi::shlosilo_sign_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_sign_ws_len as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_sign_scratch_len as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_ur_encode_ws_len as *const ()),
@@ -147,7 +146,6 @@ static KEEP_FFI: &[Addr] = &[
     Addr(shlosilo::ffi::c_abi::shlosilo_ur_decode_ws_len as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_seed_qr_probe_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_seed_qr_encode_ffi as *const ()),
-    Addr(shlosilo::ffi::c_abi::shlosilo_sign_ur_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_export_readonly_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_create_account_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_supported_networks_ffi as *const ()),
@@ -165,9 +163,6 @@ static KEEP_FFI: &[Addr] = &[
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_payload as *const ()),
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_type as *const ()),
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_uri_ffi as *const ()),
-    Addr(shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi as *const ()),
-    Addr(shlosilo::ffi::c_abi::r3::shlosilo_sign_session_ffi as *const ()),
-    Addr(shlosilo::ffi::c_abi::r3::shlosilo_sign_session_view_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_session_free_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_ki_store_merge_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_free as *const ()),
@@ -175,10 +170,6 @@ static KEEP_FFI: &[Addr] = &[
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_pairing_failure_reason as *const ()),
     Addr(shlosilo::ffi::c_abi::r3::shlosilo_pairing_failure_hint as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_key_session_fingerprint as *const ()),
-    Addr(shlosilo::ffi::c_abi::shlosilo_review_ws_len as *const ()),
-    Addr(shlosilo::ffi::c_abi::shlosilo_review_session_ws_len as *const ()),
-    Addr(shlosilo::ffi::c_abi::shlosilo_review_ffi as *const ()),
-    Addr(shlosilo::ffi::c_abi::shlosilo_review_session_ffi as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_review_page_count as *const ()),
     Addr(shlosilo::ffi::c_abi::shlosilo_review_page_span as *const ()),
     Addr(shlosilo::ffi::cn_timing_ffi::shlosilo_cn_timing_set_clock as *const ()),
@@ -243,8 +234,6 @@ static KEEP_FFI: &[Addr] = &[
     Addr(shlosilo_flux_keysource::keysource::ffi::shlosilo_keysource_qr_open_ffi as *const ()),
     Addr(shlosilo_flux_keysource::keysource::ffi::shlosilo_keysource_qr_close_ffi as *const ()),
     // present only when: cfg(feature = "chain-xmr")
-    #[cfg(feature = "chain-xmr")]
-    Addr(shlosilo::ffi::c_abi::r3::shlosilo_xmr_pairing_ffi as *const ()),
     #[cfg(feature = "chain-xmr")]
     Addr(shlosilo::ffi::c_abi::shlosilo_gencache_table_sizes as *const ()),
     #[cfg(feature = "chain-xmr")]

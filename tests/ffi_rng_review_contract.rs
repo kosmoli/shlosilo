@@ -322,8 +322,7 @@ fn prepared_eth_attempt() -> (KeySession, Vec<u8>, Vec<u128>, *mut ShlosiloPrepa
 }
 
 #[test]
-fn review_workspace_queries_keep_legacy_surface_and_unknown_returns_zero() {
-    assert!(c_abi::shlosilo_review_ws_len() > 0);
+fn review_handle_workspace_queries_and_unknown_returns_zero() {
     #[cfg(feature = "chain-eth")]
     assert!(unsafe { shlosilo_review_handle_ws_len(c"eth-sign-request".as_ptr()) } > 0);
     #[cfg(not(feature = "chain-eth"))]
@@ -352,6 +351,85 @@ fn review_workspace_queries_keep_legacy_surface_and_unknown_returns_zero() {
     assert_eq!(
         unsafe { shlosilo_review_handle_ws_len(c"definitely-unknown".as_ptr()) },
         0
+    );
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn review_open_ffi_attempt_id_binds_canonical_review_and_request() {
+    let type_name = CString::new("crypto-psbt").unwrap();
+    let session_id = [0x31; 32];
+    let attempt_nonce = 17;
+
+    let open_and_query = |request: &[u8], session_id: [u8; 32], attempt_nonce: u64| {
+        let session = session();
+        let mut handle = open_review(
+            &session,
+            request,
+            &type_name,
+            1,
+            255,
+            1,
+            None,
+            session_id,
+            attempt_nonce,
+        );
+        let lines = line_strings(&handle);
+        let mut attempt_id = [0xA5; 32];
+        let rc = unsafe { shlosilo_review_attempt_id_ffi(handle.review, attempt_id.as_mut_ptr()) };
+        let close_rc = unsafe { shlosilo_review_close_ffi(&mut handle.review) };
+        assert_eq!(rc, 0, "attempt-id query must succeed");
+        assert_eq!(close_rc, 0, "review handle must close after the pure query");
+        (attempt_id, lines)
+    };
+
+    let (base_id, base_lines) = open_and_query(P2TR_PSBT, session_id, attempt_nonce);
+    let (repeat_id, repeat_lines) = open_and_query(P2TR_PSBT, session_id, attempt_nonce);
+    assert_eq!(
+        base_id, repeat_id,
+        "identical inputs must keep the attempt id stable"
+    );
+    assert_eq!(
+        base_lines, repeat_lines,
+        "identical inputs must keep the review stable"
+    );
+
+    // Change the 500-sat output amount in a copy of the real fixture. This
+    // alters both the canonical review and the request bytes while keeping a
+    // valid PSBT, so an attempt id bound only to a caller-supplied nonce would
+    // survive incorrectly.
+    let mut changed_request = P2TR_PSBT.to_vec();
+    let amount = 500u64.to_le_bytes();
+    let positions: Vec<usize> = changed_request
+        .windows(amount.len())
+        .enumerate()
+        .filter_map(|(index, window)| (window == amount.as_slice()).then_some(index))
+        .collect();
+    assert_eq!(
+        positions.len(),
+        1,
+        "fixture must contain one 500-sat output amount"
+    );
+    changed_request[positions[0]] = 501u64.to_le_bytes()[0];
+    let (changed_id, changed_lines) = open_and_query(&changed_request, session_id, attempt_nonce);
+    assert_ne!(
+        base_lines, changed_lines,
+        "the canonical review must change"
+    );
+    assert_ne!(
+        base_id, changed_id,
+        "a changed canonical review/request must change the attempt id"
+    );
+
+    let (nonce_id, _) = open_and_query(P2TR_PSBT, session_id, attempt_nonce + 1);
+    assert_ne!(
+        base_id, nonce_id,
+        "the attempt nonce is part of attempt identity"
+    );
+    let (identity_id, _) = open_and_query(P2TR_PSBT, [0x32; 32], attempt_nonce);
+    assert_ne!(
+        base_id, identity_id,
+        "the session identity is part of attempt identity"
     );
 }
 
@@ -625,7 +703,7 @@ fn review_queries_accept_copied_handle_alias_and_preserve_canonical_review() {
     let session = session();
     let request = eth_payload();
     let type_name = CString::new("eth-sign-request").unwrap();
-    let mut handle = open_review(
+    let handle = open_review(
         &session, &request, &type_name, 1, 255, 1, None, [0x36; 32], 23,
     );
     let expected_requirement = unsafe { shlosilo_review_entropy_requirement_ffi(handle.review) };
@@ -684,7 +762,7 @@ fn attempt_id_query_returns_expected_btc_id_repeatedly_without_consuming_review(
     let type_name = CString::new("crypto-psbt").unwrap();
     let session_id = [0x31; 32];
     let attempt_nonce = 18;
-    let mut handle = open_review(
+    let handle = open_review(
         &session,
         P2TR_PSBT,
         &type_name,

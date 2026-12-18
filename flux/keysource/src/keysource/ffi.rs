@@ -8,7 +8,7 @@
 //!   queries).
 //! - [`shlosilo_keysource_qr_open_ffi`] — scan bytes → [`KeySession`], living
 //!   in the caller's workspace; hands the live session pointer out for
-//!   `shlosilo_sign_session_ffi`.
+//!   the handle-backed review/prepared-sign chain.
 //! - [`shlosilo_keysource_qr_close_ffi`] — drop the live handle in place
 //!   (`ZeroizeOnDrop` wipes the key bytes).
 //!
@@ -46,8 +46,8 @@
 //!
 //! Two session-lifecycle models exist and must never mix:
 //!
-//! - **caller-placement model** (`shlosilo_sign_session_ffi` /
-//!   `shlosilo_session_free_ffi`): the CALLER constructs and owns the
+//! - **caller-placement model** (`shlosilo_review_open_ffi` /
+//!   `shlosilo_sign_prepared_ffi`): the CALLER constructs and owns the
 //!   `KeySession` storage and drops it through `shlosilo_session_free_ffi`.
 //! - **QR glue model** (this module): the session is owned by the workspace
 //!   slot through the single-owner [`KeySessionHandle`]; it is released ONLY
@@ -62,9 +62,9 @@
 //! Single-threaded firmware discipline, same as the existing FFI handle docs:
 //! one workspace is owned by one execution context — never used concurrently
 //! from an interrupt or another thread while a call on it is in flight (the
-//! same rule `shlosilo_sign_session_ffi` carries for its handles). All raw
-//! dereferences below are bounded by the checked entry contracts documented
-//! on each function.
+//! same rule the handle-backed review/prepared-sign chain carries for its
+//! borrowed session. All raw dereferences below are bounded by the checked
+//! entry contracts documented on each function.
 
 use core::ffi::{c_int, c_uint};
 
@@ -152,7 +152,7 @@ pub extern "C" fn shlosilo_keysource_qr_ws_len() -> c_uint {
 ///   SeedQR standard 48/96 digits). **The only material input** — there is no
 ///   seed/mnemonic parameter (v2 §4.1).
 /// - `out_session`: receives the live [`KeySession`] pointer for
-///   `shlosilo_sign_session_ffi` — valid until
+///   the handle-backed review/prepared-sign chain — valid until
 ///   [`shlosilo_keysource_qr_close_ffi`]; zeroed (`NULL`) on every failure.
 ///
 /// Returns `0` = Ok, negative = error:
@@ -256,7 +256,7 @@ pub unsafe extern "C" fn shlosilo_keysource_qr_open_ffi(
 /// - `ws` NULL → `ERR_NULL_POINTER` (-2). There is no `ws_len`: `ws` must be
 ///   the same workspace buffer `open` was given (caller-pinned).
 ///
-/// **Lifetime rule**: never call this while a `shlosilo_sign_session_ffi`
+/// **Lifetime rule**: never call this while a review/prepare/sign
 /// call on the session pointer from `open` is in flight (same rule as
 /// `shlosilo_session_free_ffi`) — the in-flight sign would read freed/zeroed
 /// key material. Close only after every sign call has returned. And per the

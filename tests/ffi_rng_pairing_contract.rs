@@ -13,7 +13,8 @@ use rand_chacha::rand_core::SeedableRng;
 use shlosilo::business::sign::WalletKiRecord;
 use shlosilo::business::xmr_pairing::pairing_ws_len;
 use shlosilo::chain::xmr::key_image_export::{
-    encrypt_export_payload_into, KEY_IMAGE_EXPORT_MAGIC, OUTPUT_EXPORT_MAGIC,
+    decrypt_export_payload, encrypt_export_payload_into, KEY_IMAGE_EXPORT_MAGIC,
+    OUTPUT_EXPORT_MAGIC,
 };
 use shlosilo::chain::xmr::output_export::KEY_IMAGE_RECORD_LEN;
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
@@ -822,4 +823,111 @@ fn successful_pairing_output_has_the_wire_record_shape() {
     let overhead = KEY_IMAGE_EXPORT_MAGIC.len() + 8 + 4 + 64 + 64;
     assert_eq!(out_len as usize, overhead + KEY_IMAGE_RECORD_LEN);
     assert_eq!(records_len, 1);
+}
+
+#[test]
+fn ffi_xmr_pairing_prepared_e2e_matches_independent_key_image_and_retention() {
+    use monero_ed25519::Point;
+    use shlosilo::business::sign::wallet_fingerprint;
+    use shlosilo::chain::xmr::output_export::deserialize_key_images_into;
+
+    let (session, payload, session_id, nonce, expected_attempt) = pairing_case();
+    let keys = session.monero();
+    let view_sk = *keys.view_sk.expose();
+    let spend_sk = *keys.spend_sk.expose();
+    let (_storage, entropy, calls) = acquire_entropy(expected_attempt);
+    assert_eq!(calls, 1);
+
+    let mut out = vec![0xaa; SIGN_OUTPUT_BUF_MAX_LEN];
+    let mut retained = sentinel_records();
+    let mut out_len = 0xdead_beef;
+    let mut retained_n = 0xdead_beef;
+
+    // PURE PROBE: ws == NULL reports the workspace requirement without
+    // consuming request entropy or touching either output range.
+    let rc = pair_once(
+        &session,
+        &payload,
+        session_id,
+        nonce,
+        expected_attempt,
+        entropy,
+        &mut out,
+        &mut out_len,
+        ptr::null_mut(),
+        0,
+        &mut retained,
+        &mut retained_n,
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(out_len, pairing_ws_len() as u32);
+    assert_eq!(retained_n, 0);
+    assert!(out.iter().all(|byte| *byte == 0xaa));
+    assert_sentinel_records(&retained);
+    assert_eq!(calls, 1, "probe must not re-enter the entropy callback");
+
+    // Real call through the prepared pairing entry with request-bound entropy.
+    let ws_need = pairing_ws_len();
+    let mut ws = aligned_storage(ws_need);
+    let rc = pair_once(
+        &session,
+        &payload,
+        session_id,
+        nonce,
+        expected_attempt,
+        entropy,
+        &mut out,
+        &mut out_len,
+        ws.as_mut_ptr().cast::<u8>(),
+        ws_need as u32,
+        &mut retained,
+        &mut retained_n,
+    );
+    assert_eq!(rc, 0, "prepared pairing entry must succeed");
+    assert!(out_len > 0);
+    assert_eq!(retained_n, 1, "one record retained for one output");
+    assert_eq!(calls, 1, "pairing must not re-enter the entropy callback");
+
+    // Hot-side read-back: decrypt the real response container and parse its
+    // key-image record before comparing against an independent recomputation.
+    let n = out_len as usize;
+    let (_, _, plain) = decrypt_export_payload(&out[..n], KEY_IMAGE_EXPORT_MAGIC, &view_sk)
+        .expect("decrypt prepared pairing response");
+    let mut recs = [([0u8; 32], [0u8; 64]); 8];
+    let count = deserialize_key_images_into(&plain, &mut recs).expect("parse key-image response");
+    assert_eq!(count, 1);
+
+    // Independent key-image oracle: reconstruct the fixture's input scalar
+    // and output pubkey, hash-to-point with monero-ed25519, then multiply.
+    let tx_pub = [0x22u8; 32];
+    let offset = calc_output_key_offset(&view_sk, &tx_pub, 0, 0, 0).unwrap();
+    let input_sk = Scalar::from_bytes_mod_order(spend_sk) + Scalar::from_bytes_mod_order(offset);
+    let expected_out_pub = (ED25519_BASEPOINT_TABLE * &input_sk).compress().to_bytes();
+    let hp: curve25519_dalek::EdwardsPoint = Point::biased_hash(expected_out_pub).into();
+    let expected_key_image = (hp * input_sk).compress().to_bytes();
+    assert_eq!(recs[0].0, expected_key_image);
+
+    let spend_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(spend_sk))
+        .compress()
+        .to_bytes();
+    let view_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(view_sk))
+        .compress()
+        .to_bytes();
+    assert_eq!(retained[0].transfer_idx, 0);
+    assert_eq!(
+        retained[0].wallet_fp,
+        wallet_fingerprint(&spend_pub, &view_pub)
+    );
+    assert_eq!(retained[0].out_pub, expected_out_pub);
+    assert_eq!(
+        retained[0].key_image, recs[0].0,
+        "retained KI must equal the response KI"
+    );
+
+    let mut alias = entropy;
+    assert_eq!(
+        unsafe { shlosilo_request_entropy_close_ffi(&mut alias) },
+        ERR_HANDLE_CONSUMED,
+        "actual prepared pairing must consume request entropy"
+    );
 }

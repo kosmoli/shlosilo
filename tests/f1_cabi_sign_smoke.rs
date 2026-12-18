@@ -8,9 +8,9 @@
 //! from any in-tree entropy (probed: 3 entropies x accounts 0-3, no match).
 //! Its 2-input face is therefore covered at the raw-key layer by
 //! tests/xmr_sign_zero_alloc.rs (now un-gated, P2IN keys embedded), while
-//! this smoke drives the C-ABI entries with the production-class REAL
+//! this smoke drives the production-class REAL
 //! 4-input capture (the 2026-10-23 D-shape fixture, TEST2 wallet) through
-//! the handle chain (review -> request entropy -> prepared attempt -> sign).
+//! the C-ABI handle chain (review -> request entropy -> prepared attempt -> sign).
 //! Unbound WP4 Indexed/Keyed/out-of-range checks, the A2-06 regressions
 //! `bound_profile_rejects_mismatched_tail_view_before_entropy` and
 //! `bound_profile_accepts_own_tail_view`, and the prepared-sign refusal when no
@@ -260,7 +260,7 @@ fn wire() -> Vec<u8> {
     w
 }
 
-/// The UR payload shape the C-ABI sign entries expect: the ENCRYPTED
+/// The UR payload shape the C-ABI review/sign chain expects: the ENCRYPTED
 /// unsigned-txset blob (the fixture family is encrypted too). Feeding the
 /// plain construction gets rejected (-21): the core decrypts the payload
 /// with the derived view key first (found the hard way 2026-10-28).
@@ -352,7 +352,7 @@ fn f1_prepared_sign_refuses_xmr_without_records() {
 /// active seed (SeedMismatch = -36). The handle chain rejects it during
 /// review, before request entropy, attempt preparation, or signing.
 #[test]
-fn f1_sign_typed_ffi_rejects_tampered_payload() {
+fn f1_review_open_rejects_tampered_payload() {
     use shlosilo::ffi::rng_source::{
         shlosilo_review_handle_ws_len, shlosilo_review_open_ffi, ShlosiloReviewedRequest,
         ShlosiloSigningRequestContext,
@@ -604,7 +604,7 @@ fn bound_profile_accepts_own_tail_view() {
 }
 
 #[test]
-fn f1_sign_session_ffi_real_fixture_ok() {
+fn f1_handle_chain_real_fixture_ok() {
     let records = test2_records();
 
     // 2. Real KeySession plus the handle-backed RNG chain. The review binds

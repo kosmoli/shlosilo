@@ -69,7 +69,11 @@ Generated holders:
 - Host-sim keep table removes `flux/host-sim/staticlib/src/lib.rs:33`; array length 34 -> 33.
 - `scripts/gen_ffi_keep.py` has no hardcoded legacy list; regeneration is sufficient.
 
-Legacy-only helpers that become dead after removal: `LEGACY_PSBT_MAX_LEN`, `REVIEWED_DIGEST_LEN`, `SignKeySource`/`sign_typed_core`/`finish_sign_ffi`, `review_type_str`, and `carve_review_workspace` if no migrated caller remains. Keep `resolve_scratch`, `optional_bytes_in`, `mnemonic_count_usize`, and `pack_review_view`.
+Legacy-only helpers that became dead after removal: `LEGACY_PSBT_MAX_LEN`,
+`REVIEWED_DIGEST_LEN`, and `SignKeySource`/`sign_typed_core`/`finish_sign_ffi`.
+Keep `review_type_str()` and `carve_review_workspace()` because handle-backed
+production code still uses them, along with `resolve_scratch`,
+`optional_bytes_in`, `mnemonic_count_usize`, and `pack_review_view`.
 
 ## Test migration matrix
 

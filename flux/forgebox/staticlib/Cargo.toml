@@ -63,7 +63,7 @@ chain-xmr = ["shlosilo/chain-xmr", "shlosilo-flux-keysource/chain-xmr"]
 # `default-features = false` is load-bearing: keysource's own `default` names the three chains
 # for standalone dev/test builds, so a carrier that forgets this re-adds all of them and a subset
 # build silently compiles the full chain set. Measured before the fix: a `--features chain-btc`
-# staticlib still exported shlosilo_xmr_pairing_ffi and both generator-cache entries (3 `T` XMR
+# staticlib still exported shlosilo_xmr_pairing_prepared_ffi and both generator-cache entries (3 `T` XMR
 # symbols in the archive).
 shlosilo-flux-keysource = { path = "../../keysource", default-features = false }
 # The diagnostic FFI features compiled into the .a for the C host.
@@ -74,11 +74,11 @@ shlosilo = { path = "../../..", default-features = false, features = [
     # so "the shim carries XMR" and "the shim carries the XMR diagnostics" are one decision.
     #
     # Chain-neutral faces stay unconditional: transaction-phase and device timing apply to any
-    # chain, and the Keystone profile supplies the Keyed wire view that BTC and ETH both use.
+    # chain, and the Keystone profile supplies the Keyed XMR wire view.
     "tx-phase-timing-ffi",
     "device-timing",
     # WP4 (2026-11-02): the Keyed wire view (keystone-ecosystem shape).
-    # REQUIRED for shlosilo_sign_session_view_ffi wire_view=1 to materialize;
+    # REQUIRED for the handle-chain Keyed tail to materialize;
     # without it the Keystone arm is cfg'd out (FeatureNotImplemented).
     "profile-keystone",
 ] }

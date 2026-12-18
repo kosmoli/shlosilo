@@ -226,9 +226,10 @@ Status: frozen for implementation. This section supersedes the provisional ident
   unsigned shlosilo_sign_output_cap_ffi(void);
   ```
 
-The handle-backed review query uses `shlosilo_review_handle_ws_len` to avoid
-colliding with the legacy no-argument `shlosilo_review_ws_len`. The legacy query
-remains available until the legacy surface is removed in Task 2.3d.
+The handle-backed review query uses `shlosilo_review_handle_ws_len`. The legacy
+no-argument `shlosilo_review_ws_len` and `shlosilo_review_session_ws_len` are
+removed in Task 2.3d; `shlosilo_review_handle_ws_len` is the only C
+review-workspace query.
 `review_lines_cap_ffi` and `sign_output_cap_ffi` are pure profile-derived
 capacity queries; they do not call entropy, access handles, or depend on the
 chain axis.

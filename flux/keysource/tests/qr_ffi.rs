@@ -14,11 +14,11 @@
 //! - QR-glue sessions are closed by the glue ONLY — never through
 //!   `shlosilo_session_free_ffi` (two-model boundary).
 
+#[path = "../../../tests/common/rng_ffi.rs"]
+mod rng_ffi;
+
 use shlosilo::entropy::mnemonic::Mnemonic;
-use shlosilo::ffi::c_abi::r3::{
-    shlosilo_sign_session_ffi, shlosilo_sign_typed_ffi, shlosilo_ur_decode_uri_ffi,
-};
-use shlosilo::ffi::c_abi::shlosilo_sign_ws_len;
+use shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_uri_ffi;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_decode;
 use shlosilo_flux_keysource::keysource::ffi::{
@@ -532,14 +532,15 @@ fn slot_occupied_recovery_close_then_reopen_yields_new_scan_keys() {
 }
 
 // -- Task 5b end-to-end sign equivalence: the QR-glue session pointer drives
-// `shlosilo_sign_session_ffi` to the SAME bytes as the deprecated typed
-// entry (fixture ETH request; same convention as tests/key_session_ffi.rs).
+// the handle-backed review -> prepare -> sign chain to the SAME bytes as an
+// independent direct-business oracle (fixture ETH request).
 
 /// ETH sign-request fixture — the same shared C-oracle string as
 /// tests/key_session_ffi.rs / tests/pico2_smoke_parity.rs / flux/host-sim.
 const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
 
 /// Network value for the ETH fixture (EthereumMainnet -> EIP-155 chain id 1).
+#[cfg(feature = "chain-eth")]
 const ETHEREUM_MAINNET: u32 = 10;
 
 fn eth_fixture_payload() -> std::vec::Vec<u8> {
@@ -550,8 +551,8 @@ fn eth_fixture_payload() -> std::vec::Vec<u8> {
 }
 
 /// Single-frame request extraction exactly as the C scan flow does it
-/// (product_task.c: `shlosilo_ur_decode_uri_ffi` -> (type, payload) ->
-/// `shlosilo_sign_session_ffi`). Returns (type, payload).
+/// (product_task.c: `shlosilo_ur_decode_uri_ffi` -> (type, payload) -> handle
+/// chain). Returns (type, payload).
 fn single_frame_request(uri: &str) -> (std::vec::Vec<u8>, std::vec::Vec<u8>) {
     let mut ty = std::vec![0u8; 64];
     let mut payload = std::vec![0u8; 8192];
@@ -636,74 +637,19 @@ fn single_frame_decode_uri_ffi_round_trip_and_rejections() {
     );
 }
 
-fn sign_via_typed(indices: &[u16], payload: &[u8]) -> (i32, std::vec::Vec<u8>, u32) {
-    let mut out = std::vec![0u8; 512];
-    let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
-    let rc = unsafe {
-        shlosilo_sign_typed_ffi(
-            c"eth-sign-request".as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
-            indices.as_ptr(),
-            indices.len() as i32,
-            core::ptr::null(),
-            0,
-            ETHEREUM_MAINNET,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws.as_mut_ptr(),
-            need,
-            core::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc, out, actual)
-}
-
-fn sign_via_session(session: *const KeySession, payload: &[u8]) -> (i32, std::vec::Vec<u8>, u32) {
-    let mut out = std::vec![0u8; 512];
-    let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
-    let rc = unsafe {
-        shlosilo_sign_session_ffi(
-            session,
-            c"eth-sign-request".as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws.as_mut_ptr(),
-            need,
-            core::ptr::null(),
-            0,
-        )
-    };
-    (rc, out, actual)
-}
-
+#[cfg(feature = "chain-eth")]
 #[test]
-fn qr_session_sign_matches_typed_entry_byte_for_byte() {
-    // the C scan flow's single-frame + live-session path:
-    // shlosilo_ur_decode_uri_ffi -> (type, payload) -> sign_session_ffi
-    let (ty, payload) = single_frame_request(ETH_SIGN_REQUEST_URI);
-    assert_eq!(ty, b"eth-sign-request".to_vec());
-    // legacy leg: the typed entry signs with the fixture mnemonic
-    let indices = Mnemonic::from_entropy(&FIXTURE_ENTROPY)
-        .expect("mnemonic")
-        .indices()
-        .to_vec();
-    let (rc_t, out_t, len_t) = sign_via_typed(&indices, &payload);
-    assert_eq!(rc_t, OK, "typed leg must sign");
-    // scan-flow leg: plate -> QR glue open -> session pointer -> sign_session
+fn qr_session_sign_matches_handle_chain_oracle() {
+    use rng_ffi::{
+        sign_prepared, AttemptHandle, EntropyScript, ReviewContext, ReviewHandle, SourceHandle,
+    };
+    use shlosilo::business::sign::{sign_with_entropy, SignInput};
+    use shlosilo::ffi::rng_source::shlosilo_review_attempt_id_ffi;
+    use shlosilo::rng::identity::SessionIdentity;
+    use shlosilo::ur::ur_encode::UrTypeTag;
+
+    // Scan-flow leg: plate -> QR glue open -> live session -> UR decode ->
+    // review_open -> request entropy -> attempt_prepare -> sign_prepared.
     let mut ws = fresh_ws();
     let plate = standard_plate(&FIXTURE_ENTROPY);
     let mut session: *const KeySession = core::ptr::null();
@@ -720,14 +666,81 @@ fn qr_session_sign_matches_typed_entry_byte_for_byte() {
         OK
     );
     assert!(!session.is_null());
-    let (rc_s, out_s, len_s) = sign_via_session(session, &payload);
-    assert_eq!(rc_s, OK, "QR-session leg must sign");
-    assert_eq!(len_s, len_t, "signature lengths must match");
+    let (ty, payload) = single_frame_request(ETH_SIGN_REQUEST_URI);
+    assert_eq!(ty, b"eth-sign-request".to_vec());
     assert_eq!(
-        &out_s[..len_s as usize],
-        &out_t[..len_t as usize],
-        "QR-glue session sign must be byte-identical to the typed entry"
+        payload,
+        eth_fixture_payload(),
+        "FFI decode must match ur_decode"
     );
+
+    // SAFETY: QR-open published this live session; `ws` stays live until the
+    // handle chain has consumed the review/attempt below.
+    let session_ref = unsafe { &*session };
+    let context = ReviewContext::new("eth-sign-request", ETHEREUM_MAINNET as u8, 255, 1, None);
+    let session_id = SessionIdentity([0x36; 32]);
+    let attempt_nonce = 12;
+    let mut review = ReviewHandle::open(session_ref, &payload, &context, session_id, attempt_nonce)
+        .expect("QR-session ETH review opens");
+    assert_eq!(review.requirement(), 0, "ETH signing is deterministic");
+
+    // Exercise the request-entropy lifecycle even though this deterministic
+    // request must prepare without it. The acquired capability is closed, not
+    // passed to prepare (which would correctly reject unexpected entropy).
+    let mut source =
+        SourceHandle::open(EntropyScript::from_roots([[0x5a; 32]])).expect("source opens");
+    assert_eq!(
+        source.script().calls(),
+        0,
+        "review must not acquire entropy"
+    );
+    let mut attempt_id = [0u8; 32];
+    let rc = unsafe { shlosilo_review_attempt_id_ffi(review.as_ptr(), attempt_id.as_mut_ptr()) };
+    assert_eq!(rc, OK, "review attempt-id query must succeed: {rc}");
+    let mut entropy = source
+        .acquire(&attempt_id)
+        .expect("request entropy acquires for the reviewed attempt");
+    assert_eq!(source.script().calls(), 1, "acquire calls the source once");
+    assert_eq!(entropy.close(), 0, "unused deterministic entropy closes");
+    assert_eq!(source.close(), 0, "entropy source closes after acquire");
+
+    let mut attempt = AttemptHandle::prepare(&mut review, None)
+        .expect("deterministic QR-session attempt prepares");
+    assert!(review.as_ptr().is_null(), "prepare consumes the review");
+    let signed = sign_prepared(&mut attempt, &[]);
+    assert_eq!(signed.rc, OK, "QR-session prepared sign must succeed");
+    assert!(signed.len > 0, "prepared sign must publish a signature");
+    assert_eq!(signed.bytes.len(), signed.len as usize);
+    assert!(
+        attempt.as_ptr().is_null(),
+        "successful prepared sign consumes the attempt"
+    );
+
+    // Independent oracle: direct business signing from the fixture mnemonic,
+    // not the QR session pointer or any prepared-handle helper.
+    let mnemonic = Mnemonic::from_entropy(&FIXTURE_ENTROPY).expect("fixture mnemonic");
+    let mut oracle = [0u8; 512];
+    let oracle_len = sign_with_entropy(
+        SignInput::Mnemonic {
+            mnemonic,
+            passphrase: b"",
+        },
+        UrTypeTag::EthSignRequest,
+        &payload,
+        &[],
+        &mut oracle,
+    )
+    .expect("direct business sign");
+    assert_eq!(
+        signed.len as usize, oracle_len,
+        "signature lengths must match"
+    );
+    assert_eq!(
+        &signed.bytes[..],
+        &oracle[..oracle_len],
+        "QR-glue handle-chain sign must be byte-identical to the direct-business oracle"
+    );
+
     assert_eq!(
         unsafe { shlosilo_keysource_qr_close_ffi(ws.as_mut_ptr()) },
         OK

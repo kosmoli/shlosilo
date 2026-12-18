@@ -16,9 +16,9 @@
 //! the clamp is `scripts/check_ffi_raw_len.sh` (a red/green source gate), and these
 //! tests pin the *behaviour* each entry promises around a bogus claim.
 //!
-//! **F-2**: `shlosilo_review_ffi` carves record storage out of the caller workspace;
-//! the base address is caller-chosen, so alignment has to be established at runtime
-//! (a `debug_assert!` disappears in release).
+//! **F-2**: handle review workspaces are caller memory and must satisfy the
+//! frozen 8-byte alignment contract. `review_open` rejects a misaligned base
+//! before publishing a handle or writing review lines.
 #![cfg(feature = "alloc-fallback")]
 
 #[cfg(feature = "chain-xmr")]
@@ -227,7 +227,7 @@ fn export_payload_rejects_absurd_capacity() {
 
 #[cfg(feature = "chain-xmr")]
 #[test]
-fn sign_session_rejects_absurd_ki_records_count() {
+fn sign_prepared_rejects_absurd_ki_records_count() {
     // T1-15 (2026-11-19 audit, closed 2026-11-20): the old version asserted only "not OK", and its
     // payload is not a valid eth-sign-request anyway - so a payload/content rejection would have
     // satisfied it without the record-count check ever running. Keep the discriminating pin on a
@@ -405,74 +405,100 @@ fn ki_store_merge_rejects_absurd_counts() {
     assert_eq!(rc, ERR_BUFFER_TOO_SMALL, "incoming count claim is clamped");
 }
 
-/// F-2: the review workspace is caller memory, so the record pool has to be
-/// aligned at runtime. A deliberately odd base address must still produce a
-/// view (before the fix the record span was carved straight off that base, which
-/// a `debug_assert!` caught only in debug builds).
-///
-/// `chain-btc`-gated: the fixture is a Sparrow PSBT and the entry is asked for a
-/// `crypto-psbt` review; without that chain switch the review face answers
-/// `ChainKindUnsupported` (-10) instead of producing a view, so there is nothing
-/// to compare aligned against misaligned.
-#[cfg(feature = "chain-btc")]
+/// F-2: the handle review workspace is caller memory, so the frozen 8-byte
+/// alignment requirement is enforced before a handle is published. A valid
+/// aligned control proves the fixture reaches review; the shifted call must
+/// fail without touching the caller's poisoned line buffer.
+#[cfg(feature = "chain-xmr")]
 #[test]
-fn review_ffi_accepts_misaligned_workspace() {
-    use shlosilo::ffi::c_abi::shlosilo_review_ws_len;
-
-    const PSBT: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
-    let need = shlosilo_review_ws_len() as usize;
-
-    // T1-12 (2026-11-19 audit, closed 2026-11-20): "count > 0" only shows the entry did not refuse the
-    // address - it cannot see a misaligned carve producing garbage content. The same review is run twice,
-    // from an aligned workspace and from a base shifted by one byte, and the complete output (line blob,
-    // length, line count, flags, in/out counts) must be identical.
-    let run = |shift: usize| -> (i32, std::vec::Vec<u8>, u32, u32, u32, u32) {
-        let mut backing = std::vec![0u8; need + 8];
-        let ws = &mut backing[shift..shift + need];
-        let mut lines = std::vec![0u8; c_abi::REVIEW_LINES_BUF];
-        let (mut used, mut count, mut flags, mut in_out) = (0u32, 0u32, 0u32, 0u32);
-        let rc = unsafe {
-            c_abi::shlosilo_review_ffi(
-                c"crypto-psbt".as_ptr(),
-                PSBT.as_ptr(),
-                PSBT.len() as u32,
-                1, // testnet
-                core::ptr::null(),
-                ws.as_mut_ptr(),
-                ws.len() as u32,
-                lines.as_mut_ptr(),
-                lines.len() as u32,
-                &mut used,
-                &mut count,
-                &mut flags,
-                &mut in_out,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            )
-        };
-        lines.truncate(used as usize);
-        (rc, lines, used, count, flags, in_out)
+fn review_open_rejects_misaligned_workspace_without_publishing_handle() {
+    use shlosilo::ffi::rng_source::{
+        shlosilo_review_handle_ws_len, shlosilo_review_open_ffi, ShlosiloReviewedRequest,
+        ShlosiloSigningRequestContext,
     };
 
-    let aligned = run(0);
-    let shifted = run(1);
+    let session = KeySession::from_entropy(&[0x22; 32], b"").expect("real review session");
+    let request = common::xmr_lab::LAB_UNSIGNED;
+    let context = ReviewContext::new("xmr-txunsigned", Network::MoneroStagenet as u8, 0, 1, None);
+    let session_id = SessionIdentity([0x24; 32]);
 
-    assert_eq!(aligned.0, OK, "the aligned control must succeed");
-    assert_eq!(
-        shifted.0, OK,
-        "a misaligned workspace must still be accepted (the entry aligns the base itself)"
-    );
-    assert!(aligned.3 > 0, "the review produced no lines");
+    // Control: the same session/request/context succeeds from aligned storage.
+    let mut control = ReviewHandle::open(&session, request, &context, session_id, 0)
+        .expect("aligned review open must build");
     assert!(
-        aligned.1.iter().any(|&b| b != 0),
-        "the aligned run produced an empty blob"
+        control.count() > 0,
+        "the aligned control must produce review lines"
     );
-    assert_eq!(
-        aligned.1, shifted.1,
-        "the misaligned run produced different line bytes"
+    assert_eq!(control.close(), 0, "the aligned review handle closes");
+
+    let need = unsafe { shlosilo_review_handle_ws_len(context.type_name().as_ptr()) } as usize;
+    assert!(need > 0, "XMR review must have a handle workspace");
+    // The shared helper gives the test a 16-byte-aligned base. One byte of
+    // offset violates the handle workspace's required 8-byte alignment while
+    // keeping the full declared range inside this allocation.
+    let mut storage = AlignedWorkspace::new(need + 1);
+    let base = storage.as_mut_slice().as_mut_ptr();
+    assert_eq!((base as usize) % 16, 0, "test base must be 16-byte aligned");
+    // SAFETY: the extra byte leaves room for the one-byte offset and `need` bytes.
+    let ws = unsafe { base.add(1) };
+    assert_ne!(
+        (ws as usize) % 8,
+        0,
+        "test workspace must violate the 8-byte alignment contract"
     );
-    assert_eq!(aligned.2, shifted.2, "used differs");
-    assert_eq!(aligned.3, shifted.3, "line count differs");
-    assert_eq!(aligned.4, shifted.4, "flags differ");
-    assert_eq!(aligned.5, shifted.5, "in/out counts differ");
+
+    let ffi_context = ShlosiloSigningRequestContext {
+        type_tag: context.type_name().as_ptr().cast::<u8>(),
+        type_tag_len: context.type_name().to_bytes().len() as u32,
+        network_fallback: context.network_fallback,
+        tail_view: context.tail_view,
+        key_source_id: context.key_source_id,
+        account_id: core::ptr::null(),
+    };
+    let mut lines = vec![0xA5; c_abi::REVIEW_LINES_BUF];
+    let mut used = 0xDEAD_BEEF;
+    let mut count = 0xDEAD_BEEF;
+    let mut flags = 0xDEAD_BEEF;
+    let mut in_out = 0xDEAD_BEEF;
+    let mut break_mask = 0xDEAD_BEEF_DEAD_BEEF;
+    let mut review = core::ptr::dangling_mut::<ShlosiloReviewedRequest>();
+
+    // SAFETY: session/request/context/session-id and every output range are live
+    // and disjoint. The zeroed workspace range is in bounds and deliberately
+    // misaligned; the entry's Safety contract guarantees rejection before access.
+    let rc = unsafe {
+        shlosilo_review_open_ffi(
+            &session,
+            request.as_ptr(),
+            request.len() as u32,
+            &ffi_context,
+            session_id.0.as_ptr(),
+            0,
+            ws,
+            need as u32,
+            lines.as_mut_ptr(),
+            lines.len() as u32,
+            &mut used,
+            &mut count,
+            &mut flags,
+            &mut in_out,
+            &mut break_mask,
+            &mut review,
+        )
+    };
+
+    assert_eq!(rc, ShlosiloErrorCode::InvalidArgument as i32);
+    assert!(
+        review.is_null(),
+        "refused open must clear the out-slot and publish no handle"
+    );
+    assert_eq!(used, 0, "used must be cleared before rejection");
+    assert_eq!(count, 0, "count must be cleared before rejection");
+    assert_eq!(flags, 0, "flags must be cleared before rejection");
+    assert_eq!(in_out, 0, "in_out must be cleared before rejection");
+    assert_eq!(break_mask, 0, "break_mask must be cleared before rejection");
+    assert!(
+        lines.iter().all(|&byte| byte == 0xA5),
+        "misalignment rejection must leave the line buffer untouched"
+    );
 }

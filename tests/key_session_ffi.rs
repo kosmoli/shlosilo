@@ -1,21 +1,9 @@
-//! Task 3 — session-based sign FFI: `shlosilo_sign_session_ffi` round-trip
-//! against the deprecated `shlosilo_sign_typed_ffi`, the handle lifecycle
-//! contract of `shlosilo_session_free_ffi`, and old-entry behavior preservation.
+//! Prepared-sign FFI coverage for ETH plus the shared KeySession lifecycle.
 //!
-//! Audit requirements:
-//! 1. Session FFI round-trip: a `KeySession` handed over as a raw handle signs
-//!    the fixture ETH request and reproduces the typed entry's output **byte
-//!    for byte** (the old entry delegates to the same sign core).
-//! 2. Handle lifecycle: `shlosilo_session_free_ffi` takes the handle slot by
-//!    pointer; a second free of the same slot returns an error code (the slot
-//!    was NULLed), never UB. A NULL slot or NULL handle is likewise an error.
-//! 3. Old entry behavior: the deprecated typed entry's output is byte-identical
-//!    to the session path's (same sign core) — asserted separately from the
-//!    round-trip, on the 24-word fixture.
-//! 4. Negative probes (M2): undersized output buffer (OutputPolicy +
-//!    zeroed `actual_len`), NULL required args, ws under-capacity (reports the
-//!    required length), and the §B.5 XMR entropy misuse guard via the session
-//!    path.
+//! Deterministic ETH requests run through review-open -> prepare ->
+//! sign_prepared and match the direct business oracle byte for byte, including
+//! the signature's r/s/v and echoed request id. Session-free and handle-negative
+//! tests pin lifecycle, null/under-capacity probes, and failure atomicity.
 //!
 //! Handle construction contract (Z6 / R3 Z3.3c caller-workspace): the caller
 //! OWNS the handle storage and the session is constructed IN PLACE — Rust glue
@@ -26,11 +14,6 @@
 //!
 //! The ETH request fixture is reused (tests/pico2_smoke_parity.rs's UR, shared
 //! with flux/host-sim/sim_l3.c) — nothing here hand-rolls an ETH sign request.
-//!
-//! Task 2.3d legacy-only: the typed/session byte-parity tests and the XMR
-//! short-raw-entropy misuse test intentionally keep the deprecated exports. Their
-//! assertions characterize mnemonic/raw-entropy behavior that the handle chain
-//! does not accept.
 // Chain axis: this file exercises the feature = "chain-xmr" surface; without that switch
 // compiled in, the API it drives does not exist.
 #![cfg(feature = "chain-xmr")]
@@ -44,10 +27,10 @@ use core::mem::MaybeUninit;
 // Chain axis (`chain-eth`): this file's fixture is the shared ETH sign request, so
 // the items below are the ones that actually *sign* it. On a face without that switch
 // the sign face answers `ChainKindUnsupported` (-10) before it looks at buffers or
-// lengths, which is the designed behaviour - so the four signing tests (and the
-// helpers only they use) are gated on `chain-eth`. The lifecycle / NULL-argument /
-// workspace-probe tests stay ungated on purpose: they are rejected before dispatch and
-// are exactly the surface a non-ETH carrier also runs.
+// lengths, which is the designed behaviour - so the deterministic parity test (and
+// the helpers only it uses) is gated on `chain-eth`. The lifecycle / NULL-argument /
+// workspace-probe tests stay ungated on purpose: they are rejected before dispatch
+// and are exactly the surface a non-ETH carrier also runs.
 #[cfg(feature = "chain-eth")]
 use shlosilo::business;
 #[cfg(feature = "chain-eth")]
@@ -55,9 +38,7 @@ use shlosilo::business::sign::SignInput;
 #[cfg(feature = "chain-eth")]
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloErrorCode;
-#[cfg(feature = "chain-eth")]
-use shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi;
-use shlosilo::ffi::c_abi::r3::{shlosilo_session_free_ffi, shlosilo_sign_session_ffi};
+use shlosilo::ffi::c_abi::r3::shlosilo_session_free_ffi;
 use shlosilo::ffi::c_abi::shlosilo_sign_ws_len;
 use shlosilo::ffi::rng_source::{
     shlosilo_review_open_ffi, shlosilo_sign_prepared_ffi, ShlosiloSigningRequestContext,
@@ -81,12 +62,8 @@ const FIXTURE_ENTROPY: [u8; 16] = [
 ];
 
 /// 24-word fixture entropy (KeySession's other supported shape).
-const FIXTURE_ENTROPY_24: [u8; 32] = [0x11u8; 32];
-
-/// Network value for the ETH fixture: EthereumMainnet maps to EIP-155 chain
-/// id 1, which matches the fixture tx (see forms/network.rs + check_network).
 #[cfg(feature = "chain-eth")]
-const ETHEREUM_MAINNET: u32 = 10;
+const FIXTURE_ENTROPY_24: [u8; 32] = [0x11u8; 32];
 
 /// Z6/R3 caller-workspace handle contract: construct the session IN PLACE in
 /// caller-owned storage (Rust glue: `ptr::write` into a static slot / workspace;
@@ -174,104 +151,83 @@ unsafe fn review_open_null_arg_probe(
     (rc, used)
 }
 
-/// Deprecated typed entry wrapper: allocates the sign workspace per contract
-/// (ws == NULL is the pure probe), returns (rc, output bytes, actual_len).
+/// Run the deterministic ETH handle chain with freshly allocated signing buffers.
 #[cfg(feature = "chain-eth")]
-fn sign_via_typed(indices: &[u16], network: u32, payload: &[u8]) -> (i32, std::vec::Vec<u8>, u32) {
-    let mut out = std::vec![0u8; 512];
-    let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
-    let rc = unsafe {
-        shlosilo_sign_typed_ffi(
-            c"eth-sign-request".as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
-            indices.as_ptr(),
-            indices.len() as i32,
-            core::ptr::null(),
-            0,
-            network,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws.as_mut_ptr(),
-            need,
-            core::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc, out, actual)
+fn sign_via_prepared_eth(session: &KeySession, payload: &[u8]) -> SignOutput {
+    let mut review = open_eth_review(session, payload);
+    assert_eq!(review.requirement(), 0, "the ETH fixture is deterministic");
+    let mut attempt = AttemptHandle::prepare(&mut review, None).expect("ETH attempt prepares");
+    sign_prepared(&mut attempt, &[])
 }
 
-/// Session entry wrapper (same buffer discipline as the typed wrapper).
-#[cfg(feature = "chain-eth")]
-fn sign_via_session(session: *const KeySession, payload: &[u8]) -> (i32, std::vec::Vec<u8>, u32) {
-    let mut out = std::vec![0u8; 512];
-    let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
-    let rc = unsafe {
-        shlosilo_sign_session_ffi(
-            session,
-            c"eth-sign-request".as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws.as_mut_ptr(),
-            need,
-            core::ptr::null(),
-            0,
-        )
-    };
-    (rc, out, actual)
-}
-
-#[cfg(feature = "chain-eth")]
-fn indices_for(entropy: &[u8]) -> std::vec::Vec<u16> {
-    Mnemonic::from_entropy(entropy)
-        .expect("mnemonic")
-        .indices()
-        .to_vec()
-}
-
-//-- 1. Session FFI round-trip: session output == typed entry output, byte for byte --
+//-- 1. Deterministic ETH parity: prepared handle chain == direct business oracle --
 
 #[cfg(feature = "chain-eth")]
 #[test]
-fn session_sign_matches_typed_entry_byte_for_byte() {
-    let payload = eth_fixture_payload();
-    let indices = indices_for(&FIXTURE_ENTROPY);
-    // caller-storage handle: flux owns the construction, the FFI only holds the pointer
-    let mut slot_mem = MaybeUninit::<KeySession>::uninit();
-    let handle = place_session(&mut slot_mem, &FIXTURE_ENTROPY);
+fn ffi_sign_prepared_eth_end_to_end_matches_direct_oracle() {
+    let decoded = ur_decode::decode(ETH_SIGN_REQUEST_URI).expect("fixture UR decodes");
+    let payload = decoded.as_ref();
+    let request_id = shlosilo::ur::codec::eth_sign_request::parse_eth_sign_request(payload)
+        .expect("fixture request parses")
+        .request_id
+        .expect("fixture request carries an id");
 
-    let (rc_old, out_old, n_old) = sign_via_typed(&indices, ETHEREUM_MAINNET, &payload);
-    assert_eq!(rc_old, OK, "typed entry must sign the fixture");
-    let (rc_new, out_new, n_new) = sign_via_session(handle, &payload);
-    assert_eq!(rc_new, OK, "session entry must sign the fixture");
+    // Preserve both supported mnemonic shapes in the migrated parity coverage.
+    for entropy in [&FIXTURE_ENTROPY[..], &FIXTURE_ENTROPY_24[..]] {
+        let input = SignInput::Mnemonic {
+            mnemonic: Mnemonic::from_entropy(entropy).expect("mnemonic"),
+            passphrase: b"",
+        };
+        let mut expected = [0u8; 512];
+        let expected_len = business::sign::sign_with_entropy(
+            input,
+            decoded.type_tag(),
+            payload,
+            &[],
+            &mut expected,
+        )
+        .expect("direct business sign");
 
-    assert_eq!(n_old, n_new, "signature lengths must match");
-    assert!(
-        n_old > 0 && (n_old as usize) <= out_old.len(),
-        "sane signature length"
-    );
-    assert_eq!(
-        &out_old[..n_old as usize],
-        &out_new[..n_new as usize],
-        "session path must reproduce the typed entry output byte for byte"
-    );
+        let session = KeySession::from_entropy(entropy, b"").expect("session");
+        let actual = sign_via_prepared_eth(&session, payload);
+        assert_eq!(actual.rc, OK, "prepared sign must sign the fixture");
+        assert_eq!(
+            actual.len as usize, expected_len,
+            "signature lengths must match"
+        );
+        assert_eq!(
+            actual.bytes.as_slice(),
+            &expected[..expected_len],
+            "prepared handle chain must match the direct business oracle byte for byte"
+        );
 
-    // reclaim through the FFI lifecycle contract
-    let mut slot = handle;
-    assert_eq!(unsafe { shlosilo_session_free_ffi(&mut slot) }, OK);
-    assert!(slot.is_null(), "free must NULL the caller's handle slot");
+        let expected_sig =
+            shlosilo::ur::codec::eth_signature::parse_eth_signature(&expected[..expected_len])
+                .expect("direct oracle emits an eth-signature container");
+        let actual_sig = shlosilo::ur::codec::eth_signature::parse_eth_signature(&actual.bytes)
+            .expect("prepared sign emits an eth-signature container");
+        assert_eq!(actual_sig.signature_len, expected_sig.signature_len);
+        assert_eq!(
+            actual_sig.request_id, request_id,
+            "request id must be echoed"
+        );
+        assert_eq!(expected_sig.request_id, request_id, "oracle request id");
+        assert_eq!(
+            &actual_sig.signature[..32],
+            &expected_sig.signature[..32],
+            "r bytes must match the direct oracle"
+        );
+        assert_eq!(
+            &actual_sig.signature[32..64],
+            &expected_sig.signature[32..64],
+            "s bytes must match the direct oracle"
+        );
+        assert_eq!(
+            &actual_sig.signature[64..actual_sig.signature_len],
+            &expected_sig.signature[64..expected_sig.signature_len],
+            "v bytes must match the direct oracle"
+        );
+    }
 }
 
 //-- 2. Handle lifecycle: double free / null free return error codes, never UB --
@@ -307,69 +263,7 @@ fn session_free_lifecycle_contract() {
     );
 }
 
-//-- 3. Old entry behavior: old entry output == session path, byte-identical
-//       (separate assertion, 24-word fixture) --
-
-#[cfg(feature = "chain-eth")]
-#[test]
-fn typed_entry_output_matches_session_byte_for_byte_24_word() {
-    let payload = eth_fixture_payload();
-    let indices = indices_for(&FIXTURE_ENTROPY_24);
-    let mut slot_mem = MaybeUninit::<KeySession>::uninit();
-    let handle = place_session(&mut slot_mem, &FIXTURE_ENTROPY_24);
-
-    let (rc_old, out_old, n_old) = sign_via_typed(&indices, ETHEREUM_MAINNET, &payload);
-    assert_eq!(rc_old, OK);
-    let (rc_new, out_new, n_new) = sign_via_session(handle, &payload);
-    assert_eq!(rc_new, OK);
-
-    assert_eq!(n_old, n_new);
-    assert_eq!(
-        &out_old[..n_old as usize],
-        &out_new[..n_new as usize],
-        "deprecated typed entry must be byte-identical to the session path"
-    );
-
-    let mut slot = handle;
-    assert_eq!(unsafe { shlosilo_session_free_ffi(&mut slot) }, OK);
-}
-
-//-- 3b. Behavior preservation: the typed entry is byte-for-byte unchanged vs the
-//       pre-session business path (SignInput::Mnemonic → sign_with_entropy). --
-
-#[cfg(feature = "chain-eth")]
-#[test]
-fn typed_entry_output_unchanged_vs_business_path() {
-    let payload = eth_fixture_payload();
-    let decoded = ur_decode::decode(ETH_SIGN_REQUEST_URI).expect("fixture UR decodes");
-    let indices = indices_for(&FIXTURE_ENTROPY);
-
-    // pre-session reference: the direct business path the FFI used to reach
-    let input = SignInput::Mnemonic {
-        mnemonic: Mnemonic::from_entropy(&FIXTURE_ENTROPY).expect("mnemonic"),
-        passphrase: b"",
-    };
-    let mut expected = [0u8; 512];
-    let n = business::sign::sign_with_entropy(
-        input,
-        decoded.type_tag(),
-        decoded.as_ref(),
-        &[],
-        &mut expected,
-    )
-    .expect("business sign");
-
-    let (rc, out, actual) = sign_via_typed(&indices, ETHEREUM_MAINNET, &payload);
-    assert_eq!(rc, OK);
-    assert_eq!(actual as usize, n);
-    assert_eq!(
-        &out[..actual as usize],
-        &expected[..n],
-        "deprecated typed entry must stay byte-for-byte unchanged"
-    );
-}
-
-//-- 4. Gate4 discipline on the new entry: null session / ws probe --
+//-- 3. Gate4 discipline on the handle entry: null session / ws probe --
 #[test]
 fn session_sign_null_session_rejected() {
     let payload = eth_fixture_payload();
@@ -441,7 +335,7 @@ fn session_sign_ws_probe_reports_requirement() {
     );
 }
 
-//-- 5. Negative probes (M2): buffers / pointers / entropy misuse — error codes, never UB --
+//-- 4. Negative probes (M2): buffers / pointers — error codes, never UB --
 
 /// Undersized output buffer → OutputPolicy, `actual_len` zeroed (Gate4 #2:
 /// zero on every failure path — a partial write is never reported as success).
@@ -512,7 +406,7 @@ fn session_sign_null_required_args_rejected() {
     );
     assert_eq!(actual, 0, "case 1: failure path must zero actual_len");
 
-    let mut out = [0u8; 512];
+    let out = [0u8; 512];
     let mut actual: u32 = 0;
     let need = shlosilo_sign_ws_len() as usize;
     let mut ws = AlignedWorkspace::new(need);
@@ -566,99 +460,4 @@ fn session_sign_ws_under_capacity_reports_requirement() {
         shlosilo_sign_ws_len(),
         "under-capacity ws must report the required length (documented exception)"
     );
-}
-
-/// §B.5 XMR entropy misuse guard through the SESSION path: an XMR sign request
-/// with < 16 B of signing entropy must fail with EntropyInjectionInvalid
-/// (mapped to `InvalidDiceRolls` = -33 at the FFI, error.rs L2b), never sign.
-///
-/// The guard fires on the first `purpose_rng` call — i.e. AFTER decrypt+parse —
-/// so the payload is the p1_06 fixture plaintext re-encrypted for the
-/// session's OWN derived view key (helper duplicated from
-/// tests/p1_06_xmr_business.rs). The round-trip is asserted first: if
-/// decryption broke, the guard would never be reached and the test would fail
-/// loudly instead of passing vacuously.
-#[test]
-fn session_sign_xmr_short_entropy_hits_misuse_guard() {
-    let mut slot_mem = MaybeUninit::<KeySession>::uninit();
-    let handle = place_session(&mut slot_mem, &FIXTURE_ENTROPY_24);
-    let view_sk = *unsafe { &*handle }.monero().view_sk.expose();
-
-    let plain: &[u8] = include_bytes!("fixtures/txset_plain.bin");
-    use rand_chacha::rand_core::SeedableRng;
-    let mut enc_rng = rand_chacha::ChaCha20Rng::from_seed([0xABu8; 32]);
-    let encrypted = encrypt_unsigned_with_self_view(plain, &view_sk, &mut enc_rng);
-    // the session's own view key must open the request (guard reachability)
-    let dec = shlosilo::chain::xmr::unsigned_txset::decrypt_unsigned_txset(&encrypted, &view_sk)
-        .expect("self-encrypted request decrypts");
-    assert_eq!(&*dec, plain);
-
-    let mut out = [0u8; 512];
-    let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
-    let short_entropy = [0x77u8; 8]; // < ENTROPY_MIN_LEN (16)
-    let rc = unsafe {
-        shlosilo_sign_session_ffi(
-            handle,
-            c"xmr-txunsigned".as_ptr(),
-            encrypted.as_ptr(),
-            encrypted.len() as u32,
-            short_entropy.as_ptr(),
-            short_entropy.len() as u32,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws.as_mut_ptr(),
-            need,
-            core::ptr::null(),
-            0,
-        )
-    };
-    assert_eq!(
-        rc,
-        ShlosiloErrorCode::InvalidDiceRolls as i32,
-        "XMR + short entropy must hit the §B.5 misuse guard (EntropyInjectionInvalid)"
-    );
-    assert_eq!(actual, 0, "failure path must zero actual_len");
-
-    let mut slot = handle;
-    assert_eq!(unsafe { shlosilo_session_free_ffi(&mut slot) }, OK);
-}
-
-/// Encrypt with the unsigned-side isomorphic format (duplicated from
-/// tests/p1_06_xmr_business.rs — lets a test hand the wallet an XMR request
-/// its own derived view key can decrypt):
-/// magic(23) ‖ nonce(8 BE) ‖ chacha20-legacy(cn_v0(view_sk)) ‖ sig(64).
-fn encrypt_unsigned_with_self_view(
-    plain: &[u8],
-    view_sk: &[u8; 32],
-    rng: &mut rand_chacha::ChaCha20Rng,
-) -> std::vec::Vec<u8> {
-    use chacha20::cipher::{KeyIvInit, StreamCipher};
-    use chacha20::ChaCha20Legacy;
-    use rand_chacha::rand_core::RngCore;
-
-    const PREFIX: &[u8] = b"Monero unsigned tx set\x05";
-    let key = cuprate_cryptonight::cryptonight_hash_v0(view_sk);
-    let nonce = rng.next_u64().to_be_bytes();
-    let mut buf = plain.to_vec();
-    #[allow(deprecated)]
-    let mut cipher =
-        ChaCha20Legacy::new_from_slices(&key, chacha20::LegacyNonce::from_slice(&nonce)).unwrap();
-    cipher.apply_keystream(&mut buf);
-
-    let mut unsigned = std::vec::Vec::with_capacity(8 + buf.len());
-    unsigned.extend_from_slice(&nonce);
-    unsigned.extend_from_slice(&buf);
-    let hash = shlosilo::encoding::keccak256::hash(&unsigned).unwrap();
-    let [c, r] = shlosilo::chain::xmr::signed_txset::monero_sign(&hash, view_sk, rng).unwrap();
-
-    let mut out = std::vec::Vec::with_capacity(PREFIX.len() + 8 + buf.len() + 64);
-    out.extend_from_slice(PREFIX);
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&buf);
-    out.extend_from_slice(&c);
-    out.extend_from_slice(&r);
-    out
 }

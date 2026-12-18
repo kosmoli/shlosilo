@@ -23,7 +23,7 @@ use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
-/// A review workspace sized the way the C-ABI carves one (`shlosilo_review_ws_len()`),
+/// A review workspace sized by the plain Rust `review_ws_len()` helper,
 /// handed to `review::build` as its typed-data tail. The page's own geometry stays inside
 /// the crate; a caller only has to provide "at least one review workspace".
 fn typed_data_ws() -> Vec<u8> {
@@ -549,45 +549,6 @@ fn review_ffi_packs_lines_and_meta() {
         small.iter().all(|&b| b == 0),
         "a refused call must not write partial line bytes"
     );
-}
-
-#[test]
-fn review_ffi_rejects_xmr_types() {
-    use core::ffi::c_uint;
-    use shlosilo::ffi::c_abi;
-    use std::ffi::CString;
-
-    let ws_need = c_abi::shlosilo_review_ws_len() as usize;
-    let mut ws = vec![0u8; ws_need];
-    let mut lines = [0u8; c_abi::REVIEW_LINES_BUF];
-    let (mut used, mut count, mut flags, mut in_out): (c_uint, c_uint, c_uint, c_uint) =
-        (0, 0, 0, 0);
-    for name in ["xmr-txunsigned", "xmr-output"] {
-        let ty = CString::new(name).unwrap();
-        let rc = unsafe {
-            c_abi::shlosilo_review_ffi(
-                ty.as_ptr(),
-                [0u8; 8].as_ptr(),
-                8,
-                0,
-                core::ptr::null(),
-                ws.as_mut_ptr(),
-                ws.len() as c_uint,
-                lines.as_mut_ptr(),
-                lines.len() as c_uint,
-                &mut used,
-                &mut count,
-                &mut flags,
-                &mut in_out,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-            )
-        };
-        assert_ne!(
-            rc, 0,
-            "{name} must not have a review view (XMR uses the original flow)"
-        );
-    }
 }
 
 /// The network comes from the PSBT's own derived coin type: even when the caller says

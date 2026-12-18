@@ -4,7 +4,7 @@
 # (chain-axis design §4 / §9.3-3, batch S6).
 #
 # The hole this closes: `shlosilo.h` and the staticlib keep table were generated ONCE, for the
-# three-chain build. The keep table even referenced `shlosilo_xmr_pairing_ffi` UNCONDITIONALLY,
+# three-chain build. The keep table even referenced `shlosilo_xmr_pairing_prepared_ffi` UNCONDITIONALLY,
 # which is an unresolved symbol in any build without `chain-xmr` — so "per combination" was a
 # claim nothing could check, because nothing was ever generated per combination.
 #
@@ -228,12 +228,12 @@ PY
         esac
         case ",$combo," in
             *",xmr,"*)
-                grep -qx 'shlosilo_xmr_pairing_ffi' "$TMP_DIR/keepfns-$tag.txt" \
-                    || bad "$combo: xmr is declared but shlosilo_xmr_pairing_ffi is not in the keep table"
+                grep -qx 'shlosilo_xmr_pairing_prepared_ffi' "$TMP_DIR/keepfns-$tag.txt" \
+                    || bad "$combo: xmr is declared but shlosilo_xmr_pairing_prepared_ffi is not in the keep table"
                 ;;
             *)
-                if grep -qx 'shlosilo_xmr_pairing_ffi' "$TMP_DIR/keepfns-$tag.txt"; then
-                    bad "$combo: xmr is OFF but shlosilo_xmr_pairing_ffi is still in the keep table (unresolved symbol at link time)"
+                if grep -qx 'shlosilo_xmr_pairing_prepared_ffi' "$TMP_DIR/keepfns-$tag.txt"; then
+                    bad "$combo: xmr is OFF but shlosilo_xmr_pairing_prepared_ffi is still in the keep table (unresolved symbol at link time)"
                 else
                     note "   xmr-only entry point absent from the keep table (as declared)"
                 fi

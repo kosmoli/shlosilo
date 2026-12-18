@@ -229,6 +229,7 @@ def main() -> int:
             for name in (
                 "shlosilo_review_ffi",
                 "shlosilo_review_session_ffi",
+                "shlosilo_review_ws_len",
                 "shlosilo_review_session_ws_len",
                 "shlosilo_sign_session_view_ffi",
                 "shlosilo_sign_session_ffi",

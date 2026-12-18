@@ -631,16 +631,6 @@ pub(crate) mod tests {
         vec![0u8; pairing_ws_len()]
     }
 
-    /// Shared with the FFI end-to-end test (c_abi): build a valid encrypted
-    /// output-export request under the given wallet keys.
-    pub(crate) fn make_request_pub(
-        view_sk: &[u8; 32],
-        spend_sk: &[u8; 32],
-        seed: u64,
-    ) -> (Vec<u8>, [u8; 32]) {
-        make_request(view_sk, spend_sk, seed)
-    }
-
     /// End-to-end: request container → process_output_export → decrypt the
     /// response → 1 record, key image matches the independent recomputation.
     #[test]

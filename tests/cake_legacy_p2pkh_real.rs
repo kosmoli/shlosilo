@@ -28,7 +28,7 @@ use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo::ur::ur_multipart::UrMultipartDecoder;
 
-/// A review workspace sized the way the C-ABI carves one (`shlosilo_review_ws_len()`),
+/// A review workspace sized by the plain Rust `review_ws_len()` helper,
 /// handed to `review::build` as its typed-data tail. The page's own geometry stays inside
 /// the crate; a caller only has to provide "at least one review workspace".
 fn typed_data_ws() -> Vec<u8> {

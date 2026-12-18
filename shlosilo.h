@@ -1259,36 +1259,6 @@ uint32_t shlosilo_timing_get_total(void);
 void shlosilo_timing_reset(void);
 
 /**
- * shlosilo_sign_ffi — mnemonic + UR payload → signature
- *
- * Returns 0 = Ok (length written to *actual_len), negative = error code.
- *
- * # Safety
- *
- * - `mnemonic_indices` must point to `mnemonic_count` readable `u16` word indices.
- * - `passphrase` must be either `(NULL, 0)` or a non-NULL pointer to `passphrase_len` readable bytes.
- * - `ur_payload` must point to `ur_payload_len` readable bytes.
- * - `output_buf` must point to `output_buf_len` writable bytes.
- * - `actual_len` must be writable and must not overlap any other argument.
- * - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
- * - `scratch` must be either `(NULL, 0)` (carve the temporary tables out of `ws`) or a non-NULL region of `scratch_len >= shlosilo_sign_scratch_len()` writable bytes aligned to `SHLOSILO_SIGN_SCRATCH_ALIGN`, live and unaliased for the whole call.
- */
-int shlosilo_sign_ffi(const uint16_t *mnemonic_indices,
-                      int mnemonic_count,
-                      const uint8_t *passphrase,
-                      unsigned int passphrase_len,
-                      const uint8_t *ur_payload,
-                      unsigned int ur_payload_len,
-                      unsigned int network,
-                      uint8_t *output_buf,
-                      unsigned int output_buf_len,
-                      unsigned int *actual_len,
-                      uint8_t *ws,
-                      unsigned int ws_len,
-                      uint8_t *scratch,
-                      unsigned int scratch_len);
-
-/**
  * Z3.3b: sign workspace capacity query (C-ABI workspace contract v1 — the
  * capacity stays a RUNTIME query, never frozen into the ABI).
  *
@@ -1459,45 +1429,6 @@ int shlosilo_seed_qr_encode_ffi(int mode,
                                 unsigned int *actual_len);
 
 /**
- * shlosilo_sign_ur_ffi — full UR string + mnemonic → signature (P6.1d)
- *
- * L3 feeds `ur:crypto-psbt/...` / `ur:eth-sign-request/...` / `ur:xmr-txunsigned/...` directly;
- * UR decoding + type tag validation both happen inside the library (thin L3, thick L1).
- *
- * **§B.5 RNG injection extension (2026-08-28)**: new entropy_ptr / entropy_len parameters —
- * REQUIRED for XMR signing (≥16B; L3 commits to the source and min-entropy); for BTC/ETH deterministic
- * backends, pass NULL/0. Same (keys, tx, entropy) → same signature (deterministic retry).
- *
- * Returns 0 = Ok, negative = error code; signature bytes are written to output_buf.
- *
- * # Safety
- *
- * - `uri` must be a NUL-terminated string with the NUL inside 4097 readable bytes.
- * - `mnemonic_indices` must point to `mnemonic_count` readable `u16` word indices.
- * - `passphrase` must be either `(NULL, 0)` or a non-NULL pointer to `passphrase_len` readable bytes.
- * - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes (XMR signing requires at least 16).
- * - `output_buf` must point to `output_buf_len` writable bytes.
- * - `actual_len` must be writable and must not overlap any other argument.
- * - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
- * - `scratch` must be either `(NULL, 0)` (carve the temporary tables out of `ws`) or a non-NULL region of `scratch_len >= shlosilo_sign_scratch_len()` writable bytes aligned to `SHLOSILO_SIGN_SCRATCH_ALIGN`, live and unaliased for the whole call.
- */
-int shlosilo_sign_ur_ffi(const char *uri,
-                         const uint16_t *mnemonic_indices,
-                         int mnemonic_count,
-                         const uint8_t *passphrase,
-                         unsigned int passphrase_len,
-                         unsigned int network,
-                         const uint8_t *entropy_ptr,
-                         unsigned int entropy_len,
-                         uint8_t *output_buf,
-                         unsigned int output_buf_len,
-                         unsigned int *actual_len,
-                         uint8_t *ws,
-                         unsigned int ws_len,
-                         uint8_t *scratch,
-                         unsigned int scratch_len);
-
-/**
  * shlosilo_export_readonly_ffi — mnemonic + path → read-only credential UR
  *
  * **P1-04 (2026-08-29)**: seed no longer crosses the FFI. The entry takes mnemonic indices + passphrase,
@@ -1634,119 +1565,11 @@ int shlosilo_key_session_fingerprint(const struct KeySession *session,
                                      uint8_t *out,
                                      unsigned int out_len);
 
-unsigned int shlosilo_review_ws_len(void);
-
-/**
- * Required workspace for the session-bound review entry.
- *
- * XMR unsigned containers borrow the live session's view key and use the sign
- * workspace; BTC/ETH pages remain keyless and use the review workspace. Unknown
- * types take the keyless budget and are refused by the review builder.
- *
- * # Safety
- * See [`crate::ffi::type_table_abi::type_str`].
- */
-unsigned int shlosilo_review_session_ws_len(const uint8_t *type_ptr, unsigned int type_len);
-
-/**
- * Build the review view for a sign request (the data half of the confirm gate).
- *
- * The platform layer renders `out_lines` and MUST NOT reach a sign entry until
- * the operator has confirmed. XMR types are rejected here by design — the
- * Monero legs keep their shipped, wallet-validated flow.
- *
- * Out-params: `out_used` = bytes written to `out_lines` (NUL-separated),
- * `out_line_count`, `out_flags` (risk bitmask), `out_in_out` = (in << 16) | out,
- * `out_break_mask` = line `i` must not open a page when bit `i` is set (a label and
- * its value travel together). Feed it with `out_line_count` to
- * [`shlosilo_review_page_count`] / [`shlosilo_review_page_span`]; the paginator must
- * not compute breaks on its own, or the real-device defect of 2026-11-25 (a page
- * ending on `spender` with its address on the next page) comes back.
- *
- * `out_reviewed_digest` (S11a) = SHA-256 of exactly the `payload` bytes this call
- * rendered. Hand it back as `reviewed_digest` on `shlosilo_sign_session_view_ffi`:
- * the sign then refuses with `ReviewedPayloadMismatch` unless the bytes it is about to
- * sign still hash to it. Only the two-call flows need it — the single-shot entries
- * (`shlosilo_sign_ur_ffi`, `shlosilo_sign_typed_ffi`) parse and sign inside one
- * call, so the binding holds by construction there.
- *
- * # Safety
- *
- * - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
- * - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
- * - `master_fingerprint` must be either `NULL` or a pointer to 4 readable bytes.
- * - `ws` must be either `NULL` (pure probe) or point to `ws_len` writable bytes (`ws_len >= shlosilo_review_ws_len()`) that stay at a stable address for the call.
- * - `out_lines` must point to `out_lines_len` writable bytes.
- * - `out_used`, `out_line_count`, `out_flags`, `out_in_out` and `out_break_mask` must each be writable (`out_break_mask` may be `NULL`) and must not overlap each other, `out_lines`, `ws`, or any input buffer.
- * - `out_reviewed_digest` must be either `NULL` or a pointer to 32 writable bytes that do not overlap any other argument. It is written ONLY on success (the zero-on-failure contract the other out-params follow): a refused call leaves it untouched.
- */
-int shlosilo_review_ffi(const char *type_name,
-                        const uint8_t *payload,
-                        unsigned int payload_len,
-                        unsigned int network,
-                        const uint8_t *master_fingerprint,
-                        uint8_t *ws,
-                        unsigned int ws_len,
-                        uint8_t *out_lines,
-                        unsigned int out_lines_len,
-                        unsigned int *out_used,
-                        unsigned int *out_line_count,
-                        unsigned int *out_flags,
-                        unsigned int *out_in_out,
-                        uint64_t *out_break_mask,
-                        uint8_t *out_reviewed_digest);
-
-/**
- * Build a review view through a live key session (the data half of the confirm
- * gate for carriers that hold the wallet's Monero view key).
- *
- * BTC/ETH delegate to the same keyless builder as [`shlosilo_review_ffi`] and
- * ignore the session's key material. XMR unsigned containers borrow the
- * session's stored view key and use the sign workspace. The old keyless entry
- * keeps its signature and XMR-refusal behavior unchanged.
- *
- * Out-params and the reviewed digest have the same contract as
- * [`shlosilo_review_ffi`]. `out_used` is also the workspace probe channel:
- * `ws == NULL` returns the required [`shlosilo_review_session_ws_len`] budget
- * before validating the session, payload, or output buffer.
- *
- * # Safety
- *
- * - `session` must be a live handle this library constructed in caller memory, valid for the whole call and not used concurrently.
- * - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
- * - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
- * - `master_fingerprint` must be either `NULL` or a pointer to 4 readable bytes.
- * - `ws` must be either `NULL` (pure probe) or point to `ws_len` writable bytes
- *   sufficient for [`shlosilo_review_session_ws_len`] queried with the same
- *   type-name bytes in `(pointer, length)` form. This entry instead receives
- *   `type_name` as a NUL-terminated string. The workspace must stay live and
- *   unaliased for the call.
- * - `out_lines` must point to `out_lines_len` writable bytes.
- * - `out_used`, `out_line_count`, `out_flags`, `out_in_out` and `out_break_mask` must each be writable (`out_break_mask` may be `NULL`) and must not overlap each other, `out_lines`, `ws`, or any input buffer.
- * - `out_reviewed_digest` must be either `NULL` or a pointer to 32 writable bytes that do not overlap any other argument. It is written only on success.
- */
-int shlosilo_review_session_ffi(const struct KeySession *session,
-                                const char *type_name,
-                                const uint8_t *payload,
-                                unsigned int payload_len,
-                                unsigned int network,
-                                const uint8_t *master_fingerprint,
-                                uint8_t *ws,
-                                unsigned int ws_len,
-                                uint8_t *out_lines,
-                                unsigned int out_lines_len,
-                                unsigned int *out_used,
-                                unsigned int *out_line_count,
-                                unsigned int *out_flags,
-                                unsigned int *out_in_out,
-                                uint64_t *out_break_mask,
-                                uint8_t *out_reviewed_digest);
-
 /**
  * How many pages the operator will page through for a rendered review.
  *
  * Pure: no workspace, no state — `count` and `break_mask` are what
- * [`shlosilo_review_ffi`] just reported, `page_lines` is the carrier's own layout
+ * [`shlosilo_review_open_ffi`] just reported, `page_lines` is the carrier's own layout
  * (how many rows its confirm screen shows). The geometry lives in
  * `business::review` so it is host-tested; the carrier must not re-derive it.
  */
@@ -1944,8 +1767,8 @@ int shlosilo_ur_decode_type(struct UrMultipartDecoder *handle,
  * into the typed face's input pair — no key material anywhere in this
  * entry (the payload is an unsigned request).
  *
- * Why a separate entry: the session sign face (`shlosilo_sign_session_ffi`)
- * is typed-only, and the R3 fountain decoder deliberately rejects single
+ * Why a separate entry: the prepared-sign face is typed-only, and the
+ * R3 fountain decoder deliberately rejects single
  * frames ("single frames go through ur_decode::decode"). The C scan flow
  * hits exactly that gap when a keysource QR session is live and a
  * single-frame sign request is scanned — multipart frames keep using the
@@ -1976,155 +1799,6 @@ int shlosilo_ur_decode_uri_ffi(const char *uri,
                                uint8_t *payload,
                                unsigned int payload_len,
                                unsigned int *actual_len);
-
-/**
- * R3/P0-C (2026-09-01): typed sign — vertical pass-through signing of the (type, payload) reassembled from multipart.
- * type_name must be a known signable UrTypeTag (Unknown/arbitrary strings are rejected);
- * payload budget = MULTIPART_PAYLOAD_MAX_LEN (the profile-derived inbound reassembly cap).
- *
- * **Deprecated (Task 3, 2026-10-07)** — kept for one deprecation cycle for
- * existing C callers; new integrations use [`shlosilo_sign_session_ffi`]
- * (seed-less `KeySession` handle). Behavior is byte-for-byte unchanged:
- * the body now delegates to the shared sign core (`sign_typed_core`) that
- * the session entry also uses.
- *
- * # Safety
- *
- * - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
- * - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
- * - `mnemonic_indices` must point to `mnemonic_count` readable `u16` word indices.
- * - `passphrase` must be either `(NULL, 0)` or a non-NULL pointer to `passphrase_len` readable bytes.
- * - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
- * - `output_buf` must point to `output_buf_len` writable bytes.
- * - `actual_len` must be writable and must not overlap any other argument.
- * - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
- * - `scratch` must be either `(NULL, 0)` (carve the temporary tables out of `ws`) or a non-NULL region of `scratch_len >= shlosilo_sign_scratch_len()` writable bytes aligned to `SHLOSILO_SIGN_SCRATCH_ALIGN`, live and unaliased for the whole call.
- */
-int shlosilo_sign_typed_ffi(const char *type_name,
-                            const uint8_t *payload,
-                            unsigned int payload_len,
-                            const uint16_t *mnemonic_indices,
-                            int mnemonic_count,
-                            const uint8_t *passphrase,
-                            unsigned int passphrase_len,
-                            unsigned int network,
-                            const uint8_t *entropy_ptr,
-                            unsigned int entropy_len,
-                            uint8_t *output_buf,
-                            unsigned int output_buf_len,
-                            unsigned int *actual_len,
-                            uint8_t *ws,
-                            unsigned int ws_len,
-                            uint8_t *scratch,
-                            unsigned int scratch_len);
-
-/**
- * Task 3 (2026-10-07): session sign — the seed-less signing entry (v2 §4.1).
- *
- * Frozen signature (interface detail decides): the caller constructs a
- * [`KeySession`] on the flux side and passes only the raw handle here —
- * NO seed/mnemonic/passphrase parameter exists on this entry, so key
- * material cannot cross the FFI boundary even by mistake.
- *
- * - `session`: flux-constructed `KeySession` handle (single-owner).
- *   **Handle storage is the caller's** (R3/Z3.3c caller-workspace
- *   contract): the session is constructed IN PLACE in caller memory —
- *   Rust glue `ptr::write`s it into a static slot or caller workspace;
- *   tests use `MaybeUninit` + `ptr::write` over a workspace buffer (never
- *   `Box::into_raw`). Release with [`shlosilo_session_free_ffi`], which
- *   drops the value in place and returns the storage to the caller.
- * - **Lifetime rule**: the session must stay alive for the whole sign
- *   call. While a sign is in flight on a handle, the caller must NOT free
- *   it and must NOT use the same handle concurrently — including from
- *   another thread or an interrupt (forgebox signs across interrupt
- *   context). Free only after every sign call has returned.
- * - `type_name` / `payload` / `payload_len`: the typed UR face — identical
- *   budget + validation to the typed entry (payload ≤ the profile-derived inbound cap)
- * - `entropy_ptr` / `entropy_len`: §B.5 signing-randomness stream for the
- *   XMR path (misuse guard unchanged; BTC/ETH ignore it)
- * - `output_buf` / `output_buf_len` / `actual_len`: signature bytes out
- * - `ws` / `ws_len`: caller workspace — `ws == NULL` is the PURE PROBE
- *   (Z3.3b: reports the requirement, touches nothing else)
- *
- * Returns 0 = Ok (length in `actual_len`), negative = error code.
- * The frozen signature carries no network parameter: chain/network gating
- * is the caller's policy (the deprecated typed entry keeps its own).
- *
- * # Safety
- *
- * - `session` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
- * - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
- * - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
- * - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
- * - `output_buf` must point to `output_buf_len` writable bytes.
- * - `actual_len` must be writable and must not overlap any other argument.
- * - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
- * - `ki_records` must be either `(NULL, 0)` or a non-NULL pointer to `ki_records_len` readable `WalletKiRecord` values; it must not overlap `output_buf` or `ws`.
- */
-int shlosilo_sign_session_ffi(const struct KeySession *session,
-                              const char *type_name,
-                              const uint8_t *payload,
-                              unsigned int payload_len,
-                              const uint8_t *entropy_ptr,
-                              unsigned int entropy_len,
-                              uint8_t *output_buf,
-                              unsigned int output_buf_len,
-                              unsigned int *actual_len,
-                              uint8_t *ws,
-                              unsigned int ws_len,
-                              const struct WalletKiRecord *ki_records,
-                              unsigned int ki_records_len);
-
-/**
- * WP4 (2026-11-02): session sign with an explicit wire-tail VIEW.
- *
- * Identical contract to [`shlosilo_sign_session_ffi`] (same arguments,
- * same probe/capacity rules) plus one trailing discriminant:
- * - `wire_view = 0` — INDEXED: wallet2 positional `key_images` array
- *   (the legacy shape; byte-identical to the old entry);
- * - `wire_view = 1` — KEYED: EMPTY positional array + `tx_key_images`
- *   keyed map (the keystone-ecosystem shape, validated A/B on real
- *   hardware 2026-11-02);
- * - any other value: `EncodingInvalidFormat` (never a silent fallback).
- *
- * `reviewed_digest` (S11a) is the review/sign binding for the two-call flow: pass
- * the 32 bytes `shlosilo_review_ffi` returned and the sign refuses with
- * `ReviewedPayloadMismatch` unless `payload` still hashes to it — before the workspace is
- * carved, before any key material is touched. `NULL` = no binding (the historical
- * behaviour, byte-identical). The single-shot entries (`shlosilo_sign_ur_ffi`,
- * `shlosilo_sign_typed_ffi`) carry no such parameter: they parse and sign inside one
- * call, so there is no second look at the bytes for a carrier to get wrong.
- *
- * # Safety
- *
- * - `session` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
- * - `type_name` must be a NUL-terminated string with the NUL inside 65 readable bytes.
- * - `payload` must point to `payload_len` readable bytes (budget: the multipart payload cap).
- * - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
- * - `output_buf` must point to `output_buf_len` writable bytes.
- * - `actual_len` must be writable and must not overlap any other argument.
- * - `ws` must point to `ws_len` writable bytes (`ws_len >= shlosilo_sign_ws_len()`), must stay at a stable address for the whole call, and must not overlap the other arguments.
- * - `ki_records` must be either `(NULL, 0)` or a non-NULL pointer to `ki_records_len` readable `WalletKiRecord` values; it must not overlap `output_buf` or `ws`.
- * - `scratch` must be either `(NULL, 0)` (carve the temporary tables out of `ws`) or a non-NULL region of `scratch_len >= shlosilo_sign_scratch_len()` writable bytes aligned to `SHLOSILO_SIGN_SCRATCH_ALIGN`, live and unaliased for the whole call.
- * - `reviewed_digest` must be either `NULL` or a pointer to 32 readable bytes (the digest a review call produced); it must not overlap any output buffer.
- */
-int shlosilo_sign_session_view_ffi(const struct KeySession *session,
-                                   const char *type_name,
-                                   const uint8_t *payload,
-                                   unsigned int payload_len,
-                                   const uint8_t *entropy_ptr,
-                                   unsigned int entropy_len,
-                                   uint8_t *output_buf,
-                                   unsigned int output_buf_len,
-                                   unsigned int *actual_len,
-                                   uint8_t *ws,
-                                   unsigned int ws_len,
-                                   const struct WalletKiRecord *ki_records,
-                                   unsigned int ki_records_len,
-                                   unsigned int wire_view,
-                                   uint8_t *scratch,
-                                   unsigned int scratch_len,
-                                   const uint8_t *reviewed_digest);
 
 /**
  * Task 3 (2026-10-07): session reclaim — the handle lifecycle contract.
@@ -2168,71 +1842,6 @@ int shlosilo_sign_session_view_ffi(const struct KeySession *session,
  * - A session produced by the flux-side QR/SE glue must be closed through the matching `shlosilo_keysource_*_close_ffi` entry instead — freeing it here would drop the slot-owned session behind the glue's back and turn the glue's next close into a double drop.
  */
 int shlosilo_session_free_ffi(struct KeySession **session);
-
-#if defined(SHLOSILO_CHAIN_XMR)
-/**
- * Cake direct pairing (T6): the `xmr-output` receive leg — seed-less
- * session entry, frozen signature shape mirroring [`shlosilo_sign_session_ffi`].
- *
- * Chain: decrypt the `Monero output export\x04` container → epee parse →
- * pk1/pk2 ownership check → key image + signature per output → write the
- * `Monero key image export\x03` container (`xmr-keyimage` UR payload) to
- * `output_buf`. Encode it with `UrTypeTag::XmrKeyImage`.
- *
- * Contract (same discipline as the sign session entry):
- * - `session`: flux-constructed `KeySession` handle (single-owner,
- *   caller-workspace placement; see [`shlosilo_sign_session_ffi`]). Keys
- *   are borrowed from the session's read port — **no seed or key parameter
- *   exists on this entry**, so key material cannot cross the FFI boundary.
- *   **Lifetime rule**: the session must stay alive for the whole call; no
- *   concurrent free/use (including from interrupt context).
- * - `payload` / `payload_len`: the `xmr-output` UR payload bytes (the
- *   encrypted container as decoded from the UR), ≤ the profile-derived inbound cap.
- * - `entropy_ptr` / `entropy_len`: §B.5 signing-randomness stream for the
- *   export envelope + key-image signatures — REQUIRED for the XMR pairing
- *   path (< 16 B raises `EntropyInjectionInvalid` at the first RNG
- *   derivation, same misuse guard as the XMR sign path).
- * - `output_buf` / `output_buf_len` / `actual_len`: response container out.
- * - `ws` / `ws_len`: caller workspace — the ws base address MUST be
- *   **u128-aligned** (the carve places the CryptoNight scratch slot at
- *   u128 alignment *relative to the base*; the CN core validates the
- *   absolute address). `ws == NULL` is the PURE PROBE
- *   (reports the workspace requirement in `actual_len`, touches nothing).
- *
- * Response wire: `magic ‖ nonce(8) ‖ ChaCha(u32le tag ‖ pk1 ‖ pk2 ‖
- * count×96B records) ‖ sig(64)`; each record is `[32B image][64B sig]` —
- * isomorphic to keystone `KeyImages::to_bytes` (the Cake pairing link's
- * wire), NOT the boost-archive `wallet2::export_key_images_str` blob.
- *
- * Returns 0 = Ok (length in `actual_len`), negative = error code.
- *
- * # Safety
- *
- * - `session` must be a handle this library placed in caller memory, valid for the whole call: not freed, never used concurrently (threads or interrupt context), and released exactly once through the matching free entry.
- * - `payload` must point to `payload_len` readable bytes (the xmr-output container, within the profile-derived inbound payload cap).
- * - `entropy_ptr` must be either `(NULL, 0)` or a non-NULL pointer to `entropy_len` readable bytes.
- * - `output_buf` must point to `output_buf_len` writable bytes.
- * - `ws` must point to `ws_len` writable bytes (`ws_len >=` the pairing workspace query) and must be **u128-aligned**: the CryptoNight scratch slot is carved at u128 alignment relative to the base and the core validates the absolute address. The address must stay stable for the call.
- * - `ki_records_out` must be either `(NULL, 0)` or a non-NULL pointer to `ki_records_cap` writable `WalletKiRecord` slots; it must not overlap `output_buf`, `ws` or the other out-params.
- * - `ki_records_actual` and `actual_len` must be writable and must not overlap any other argument.
- *
- * Chain axis: the pairing legs are Monero wire (`xmr-output` to `xmr-keyimage`),
- * so this entry does not exist without the `chain-xmr` switch.
- */
-int shlosilo_xmr_pairing_ffi(const struct KeySession *session,
-                             const uint8_t *payload,
-                             unsigned int payload_len,
-                             const uint8_t *entropy_ptr,
-                             unsigned int entropy_len,
-                             uint8_t *output_buf,
-                             unsigned int output_buf_len,
-                             unsigned int *actual_len,
-                             uint8_t *ws,
-                             unsigned int ws_len,
-                             struct WalletKiRecord *ki_records_out,
-                             unsigned int ki_records_cap,
-                             unsigned int *ki_records_actual);
-#endif
 
 /**
  * Pairing retention store merge (pool §53 extraction, 2026-10-21): the
@@ -2548,10 +2157,12 @@ unsigned int shlosilo_sign_output_cap_ffi(void);
  *
  * # Safety
  *
- * `ws` must be zero-initialized before first use, contain `ws_len` writable,
- * 8-byte-aligned bytes, and remain live and unaliased until close. After first
- * use its bytes are opaque and may only be reused through the handle API.
- * `out_source` must be writable and non-overlapping with `ws`.
+ * `ws` must be zero-initialized before first use, contain `ws_len` writable
+ * bytes, and remain live and unaliased until close. Successful calls require
+ * 8-byte alignment; a misaligned `ws` is rejected with InvalidArgument before
+ * any workspace access. After first use its bytes are opaque and may only be
+ * reused through the handle API. `out_source` must be writable and
+ * non-overlapping with `ws`.
  */
 int shlosilo_entropy_source_open_ffi(uint8_t *ws,
                                      unsigned int ws_len,
@@ -2580,11 +2191,14 @@ int shlosilo_entropy_source_close_ffi(struct ShlosiloEntropySource **source);
  * # Safety
  *
  * `source` must supply a readable live source handle value; copied handle
- * aliases are allowed. Payload access is derived from the workspace stored in
- * that validated handle. `attempt_id` must be 32 readable bytes, and `ws`
- * `ws_len` writable, 8-byte-aligned bytes. `ws` must be zero-initialized
- * before first use and remain live and unaliased until close; after first use
- * its bytes are opaque and may only be reused through the handle API.
+ * aliases are allowed. A misaligned source handle is rejected with
+ * ERR_HANDLE_INVALID before dereference. Payload access is derived from the
+ * workspace stored in that validated handle. `attempt_id` must be 32 readable
+ * bytes, and `ws` must contain `ws_len` writable bytes. Successful calls
+ * require 8-byte alignment; a misaligned `ws` is rejected with InvalidArgument
+ * before any workspace access. `ws` must be zero-initialized before first use
+ * and remain live and unaliased until close; after first use its bytes are
+ * opaque and may only be reused through the handle API.
  * `out_entropy` must be writable and non-overlapping with `ws`, `attempt_id`,
  * the source workspace, and the storage holding the caller-visible `source`
  * handle value. The source workspace must remain live and immutable while its
@@ -2615,13 +2229,15 @@ int shlosilo_request_entropy_close_ffi(struct ShlosiloRequestEntropy **entropy);
  *
  * `session`, `request`, `context`, `session_id`, `ws`, `out_lines`, and all
  * non-NULL out-params must be live for their stated ranges. `ws` must be
- * zero-initialized before first use, contain `ws_len` writable, 8-byte-aligned
- * bytes, and remain live and unaliased until consume/close; after first use its
- * bytes are opaque and may only be reused through the handle API. Request,
- * session, and workspace bytes must stay live and immutable for the handle
- * lifetime. `context.type_tag` is copied during this call and need not outlive
- * it. All pointer/out-param ranges must be non-overlapping, especially
- * `out_lines` versus `ws`, `context`, and `request`.
+ * zero-initialized before first use, contain `ws_len` writable bytes, and
+ * remain live and unaliased until consume/close; successful calls require
+ * 8-byte alignment, while a misaligned `ws` is rejected with InvalidArgument
+ * before any workspace access. After first use its bytes are opaque and may
+ * only be reused through the handle API. Request, session, and workspace bytes
+ * must stay live and immutable for the handle lifetime. `context.type_tag` is
+ * copied during this call and need not outlive it. All pointer/out-param ranges
+ * must be non-overlapping, especially `out_lines` versus `ws`, `context`, and
+ * `request`.
  */
 int shlosilo_review_open_ffi(const struct KeySession *session,
                              const uint8_t *request,
@@ -2658,8 +2274,9 @@ int shlosilo_review_close_ffi(struct ShlosiloReviewedRequest **reviewed);
  * # Safety
  *
  * `reviewed` must supply a readable live reviewed-request handle value or
- * NULL; copied handle aliases are allowed. Payload access is derived from the
- * workspace stored in that validated handle.
+ * NULL; copied handle aliases are allowed. A misaligned `reviewed` handle is
+ * rejected with ERR_HANDLE_INVALID before dereference. Payload access is
+ * derived from the workspace stored in that validated handle.
  */
 int shlosilo_review_entropy_requirement_ffi(const struct ShlosiloReviewedRequest *reviewed);
 
@@ -2673,10 +2290,11 @@ int shlosilo_review_entropy_requirement_ffi(const struct ShlosiloReviewedRequest
  * # Safety
  *
  * `reviewed` must supply a readable live reviewed-request handle value or
- * NULL; copied handle aliases are allowed. Payload access is derived from the
- * workspace stored in that validated handle. `out_attempt_id` must point to 32
- * writable bytes that do not overlap either the review workspace or the storage
- * holding the caller-visible `reviewed` handle value.
+ * NULL; copied handle aliases are allowed. A misaligned `reviewed` handle is
+ * rejected with ERR_HANDLE_INVALID before dereference. Payload access is
+ * derived from the workspace stored in that validated handle. `out_attempt_id`
+ * must point to 32 writable bytes that do not overlap either the review
+ * workspace or the storage holding the caller-visible `reviewed` handle value.
  */
 int shlosilo_review_attempt_id_ffi(const struct ShlosiloReviewedRequest *reviewed,
                                    uint8_t *out_attempt_id);
@@ -2686,13 +2304,16 @@ int shlosilo_review_attempt_id_ffi(const struct ShlosiloReviewedRequest *reviewe
  *
  * # Safety
  *
- * Handles must be live and `ws` must contain `ws_len` writable, 8-byte-aligned
- * bytes. `ws` must be zero-initialized before first use and remain live and
- * unaliased until sign/close; after first use its bytes are opaque and may only
- * be reused through the handle API. `out_attempt` must be writable and
- * non-overlapping with `ws` or either input workspace. After successful
- * preparation the review/entropy workspaces may be freed; request/session and
- * the attempt workspace must remain live and immutable until sign/close. All
+ * Handles must be live; misaligned reviewed/entropy handles are rejected with
+ * ERR_HANDLE_INVALID before dereference. `ws` must contain `ws_len` writable
+ * bytes. Successful calls require 8-byte alignment; a misaligned `ws` is
+ * rejected with InvalidArgument before any workspace access. `ws` must be
+ * zero-initialized before first use and remain live and unaliased until
+ * sign/close; after first use its bytes are opaque and may only be reused
+ * through the handle API. `out_attempt` must be writable and non-overlapping
+ * with `ws` or either input workspace. After successful preparation the
+ * review/entropy workspaces may be freed; request/session and the attempt
+ * workspace must remain live and immutable until sign/close. All
  * pointer/out-param ranges must be non-overlapping.
  */
 int shlosilo_attempt_prepare_ffi(struct ShlosiloReviewedRequest *reviewed,
@@ -2721,9 +2342,11 @@ int shlosilo_attempt_close_ffi(struct ShlosiloPreparedAttempt **attempt);
  *
  * # Safety
  *
- * `attempt` must be live unless probing. Its caller-owned workspace must be
- * 8-byte-aligned, live, unaliased, and immutable for this call; after first use
- * its bytes are opaque and may only be reused through the handle API. The
+ * `attempt` must be live unless probing; a misaligned attempt handle is
+ * rejected with ERR_HANDLE_INVALID before dereference. Its caller-owned
+ * workspace must be 8-byte-aligned, live, unaliased, and immutable for this
+ * call; after first use its bytes are opaque and may only be reused through
+ * the handle API. The
  * request and session borrowed by the attempt must remain live and immutable
  * until sign/close. `out_len` is required and caller-writable; `out`, `ws`,
  * `scratch`, and the optional KI record range must be valid for their stated
@@ -2766,10 +2389,11 @@ int shlosilo_pairing_attempt_id_ffi(const uint8_t *payload,
  *
  * All pointer/length pairs must be valid for their stated ranges. `out_len`
  * and `ki_records_actual` are required and caller-writable. The entropy handle
- * pointer must supply a readable live handle value; copied handle aliases are
- * allowed, and payload access is derived from its validated workspace. The
- * entropy workspace must be live, 8-byte-aligned, unaliased, and immutable for
- * this call. `ws` must be zero-initialized before first use and
+ * pointer must supply a readable live handle value; a misaligned entropy
+ * handle is rejected with ERR_HANDLE_INVALID before dereference. Copied handle
+ * aliases are allowed, and payload access is derived from its validated
+ * workspace. The entropy workspace must be live, 8-byte-aligned, unaliased,
+ * and immutable for this call. `ws` must be zero-initialized before first use and
  * remain live and unaliased for the call; after first use its bytes are opaque
  * and may only be reused through the handle API. Every pointer and out-param
  * range must be non-overlapping, including read-only `payload`, `session_id`,

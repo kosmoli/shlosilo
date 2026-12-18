@@ -112,10 +112,6 @@ parse_deps = false
 [export]
 # Audit #5 engineering-3: FFI contract surface whitelist — export only the entry points the C host actually calls.
 include = [
-  "shlosilo_sign_ffi",
-  "shlosilo_sign_ur_ffi",
-  "shlosilo_sign_typed_ffi",
-  "shlosilo_sign_session_ffi",
   "shlosilo_session_free_ffi",
   "shlosilo_seed_qr_probe_ffi",
   "shlosilo_export_readonly_ffi",

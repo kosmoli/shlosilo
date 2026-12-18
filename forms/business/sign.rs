@@ -3053,14 +3053,13 @@ pub fn sign_with_network(
 /// - other chains: the FFI layer already validates the u8; the business layer does not gate it
 ///
 /// **Scope — what this gate is NOT.** It compares the payload against the network the
-/// *caller declared*. A carrier with no network selection never reaches the ETH arm (the
-/// product firmware passes a placeholder 0, and `shlosilo_sign_session_view_ffi` has no
-/// network parameter at all), so on a device this function gates nothing. What protects the
-/// operator there is (a) the chain the payload itself names, which the review page prints,
-/// and (b) the payload-internal consistency checks in `sign_eth`
-/// (`req.chain_id` vs the transaction, and `review::typed_data_request_chain_gate` for
-/// typed data). Do not add a rule here that must hold on every carrier — put it with the
-/// payload instead.
+/// caller declared. The handle-backed review classifies the request's own chain/network
+/// before signing, and the product firmware carries that reviewed identity through the
+/// prepared attempt. What protects the operator there is (a) the chain the payload itself
+/// names, which the review page prints, and (b) the payload-internal consistency checks in
+/// `sign_eth` (`req.chain_id` vs the transaction, and
+/// `review::typed_data_request_chain_gate` for typed data). Do not add a rule here that
+/// must hold on every carrier — put it with the payload instead.
 pub(crate) fn check_network(
     type_tag: crate::ur::ur_encode::UrTypeTag,
     ur_payload: &[u8],

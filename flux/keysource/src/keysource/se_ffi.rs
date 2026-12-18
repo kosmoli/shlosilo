@@ -9,7 +9,7 @@
 //! - [`shlosilo_keysource_se_ws_len`] — workspace capacity query.
 //! - [`shlosilo_keysource_se_open_ffi`] — password → [`SeKeySource`] →
 //!   [`KeySession`] in the caller's workspace; hands the live session
-//!   pointer out for `shlosilo_sign_session_ffi`.
+//!   pointer out for the handle-backed review/prepared-sign chain.
 //! - [`shlosilo_keysource_se_close_ffi`] — drop the live handle in place
 //!   (`ZeroizeOnDrop` wipes the key bytes).
 //!
@@ -101,7 +101,7 @@ unsafe fn bounded_password<'a>(p: *const u8, len: usize) -> Option<&'a [u8]> {
 ///   own bounded stack buffer). **The only credential input** — there is no
 ///   seed/mnemonic parameter (v2 §4.1).
 /// - `out_session`: receives the live [`KeySession`] pointer for
-///   `shlosilo_sign_session_ffi` — valid until
+///   the handle-backed review/prepared-sign chain — valid until
 ///   [`shlosilo_keysource_se_close_ffi`]; zeroed (`NULL`) on every failure.
 ///
 /// Returns `0` = Ok, negative = error:
@@ -236,7 +236,7 @@ fn se_error_to_ffi(e: &super::KeySourceError) -> c_int {
 /// - `ws` NULL → `ERR_NULL_POINTER` (-2). There is no `ws_len`: `ws` must be
 ///   the same workspace buffer `open` was given (caller-pinned).
 ///
-/// **Lifetime rule**: never call this while a `shlosilo_sign_session_ffi`
+/// **Lifetime rule**: never call this while a review/prepare/sign
 /// call on the session pointer from `open` is in flight (same rule as the QR
 /// glue) — and per the two-model boundary: a keysource-glue session is
 /// closed HERE, never through `shlosilo_session_free_ffi`.

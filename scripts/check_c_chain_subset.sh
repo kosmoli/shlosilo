@@ -4,7 +4,7 @@
 #
 # The hole this closes: `shlosilo.h` now guards chain-specific declarations behind
 # `#if defined(SHLOSILO_CHAIN_*)` (pool #99), so a C host that declares only some chains literally
-# cannot see the others' prototypes. `product_task.c` called `shlosilo_xmr_pairing_ffi` and the
+# cannot see the others' prototypes. `product_task.c` called `shlosilo_xmr_pairing_prepared_ffi` and the
 # generator-cache pair unconditionally, which meant a BTC-only carrier failed at COMPILE/LINK time
 # with an implicit declaration - loud, but only discovered by building a whole subset firmware.
 #
