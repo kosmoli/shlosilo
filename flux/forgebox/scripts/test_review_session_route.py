@@ -393,14 +393,25 @@ def main() -> int:
     )
     loop = block_span(gate, loop_match.start()) if loop_match else None
     after_loop = gate[loop.end :] if loop else ""
+    cancel_match = re.search(r"if\s*\(\s*!\s*confirmed\s*\)", after_loop)
+    cancel_span = block_span(after_loop, cancel_match.start()) if cancel_match else None
+    cancel_text = after_loop[cancel_span.start : cancel_span.end] if cancel_span else ""
+    cancel_scope = expand_local_helpers(src, cancel_text)
     pin(
-        "review handle closes after cancel/confirmation and before return",
-        bool(loop)
-        and contains_in_order(
-            after_loop,
-            "shlosilo_review_close_ffi",
-            "return confirmed",
-        ),
+        "cancelled review closes the handle and frees the request workspace before return",
+        bool(cancel_span)
+        and has_call(cancel_scope, "shlosilo_review_close_ffi")
+        and has_call(cancel_scope, "wipe_volatile_bytes")
+        and has_call(cancel_scope, "ExtFree")
+        and re.search(r"\breturn\s+0\s*;", cancel_text) is not None,
+    )
+    pin(
+        "confirmed review keeps the handle live for sign_run",
+        bool(cancel_span)
+        and not has_call(
+            after_loop[: cancel_span.start], "shlosilo_review_close_ffi"
+        )
+        and re.search(r"\breturn\s+confirmed\s*;", after_loop) is not None,
     )
 
     render_guards = list(re.finditer(r"if\s*\(\s*!review_render\s*\(\s*\)\s*\)", gate))
