@@ -386,6 +386,8 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 ### Task 2.3b — Migrate Rust FFI tests, host-sim, and probes
 
+**Status:** Shared helper and dedicated contract target landed in `a0767331` (helper 4/0, existing RNG contracts 41/0, external smoke 17/0; spec/quality PASS). Caller migration is in progress.
+
 **Objective:** Move every Rust/C host caller to the handle chain while legacy exports still exist.
 
 **Files (complete inventory; includes callers found after the Phase 2 base):**
