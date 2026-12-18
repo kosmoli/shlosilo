@@ -390,6 +390,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 **Files (complete inventory; includes callers found after the Phase 2 base):**
 - Create: `tests/common/rng_ffi.rs` (shared host FFI test/example helper module; no new crate or dependency)
+- Create: `tests/rng_ffi_helper_contract.rs` (shared helper RAII, consumed-handle, and retryability regressions)
 - Modify: `tests/p002_ffi_boundary.rs`
 - Modify: `tests/ffi_scratch_contract.rs`
 - Modify: `tests/review_view.rs`
@@ -416,12 +417,13 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/retire with the legacy exports in Task 2.3d. `flux/forgebox/src/tasks/product_task.c` remains Task 2.3c.
 
 **Steps:**
-1. Add a small shared test helper that opens a real `KeySession` and executes review → optional entropy → prepare → sign/pairing through the new FFI.
+1. Add a small shared test helper that opens a real `KeySession` and executes review → optional entropy → prepare → sign/pairing through the new FFI, plus a dedicated helper contract target for RAII, consumed-handle, and retryability regressions.
 2. Migrate each caller; preserve byte goldens, error precedence, probe behavior, and no-alloc evidence.
 3. Run root integration tests, host-sim, and the touched probe targets.
 4. Record any caller that cannot migrate without a production change as a blocker; do not delete coverage to make the tree green.
 
 **Verification:**
+- `cargo test --offline -p shlosilo --test rng_ffi_helper_contract`.
 - `cargo test --offline -p shlosilo --all-features --no-fail-fast`.
 - `bash scripts/check_header.sh`.
 - Host-sim build/link/run through the repository script.
