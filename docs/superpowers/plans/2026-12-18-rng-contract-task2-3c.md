@@ -46,12 +46,14 @@ Replace the product flow's legacy raw-entropy review/sign/pairing calls with per
 - Make `sign_run` typed-only; remove the `uri` fixture branch.
 - Query the entropy requirement. For `Once`, open a source with a `product_trng_fill` callback, acquire entropy bound to `shlosilo_review_attempt_id_ffi`, then close the source immediately.
 - Prepare the attempt and call `shlosilo_sign_prepared_ffi`; deterministic requests pass NULL entropy.
+- Close the attempt only for retryable pre-sign failures (`-20` / `-49`); after actual signing clear the consumed slot.
 - Preserve success/failure copy, QR routing, stack/timing diagnostics, session close, and intake reset.
 
 ### Pairing
 
 - Derive the pairing attempt ID with `shlosilo_pairing_attempt_id_ffi`.
 - Open/acquire/close a fresh source per exchange and call `shlosilo_xmr_pairing_prepared_ffi`.
+- Close request entropy only on retryable pre-pairing failure (`-20`); clear the consumed slot after actual pairing.
 - Preserve KI-store merge, beat-2 QR ownership, session survival across beats, and failure/retry behavior.
 
 ### Failure and teardown

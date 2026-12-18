@@ -857,10 +857,16 @@ def check_sign(code: str, raw_src: str) -> None:
     )
 
     pin(
-        "sign_run: prepared attempt is closed after sign_prepared",
+        "sign_run: retryable sign failures close the prepared attempt",
         len(signs) == 1
         and any(call.start > signs[0].end for call in attempt_closes),
         f"close_calls={len(attempt_closes)}",
+    )
+    pin(
+        "sign_run: prepared attempt slot is cleared after sign_prepared",
+        len(signs) == 1
+        and re.search(r"\battempt\s*=\s*NULL\s*;", body[signs[0].end :])
+        is not None,
     )
     post_prepare_success = (
         body[prepare_failure.end :]
@@ -1027,14 +1033,18 @@ def check_pairing(code: str, raw_src: str) -> None:
         and has_arg(pairings[0], "PAIRING_KI_MAX")
         and has_arg(pairings[0], "&pair_n"),
     )
+    post_pairing = body[pairings[0].end :] if pairings else ""
+    post_pairing_scope = expand_local_helpers(code, post_pairing)
     pin(
-        "pairing_run: request entropy is closed after the prepared pairing call",
+        "pairing_run: retryable pairing failures close request entropy",
         len(pairings) == 1
-        and has_call(
-            expand_local_helpers(code, body[pairings[0].end :]),
-            "shlosilo_request_entropy_close_ffi",
-        ),
+        and has_call(post_pairing_scope, "shlosilo_request_entropy_close_ffi"),
         f"close_calls={len(entropy_closes)}",
+    )
+    pin(
+        "pairing_run: request entropy slot is cleared after prepared pairing",
+        len(pairings) == 1
+        and re.search(r"\bentropy\s*=\s*NULL\s*;", post_pairing_scope) is not None,
     )
 
     acquire_failure = failure_span_for_call(body, acquires[0]) if acquires else None
