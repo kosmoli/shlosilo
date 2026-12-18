@@ -349,7 +349,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 **Steps:**
 1. Write C-host/Rust tests for callback count, pure-probe zero-call, callback failure, all-zero rejection, re-entry, review context classification, exact review lines plus handle, requirement query, attempt mismatch, prepared sign, request mutation after callback, pairing attempt-id derivation, and pairing entropy consumption.
 2. Run tests; confirm red.
-3. Implement §9.4 functions, runtime workspace queries, `ShlosiloSigningRequestContext`, error codes `-41..-50`, and the §9.6 pairing attempt binding.
+3. Implement §9.4 functions, runtime workspace queries (`shlosilo_entropy_source_ws_len`, `shlosilo_request_entropy_ws_len`, `shlosilo_review_handle_ws_len`, `shlosilo_attempt_ws_len`), `ShlosiloSigningRequestContext`, error codes `-41..-50`, and the §9.6 pairing attempt binding. Keep the legacy no-argument `shlosilo_review_ws_len(void)` until Task 2.3d.
 4. Add the forms-owned pairing `RequestEntropy` consumer used by both shell and C-ABI.
 5. Regenerate header/keep and inspect the diff.
 
@@ -457,7 +457,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 - Modify: `probes/noalloc/forgebox_report.json` only if the repository tracks the regenerated report
 
 **Steps:**
-1. Add a surface gate asserting the old symbols are absent from source/header/keep/linked staticlib and the §9.4 symbols are present.
+1. Add a surface gate asserting the old symbols are absent from source/header/keep/linked staticlib and the §9.4 symbols are present. Include the legacy no-argument `shlosilo_review_ws_len(void)` in the absence set; the handle-backed `shlosilo_review_handle_ws_len(const char *)` remains.
 2. Run it and confirm red.
 3. Remove the legacy exports and their declarations.
 4. Regenerate header/keep/noalloc entries and inspect the exact diff.

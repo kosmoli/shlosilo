@@ -219,9 +219,14 @@ Status: frozen for implementation. This section supersedes the provisional ident
   ```c
   unsigned shlosilo_entropy_source_ws_len(void);
   unsigned shlosilo_request_entropy_ws_len(void);
-  unsigned shlosilo_review_ws_len(const char *type_name); /* 0 = unknown type */
+  unsigned shlosilo_review_handle_ws_len(const char *type_name); /* 0 = unknown type */
   unsigned shlosilo_attempt_ws_len(void);
   ```
+
+The handle-backed review query uses `shlosilo_review_handle_ws_len` to avoid
+colliding with the legacy no-argument `shlosilo_review_ws_len`. The legacy query
+remains available until the legacy surface is removed in Task 2.3d.
+
 - The review workspace contains the handle plus the existing type-dependent review/PSBT workspace. The sign workspace remains the separate `shlosilo_sign_ws_len()` allocation.
 - C callers must keep each workspace live and unaliased for the handle lifetime. Request bytes and the borrowed `KeySession` must stay live and immutable until the review/attempt is consumed or closed. These are explicit C preconditions; the handle checks do not claim to prove pointer liveness.
 
