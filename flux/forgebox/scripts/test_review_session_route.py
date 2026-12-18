@@ -321,9 +321,9 @@ def main() -> int:
     )
     ungated_scope = expand_local_helpers(src, ungated)
     pin(
-        "ungated review closes the handle and returns confirmed without rendering",
+        "ungated review keeps the handle live and returns confirmed without rendering",
         bool(ungated)
-        and has_call(ungated_scope, "shlosilo_review_close_ffi")
+        and not has_call(ungated_scope, "shlosilo_review_close_ffi")
         and re.search(r"\breturn\s+1\s*;", ungated) is not None
         and not has_call(ungated, "review_render")
         and "UI_PAGE_REVIEW" not in ungated,

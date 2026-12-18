@@ -525,7 +525,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 **Steps:**
 1. Update C-host tests to assert handle lifecycle, callback count, no raw entropy buffer, review close on cancel, and no signer/pairing call on acquisition failure.
 2. Add the `TrngFillChecked` callback wrapper and per-request source open/acquire/close.
-3. Keep the review handle alive across review pages; close it on every cancel/refusal/failure path.
+3. Keep the review handle alive across review pages and through ungated confirmation until `sign_run` consumes it; close it on every cancel/refusal/failure path.
 4. For `Once`, query `shlosilo_review_attempt_id_ffi` and acquire request entropy bound to that id before prepare; deterministic requests pass NULL entropy.
 5. Route signing and pairing through prepare/sign and pairing-prepared handles.
 6. Remove the no-session fixture signing fallback from production.

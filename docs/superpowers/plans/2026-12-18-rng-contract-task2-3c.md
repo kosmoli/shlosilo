@@ -37,7 +37,7 @@ Replace the product flow's legacy raw-entropy review/sign/pairing calls with per
 ### Review
 
 - `review_gate` always opens a review handle for a sign request, including ungated types.
-- UI-gated types keep the handle alive across pages; ungated types return confirmed without rendering.
+- UI-gated types keep the handle alive across pages; ungated types return confirmed without rendering and also keep it live for `sign_run`.
 - Cancel, render failure, open failure, and prepare failure close/discard the review and free the request block.
 - Remove `g_reviewed_digest` / `g_reviewed_valid`; the review handle is the binding.
 
