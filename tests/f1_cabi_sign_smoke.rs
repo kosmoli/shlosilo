@@ -11,16 +11,18 @@
 //! this smoke drives the C-ABI entries with the production-class REAL
 //! 4-input capture (the 2026-10-23 D-shape fixture, TEST2 wallet) through
 //! the handle chain (review -> request entropy -> prepared attempt -> sign).
-//! Unbound WP4 Indexed/Keyed/out-of-range checks and the A2-06 bound-profile
-//! view guard use the same handle chain. Only the legacy typed refusal remains
-//! a Task 2.3d regression.
+//! Unbound WP4 Indexed/Keyed/out-of-range checks, the A2-06 regressions
+//! `bound_profile_rejects_mismatched_tail_view_before_entropy` and
+//! `bound_profile_accepts_own_tail_view`, and the prepared-sign refusal when no
+//! pairing retention records are available all use the same handle chain.
 //!
 //! Pins:
 //! 1. handle-chain happy path: OK + non-trivial signed container
-//! 2. legacy typed XMR entry refuses without pairing records
+//! 2. prepared XMR sign refuses without pairing records
 //! 3. a tampered payload is REJECTED before entropy, attempt, or sign
 //! 4. the pinned TEST2 key material equals its BIP-39 derivation
-//! 5. unbound WP4 views and the bound-profile guard use the handle chain
+//! 5. unbound WP4 views and the named A2-06 bound-profile reject/accept
+//!    regressions use the handle chain
 //!
 //! Contract facts found the hard way (kept in comments so nobody re-trips):
 //! - output buffers OVER the contract cap (16384) are REJECTED with
@@ -35,10 +37,9 @@
 mod common;
 
 use common::rng_ffi::*;
+use shlosilo::business::sign::WalletKiRecord;
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloErrorCode;
-use shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi;
-use shlosilo::ffi::c_abi::shlosilo_sign_ws_len;
 use shlosilo::ffi::error_code::OK;
 use shlosilo::ffi::rng_source::shlosilo_review_attempt_id_ffi;
 use shlosilo::rng::identity::SessionIdentity;
@@ -95,15 +96,99 @@ fn hex32(h: &str) -> [u8; 32] {
     v.try_into().unwrap()
 }
 
+fn test2_records() -> Vec<WalletKiRecord> {
+    use shlosilo::business::sign::wallet_fingerprint;
+    use shlosilo::chain::xmr::subaddress::derive_input_from_source;
+    use shlosilo::chain::xmr::unsigned_txset::{
+        deserialize_unsigned_tx, TxConstructionData, TxDestinationEntry, TxSourceEntry,
+        UnsignedTxPools,
+    };
+
+    // 1. Parse the construction and derive the pairing KI records from the
+    //    wallet — the same data the device's fix37 pairing store holds.
+    let w = wire();
+    let mut p_txes = core::array::from_fn::<Option<TxConstructionData<'_>>, 8, _>(|_| None);
+    let mut p_src = core::array::from_fn::<Option<TxSourceEntry>, 32, _>(|_| None);
+    let mut p_sd =
+        core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
+    let mut p_sel = [0usize; 256];
+    let mut p_ex = [0u8; 8192];
+    let mut p_de =
+        core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
+    let mut p_su = [0u32; 256];
+    let utx = deserialize_unsigned_tx(
+        &w,
+        UnsignedTxPools {
+            txes: &mut p_txes,
+            sources: &mut p_src,
+            splitted_dsts: &mut p_sd,
+            selected_transfers: &mut p_sel,
+            extra: &mut p_ex,
+            dests: &mut p_de,
+            subaddr_indices: &mut p_su,
+        },
+    )
+    .expect("parse 1023 construction");
+    let tx = utx.txes.iter().flatten().next().expect("one construction");
+    let n_in = tx.sources.iter().flatten().count();
+    assert_eq!(n_in, 4, "the D-shape fixture has four inputs");
+
+    let m = Mnemonic::from_entropy(&TEST2_ENTROPY).expect("mnemonic");
+    let seed = m.to_seed(b"").expect("seed");
+    let path = shlosilo::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
+    let kp =
+        shlosilo::derivation::monero_reduce_scalar::derive(seed.as_ref(), &path).expect("derive");
+    let spend_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
+    let view_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
+    let spend_pub = (curve25519_dalek::constants::ED25519_BASEPOINT_TABLE
+        * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(spend_sec))
+        .compress()
+        .to_bytes();
+    let view_pub = (curve25519_dalek::constants::ED25519_BASEPOINT_TABLE
+        * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(view_sec))
+        .compress()
+        .to_bytes();
+    let fp = wallet_fingerprint(&spend_pub, &view_pub);
+
+    // The FULL wallet table (like the device's pairing store after a
+    // keyimages sync) — selected positions get re-derived authoritative, the
+    // other holes come from these retention records.
+    let records: Vec<WalletKiRecord> = KI_HEX
+        .iter()
+        .enumerate()
+        .map(|(i, h)| WalletKiRecord {
+            transfer_idx: i as u32,
+            wallet_fp: fp,
+            key_image: hex32(h),
+            out_pub: [i as u8; 32],
+        })
+        .collect();
+    // Sanity: the retention table must agree with the fresh derivation on the
+    // actually-selected positions (the pairing beat stores derived KIs).
+    for (i, src) in tx.sources.iter().flatten().enumerate() {
+        let (image, _mask) = derive_input_from_source(
+            &view_sec,
+            &spend_sec,
+            src,
+            tx.subaddr_account,
+            &tx.subaddr_indices,
+        )
+        .expect("derive input (ownership verified inside)");
+        assert_eq!(
+            image, records[tx.selected_transfers[i]].key_image,
+            "retention record must equal the derived key image at slot {}",
+            i
+        );
+    }
+
+    records
+}
+
 // Fresh tx-key entropy: fixed value keeps the smoke deterministic-ish.
 const FRESH_ENTROPY: [u8; 32] = [
     0x5c, 0x81, 0xd4, 0xe2, 0x9a, 0x07, 0xb6, 0x3f, 0x18, 0xe5, 0xc0, 0x7d, 0x62, 0xa9, 0x4b, 0x38,
     0xf0, 0xe1, 0xc7, 0x5a, 0x26, 0xd8, 0xb3, 0x94, 0x01, 0xf7, 0xea, 0x2c, 0x5b, 0x6d, 0x83, 0x19,
 ];
-
-/// The sign family's output budget — checked_slice_mut REJECTS an over-cap
-/// buffer with BufferTooSmall (-20); 16384 is the proven size (golden).
-const OUT_CAP: usize = 16384;
 
 #[test]
 fn unbound_wp4_source_uses_handle_chain_not_legacy_raw_entropy() {
@@ -115,10 +200,6 @@ fn unbound_wp4_source_uses_handle_chain_not_legacy_raw_entropy() {
         .rfind("// WP4_UNBOUND_END")
         .expect("unbound WP4 region end marker");
     let region = &source[start..end];
-    assert!(
-        !region.contains("shlosilo_sign_session_view_ffi("),
-        "unbound WP4 must not call the legacy raw-entropy view entry"
-    );
     assert!(
         !region.contains("FRESH_ENTROPY.as_ptr()"),
         "unbound WP4 must not pass raw entropy to a legacy signer"
@@ -136,47 +217,41 @@ fn unbound_wp4_source_uses_handle_chain_not_legacy_raw_entropy() {
         "unbound WP4 must reject an invalid view through review_open"
     );
 
-    let legacy_call_lines: Vec<usize> = source
-        .lines()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            line.trim_start()
-                .starts_with("shlosilo_sign_session_view_ffi(")
-                .then_some(index)
-        })
-        .collect();
+    let reject_start = source
+        .rfind("// A2_06_REJECT_BEGIN")
+        .expect("bound A2-06 reject region start marker");
+    let reject_end = source
+        .rfind("// A2_06_REJECT_END")
+        .expect("bound A2-06 reject region end marker");
+    let reject_region = &source[reject_start..reject_end];
     assert!(
-        legacy_call_lines.is_empty(),
-        "the legacy raw-entropy view entry must not be called (lines {:?})",
-        legacy_call_lines
-    );
-
-    let bound_start = source
-        .rfind("// A2_06_BOUND_BEGIN")
-        .expect("bound A2-06 region start marker");
-    let bound_end = source
-        .rfind("// A2_06_BOUND_END")
-        .expect("bound A2-06 region end marker");
-    let bound_region = &source[bound_start..bound_end];
-    assert!(
-        bound_region.contains("ReviewHandle::open"),
-        "bound-profile own-view control must use the handle chain"
-    );
-    assert!(
-        bound_region.contains("shlosilo_review_open_ffi("),
+        reject_region.contains("shlosilo_review_open_ffi("),
         "bound-profile mismatch must be rejected by review_open"
     );
     assert!(
-        !bound_region.contains("FRESH_ENTROPY.as_ptr()"),
-        "bound-profile guard must not pass raw entropy"
+        !reject_region.contains("FRESH_ENTROPY.as_ptr()"),
+        "bound-profile reject regression must not pass raw entropy"
     );
-}
 
-fn mnemonic_indices() -> Vec<u16> {
-    let m = Mnemonic::from_entropy(&TEST2_ENTROPY).expect("mnemonic");
-    let idx: Vec<u16> = m.indices().to_vec();
-    assert_eq!(idx.len(), 24, "32B entropy = 24 words");
-    idx
+    let accept_start = source
+        .rfind("// A2_06_ACCEPT_BEGIN")
+        .expect("bound A2-06 accept region start marker");
+    let accept_end = source
+        .rfind("// A2_06_ACCEPT_END")
+        .expect("bound A2-06 accept region end marker");
+    let accept_region = &source[accept_start..accept_end];
+    assert!(
+        accept_region.contains("ReviewHandle::open"),
+        "bound-profile own-view control must use the handle chain"
+    );
+    assert!(
+        accept_region.contains("sign_prepared("),
+        "bound-profile own-view control must sign through a prepared attempt"
+    );
+    assert!(
+        !accept_region.contains("FRESH_ENTROPY.as_ptr()"),
+        "bound-profile accept regression must not pass raw entropy"
+    );
 }
 
 fn wire() -> Vec<u8> {
@@ -223,50 +298,54 @@ fn enc_payload() -> Vec<u8> {
         .to_vec()
 }
 
-fn sign_typed(payload: &[u8]) -> (i32, u32) {
-    let idx = mnemonic_indices();
-    let ws_len = shlosilo_sign_ws_len();
-    let mut ws = vec![0u8; ws_len as usize];
-    let mut out = vec![0u8; OUT_CAP];
-    let mut actual: u32 = 0;
-    let rc = unsafe {
-        shlosilo_sign_typed_ffi(
-            c"xmr-txunsigned".as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
-            idx.as_ptr(),
-            idx.len() as i32,
-            core::ptr::null(),
-            0,
-            MONERO_MAINNET,
-            FRESH_ENTROPY.as_ptr(),
-            FRESH_ENTROPY.len() as u32,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws.as_mut_ptr(),
-            ws_len,
-            core::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc, actual)
-}
-
-/// Contract pin: the Legacy typed entry passes NO pairing retention records
-/// ("no pairing retention on the legacy fixture path"), and the sign core
-/// REFUSES an XMR sign whose key_images span a retention record cannot fill
-/// (KeyImageRecordMissing = -34). XMR signs must go through the session
-/// entry with records. [2026-10-28: this started as a happy-path smoke and
-/// became a contract pin when the refusal surfaced the retention rule.]
+/// Contract pin: the prepared handle chain still refuses an XMR sign whose
+/// wallet-indexed key_images span cannot be filled without pairing retention
+/// (KeyImageRecordsMissing = -34). The attempt is consumed on this actual
+/// signing outcome; no placeholder key image may be emitted.
 #[test]
-fn f1_typed_entry_refuses_xmr_without_records() {
-    let (rc, actual) = sign_typed(&enc_payload());
-    assert_eq!(
-        rc, -34,
-        "Legacy typed XMR sign must refuse with KeyImageRecordsMissing"
+fn f1_prepared_sign_refuses_xmr_without_records() {
+    let session = KeySession::from_entropy(&TEST2_ENTROPY, b"").expect("real TEST2 KeySession");
+    let payload = enc_payload();
+    let context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 0, 1, None);
+    let session_id = SessionIdentity([0x36; 32]);
+    let attempt_nonce = 12;
+    let mut review = ReviewHandle::open(&session, &payload, &context, session_id, attempt_nonce)
+        .expect("real XMR review opens");
+    assert_eq!(review.requirement(), 1, "XMR review must require entropy");
+
+    let mut attempt_id = [0u8; 32];
+    let rc = unsafe { shlosilo_review_attempt_id_ffi(review.as_ptr(), attempt_id.as_mut_ptr()) };
+    assert_eq!(rc, OK, "review attempt-id query must succeed: {rc}");
+    let mut source =
+        SourceHandle::open(EntropyScript::from_roots([FRESH_ENTROPY])).expect("source opens");
+    let mut entropy = source
+        .acquire(&attempt_id)
+        .expect("request entropy acquires for the reviewed attempt");
+    assert_eq!(source.script().calls(), 1, "acquire calls the source once");
+    assert_eq!(source.close(), 0, "entropy source closes after acquire");
+    let mut attempt = AttemptHandle::prepare(&mut review, Some(&mut entropy))
+        .expect("reviewed XMR attempt prepares without retention records");
+    assert!(review.as_ptr().is_null(), "prepare consumes the review");
+    assert!(
+        entropy.as_ptr().is_null(),
+        "prepare consumes request entropy"
     );
-    let _ = actual;
+
+    let signed = sign_prepared(&mut attempt, &[]);
+    assert_eq!(
+        signed.rc,
+        ShlosiloErrorCode::KeyImageRecordsMissing as i32,
+        "prepared XMR sign must refuse when retention cannot fill the key-image span"
+    );
+    assert_eq!(signed.len, 0, "refused sign must publish no bytes");
+    assert!(
+        signed.bytes.is_empty(),
+        "refused sign must emit no container"
+    );
+    assert!(
+        attempt.as_ptr().is_null(),
+        "actual prepared-sign outcome consumes the attempt"
+    );
 }
 
 /// Discriminating pin: a tampered payload cannot authenticate under the
@@ -408,95 +487,130 @@ fn f1_sign_typed_ffi_rejects_tampered_payload() {
 }
 
 #[test]
-fn f1_sign_session_ffi_real_fixture_ok() {
-    use shlosilo::business::sign::{wallet_fingerprint, WalletKiRecord};
-    use shlosilo::chain::xmr::subaddress::derive_input_from_source;
-    use shlosilo::chain::xmr::unsigned_txset::{
-        deserialize_unsigned_tx, TxConstructionData, TxDestinationEntry, TxSourceEntry,
-        UnsignedTxPools,
+fn bound_profile_rejects_mismatched_tail_view_before_entropy() {
+    // A2_06_REJECT_BEGIN
+    use shlosilo::ffi::rng_source::{
+        shlosilo_review_handle_ws_len, shlosilo_review_open_ffi, ShlosiloReviewedRequest,
+        ShlosiloSigningRequestContext,
     };
 
-    // 1. Parse the construction and derive the pairing KI records from the
-    //    wallet — the same data the device's fix37 pairing store holds.
-    let w = wire();
-    let mut p_txes = core::array::from_fn::<Option<TxConstructionData<'_>>, 8, _>(|_| None);
-    let mut p_src = core::array::from_fn::<Option<TxSourceEntry>, 32, _>(|_| None);
-    let mut p_sd =
-        core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
-    let mut p_sel = [0usize; 256];
-    let mut p_ex = [0u8; 8192];
-    let mut p_de =
-        core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
-    let mut p_su = [0u32; 256];
-    let utx = deserialize_unsigned_tx(
-        &w,
-        UnsignedTxPools {
-            txes: &mut p_txes,
-            sources: &mut p_src,
-            splitted_dsts: &mut p_sd,
-            selected_transfers: &mut p_sel,
-            extra: &mut p_ex,
-            dests: &mut p_de,
-            subaddr_indices: &mut p_su,
-        },
-    )
-    .expect("parse 1023 construction");
-    let tx = utx.txes.iter().flatten().next().expect("one construction");
-    let n_in = tx.sources.iter().flatten().count();
-    assert_eq!(n_in, 4, "the D-shape fixture has four inputs");
+    let mut session = KeySession::from_entropy(&TEST2_ENTROPY, b"").expect("real TEST2 KeySession");
+    shlosilo::profile::profile_bind(&mut session, shlosilo::profile::ProfileId::CakeCupcake)
+        .expect("bind CakeCupcake");
+    let enc = enc_payload();
+    let bad_context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 1, 1, None);
+    let session_id = SessionIdentity([0x36; 32]);
+    let attempt_nonce = 12;
+    let mut source =
+        SourceHandle::open(EntropyScript::from_roots([FRESH_ENTROPY])).expect("source opens");
 
-    let m = Mnemonic::from_entropy(&TEST2_ENTROPY).expect("mnemonic");
-    let seed = m.to_seed(b"").expect("seed");
-    let path = shlosilo::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
-    let kp =
-        shlosilo::derivation::monero_reduce_scalar::derive(seed.as_ref(), &path).expect("derive");
-    let spend_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
-    let view_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
-    let spend_pub = (curve25519_dalek::constants::ED25519_BASEPOINT_TABLE
-        * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(spend_sec))
-        .compress()
-        .to_bytes();
-    let view_pub = (curve25519_dalek::constants::ED25519_BASEPOINT_TABLE
-        * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(view_sec))
-        .compress()
-        .to_bytes();
-    let fp = wallet_fingerprint(&spend_pub, &view_pub);
-
-    // The FULL wallet table (like the device's pairing store after a
-    // keyimages sync) — selected positions get re-derived authoritative, the
-    // other holes come from these retention records.
-    let records: Vec<WalletKiRecord> = KI_HEX
-        .iter()
-        .enumerate()
-        .map(|(i, h)| WalletKiRecord {
-            transfer_idx: i as u32,
-            wallet_fp: fp,
-            key_image: hex32(h),
-            out_pub: [i as u8; 32],
-        })
-        .collect();
-    // Sanity: the retention table must agree with the fresh derivation on the
-    // actually-selected positions (the pairing beat stores derived KIs).
-    for (i, src) in tx.sources.iter().flatten().enumerate() {
-        let (image, _mask) = derive_input_from_source(
-            &view_sec,
-            &spend_sec,
-            src,
-            tx.subaddr_account,
-            &tx.subaddr_indices,
+    let need = unsafe { shlosilo_review_handle_ws_len(bad_context.type_name().as_ptr()) } as usize;
+    assert!(need > 0, "XMR review workspace must be available");
+    let mut ws = AlignedWorkspace::new(need);
+    let mut lines = vec![0xAA; shlosilo::ffi::c_abi::REVIEW_LINES_BUF];
+    let mut review = core::ptr::dangling_mut::<ShlosiloReviewedRequest>();
+    let mut used = 0xdead_beef;
+    let mut count = 0xdead_beef;
+    let mut flags = 0xdead_beef;
+    let mut in_out = 0xdead_beef;
+    let mut break_mask = 0xdead_beef_dead_beef;
+    let ffi_context = ShlosiloSigningRequestContext {
+        type_tag: bad_context.type_name().as_ptr().cast::<u8>(),
+        type_tag_len: bad_context.type_name().to_bytes().len() as u32,
+        network_fallback: bad_context.network_fallback,
+        tail_view: bad_context.tail_view,
+        key_source_id: bad_context.key_source_id,
+        account_id: core::ptr::null(),
+    };
+    let rc = unsafe {
+        shlosilo_review_open_ffi(
+            &session,
+            enc.as_ptr(),
+            enc.len() as u32,
+            &ffi_context,
+            session_id.0.as_ptr(),
+            attempt_nonce,
+            ws.as_mut_slice().as_mut_ptr(),
+            need as u32,
+            lines.as_mut_ptr(),
+            lines.len() as u32,
+            &mut used,
+            &mut count,
+            &mut flags,
+            &mut in_out,
+            &mut break_mask,
+            &mut review,
         )
-        .expect("derive input (ownership verified inside)");
-        assert_eq!(
-            image, records[tx.selected_transfers[i]].key_image,
-            "retention record must equal the derived key image at slot {}",
-            i
-        );
-    }
+    };
+    assert_eq!(
+        rc,
+        ShlosiloErrorCode::InvalidArgument as i32,
+        "a CakeCupcake-bound session must refuse Keyed review (got {rc})"
+    );
+    assert!(
+        review.is_null(),
+        "mismatched review must not publish a handle"
+    );
+    assert_eq!(used, 0, "mismatched review must report no written lines");
+    assert_eq!(count, 0, "mismatched review must report no line count");
+    assert_eq!(flags, 0, "mismatched review must report no flags");
+    assert_eq!(
+        in_out, 0,
+        "mismatched review must report no input/output counts"
+    );
+    assert_eq!(break_mask, 0, "mismatched review must report no break mask");
+    assert!(
+        lines.iter().all(|byte| *byte == 0xAA),
+        "mismatched review must not publish or sanitize the caller's line buffer"
+    );
+    assert_eq!(
+        source.script().calls(),
+        0,
+        "mismatched review must not call entropy"
+    );
+    assert_eq!(source.close(), 0, "entropy source closes after rejection");
+    // A2_06_REJECT_END
+}
+
+#[test]
+fn bound_profile_accepts_own_tail_view() {
+    // A2_06_ACCEPT_BEGIN
+    let mut session = KeySession::from_entropy(&TEST2_ENTROPY, b"").expect("real TEST2 KeySession");
+    shlosilo::profile::profile_bind(&mut session, shlosilo::profile::ProfileId::CakeCupcake)
+        .expect("bind CakeCupcake");
+    let enc = enc_payload();
+    let good_context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 0, 1, None);
+    let session_id = SessionIdentity([0x36; 32]);
+    let attempt_nonce = 12;
+    let mut review = ReviewHandle::open(&session, &enc, &good_context, session_id, attempt_nonce)
+        .expect("bound CakeCupcake session reviews Indexed");
+    assert!(review.used() > 0, "bound own-view review publishes lines");
+    let mut attempt_id = [0u8; 32];
+    let rc = unsafe { shlosilo_review_attempt_id_ffi(review.as_ptr(), attempt_id.as_mut_ptr()) };
+    assert_eq!(rc, OK, "bound own-view attempt-id query must succeed: {rc}");
+    let mut source = SourceHandle::open(EntropyScript::from_roots([FRESH_ENTROPY]))
+        .expect("scripted entropy source opens");
+    let mut entropy = source
+        .acquire(&attempt_id)
+        .expect("bound own-view request entropy acquires");
+    assert_eq!(source.script().calls(), 1, "acquire calls the source once");
+    assert_eq!(source.close(), 0, "entropy source closes after acquire");
+    let mut attempt = AttemptHandle::prepare(&mut review, Some(&mut entropy))
+        .expect("bound own-view attempt prepares");
+    let signed = sign_prepared(&mut attempt, &test2_records());
+    assert_eq!(signed.rc, OK, "bound own-view prepared sign must return OK");
+    assert!(signed.len > 1000, "bound own-view control signs real bytes");
+    // A2_06_ACCEPT_END
+}
+
+#[test]
+fn f1_sign_session_ffi_real_fixture_ok() {
+    let records = test2_records();
 
     // 2. Real KeySession plus the handle-backed RNG chain. The review binds
     //    the exact TEST2 request/session/network/tail context and publishes the
     //    attempt id used to acquire one scripted request-entropy capability.
-    let mut session = KeySession::from_entropy(&TEST2_ENTROPY, b"").expect("real TEST2 KeySession");
+    let session = KeySession::from_entropy(&TEST2_ENTROPY, b"").expect("real TEST2 KeySession");
     let enc = enc_payload();
 
     // ── WP4 (2026-11-02): unbound wire-view selection through the handle chain ──
@@ -582,100 +696,6 @@ fn f1_sign_session_ffi_real_fixture_ok() {
         "unknown tail view must fail in review_open (got {bad_rc})"
     );
     // WP4_UNBOUND_END
-
-    // A2-06: a session bound to a dialect must not review or sign the other
-    // dialect's tail. The handle path enforces this at review_open, before
-    // any line is published or entropy can be acquired.
-    // A2_06_BOUND_BEGIN
-    use shlosilo::ffi::rng_source::{
-        shlosilo_review_handle_ws_len, shlosilo_review_open_ffi, ShlosiloReviewedRequest,
-        ShlosiloSigningRequestContext,
-    };
-    shlosilo::profile::profile_bind(&mut session, shlosilo::profile::ProfileId::CakeCupcake)
-        .expect("bind CakeCupcake");
-    let bad_context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 1, 1, None);
-    let session_id = SessionIdentity([0x36; 32]);
-    let attempt_nonce = 12;
-    let need = unsafe { shlosilo_review_handle_ws_len(bad_context.type_name().as_ptr()) } as usize;
-    let mut ws = AlignedWorkspace::new(need);
-    let mut lines = vec![0xAA; shlosilo::ffi::c_abi::REVIEW_LINES_BUF];
-    let mut review = core::ptr::null_mut::<ShlosiloReviewedRequest>();
-    let mut used = 0xdead_beef;
-    let mut count = 0xdead_beef;
-    let mut flags = 0xdead_beef;
-    let mut in_out = 0xdead_beef;
-    let mut break_mask = 0xdead_beef_dead_beef;
-    let ffi_context = ShlosiloSigningRequestContext {
-        type_tag: bad_context.type_name().as_ptr().cast::<u8>(),
-        type_tag_len: bad_context.type_name().to_bytes().len() as u32,
-        network_fallback: bad_context.network_fallback,
-        tail_view: bad_context.tail_view,
-        key_source_id: bad_context.key_source_id,
-        account_id: core::ptr::null(),
-    };
-    let rc = unsafe {
-        shlosilo_review_open_ffi(
-            &session,
-            enc.as_ptr(),
-            enc.len() as u32,
-            &ffi_context,
-            session_id.0.as_ptr(),
-            attempt_nonce,
-            ws.as_mut_slice().as_mut_ptr(),
-            need as u32,
-            lines.as_mut_ptr(),
-            lines.len() as u32,
-            &mut used,
-            &mut count,
-            &mut flags,
-            &mut in_out,
-            &mut break_mask,
-            &mut review,
-        )
-    };
-    assert_eq!(
-        rc,
-        ShlosiloErrorCode::InvalidArgument as i32,
-        "a CakeCupcake-bound session must refuse Keyed review (got {rc})"
-    );
-    assert!(
-        review.is_null(),
-        "mismatched review must not publish a handle"
-    );
-    assert_eq!(used, 0, "mismatched review must report no written lines");
-    assert_eq!(count, 0, "mismatched review must report no line count");
-    assert_eq!(flags, 0, "mismatched review must report no flags");
-    assert_eq!(
-        in_out, 0,
-        "mismatched review must report no input/output counts"
-    );
-    assert_eq!(break_mask, 0, "mismatched review must report no break mask");
-    assert!(
-        lines.iter().all(|byte| *byte == 0xAA),
-        "mismatched review must not publish or sanitize the caller's line buffer"
-    );
-
-    // Control: the bound own view still reviews and signs real bytes.
-    let good_context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 0, 1, None);
-    let mut review = ReviewHandle::open(&session, &enc, &good_context, session_id, attempt_nonce)
-        .expect("bound CakeCupcake session reviews Indexed");
-    assert!(review.used() > 0, "bound own-view review publishes lines");
-    let mut attempt_id = [0u8; 32];
-    let rc = unsafe { shlosilo_review_attempt_id_ffi(review.as_ptr(), attempt_id.as_mut_ptr()) };
-    assert_eq!(rc, OK, "bound own-view attempt-id query must succeed: {rc}");
-    let mut source = SourceHandle::open(EntropyScript::from_roots([FRESH_ENTROPY]))
-        .expect("scripted entropy source opens");
-    let mut entropy = source
-        .acquire(&attempt_id)
-        .expect("bound own-view request entropy acquires");
-    assert_eq!(source.script().calls(), 1, "acquire calls the source once");
-    assert_eq!(source.close(), 0, "entropy source closes after acquire");
-    let mut attempt = AttemptHandle::prepare(&mut review, Some(&mut entropy))
-        .expect("bound own-view attempt prepares");
-    let signed = sign_prepared(&mut attempt, &records);
-    assert_eq!(signed.rc, OK, "bound own-view prepared sign must return OK");
-    assert!(signed.len > 1000, "bound own-view control signs real bytes");
-    // A2_06_BOUND_END
 
     // The RNG contract derives request-bound entropy, so the legacy raw-entropy
     // entry is not a byte oracle for this path. Pin the deterministic handle-chain
