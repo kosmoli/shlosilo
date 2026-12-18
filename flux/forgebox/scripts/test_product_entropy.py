@@ -150,8 +150,8 @@ def balanced_paren_span(code: str, opening: int) -> Span:
 def iter_functions(code: str) -> list[Function]:
     """Find function definitions, not prototypes, in masked C."""
     pattern = re.compile(
-        r"\b(?:static\s+)?(?:void|int|unsigned(?:\s+int)?|uint32_t|bool)"
-        r"\s+([A-Za-z_]\w*)\s*\("
+        r"\b(?:static\s+)?(?:(?:void|int|unsigned(?:\s+int)?|uint32_t|bool)\s+|uint8_t\s*\*\s*)"
+        r"([A-Za-z_]\w*)\s*\("
     )
     found: list[Function] = []
     for match in pattern.finditer(code):
@@ -1119,7 +1119,28 @@ def check_pairing(code: str, raw_src: str) -> None:
     )
 
 
+def parser_self_test() -> bool:
+    sample = mask_c(
+        r"""
+static uint8_t *product_ws_alloc(unsigned need, uint8_t **raw_out)
+{
+    return raw_out;
+}
+static uint8_t *product_ws_free(unsigned need);
+"""
+    )
+    names = [item.name for item in iter_functions(sample)]
+    return names == ["product_ws_alloc"] and "returnraw_out;" in compact(
+        function_body(sample, "product_ws_alloc")
+    )
+
+
 def main() -> int:
+    print("== C function parser self-test")
+    pin(
+        "C function parser recognizes pointer-returning definitions",
+        parser_self_test(),
+    )
     source = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_SOURCE
     if not source.is_file():
         print(f"FAIL: source not found: {source}")
