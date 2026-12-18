@@ -540,7 +540,8 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.3d — Remove legacy production exports
 
-**Status:** In progress. Detailed plan: `docs/superpowers/plans/2026-12-19-rng-contract-task2-3d.md`.
+**Status:** Complete in `53beff23`. The ten legacy signing/review/pairing exports are removed; surface/noalloc/keep/header gates are updated; the A2-06 bound-profile tail-view guard has named reject/accept regressions. Clean-tree root 150 suites / 1889 passed / 0 failed / 45 ignored; ForgeBox/host-sim builds, chain-subset, surface/header/keep/noalloc gates green; spec PASS and quality APPROVED. Detailed plan: `docs/superpowers/plans/2026-12-19-rng-contract-task2-3d.md`.
+
 **Prerequisite:** `29c7db41` ports the A2-06 bound-profile tail-view guard to `review_open`; the legacy view entry can then be removed without dropping the invariant.
 
 **Objective:** Delete every signing/review/pairing entry listed in interface §9.1 after all callers migrate.
