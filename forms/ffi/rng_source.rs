@@ -748,6 +748,18 @@ unsafe fn build_review_handle<'a>(
         let scratch =
             unsafe { core::slice::from_raw_parts_mut(base.add(scratch_offset), scratch_len) };
         let needs_key = crate::ur::type_table::review_needs_key(type_text);
+        // BTC change classification needs the wallet fingerprint. The handle
+        // context deliberately stays C-ABI-compatible, so derive it from the
+        // bound session exactly as the legacy session review did.
+        let master_fingerprint = if matches!(tag, UrTypeTag::CryptoPsbt | UrTypeTag::Psbt) {
+            Some(
+                crate::derivation::bip32_secp256k1::master_fingerprint_from_seed(
+                    &session.seed().expose()[..],
+                )?,
+            )
+        } else {
+            None
+        };
         let view = if needs_key {
             let mut arena = [];
             let mut recs = [];
@@ -757,7 +769,7 @@ unsafe fn build_review_handle<'a>(
                 tag,
                 request,
                 network,
-                None,
+                master_fingerprint,
                 ReviewWorkspace {
                     arena: &mut arena,
                     recs: &mut recs,
@@ -774,7 +786,7 @@ unsafe fn build_review_handle<'a>(
                 tag,
                 request,
                 network,
-                None,
+                master_fingerprint,
                 review_ws,
             )?
         };

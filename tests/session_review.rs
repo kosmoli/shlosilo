@@ -3,10 +3,9 @@
 //! Shared fixture constants live in `tests/common`; this target consumes them
 //! directly instead of duplicating golden UR/address values.
 //!
-//! The handle-backed `review_open` context is deliberately keyless for BTC/ETH:
-//! its frozen shape has neither a master-fingerprint input nor a digest
-//! out-param. The legacy MFP-dependent BTC `CHANGE` label and legacy digest
-//! outputs remain pinned only by the explicitly named Task 2.3d regression below.
+//! The handle-backed `review_open` context has no master-fingerprint input or
+//! digest out-param. Forms derives the BTC fingerprint from the live session;
+//! the legacy digest output remains pinned by the Task 2.3d regression below.
 
 #![cfg(all(
     feature = "alloc-fallback",
@@ -23,6 +22,7 @@ use shlosilo::business::review::{self, ReviewKeys, ReviewView, ReviewWorkspace};
 use shlosilo::business::sign::SignWsLayout;
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
+use shlosilo::derivation::bip32_secp256k1::master_fingerprint_from_seed;
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::encoding::cbor;
 use shlosilo::error::{ShlosiloErrorCode, ShlosiloErrorKind};
@@ -532,43 +532,72 @@ fn review_session_ffi_matches_the_rust_xmr_view() {
 }
 
 #[test]
-fn review_open_ffi_matches_the_rust_keyless_btc_and_eth_views_without_mfp() {
+fn review_open_ffi_derives_btc_mfp_and_matches_legacy_change_labels() {
     let session = lab_session();
+    let session_mfp =
+        master_fingerprint_from_seed(&session.seed().expose()[..]).expect("session MFP derives");
+    let mut btc_payload = BTC_SPARROW_P2TR.to_vec();
+    let mut patched = 0usize;
+    for offset in 0..=btc_payload.len().saturating_sub(SPARROW_MFP.len()) {
+        let window = &mut btc_payload[offset..offset + SPARROW_MFP.len()];
+        if *window == SPARROW_MFP {
+            window.copy_from_slice(&session_mfp);
+            patched += 1;
+        }
+    }
+    assert_eq!(
+        patched, 5,
+        "fixture must contain exactly five Sparrow fingerprint metadata fields"
+    );
     let cases = vec![
         (
             "crypto-psbt",
-            BTC_SPARROW_P2TR.to_vec(),
+            btc_payload.clone(),
             Network::BitcoinTestnet,
             UrTypeTag::CryptoPsbt,
+            Some(session_mfp),
+        ),
+        (
+            "psbt",
+            btc_payload,
+            Network::BitcoinTestnet,
+            UrTypeTag::Psbt,
+            Some(session_mfp),
         ),
         (
             "eth-sign-request",
             eth_transaction_payload(),
             Network::EthereumMainnet,
             UrTypeTag::EthSignRequest,
+            None,
         ),
         (
             "eth-sign-request",
             eth_typed_data_payload(),
             Network::EthereumMainnet,
             UrTypeTag::EthSignRequest,
+            None,
         ),
     ];
-    for (name, payload, network, tag) in cases {
+    for (name, payload, network, tag, mfp) in cases {
         let mut ws = Workspace::new();
-        // `review_open`'s frozen context has no master-fingerprint parameter and
-        // publishes no digest out-param. This parity test intentionally compares
-        // the keyless-chain view that open builds; it does not cover MFP. The
-        // legacy MFP `CHANGE` label and digest are pinned in the Task 2.3d module.
         let expected = review::build_request(
             ReviewKeys::Session(&session),
             tag,
             &payload,
             network,
-            None,
+            mfp,
             ws.as_review(),
         )
-        .expect("the Rust keyless-chain session review builds");
+        .expect("the Rust session review builds");
+        if mfp.is_some() {
+            assert!(
+                lines(&expected)
+                    .iter()
+                    .any(|line| line.starts_with("CHANGE ")),
+                "the session fingerprint must label the BTC change output"
+            );
+        }
         let context = ReviewContext::new(name, network as u8, 255, 1, None);
         let (rc, mut call) = call_review_open_ffi(
             Some(&session),
@@ -667,10 +696,10 @@ fn review_session_ffi_rejects_a_short_workspace_before_execution() {
 
 // ── Legacy-only review semantics deferred to Task 2.3d ───────────────────────
 //
-// Preservation-only regression: `review_open` has no MFP input and no digest
-// out-param, so it cannot cover these legacy observables. The legacy API still
-// exists until Task 2.3d; keep its committed BTC `CHANGE` label and digest
-// contract pinned here rather than pretending the keyless handle view covers it.
+// Preservation-only regression: the legacy API still accepts an explicit MFP
+// and publishes a digest out-param. Handle-backed review now derives MFP from
+// the session; this module keeps the legacy surface and digest contract pinned
+// until Task 2.3d removes it.
 mod legacy_task_2_3d {
     use super::*;
     use shlosilo::business::review_binding::ReviewedDigest;
