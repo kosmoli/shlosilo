@@ -491,9 +491,9 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 
 ### Task 2.3c-pre — Restore BTC MFP in handle-backed review
 
-**Status:** Approved 2026-12-18; in progress. The user selected forms-internal derivation from the live `KeySession`; the C context/ABI stays unchanged.
+**Status:** Complete in `e9275f8a`. Handle-backed BTC review derives the MFP from the bound session, preserves `TO YOU`/`CHANGE` classification and review-digest binding, and leaves the C ABI unchanged. Both PSBT type names are covered; spec PASS, quality APPROVED; root all-features 1905/0/45 ignored.
 
-**Objective:** Prevent the product migration from labeling BTC change as an outgoing payment. `review_open` currently passes `master_fingerprint=None`, and forms classifies every BTC output as foreign in that case. Derive the fingerprint from the bound session inside forms and thread it into BTC review construction.
+**Objective:** Prevent the product migration from labeling BTC change as an outgoing payment. `review_open` previously passed `master_fingerprint=None`, and forms classifies every BTC output as foreign in that case. Derive the fingerprint from the bound session inside forms and thread it into BTC review construction.
 
 **Files:** `forms/ffi/rng_source.rs`, `tests/ffi_rng_review_contract.rs`, `tests/session_review.rs`, this plan, and the interface spec. No C-ABI/header/keep change.
 
@@ -505,6 +505,8 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 **Acceptance:** Handle-backed BTC review with a live session preserves change/self-payment classification and review-digest binding; keyless behavior remains unchanged; no C-ABI surface change; spec and quality reviews pass before Task 2.3c starts.
 
 ### Task 2.3c — Migrate ForgeBox C product flow
+
+**Status:** In progress. Task 2.3c-pre restored BTC MFP semantics in `e9275f8a`; the product flow still uses legacy raw-entropy review/sign/pairing entries and the no-session fixture fallback.
 
 **Objective:** Replace direct `TrngFillChecked` + raw-entropy FFI calls with source/review/entropy/attempt handles.
 
