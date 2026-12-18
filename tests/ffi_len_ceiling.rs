@@ -21,19 +21,29 @@
 //! (a `debug_assert!` disappears in release).
 #![cfg(feature = "alloc-fallback")]
 
-// Chain axis: the items marked `chain-xmr` below (`MaybeUninit`, the session-sign
-// entry, `KeySession`, `FIXTURE_ENTROPY`) are used only by the `chain-xmr`-gated
-// `place_session` helper and the two live-session tests, so they follow that switch
-// (otherwise a BTC/ETH-only face carries them as dead code).
+#[cfg(feature = "chain-xmr")]
+mod common;
+
+#[cfg(feature = "chain-xmr")]
+use common::rng_ffi::*;
+
+// Chain axis: the items marked `chain-xmr` below (`MaybeUninit`, `KeySession`,
+// and `FIXTURE_ENTROPY`) are used only by the `chain-xmr`-gated `place_session`
+// helper and the live-session export test, so they follow that switch (otherwise
+// a BTC/ETH-only face carries them as dead code).
 #[cfg(feature = "chain-xmr")]
 use core::mem::MaybeUninit;
 
 use shlosilo::error::ShlosiloErrorCode;
 use shlosilo::ffi::c_abi;
-#[cfg(feature = "chain-xmr")]
-use shlosilo::ffi::c_abi::r3::shlosilo_sign_session_ffi;
 use shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_new;
 use shlosilo::ffi::error_code::ERR_UNKNOWN;
+#[cfg(feature = "chain-xmr")]
+use shlosilo::ffi::rng_source::{shlosilo_review_attempt_id_ffi, shlosilo_sign_prepared_ffi};
+#[cfg(feature = "chain-xmr")]
+use shlosilo::network::Network;
+#[cfg(feature = "chain-xmr")]
+use shlosilo::rng::identity::SessionIdentity;
 #[cfg(feature = "chain-xmr")]
 use shlosilo::types::key_session::KeySession;
 
@@ -220,44 +230,61 @@ fn export_payload_rejects_absurd_capacity() {
 fn sign_session_rejects_absurd_ki_records_count() {
     // T1-15 (2026-11-19 audit, closed 2026-11-20): the old version asserted only "not OK", and its
     // payload is not a valid eth-sign-request anyway - so a payload/content rejection would have
-    // satisfied it without the record-count check ever running. Measured: the absurd count is refused
-    // with the count/kind code (-2), while the same call with one record fails later on content (-21).
-    // The pin is that difference, plus a zeroed out-param.
+    // satisfied it without the record-count check ever running. Keep the discriminating pin on a
+    // real deterministic XMR attempt: the absurd count is refused with the count/kind code (-2),
+    // while a valid empty count gets past count validation. This lab fixture's selected key-image
+    // span is self-contained, so empty retention alone would sign; corrupt the attempt workspace's
+    // bound session-id after prepare to make the documented request-identity guard (-46) the
+    // post-count control. That semantic failure consumes the attempt and reports no written length.
     const RECORDS_KIND_CODE: i32 = shlosilo::error::ShlosiloErrorCode::InvalidArgument as i32;
 
-    let mut slot = MaybeUninit::<KeySession>::uninit();
-    let session = place_session(&mut slot, &FIXTURE_ENTROPY);
-    let need = c_abi::shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
-    let mut out = std::vec![0u8; 512];
+    let session = KeySession::from_entropy(&[0x22; 32], b"").expect("deterministic lab session");
+    let request = common::xmr_lab::LAB_UNSIGNED;
+    let context = ReviewContext::new("xmr-txunsigned", Network::MoneroStagenet as u8, 0, 1, None);
+    let session_id = SessionIdentity([0x22; 32]);
+    let mut review = ReviewHandle::open(&session, request, &context, session_id, 1)
+        .expect("the real lab fixture reviews as Indexed XMR");
+    assert_eq!(review.requirement(), 1, "XMR review must require entropy");
+
+    let mut attempt_id = [0u8; 32];
+    let rc = unsafe { shlosilo_review_attempt_id_ffi(review.as_ptr(), attempt_id.as_mut_ptr()) };
+    assert_eq!(rc, OK, "review attempt-id query must succeed: {rc}");
+    let mut source = SourceHandle::open(EntropyScript::from_roots([[0x5c; 32]]))
+        .expect("scripted entropy source opens");
+    let mut entropy = source
+        .acquire(&attempt_id)
+        .expect("request entropy acquires for the reviewed attempt");
+    assert_eq!(source.script().calls(), 1, "acquire calls the source once");
+    assert_eq!(source.close(), 0, "entropy source closes after acquire");
+    let mut attempt = AttemptHandle::prepare(&mut review, Some(&mut entropy))
+        .expect("reviewed XMR attempt prepares");
+    assert!(review.as_ptr().is_null(), "prepare consumes the review");
+    assert!(
+        entropy.as_ptr().is_null(),
+        "prepare consumes request entropy"
+    );
+
+    let need = c_abi::shlosilo_sign_ws_len() as usize;
+    let mut ws = AlignedWorkspace::new(need);
+    let mut scratch = AlignedWorkspace::new(c_abi::shlosilo_sign_scratch_len() as usize);
+    let mut out = vec![0xA5u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
     let records = [empty_record()];
 
-    let mut run = |records_count: u32| -> (i32, u32) {
-        let mut actual: u32 = 0xDEAD_BEEF;
-        let rc = unsafe {
-            shlosilo_sign_session_ffi(
-                session,
-                c"eth-sign-request".as_ptr(),
-                PAYLOAD.as_ptr(),
-                PAYLOAD.len() as u32,
-                core::ptr::null(),
-                0,
-                out.as_mut_ptr(),
-                out.len() as u32,
-                &mut actual,
-                ws.as_mut_ptr(),
-                need,
-                records.as_ptr(),
-                records_count,
-            )
-        };
-        (rc, actual)
+    let mut actual_absurd: u32 = 0xDEAD_BEEF;
+    let rc_absurd = unsafe {
+        shlosilo_sign_prepared_ffi(
+            attempt.as_ptr(),
+            records.as_ptr(),
+            u32::MAX,
+            out.as_mut_ptr(),
+            out.len() as u32,
+            &mut actual_absurd,
+            ws.as_mut_slice().as_mut_ptr(),
+            need as u32,
+            core::ptr::null_mut(),
+            0,
+        )
     };
-
-    let (rc_absurd, actual_absurd) = run(u32::MAX);
-    let (rc_one, _) = run(1);
-    unsafe { core::ptr::drop_in_place(session) };
-
     assert_eq!(
         rc_absurd, RECORDS_KIND_CODE,
         "a 4 Gi-record array claim must be refused by the count validation"
@@ -266,9 +293,86 @@ fn sign_session_rejects_absurd_ki_records_count() {
         actual_absurd, 0,
         "a refused call must report no written length"
     );
-    assert_ne!(
-        rc_one, RECORDS_KIND_CODE,
-        "the one-record control must fail on the payload, not on the count check"
+    assert!(
+        !attempt.as_ptr().is_null(),
+        "the pre-sign count refusal must leave the attempt live"
+    );
+
+    // Mirror the production attempt payload only to locate its bound session-id.
+    // The opaque attempt pointer refers to the inline handle at payload offset
+    // zero, so no shared request storage is mutated and no shared-to-mutable
+    // pointer upgrade is involved.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy)]
+    struct HandleHeaderMirror {
+        magic: u32,
+        state: u8,
+        kind: u8,
+        reserved: u16,
+        generation: u64,
+        payload_len: u32,
+        reserved2: u32,
+    }
+
+    #[repr(C)]
+    struct AttemptPayloadMirror<'a> {
+        handle: shlosilo::ffi::rng_handle::ShlosiloHandle,
+        attempt: shlosilo::rng::request::PreparedAttempt<'a>,
+        session_id: SessionIdentity,
+        attempt_nonce: u64,
+        type_tag_len: u32,
+    }
+
+    let payload_align = core::mem::align_of::<AttemptPayloadMirror<'_>>();
+    let payload_offset =
+        (core::mem::size_of::<HandleHeaderMirror>() + payload_align - 1) & !(payload_align - 1);
+    assert_eq!(
+        payload_offset + core::mem::size_of::<AttemptPayloadMirror<'_>>() + 64,
+        shlosilo::ffi::rng_source::shlosilo_attempt_ws_len() as usize,
+        "test mirror must match the production attempt workspace length"
+    );
+
+    let session_id_offset = core::mem::offset_of!(AttemptPayloadMirror<'_>, session_id);
+    // SAFETY: the opaque attempt pointer is the live inline handle at the start
+    // of its caller-owned workspace; the mirrored offset is within that workspace.
+    let session_id_ptr = unsafe { attempt.as_ptr().cast::<u8>().add(session_id_offset) };
+    // SAFETY: the mirrored field is in bounds and no Rust reference to that
+    // workspace field is alive between FFI calls.
+    unsafe {
+        assert_eq!(session_id_ptr.cast::<SessionIdentity>().read(), session_id);
+    }
+    let corrupted_session_id = [0xeeu8; 32];
+    // SAFETY: source and destination are live, non-overlapping, and the
+    // destination is the validated attempt workspace field located above.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            corrupted_session_id.as_ptr(),
+            session_id_ptr,
+            corrupted_session_id.len(),
+        );
+        assert_eq!(
+            session_id_ptr.cast::<SessionIdentity>().read(),
+            SessionIdentity(corrupted_session_id)
+        );
+    }
+
+    let mut actual_empty: u32 = 0xDEAD_BEEF;
+    let rc_empty = sign_prepared_with_buffers(
+        &mut attempt,
+        &[],
+        &mut out,
+        &mut actual_empty,
+        Some(ws.as_mut_slice()),
+        Some(scratch.as_mut_slice()),
+    );
+    assert_eq!(
+        rc_empty, ERR_REQUEST_IDENTITY,
+        "the valid empty-count control must reach the post-count request-identity guard"
+    );
+    assert_eq!(actual_empty, 0, "the control must report no written length");
+    assert!(
+        attempt.as_ptr().is_null(),
+        "the post-count semantic failure must consume the attempt"
     );
 }
 

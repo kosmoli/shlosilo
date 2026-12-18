@@ -9,10 +9,17 @@
 //! Run: `cargo run --example review_eth_erc20 --features alloc-fallback`
 //!
 //! The rows printed here are the `out_lines` the platform layer receives from
-//! `shlosilo_review_ffi` and draws verbatim; the only thing this binary adds is the
-//! 48-column frame the device has.
+//! `shlosilo_review_open_ffi` and draws verbatim; the only thing this binary adds
+//! is the 48-column frame the device has.
 
-use shlosilo::business::review;
+#[path = "../tests/common/rng_ffi.rs"]
+mod rng_ffi;
+
+use rng_ffi::{ReviewContext, ReviewHandle};
+use shlosilo::ffi::error_code::describe;
+use shlosilo::network::Network;
+use shlosilo::rng::identity::SessionIdentity;
+use shlosilo::types::key_session::KeySession;
 
 fn hex20(h: &str) -> [u8; 20] {
     let mut out = [0u8; 20];
@@ -80,28 +87,33 @@ fn eth_sign_request(sign_data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn show(title: &str, payload: &[u8]) {
+fn show(session: &KeySession, title: &str, payload: &[u8]) {
     println!("\n=== {title} ===");
-    // The typed-data page parses into the same zero-heap container the signer uses, so it
-    // needs a workspace; the C-ABI hands over `review_ws_len()` bytes, and this host tool
-    // mirrors that (only the tail is used by the ETH page).
-    let mut ws = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
-    match review::build_eth(payload, &mut ws) {
-        Ok(view) => {
-            let lines: Vec<&str> = view.lines().iter().map(|l| l.as_str()).collect();
-            println!("rows={} flags=0x{:04x}", lines.len(), view.flags);
+    let context = ReviewContext::new(
+        "eth-sign-request",
+        Network::EthereumMainnet as u8,
+        255,
+        1,
+        None,
+    );
+    match ReviewHandle::open(session, payload, &context, SessionIdentity([0x44; 32]), 0) {
+        Ok(mut review) => {
+            let lines = review.line_strings();
+            println!("rows={} flags=0x{:04x}", review.count(), review.flags());
             // 48-column frame: what the device actually draws.
             println!("+{}+", "-".repeat(48));
-            for l in &lines {
-                println!("|{:<48}|", l);
+            for line in &lines {
+                println!("|{:<48}|", line);
             }
             println!("+{}+", "-".repeat(48));
+            assert_eq!(review.close(), 0, "review handle closes");
         }
-        Err(e) => println!("build_eth error: {:?}", e.kind),
+        Err(rc) => println!("review_open error: {rc} ({})", describe(rc)),
     }
 }
 
 fn main() {
+    let session = KeySession::from_entropy(&[0x11; 16], b"").expect("review KeySession");
     // A token contract, a recipient, and a spender.
     let token = hex20("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"); // USDC contract
     let recipient = hex20("1111111111111111111111111111111111111111");
@@ -112,6 +124,7 @@ fn main() {
     let unlimited = [0xffu8; 32];
 
     show(
+        &session,
         "ERC-20 transfer (1 raw unit)",
         &eth_sign_request(&eip1559_raw(
             token,
@@ -120,6 +133,7 @@ fn main() {
         )),
     );
     show(
+        &session,
         "ERC-20 transfer to a DIFFERENT recipient",
         &eth_sign_request(&eip1559_raw(
             token,
@@ -128,6 +142,7 @@ fn main() {
         )),
     );
     show(
+        &session,
         "ERC-20 approve (unlimited)",
         &eth_sign_request(&eip1559_raw(
             token,
@@ -136,6 +151,7 @@ fn main() {
         )),
     );
     show(
+        &session,
         "plain ETH transfer (no calldata)",
         &eth_sign_request(&eip1559_raw(recipient, 1_000_000_000_000_000, &[])),
     );

@@ -29,6 +29,11 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+#[cfg(feature = "chain-btc")]
+mod common;
+
+#[cfg(feature = "chain-btc")]
+use common::rng_ffi::*;
 use rand_core::SeedableRng as _;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -139,10 +144,10 @@ fn measured<T>(f: impl FnOnce() -> T) -> (T, u64) {
     (out, EVENTS.load(Ordering::Relaxed))
 }
 
-/// Z6-R2 (measured, tracked): the typed FFI sign entry (crypto-psbt fixture)
-/// currently allocates 172 times per sign — the Z4-pending surface (PSBT
-/// conveniences). Kept as the measuring instrument; green when the Z4
-/// de-alloc lands. See the Z6 note in the audit ledger.
+/// Z6-R2 (measured, tracked): the prepared-attempt FFI sign path
+/// (`crypto-psbt` fixture) must stay allocation-free in the measured window.
+/// Review/attempt construction and all caller-owned storage are provisioned
+/// before the counter is armed. See the Z6 note in the audit ledger.
 // P2IN test-wallet secrets — TEST-ONLY material (2026-10-28 X7 un-gating per
 // the 10-20 policy: test keys/fixtures live in-tree). P2IN OWNS
 // fixtures/unsigned_txset_2in.bin (verified by decrypt+parse+ownership probe;
@@ -168,14 +173,16 @@ fn measure_serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// `chain-btc`-gated: the fixture is a `crypto-psbt` Sparrow PSBT signed through the
-/// typed entry. On a face without that chain the same call correctly answers
-/// `ChainKindUnsupported` (-10), so there is no allocation window to measure.
+/// prepared-attempt handle chain. On a face without that chain the same call
+/// correctly answers `ChainKindUnsupported` (-10), so there is no allocation
+/// window to measure.
 #[cfg(feature = "chain-btc")]
 #[test]
 fn bt_typed_sign_zero_alloc() {
     let _serial = measure_serial();
-    use shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi;
-    use shlosilo::ffi::c_abi::shlosilo_sign_ws_len;
+    use shlosilo::ffi::c_abi;
+    use shlosilo::rng::identity::SessionIdentity;
+    use shlosilo::types::key_session::KeySession;
 
     const PSBT: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
     let payload = shlosilo::encoding::cbor::encode_bytes(PSBT);
@@ -183,60 +190,52 @@ fn bt_typed_sign_zero_alloc() {
         0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2, 0x29,
         0x16,
     ];
-    let mnem = shlosilo::entropy::mnemonic::Mnemonic::from_entropy(&ent).unwrap();
-    let idx: Vec<u16> = mnem.indices().to_vec();
-    let mut out = vec![0u8; 16384 + 512];
+    let session = KeySession::from_entropy(&ent, b"").expect("session");
+    let context = ReviewContext::new("crypto-psbt", 0, 255, 1, None);
+    let session_id = SessionIdentity([0x36; 32]);
+    let attempt_nonce = 12;
+    let mut out = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
     let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws_buf = vec![0u8; need as usize];
-    let tname = c"crypto-psbt";
+    let need = c_abi::shlosilo_sign_ws_len() as usize;
+    let mut ws_buf = AlignedWorkspace::new(need);
+    let mut scratch = AlignedWorkspace::new(c_abi::shlosilo_sign_scratch_len() as usize);
 
-    // warm-up (lazy static init outside the measured section)
-    let rc = unsafe {
-        shlosilo_sign_typed_ffi(
-            tname.as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
-            idx.as_ptr(),
-            idx.len() as i32,
-            core::ptr::null(),
-            0,
-            0,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws_buf.as_mut_ptr(),
-            need,
-            core::ptr::null_mut(),
-            0,
-        )
-    };
+    // Warm-up absorbs lazy static init outside the measured section. The
+    // prepared attempt and every caller-owned workspace are provisioned before
+    // the counter is armed.
+    let mut warmup_review =
+        ReviewHandle::open(&session, &payload, &context, session_id, attempt_nonce)
+            .expect("warm-up review opens");
+    assert_eq!(warmup_review.requirement(), 0);
+    let mut warmup_attempt =
+        AttemptHandle::prepare(&mut warmup_review, None).expect("warm-up attempt prepares");
+    let rc = sign_prepared_with_buffers(
+        &mut warmup_attempt,
+        &[],
+        &mut out,
+        &mut actual,
+        Some(ws_buf.as_mut_slice()),
+        Some(scratch.as_mut_slice()),
+    );
     assert_eq!(rc, 0, "warm-up sign must succeed");
+    assert!(warmup_attempt.as_ptr().is_null());
 
-    let (rc, events) = measured(|| unsafe {
-        shlosilo_sign_typed_ffi(
-            tname.as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
-            idx.as_ptr(),
-            idx.len() as i32,
-            core::ptr::null(),
-            0,
-            0,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
+    let mut review = ReviewHandle::open(&session, &payload, &context, session_id, attempt_nonce)
+        .expect("measured review opens");
+    assert_eq!(review.requirement(), 0);
+    let mut attempt = AttemptHandle::prepare(&mut review, None).expect("measured attempt prepares");
+    let (rc, events) = measured(|| {
+        sign_prepared_with_buffers(
+            &mut attempt,
+            &[],
+            &mut out,
             &mut actual,
-            ws_buf.as_mut_ptr(),
-            need,
-            core::ptr::null_mut(),
-            0,
+            Some(ws_buf.as_mut_slice()),
+            Some(scratch.as_mut_slice()),
         )
     });
     assert_eq!(rc, 0, "measured sign must succeed");
+    assert!(attempt.as_ptr().is_null());
     assert_eq!(events, 0, "Z6: the BT sign path allocated {events} time(s)");
 }
 

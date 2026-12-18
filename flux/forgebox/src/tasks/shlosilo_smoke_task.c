@@ -10,6 +10,7 @@
 #include "shlosilo_smoke_task.h"
 #include <stdlib.h>
 #include "shlosilo.h"
+#include "shlosilo_limits.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -540,11 +541,239 @@ static void se_log_sink(const char *line)
     log_line("%s", line);
 }
 
+static uint8_t *smoke_align_u8(uint8_t *ptr, size_t align)
+{
+    uintptr_t value = (uintptr_t)ptr;
+    uintptr_t misalignment = value & (uintptr_t)(align - 1u);
+    if (misalignment != 0u) {
+        value += (uintptr_t)(align - 1u) - misalignment;
+    }
+    return (uint8_t *)value;
+}
+
+/* The ETH fixture is deterministic: review -> prepare(NULL entropy) -> sign.
+ * The request bytes and borrowed KeySession stay live through sign_prepared. */
+static int smoke_sign_eth_prepared(const struct KeySession *session,
+                                   const uint8_t *session_id,
+                                   const char *uri,
+                                   uint8_t *payload_buf,
+                                   unsigned payload_cap,
+                                   uint8_t *out,
+                                   unsigned out_cap,
+                                   unsigned *out_len,
+                                   uint8_t *review_ws,
+                                   unsigned review_ws_cap,
+                                   uint8_t *attempt_ws,
+                                   unsigned attempt_ws_cap,
+                                   uint8_t *sign_ws,
+                                   unsigned sign_ws_cap,
+                                   uint8_t *review_lines,
+                                   unsigned review_lines_cap)
+{
+    uint8_t type_name[65];
+    unsigned payload_len = 0;
+    unsigned review_used = 0;
+    unsigned review_count = 0;
+    unsigned review_flags = 0;
+    unsigned review_in_out = 0;
+    uint64_t review_break_mask = 0;
+    ShlosiloSigningRequestContext context;
+    ShlosiloReviewedRequest *review = NULL;
+    ShlosiloPreparedAttempt *attempt = NULL;
+    int requirement;
+    int rc;
+
+    *out_len = 0;
+    rc = shlosilo_ur_decode_uri_ffi(uri, type_name, sizeof(type_name),
+                                    payload_buf, payload_cap, &payload_len);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        return rc;
+    }
+
+    context.type_tag = type_name;
+    context.type_tag_len = (unsigned)strlen((const char *)type_name);
+    context.network_fallback = 0; /* mainnet; ETH payload chain id is authoritative */
+    context.tail_view = TAIL_VIEW_NOT_APPLICABLE;
+    context.key_source_id = KEY_SOURCE_SESSION;
+    context.account_id = NULL;
+
+    rc = shlosilo_review_open_ffi(session, payload_buf, payload_len, &context,
+                                  session_id, 0, review_ws, review_ws_cap,
+                                  review_lines, review_lines_cap,
+                                  &review_used, &review_count, &review_flags,
+                                  &review_in_out, &review_break_mask, &review);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        return rc;
+    }
+
+    requirement = shlosilo_review_entropy_requirement_ffi(review);
+    if (requirement != 0) {
+        rc = requirement < 0 ? requirement : ERR_ENTROPY_REQUIREMENT;
+        goto close_review;
+    }
+
+    rc = shlosilo_attempt_prepare_ffi(review, NULL, attempt_ws,
+                                      attempt_ws_cap, &attempt);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        goto close_review;
+    }
+    /* Successful prepare consumed the review capability. */
+    review = NULL;
+
+    rc = shlosilo_sign_prepared_ffi(attempt, NULL, 0, out, out_cap, out_len,
+                                    sign_ws, sign_ws_cap, NULL, 0);
+
+    if (attempt != NULL) {
+        (void)shlosilo_attempt_close_ffi(&attempt);
+    }
+close_review:
+    if (review != NULL) {
+        (void)shlosilo_review_close_ffi(&review);
+    }
+    return rc;
+}
+
+typedef struct SmokeEntropyFixture {
+    const uint8_t *bytes;
+    unsigned calls;
+} SmokeEntropyFixture;
+
+static int smoke_entropy_fill(uint8_t *out, unsigned out_len, void *ctx)
+{
+    SmokeEntropyFixture *fixture = (SmokeEntropyFixture *)ctx;
+    if (out == NULL || fixture == NULL || fixture->bytes == NULL ||
+        out_len != 32u) {
+        return ERR_ENTROPY_UNAVAILABLE;
+    }
+    fixture->calls++;
+    memcpy(out, fixture->bytes, 32u);
+    return SHLOSILO_SMOKE_OK;
+}
+
+/* The XMR fixture is randomized: review -> attempt id -> request entropy ->
+ * prepare -> sign. The fixed KeySession and 0x77 entropy root are the same
+ * fixture material as the legacy call; the source is request-scoped. */
+static int smoke_sign_xmr_prepared(const struct KeySession *session,
+                                   const uint8_t *session_id,
+                                   uint8_t *payload_buf,
+                                   unsigned payload_cap,
+                                   uint8_t *entropy,
+                                   uint8_t *out,
+                                   unsigned out_cap,
+                                   unsigned *out_len,
+                                   uint8_t *review_ws,
+                                   unsigned review_ws_cap,
+                                   uint8_t *attempt_ws,
+                                   unsigned attempt_ws_cap,
+                                   uint8_t *sign_ws,
+                                   unsigned sign_ws_cap,
+                                   uint8_t *review_lines,
+                                   unsigned review_lines_cap,
+                                   uint8_t *source_ws,
+                                   unsigned source_ws_cap,
+                                   uint8_t *request_entropy_ws,
+                                   unsigned request_entropy_ws_cap)
+{
+    uint8_t type_name[65];
+    unsigned payload_len = 0;
+    unsigned review_used = 0;
+    unsigned review_count = 0;
+    unsigned review_flags = 0;
+    unsigned review_in_out = 0;
+    uint64_t review_break_mask = 0;
+    ShlosiloSigningRequestContext context;
+    ShlosiloReviewedRequest *review = NULL;
+    ShlosiloEntropySource *source = NULL;
+    ShlosiloRequestEntropy *request_entropy = NULL;
+    ShlosiloPreparedAttempt *attempt = NULL;
+    SmokeEntropyFixture fixture = { entropy, 0u };
+    uint8_t attempt_id[32];
+    int requirement;
+    int rc;
+
+    *out_len = 0;
+    rc = shlosilo_ur_decode_uri_ffi(FIXTURE_XMR_TX_UNSIGNED, type_name,
+                                    sizeof(type_name), payload_buf, payload_cap,
+                                    &payload_len);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        return rc;
+    }
+
+    context.type_tag = type_name;
+    context.type_tag_len = (unsigned)strlen((const char *)type_name);
+    context.network_fallback = 90; /* Monero mainnet, matching the legacy signer */
+    context.tail_view = TAIL_VIEW_INDEXED;
+    context.key_source_id = KEY_SOURCE_SESSION;
+    context.account_id = NULL;
+
+    rc = shlosilo_review_open_ffi(session, payload_buf, payload_len, &context,
+                                  session_id, 0, review_ws, review_ws_cap,
+                                  review_lines, review_lines_cap,
+                                  &review_used, &review_count, &review_flags,
+                                  &review_in_out, &review_break_mask, &review);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        return rc;
+    }
+
+    requirement = shlosilo_review_entropy_requirement_ffi(review);
+    if (requirement != 1) {
+        rc = requirement < 0 ? requirement : ERR_ENTROPY_REQUIREMENT;
+        goto close_review;
+    }
+    rc = shlosilo_review_attempt_id_ffi(review, attempt_id);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        goto close_review;
+    }
+
+    rc = shlosilo_entropy_source_open_ffi(source_ws, source_ws_cap,
+                                          smoke_entropy_fill, &fixture, &source);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        goto close_review;
+    }
+    rc = shlosilo_request_entropy_acquire_ffi(source, attempt_id,
+                                              request_entropy_ws,
+                                              request_entropy_ws_cap,
+                                              &request_entropy);
+    /* The source never survives acquisition, including acquisition failure. */
+    (void)shlosilo_entropy_source_close_ffi(&source);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        goto close_entropy;
+    }
+    if (fixture.calls != 1u) {
+        rc = ERR_ENTROPY_UNAVAILABLE;
+        goto close_entropy;
+    }
+
+    rc = shlosilo_attempt_prepare_ffi(review, request_entropy, attempt_ws,
+                                      attempt_ws_cap, &attempt);
+    if (rc != SHLOSILO_SMOKE_OK) {
+        goto close_entropy;
+    }
+    /* Successful prepare consumed both input capabilities. */
+    review = NULL;
+    request_entropy = NULL;
+
+    rc = shlosilo_sign_prepared_ffi(attempt, NULL, 0, out, out_cap, out_len,
+                                    sign_ws, sign_ws_cap, NULL, 0);
+    if (attempt != NULL) {
+        (void)shlosilo_attempt_close_ffi(&attempt);
+    }
+close_entropy:
+    if (request_entropy != NULL) {
+        (void)shlosilo_request_entropy_close_ffi(&request_entropy);
+    }
+close_review:
+    if (review != NULL) {
+        (void)shlosilo_review_close_ffi(&review);
+    }
+    return rc;
+}
+
 static int run_checks(void)
 {
     int fail = 0;
     unsigned int actual = 0;
-    uint8_t out[256];
+    uint8_t *sign_out = NULL;
     uint8_t mnemonic_buf[24];
     /* Z3.3b: sign workspace — C-side provisioning by runtime query (the
      * capacity is never frozen into the ABI). One-shot diagnostic workspace,
@@ -633,17 +862,81 @@ static int run_checks(void)
 
     diag_prog(10); /* sign workspace */
     unsigned ws_need = shlosilo_sign_ws_len();
-    /* v15: same allocator fix as the provision buffers (PSRAM heap_4). */
-    uint8_t *sign_ws = (uint8_t *)PsramMalloc(ws_need);
+    unsigned key_ws_need = shlosilo_keysource_qr_ws_len();
+    unsigned review_ws_need = shlosilo_review_handle_ws_len("eth-sign-request");
+    unsigned xmr_review_ws_need = shlosilo_review_handle_ws_len("xmr-txunsigned");
+    unsigned attempt_ws_need = shlosilo_attempt_ws_len();
+    unsigned source_ws_need = shlosilo_entropy_source_ws_len();
+    unsigned request_entropy_ws_need = shlosilo_request_entropy_ws_len();
+    unsigned out_need = SHLOSILO_LIMITS_SIGN_OUTPUT_BYTES;
+    unsigned payload_need = SHLOSILO_LIMITS_UR_PAYLOAD_MAX;
+    unsigned review_lines_need =
+        SHLOSILO_LIMITS_REVIEW_LINES_MAX * (REVIEW_LINE_MAX + 1) + 1u;
+    if (xmr_review_ws_need > review_ws_need) {
+        review_ws_need = xmr_review_ws_need;
+    }
+    if (ws_need == 0 || key_ws_need == 0 || attempt_ws_need == 0 ||
+        source_ws_need == 0 || request_entropy_ws_need == 0 ||
+        out_need == 0 || review_lines_need == 0) {
+        log_line("handle ws: query failed");
+        return 1;
+    }
+    /* One PSRAM allocation keeps the previous single-workspace allocation
+     * count while giving every handle its runtime-sized, disjoint region. */
+    size_t alloc_need = (size_t)ws_need + key_ws_need + review_ws_need +
+                        attempt_ws_need + source_ws_need +
+                        request_entropy_ws_need + review_lines_need + out_need +
+                        payload_need + 8u * 16u;
+    uint8_t *ws_raw = (uint8_t *)PsramMalloc(alloc_need);
+    uint8_t *cursor = ws_raw;
+    uint8_t *sign_ws = NULL;
+    uint8_t *key_ws = NULL;
+    uint8_t *review_ws = NULL;
+    uint8_t *attempt_ws = NULL;
+    uint8_t *source_ws = NULL;
+    uint8_t *request_entropy_ws = NULL;
+    uint8_t *review_lines = NULL;
+    uint8_t *payload_buf = NULL;
+    if (ws_raw != NULL) {
+        sign_ws = smoke_align_u8(cursor, 16u);
+        cursor = sign_ws + ws_need;
+        key_ws = smoke_align_u8(cursor, 8u);
+        cursor = key_ws + key_ws_need;
+        review_ws = smoke_align_u8(cursor, 8u);
+        cursor = review_ws + review_ws_need;
+        attempt_ws = smoke_align_u8(cursor, 8u);
+        cursor = attempt_ws + attempt_ws_need;
+        source_ws = smoke_align_u8(cursor, 8u);
+        cursor = source_ws + source_ws_need;
+        request_entropy_ws = smoke_align_u8(cursor, 8u);
+        cursor = request_entropy_ws + request_entropy_ws_need;
+        review_lines = smoke_align_u8(cursor, 8u);
+        cursor = review_lines + review_lines_need;
+        sign_out = smoke_align_u8(cursor, 8u);
+        cursor = sign_out + out_need;
+        payload_buf = smoke_align_u8(cursor, 8u);
+        cursor = payload_buf + payload_need;
+    }
     {
         char m[40];
         snprintf(m, sizeof(m), "ws=%p need=%u", (void *)sign_ws, (unsigned)ws_need);
         res_ckpt_msg(10, m);
     }
-    if (sign_ws == NULL) {
+    if (ws_raw == NULL || cursor > ws_raw + alloc_need) {
         log_line("sign ws: alloc fail (%u bytes)", ws_need);
+        if (ws_raw != NULL) {
+            PsramFree(ws_raw);
+        }
         return 1;
     }
+    /* Every caller-owned workspace starts zeroed; terminal handle workspaces
+     * are reused only by the handle API on the warm run, never cleared by C. */
+    memset(sign_ws, 0, ws_need);
+    memset(key_ws, 0, key_ws_need);
+    memset(review_ws, 0, review_ws_need);
+    memset(attempt_ws, 0, attempt_ws_need);
+    memset(source_ws, 0, source_ws_need);
+    memset(request_entropy_ws, 0, request_entropy_ws_need);
     /* P1-04 (2026-08-29): the seed does not cross the FFI — the restore step is
      * removed and an export (mnemonic entry) added in its place. Test items:
      * version/cabi/create/export/sign/bad-uri */
@@ -708,18 +1001,34 @@ static int run_checks(void)
         secure_wipe(path_elems, sizeof(path_elems));
     }
 
-    /* 5. sign_ur — real EIP-1559 signing + timing baseline */
+    /* 5. prepared sign — real EIP-1559 signing + timing baseline */
     log_line("sign: start...");
+    uint8_t session_id[32] = {0};
+    uint32_t session_nonce = g_diag_boot_count ^ osKernelGetTickCount();
+    memcpy(session_id, &session_nonce, sizeof(session_nonce));
+    uint8_t fixture_entropy[16];
+    memset(fixture_entropy, 0x11, sizeof(fixture_entropy));
+    const struct KeySession *fixture_session = NULL;
+    int session_rc = shlosilo_keysource_qr_open_ffi(
+        key_ws, key_ws_need, fixture_entropy, sizeof(fixture_entropy),
+        &fixture_session);
+    secure_wipe(fixture_entropy, sizeof(fixture_entropy));
+
     /* device-timing: register the ms clock (weak symbol, no-op in the production .a) */
     shlosilo_timing_reset();
     shlosilo_timing_set_clock_fn(smoke_tick_ms);
     uint32_t t0 = osKernelGetTickCount();
-    int rc = shlosilo_sign_ur_ffi(FIXTURE_ETH_SIGN_REQUEST, idx12, 12,
-                                  NULL, 0, 0, NULL, 0, out, sizeof(out), &actual,
-                                  sign_ws, ws_need, NULL, 0);
+    int rc = session_rc;
+    if (rc == SHLOSILO_SMOKE_OK) {
+        rc = smoke_sign_eth_prepared(
+            fixture_session, session_id, FIXTURE_ETH_SIGN_REQUEST,
+            payload_buf, payload_need, sign_out, out_need, &actual,
+            review_ws, review_ws_need, attempt_ws, attempt_ws_need,
+            sign_ws, ws_need, review_lines, review_lines_need);
+    }
     uint32_t dt = osKernelGetTickCount() - t0;
-    if (rc == 0 && actual > 0 && out[0] == 0x02) {
-        log_line("sign: PASS (%u bytes, type=0x%02x)", actual, out[0]);
+    if (rc == 0 && actual > 0 && sign_out[0] == 0x02) {
+        log_line("sign: PASS (%u bytes, type=0x%02x)", actual, sign_out[0]);
         log_line("sign time: %u ms", dt);
         g_sign_ms = dt;
         log_line("t1 ur_decode: %u", shlosilo_timing_get_stage(1));
@@ -736,9 +1045,11 @@ static int run_checks(void)
          * from a cold flash XIP cache, not from a code regression. */
         shlosilo_timing_reset();
         uint32_t t0b = osKernelGetTickCount();
-        int rc2 = shlosilo_sign_ur_ffi(FIXTURE_ETH_SIGN_REQUEST, idx12, 12,
-                                       NULL, 0, 0, NULL, 0, out, sizeof(out), &actual,
-                                       sign_ws, ws_need, NULL, 0);
+        int rc2 = smoke_sign_eth_prepared(
+            fixture_session, session_id, FIXTURE_ETH_SIGN_REQUEST,
+            payload_buf, payload_need, sign_out, out_need, &actual,
+            review_ws, review_ws_need, attempt_ws, attempt_ws_need,
+            sign_ws, ws_need, review_lines, review_lines_need);
         uint32_t dt2 = osKernelGetTickCount() - t0b;
         if (rc2 == 0 && actual > 0) {
             log_line("run2: %u ms (t2 pbkdf2: %u)",
@@ -752,9 +1063,11 @@ static int run_checks(void)
     }
 
     /* 6. bad URI rejection */
-    if (shlosilo_sign_ur_ffi("not-a-ur", idx12, 12, NULL, 0, 0, NULL, 0,
-                             out, sizeof(out), &actual,
-                             sign_ws, ws_need, NULL, 0) != 0) {
+    if (smoke_sign_eth_prepared(
+            fixture_session, session_id, "not-a-ur",
+            payload_buf, payload_need, sign_out, out_need, &actual,
+            review_ws, review_ws_need, attempt_ws, attempt_ws_need,
+            sign_ws, ws_need, review_lines, review_lines_need) != 0) {
         log_line("bad-uri: PASS (rejected)");
     } else {
         fail++;
@@ -764,7 +1077,7 @@ static int run_checks(void)
     /* P6.4 v2-security §5: wipe C L3 sensitive buffers after use (mnemonic indices
      * are sensitive material; out is public output, but wiping it too is cheap
      * defence in depth; export_buf/idx12 are wiped in their own scopes) */
-    secure_wipe(out, sizeof(out));
+    secure_wipe(sign_out, out_need);
     secure_wipe(mnemonic_buf, sizeof(mnemonic_buf));
 
         /* 7. R3 typed multipart UR roundtrip (2026-08-31) */
@@ -782,8 +1095,11 @@ static int run_checks(void)
         if (enc_ws == NULL || dec_ws == NULL) {
             log_line("mp: ws alloc fail (%u/%u)", enc_ws_need, dec_ws_need);
             fail++;
+            (void)shlosilo_keysource_qr_close_ffi(key_ws);
             PsramFree(enc_ws);
             PsramFree(dec_ws);
+            secure_wipe(payload_buf, payload_need);
+            PsramFree(ws_raw);
             return fail;
         }
         UrMultipartEncoder *enc = shlosilo_ur_encode_begin(
@@ -1001,7 +1317,6 @@ static int run_checks(void)
     shlosilo_tx_phase_reset();
     log_line("xmr: start...");
     {
-        static uint8_t xmr_out[4096];
         uint8_t entropy[32];
         unsigned xmr_len = 0;
         int i;
@@ -1012,10 +1327,15 @@ static int run_checks(void)
                  (unsigned)uxTaskGetStackHighWaterMark(NULL));
         diag_prog(12); /* v8: pre-xmr checkpoint (outside the timed window) */
         uint32_t t0 = osKernelGetTickCount();
-        int rc = shlosilo_sign_ur_ffi(FIXTURE_XMR_TX_UNSIGNED, idx12, 12,
-                                      NULL, 0, 0, entropy, sizeof(entropy),
-                                      xmr_out, sizeof(xmr_out), &xmr_len,
-                                      sign_ws, ws_need, NULL, 0);
+        int rc = session_rc;
+        if (rc == SHLOSILO_SMOKE_OK) {
+            rc = smoke_sign_xmr_prepared(
+                fixture_session, session_id, payload_buf, payload_need,
+                entropy, sign_out, out_need, &xmr_len, review_ws,
+                review_ws_need, attempt_ws, attempt_ws_need, sign_ws, ws_need,
+                review_lines, review_lines_need, source_ws, source_ws_need,
+                request_entropy_ws, request_entropy_ws_need);
+        }
         uint32_t dt = osKernelGetTickCount() - t0;
         diag_prog(13); /* v8: post-xmr checkpoint (outside the timed window) */
         if (rc == 0 && xmr_len > 64) {
@@ -1067,11 +1387,14 @@ static int run_checks(void)
             fail++;
             log_line("xmr: FAIL rc=%d", rc);
         }
-        secure_wipe(xmr_out, sizeof(xmr_out));
+        secure_wipe(sign_out, out_need);
         secure_wipe(entropy, sizeof(entropy));
     }
+    /* The fixed KeySession backs both deterministic ETH and randomized XMR. */
+    (void)shlosilo_keysource_qr_close_ffi(key_ws);
 
-    PsramFree(sign_ws); /* v16: sign_ws is a PsramMalloc block — never newlib-free */
+    secure_wipe(payload_buf, payload_need);
+    PsramFree(ws_raw); /* v16: one PSRAM block — never newlib-free */
     return fail;
 }
 

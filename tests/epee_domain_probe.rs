@@ -13,6 +13,9 @@
 // API it uses does not exist.
 #![cfg(feature = "chain-xmr")]
 
+mod common;
+
+use common::rng_ffi::*;
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
 use rand_chacha::rand_core::SeedableRng as _;
@@ -22,7 +25,7 @@ use shlosilo::business::xmr_pairing::{
 use shlosilo::chain::xmr::key_image_export::{encrypt_export_payload_into, OUTPUT_EXPORT_MAGIC};
 use shlosilo::chain::xmr::output_export::{ExportedTransferDetail, ExportedTransferDetails};
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
-use shlosilo::ffi::c_abi::r3::shlosilo_xmr_pairing_ffi;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::types::key_session::KeySession;
 
 fn point(sk: &[u8; 32]) -> [u8; 32] {
@@ -282,23 +285,16 @@ fn run_variant(
             Err(e) => shlosilo::error::ShlosiloErrorCode::from_shlosilo_error(e),
         }
     } else {
-        unsafe {
-            shlosilo_xmr_pairing_ffi(
-                session,
-                req.as_ptr(),
-                req.len() as core::ffi::c_uint,
-                [7u8; 32].as_ptr(),
-                32,
-                out.as_mut_ptr(),
-                out.len() as core::ffi::c_uint,
-                &mut actual,
-                ws.as_mut_ptr(),
-                ws.len() as core::ffi::c_uint,
-                core::ptr::null_mut(),
-                0,
-                core::ptr::null_mut(),
-            )
-        }
+        let session_id = SessionIdentity([0x45; 32]);
+        let expected = pairing_attempt_id(req, session_id, 0);
+        let mut source = SourceHandle::open(EntropyScript::from_roots([[7u8; 32]]))
+            .expect("entropy source opens");
+        let mut entropy = source.acquire(&expected).expect("request entropy acquires");
+        let paired = pair_prepared(session, req, session_id, 0, expected, &mut entropy);
+        actual = paired.len;
+        let rc = paired.rc;
+        assert_eq!(source.close(), 0, "entropy source closes");
+        rc
     };
 
     // attribution: re-parse the SAME plaintext with the device grammar directly

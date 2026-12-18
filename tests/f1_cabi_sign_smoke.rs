@@ -10,14 +10,17 @@
 //! tests/xmr_sign_zero_alloc.rs (now un-gated, P2IN keys embedded), while
 //! this smoke drives the C-ABI entries with the production-class REAL
 //! 4-input capture (the 2026-10-23 D-shape fixture, TEST2 wallet) through
-//! BOTH product entries: legacy typed (multipart reassembly path) and
-//! session (product_task.c's main path, pairing KI records included).
+//! the handle chain (review -> request entropy -> prepared attempt -> sign).
+//! Unbound WP4 Indexed/Keyed/out-of-range checks use that same chain. Only
+//! the legacy typed refusal and the A2-06 bound-profile view guard remain
+//! legacy-only Task 2.3d regressions.
 //!
 //! Pins:
-//! 1. typed happy path: OK + non-trivial signed container
-//! 2. session happy path with pairing records: OK + non-trivial container
-//! 3. a tampered payload is REJECTED (garbage plaintext must not sign)
+//! 1. handle-chain happy path: OK + non-trivial signed container
+//! 2. legacy typed XMR entry refuses without pairing records
+//! 3. a tampered payload is REJECTED before entropy, attempt, or sign
 //! 4. the pinned TEST2 key material equals its BIP-39 derivation
+//! 5. unbound WP4 views use the handle chain; only A2-06 keeps raw entropy
 //!
 //! Contract facts found the hard way (kept in comments so nobody re-trips):
 //! - output buffers OVER the contract cap (16384) are REJECTED with
@@ -29,11 +32,17 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+mod common;
+
+use common::rng_ffi::*;
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloErrorCode;
-use shlosilo::ffi::c_abi::r3::{shlosilo_sign_session_ffi, shlosilo_sign_typed_ffi};
+use shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi;
 use shlosilo::ffi::c_abi::shlosilo_sign_ws_len;
 use shlosilo::ffi::error_code::OK;
+use shlosilo::ffi::rng_source::shlosilo_review_attempt_id_ffi;
+use shlosilo::rng::identity::SessionIdentity;
+use shlosilo::types::key_session::KeySession;
 
 const CONSTRUCTION: &[u8] = include_bytes!("fixtures/xmr_construction_unsorted_1023.bin");
 
@@ -95,6 +104,82 @@ const FRESH_ENTROPY: [u8; 32] = [
 /// The sign family's output budget — checked_slice_mut REJECTS an over-cap
 /// buffer with BufferTooSmall (-20); 16384 is the proven size (golden).
 const OUT_CAP: usize = 16384;
+
+#[test]
+fn unbound_wp4_source_uses_handle_chain_not_legacy_raw_entropy() {
+    let source = include_str!("f1_cabi_sign_smoke.rs");
+    let start = source
+        .rfind("// WP4_UNBOUND_BEGIN")
+        .expect("unbound WP4 region start marker");
+    let end = source
+        .rfind("// WP4_UNBOUND_END")
+        .expect("unbound WP4 region end marker");
+    let region = &source[start..end];
+    assert!(
+        !region.contains("shlosilo_sign_session_view_ffi("),
+        "unbound WP4 must not call the legacy raw-entropy view entry"
+    );
+    assert!(
+        !region.contains("FRESH_ENTROPY.as_ptr()"),
+        "unbound WP4 must not pass raw entropy to a legacy signer"
+    );
+    assert!(
+        region.contains("sign_with_tail_view(0)"),
+        "unbound WP4 must sign Indexed through the handle-chain helper"
+    );
+    assert!(
+        region.contains("sign_with_tail_view(1)"),
+        "unbound WP4 must sign Keyed through the handle-chain helper"
+    );
+    assert!(
+        region.contains("ReviewHandle::open"),
+        "unbound WP4 must reject an invalid view through review_open"
+    );
+
+    let legacy_start = source
+        .rfind("// LEGACY_ONLY_A2_06_BEGIN")
+        .expect("legacy A2-06 region start marker");
+    let legacy_end = source
+        .rfind("// LEGACY_ONLY_A2_06_END")
+        .expect("legacy A2-06 region end marker");
+    let legacy_region = &source[legacy_start..legacy_end];
+    assert_eq!(
+        legacy_region
+            .matches("shlosilo_sign_session_view_ffi(")
+            .count(),
+        2,
+        "only the legacy A2-06 mismatch and own-view controls may keep the raw-entropy API"
+    );
+
+    // Count real call lines, not string literals in this source gate, and prove
+    // every legacy view caller in the file lives inside the marked A2-06 region.
+    let legacy_call_lines: Vec<usize> = source
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            line.trim_start()
+                .starts_with("shlosilo_sign_session_view_ffi(")
+                .then_some(index)
+        })
+        .collect();
+    assert_eq!(
+        legacy_call_lines.len(),
+        2,
+        "the whole file must contain exactly the two approved legacy view callers"
+    );
+    let legacy_start_line = source[..legacy_start]
+        .bytes()
+        .filter(|b| *b == b'\n')
+        .count();
+    let legacy_end_line = source[..legacy_end].bytes().filter(|b| *b == b'\n').count();
+    for line in legacy_call_lines {
+        assert!(
+            (legacy_start_line..legacy_end_line).contains(&line),
+            "legacy view caller at line {} escaped the A2-06 region",
+            line + 1
+        );
+    }
+}
 
 fn mnemonic_indices() -> Vec<u16> {
     let m = Mnemonic::from_entropy(&TEST2_ENTROPY).expect("mnemonic");
@@ -194,19 +279,141 @@ fn f1_typed_entry_refuses_xmr_without_records() {
 }
 
 /// Discriminating pin: a tampered payload cannot authenticate under the
-/// active seed (SeedMismatch = -36) — BEFORE the retention check — while a
-/// clean payload reaches -34 (retention). Two distinct codes, two layers.
+/// active seed (SeedMismatch = -36). The handle chain rejects it during
+/// review, before request entropy, attempt preparation, or signing.
 #[test]
 fn f1_sign_typed_ffi_rejects_tampered_payload() {
+    use shlosilo::ffi::rng_source::{
+        shlosilo_review_handle_ws_len, shlosilo_review_open_ffi, ShlosiloReviewedRequest,
+        ShlosiloSigningRequestContext,
+    };
+
+    let session = KeySession::from_entropy(&TEST2_ENTROPY, b"").expect("real TEST2 KeySession");
+    let context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 0, 1, None);
+    let session_id = SessionIdentity([0x36; 32]);
+    let attempt_nonce = 12;
+    let mut source =
+        SourceHandle::open(EntropyScript::from_roots([FRESH_ENTROPY])).expect("source opens");
+
+    // Control: the same real fixture publishes review output and classifies as
+    // entropy-required, but review alone never calls the source.
+    let clean = enc_payload();
+    let clean_review = ReviewHandle::open(&session, &clean, &context, session_id, attempt_nonce)
+        .expect("clean XMR review opens");
+    assert!(clean_review.used() > 0, "clean review must publish lines");
+    assert_eq!(
+        clean_review.requirement(),
+        1,
+        "XMR review must require entropy"
+    );
+    drop(clean_review);
+    assert_eq!(
+        source.script().calls(),
+        0,
+        "review must not acquire entropy"
+    );
+
     let mut bad = enc_payload();
     let mid = bad.len() / 2;
     bad[mid] ^= 0x01;
-    let (rc, _actual) = sign_typed(&bad);
+    let need = unsafe { shlosilo_review_handle_ws_len(context.type_name().as_ptr()) } as usize;
+    assert!(need > 0, "XMR review workspace must be available");
+    let mut ws = AlignedWorkspace::new(need);
+    let mut lines = vec![0u8; shlosilo::ffi::c_abi::REVIEW_LINES_BUF];
+    let mut review = core::ptr::null_mut::<ShlosiloReviewedRequest>();
+    let mut used = 0xdead_beef;
+    let mut count = 0xdead_beef;
+    let mut flags = 0xdead_beef;
+    let mut in_out = 0xdead_beef;
+    let mut break_mask = 0xdead_beef_dead_beef;
+    let ffi_context = ShlosiloSigningRequestContext {
+        type_tag: context.type_name().as_ptr().cast::<u8>(),
+        type_tag_len: context.type_name().to_bytes().len() as u32,
+        network_fallback: context.network_fallback,
+        tail_view: context.tail_view,
+        key_source_id: context.key_source_id,
+        account_id: context
+            .account_id
+            .as_ref()
+            .map_or(core::ptr::null(), |id| id.as_ptr()),
+    };
+    let rc = unsafe {
+        shlosilo_review_open_ffi(
+            &session,
+            bad.as_ptr(),
+            bad.len() as u32,
+            &ffi_context,
+            session_id.0.as_ptr(),
+            attempt_nonce,
+            ws.as_mut_slice().as_mut_ptr(),
+            need as u32,
+            lines.as_mut_ptr(),
+            lines.len() as u32,
+            &mut used,
+            &mut count,
+            &mut flags,
+            &mut in_out,
+            &mut break_mask,
+            &mut review,
+        )
+    };
     assert_eq!(
         rc,
         ShlosiloErrorCode::SeedMismatch as i32,
-        "a tampered payload must fail seed authentication before the retention check"
+        "a tampered payload must fail seed authentication during review"
     );
+    assert_eq!(
+        source.script().calls(),
+        0,
+        "tampered review must not call entropy"
+    );
+    assert!(
+        review.is_null(),
+        "rejected review must not publish a handle"
+    );
+    // No review handle means the chain cannot advance to attempt_prepare or sign_prepared.
+    assert_eq!(used, 0, "rejected review must report no written lines");
+    assert_eq!(count, 0, "rejected review must report no line count");
+    assert_eq!(flags, 0, "rejected review must report no flags");
+    assert_eq!(
+        in_out, 0,
+        "rejected review must report no input/output counts"
+    );
+    assert_eq!(break_mask, 0, "rejected review must report no break mask");
+    const HANDLE_HEADER_LEN: usize = 24;
+    assert_eq!(
+        ws.as_slice()[4],
+        shlosilo::ffi::rng_handle::HandleState::Failed as u8,
+        "rejected review must mark its handle workspace failed"
+    );
+    let preserved = unsafe {
+        // SAFETY: the failed workspace preserves an inline ShlosiloHandle at
+        // the frozen header boundary; the allocation is live and aligned.
+        core::ptr::read_unaligned(
+            ws.as_slice()
+                .as_ptr()
+                .add(HANDLE_HEADER_LEN)
+                .cast::<shlosilo::ffi::rng_handle::ShlosiloHandle>(),
+        )
+    };
+    assert_eq!(
+        preserved.workspace_ptr() as usize,
+        ws.as_slice().as_ptr() as usize
+    );
+    assert_eq!(preserved.generation(), 1);
+    let payload_offset =
+        HANDLE_HEADER_LEN + core::mem::size_of::<shlosilo::ffi::rng_handle::ShlosiloHandle>();
+    assert!(
+        ws.as_slice()[payload_offset..]
+            .iter()
+            .all(|byte| *byte == 0),
+        "rejected review must wipe its payload and tail"
+    );
+    assert!(
+        lines.iter().all(|byte| *byte == 0),
+        "rejected review must leave its zero-initialized output sanitized"
+    );
+    assert_eq!(source.close(), 0);
 }
 
 #[test]
@@ -217,7 +424,6 @@ fn f1_sign_session_ffi_real_fixture_ok() {
         deserialize_unsigned_tx, TxConstructionData, TxDestinationEntry, TxSourceEntry,
         UnsignedTxPools,
     };
-    use shlosilo::types::key_session::KeySession;
 
     // 1. Parse the construction and derive the pairing KI records from the
     //    wallet — the same data the device's fix37 pairing store holds.
@@ -296,145 +502,117 @@ fn f1_sign_session_ffi_real_fixture_ok() {
         );
     }
 
-    // 2. Caller-storage session (Z3.3c/R3 contract — never Box::into_raw).
-    let mut slot = core::mem::MaybeUninit::<KeySession>::uninit();
-    let session = {
-        let s = KeySession::from_entropy(&TEST2_ENTROPY, b"").expect("session");
-        unsafe { slot.as_mut_ptr().write(s) };
-        slot.as_ptr()
-    };
-
-    // 3. Session sign with the pairing records (product_task.c's shape).
-    let ws_len = shlosilo_sign_ws_len();
-    let mut ws = vec![0u8; ws_len as usize];
-    let mut out = vec![0u8; OUT_CAP];
-    let mut actual: u32 = 0;
+    // 2. Real KeySession plus the handle-backed RNG chain. The review binds
+    //    the exact TEST2 request/session/network/tail context and publishes the
+    //    attempt id used to acquire one scripted request-entropy capability.
+    let mut session = KeySession::from_entropy(&TEST2_ENTROPY, b"").expect("real TEST2 KeySession");
     let enc = enc_payload();
-    let rc = unsafe {
-        shlosilo_sign_session_ffi(
-            session,
-            c"xmr-txunsigned".as_ptr(),
-            enc.as_ptr(),
-            enc.len() as u32,
-            FRESH_ENTROPY.as_ptr(),
-            FRESH_ENTROPY.len() as u32,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws.as_mut_ptr(),
-            ws_len,
-            records.as_ptr(),
-            records.len() as u32,
-        )
+
+    // ── WP4 (2026-11-02): unbound wire-view selection through the handle chain ──
+    // WP4_UNBOUND_BEGIN
+    // Indexed (0) is pinned to the fixed handle-chain golden; Keyed (1) must
+    // differ and parse to an EMPTY positional key_images array; an out-of-range
+    // view must fail in review_open before entropy or signing.
+    let (indexed, keyed) = {
+        let sign_with_tail_view = |tail_view: u8| -> SignOutput {
+            let context =
+                ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, tail_view, 1, None);
+            let session_id = SessionIdentity([0x36; 32]);
+            let attempt_nonce = 12;
+            let mut review =
+                ReviewHandle::open(&session, &enc, &context, session_id, attempt_nonce)
+                    .expect("real XMR review opens for the selected tail view");
+            assert_eq!(review.requirement(), 1, "XMR review must require entropy");
+
+            let mut attempt_id = [0u8; 32];
+            let rc =
+                unsafe { shlosilo_review_attempt_id_ffi(review.as_ptr(), attempt_id.as_mut_ptr()) };
+            assert_eq!(rc, OK, "review attempt-id query must succeed: {rc}");
+
+            let mut source = SourceHandle::open(EntropyScript::from_roots([FRESH_ENTROPY]))
+                .expect("scripted entropy source opens");
+            let mut entropy = source
+                .acquire(&attempt_id)
+                .expect("request entropy acquires for the reviewed attempt");
+            assert_eq!(
+                source.script().calls(),
+                1,
+                "acquire must call the source once"
+            );
+            assert_eq!(source.close(), 0, "entropy source closes after acquire");
+
+            let mut attempt = AttemptHandle::prepare(&mut review, Some(&mut entropy))
+                .expect("reviewed XMR attempt prepares");
+            assert!(review.as_ptr().is_null(), "prepare consumes the review");
+            assert!(
+                entropy.as_ptr().is_null(),
+                "prepare consumes request entropy"
+            );
+
+            let signed = sign_prepared(&mut attempt, &records);
+            assert_eq!(
+                signed.rc, OK,
+                "prepared sign of the real 4-input fixture must return OK"
+            );
+            assert!(
+                signed.len > 1000,
+                "signed container must be non-trivial (actual={})",
+                signed.len
+            );
+            assert_eq!(signed.bytes.len(), signed.len as usize);
+            assert!(
+                attempt.as_ptr().is_null(),
+                "successful prepared sign consumes the attempt"
+            );
+            signed
+        };
+
+        let indexed = sign_with_tail_view(0);
+        let keyed = sign_with_tail_view(1);
+        (indexed, keyed)
+    };
+    assert_eq!(indexed.rc, OK, "Indexed view=0 must sign");
+    assert_eq!(keyed.rc, OK, "Keyed view=1 must sign");
+
+    let bad_context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 7, 1, None);
+    let bad_rc = match ReviewHandle::open(
+        &session,
+        &enc,
+        &bad_context,
+        SessionIdentity([0x36; 32]),
+        12,
+    ) {
+        Ok(_) => panic!("review_open must reject an out-of-range tail view"),
+        Err(rc) => rc,
     };
     assert_eq!(
-        rc, OK,
-        "session sign of the real 4-input fixture must return OK"
+        bad_rc,
+        ShlosiloErrorCode::InvariantViolation as i32,
+        "unknown tail view must fail in review_open (got {bad_rc})"
     );
-    assert!(
-        actual > 1000,
-        "signed container must be non-trivial (actual={actual})"
-    );
+    // WP4_UNBOUND_END
 
-    // ── WP4 (2026-11-02): the wire-VIEW entry ───────────────────────────────
-    // view=0 (Indexed) must be BYTE-IDENTICAL to the legacy entry (the old
-    // shape survives untouched); view=1 (Keyed) must differ and parse to an
-    // EMPTY positional key_images array (the keystone-ecosystem shape that
-    // the real-hardware A/B test validated); an out-of-range view refuses.
+    // LEGACY_ONLY_A2_06_BEGIN
+    // Legacy-only Task 2.3d regression: the raw-entropy view entry still enforces
+    // a session's bound profile. The frozen handle context has no equivalent
+    // bound-profile guard, so do not migrate this coverage silently.
     use shlosilo::ffi::c_abi::r3::shlosilo_sign_session_view_ffi;
-    let mut out_i = vec![0u8; OUT_CAP];
-    let mut n_i: u32 = 0;
-    let mut out_k = vec![0u8; OUT_CAP];
-    let mut n_k: u32 = 0;
-    let rc_i = unsafe {
-        shlosilo_sign_session_view_ffi(
-            session,
-            c"xmr-txunsigned".as_ptr(),
-            enc.as_ptr(),
-            enc.len() as u32,
-            FRESH_ENTROPY.as_ptr(),
-            FRESH_ENTROPY.len() as u32,
-            out_i.as_mut_ptr(),
-            out_i.len() as u32,
-            &mut n_i,
-            ws.as_mut_ptr(),
-            ws_len,
-            records.as_ptr(),
-            records.len() as u32,
-            0,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null(),
-        )
-    };
-    let rc_k = unsafe {
-        shlosilo_sign_session_view_ffi(
-            session,
-            c"xmr-txunsigned".as_ptr(),
-            enc.as_ptr(),
-            enc.len() as u32,
-            FRESH_ENTROPY.as_ptr(),
-            FRESH_ENTROPY.len() as u32,
-            out_k.as_mut_ptr(),
-            out_k.len() as u32,
-            &mut n_k,
-            ws.as_mut_ptr(),
-            ws_len,
-            records.as_ptr(),
-            records.len() as u32,
-            1,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null(),
-        )
-    };
-    let mut n_bad: u32 = 0;
-    let rc_bad = unsafe {
-        shlosilo_sign_session_view_ffi(
-            session,
-            c"xmr-txunsigned".as_ptr(),
-            enc.as_ptr(),
-            enc.len() as u32,
-            FRESH_ENTROPY.as_ptr(),
-            FRESH_ENTROPY.len() as u32,
-            out_i.as_mut_ptr(),
-            out_i.len() as u32,
-            &mut n_bad,
-            ws.as_mut_ptr(),
-            ws_len,
-            records.as_ptr(),
-            records.len() as u32,
-            7,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null(),
-        )
-    };
-    assert_eq!(rc_i, OK, "view=0 must sign");
-    assert_eq!(rc_k, OK, "view=1 must sign");
-    assert!(rc_bad < 0, "unknown wire_view must refuse (got {rc_bad})");
-
-    // A2-06, option (1) (2026-11-20): once a session has DECLARED its dialect at pairing time, the
-    // wire-view argument must agree with it - otherwise one bound session could sign out the other
-    // dialect's shape. Unbound sessions (the assertions above) keep selecting per call.
-    unsafe {
-        shlosilo::profile::profile_bind(
-            &mut *slot.as_mut_ptr(),
-            shlosilo::profile::ProfileId::CakeCupcake,
-        )
-    }
-    .expect("bind CakeCupcake");
+    shlosilo::profile::profile_bind(&mut session, shlosilo::profile::ProfileId::CakeCupcake)
+        .expect("bind CakeCupcake");
+    let ws_len = shlosilo_sign_ws_len();
+    let mut ws = vec![0u8; ws_len as usize];
+    let mut legacy_out = vec![0u8; OUT_CAP];
     let mut n_mis: u32 = 99;
     let rc_mis = unsafe {
         shlosilo_sign_session_view_ffi(
-            session,
+            &session,
             c"xmr-txunsigned".as_ptr(),
             enc.as_ptr(),
             enc.len() as u32,
             FRESH_ENTROPY.as_ptr(),
             FRESH_ENTROPY.len() as u32,
-            out_k.as_mut_ptr(),
-            out_k.len() as u32,
+            legacy_out.as_mut_ptr(),
+            legacy_out.len() as u32,
             &mut n_mis,
             ws.as_mut_ptr(),
             ws_len,
@@ -452,18 +630,18 @@ fn f1_sign_session_ffi_real_fixture_ok() {
         "a CakeCupcake-bound session must refuse the Keyed view (got {rc_mis})"
     );
     assert_eq!(n_mis, 0, "a refused call reports no written length");
-    // control: the bound view still signs
+    // Control: the bound view still signs.
     let mut n_ok: u32 = 0;
     let rc_ok = unsafe {
         shlosilo_sign_session_view_ffi(
-            session,
+            &session,
             c"xmr-txunsigned".as_ptr(),
             enc.as_ptr(),
             enc.len() as u32,
             FRESH_ENTROPY.as_ptr(),
             FRESH_ENTROPY.len() as u32,
-            out_i.as_mut_ptr(),
-            out_i.len() as u32,
+            legacy_out.as_mut_ptr(),
+            legacy_out.len() as u32,
             &mut n_ok,
             ws.as_mut_ptr(),
             ws_len,
@@ -479,15 +657,34 @@ fn f1_sign_session_ffi_real_fixture_ok() {
         rc_ok, OK,
         "the session's own view must still sign (got {rc_ok})"
     );
+    assert!(
+        n_ok > 1000,
+        "the bound own-view control must sign real bytes"
+    );
+    // LEGACY_ONLY_A2_06_END
+
+    // The RNG contract derives request-bound entropy, so the legacy raw-entropy
+    // entry is not a byte oracle for this path. Pin the deterministic handle-chain
+    // Indexed container; Keyed/tail semantics are asserted independently below.
+    use sha2::{Digest, Sha256};
+    const INDEXED_GOLDEN_LEN: u32 = 12120;
+    const INDEXED_GOLDEN_SHA256: [u8; 32] = [
+        62, 4, 98, 195, 113, 0, 138, 131, 146, 145, 117, 213, 234, 168, 86, 86, 36, 163, 129, 227,
+        122, 227, 112, 143, 227, 139, 34, 9, 74, 58, 184, 98,
+    ];
     assert_eq!(
-        &out_i[..n_i as usize],
-        &out[..actual as usize],
-        "view=0 must be BYTE-IDENTICAL to the legacy entry"
+        indexed.len, INDEXED_GOLDEN_LEN,
+        "Indexed handle-chain container length drifted"
+    );
+    let indexed_digest = Sha256::digest(&indexed.bytes);
+    assert_eq!(
+        &indexed_digest[..],
+        &INDEXED_GOLDEN_SHA256,
+        "Indexed handle-chain container bytes drifted"
     );
     assert_ne!(
-        &out_k[..n_k as usize],
-        &out_i[..n_i as usize],
-        "view=1 must materialize a different tail"
+        keyed.bytes, indexed.bytes,
+        "Keyed view=1 must materialize a different tail"
     );
     // Parse both: Indexed keeps the wallet-indexed array; Keyed empties it.
     fn tail_ki_len(enc_out: &[u8]) -> usize {
@@ -539,8 +736,8 @@ fn f1_sign_session_ffi_real_fixture_ok() {
         );
         set.key_images.len()
     }
-    let ki_i = tail_ki_len(&out_i[..n_i as usize]);
-    let ki_k = tail_ki_len(&out_k[..n_k as usize]);
+    let ki_i = tail_ki_len(&indexed.bytes);
+    let ki_k = tail_ki_len(&keyed.bytes);
     assert!(
         ki_i > 0,
         "Indexed tail keeps the positional array (got {ki_i})"

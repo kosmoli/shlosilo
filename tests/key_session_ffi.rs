@@ -12,7 +12,7 @@
 //! 3. Old entry behavior: the deprecated typed entry's output is byte-identical
 //!    to the session path's (same sign core) — asserted separately from the
 //!    round-trip, on the 24-word fixture.
-//! 4. Negative probes (M2): undersized output buffer (BufferTooSmall +
+//! 4. Negative probes (M2): undersized output buffer (OutputPolicy +
 //!    zeroed `actual_len`), NULL required args, ws under-capacity (reports the
 //!    required length), and the §B.5 XMR entropy misuse guard via the session
 //!    path.
@@ -26,11 +26,19 @@
 //!
 //! The ETH request fixture is reused (tests/pico2_smoke_parity.rs's UR, shared
 //! with flux/host-sim/sim_l3.c) — nothing here hand-rolls an ETH sign request.
+//!
+//! Task 2.3d legacy-only: the typed/session byte-parity tests and the XMR
+//! short-raw-entropy misuse test intentionally keep the deprecated exports. Their
+//! assertions characterize mnemonic/raw-entropy behavior that the handle chain
+//! does not accept.
 // Chain axis: this file exercises the feature = "chain-xmr" surface; without that switch
 // compiled in, the API it drives does not exist.
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+mod common;
+
+use common::rng_ffi::*;
 use core::mem::MaybeUninit;
 
 // Chain axis (`chain-eth`): this file's fixture is the shared ETH sign request, so
@@ -51,6 +59,11 @@ use shlosilo::error::ShlosiloErrorCode;
 use shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi;
 use shlosilo::ffi::c_abi::r3::{shlosilo_session_free_ffi, shlosilo_sign_session_ffi};
 use shlosilo::ffi::c_abi::shlosilo_sign_ws_len;
+use shlosilo::ffi::rng_source::{
+    shlosilo_review_open_ffi, shlosilo_sign_prepared_ffi, ShlosiloSigningRequestContext,
+};
+#[cfg(feature = "chain-eth")]
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_decode;
 
@@ -90,6 +103,75 @@ fn place_session(slot: &mut MaybeUninit<KeySession>, entropy: &[u8]) -> *mut Key
 fn eth_fixture_payload() -> std::vec::Vec<u8> {
     let decoded = ur_decode::decode(ETH_SIGN_REQUEST_URI).expect("fixture UR decodes");
     decoded.as_ref().to_vec()
+}
+
+fn eth_context_ffi() -> ShlosiloSigningRequestContext {
+    ShlosiloSigningRequestContext {
+        type_tag: c"eth-sign-request".as_ptr().cast::<u8>(),
+        type_tag_len: b"eth-sign-request".len() as u32,
+        network_fallback: 10, // EthereumMainnet; null-session rejection precedes dispatch.
+        tail_view: 255,
+        key_source_id: 1,
+        account_id: core::ptr::null(),
+    }
+}
+
+#[cfg(feature = "chain-eth")]
+fn open_eth_review<'a>(session: &'a KeySession, payload: &'a [u8]) -> ReviewHandle<'a> {
+    let context = ReviewContext::new("eth-sign-request", 10, 255, 1, None);
+    ReviewHandle::open(session, payload, &context, SessionIdentity([0x37; 32]), 13)
+        .expect("ETH review opens")
+}
+
+/// Run one review-open null-argument probe and close any unexpectedly issued
+/// handle before dropping the caller-owned workspace.
+///
+/// # Safety
+///
+/// Every non-NULL session/request/context pointer must satisfy the frozen
+/// review-open contract for its stated range.
+unsafe fn review_open_null_arg_probe(
+    session: *const KeySession,
+    request: *const u8,
+    request_len: u32,
+    context: *const ShlosiloSigningRequestContext,
+) -> (i32, u32) {
+    let need = unsafe {
+        shlosilo::ffi::rng_source::shlosilo_review_handle_ws_len(c"eth-sign-request".as_ptr())
+    } as usize;
+    let mut ws = AlignedWorkspace::new(need.max(1));
+    let mut lines = vec![0u8; shlosilo::ffi::c_abi::REVIEW_LINES_BUF];
+    let mut used = 0xDEAD_BEEF;
+    let mut count = 0xDEAD_BEEF;
+    let mut flags = 0xDEAD_BEEF;
+    let mut in_out = 0xDEAD_BEEF;
+    let mut break_mask = 0xDEAD_BEEF_DEAD_BEEF;
+    let mut review = core::ptr::null_mut();
+    let rc = unsafe {
+        shlosilo_review_open_ffi(
+            session,
+            request,
+            request_len,
+            context,
+            [0x37u8; 32].as_ptr(),
+            13,
+            ws.as_mut_slice().as_mut_ptr(),
+            ws.len() as u32,
+            lines.as_mut_ptr(),
+            lines.len() as u32,
+            &mut used,
+            &mut count,
+            &mut flags,
+            &mut in_out,
+            &mut break_mask,
+            &mut review,
+        )
+    };
+    if !review.is_null() {
+        // SAFETY: the handle was issued into this function's live workspace.
+        unsafe { shlosilo::ffi::rng_source::shlosilo_review_close_ffi(&mut review) };
+    }
+    (rc, used)
 }
 
 /// Deprecated typed entry wrapper: allocates the sign workspace per contract
@@ -291,42 +373,55 @@ fn typed_entry_output_unchanged_vs_business_path() {
 #[test]
 fn session_sign_null_session_rejected() {
     let payload = eth_fixture_payload();
-    let mut out = [0u8; 512];
-    let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
+    let context = eth_context_ffi();
+    let need = unsafe {
+        shlosilo::ffi::rng_source::shlosilo_review_handle_ws_len(
+            context.type_tag.cast::<core::ffi::c_char>(),
+        )
+    } as usize;
+    let mut ws = AlignedWorkspace::new(need.max(1));
+    let mut lines = vec![0u8; shlosilo::ffi::c_abi::REVIEW_LINES_BUF];
+    let mut actual: u32 = 0xDEAD_BEEF;
+    let mut count = 0xDEAD_BEEF;
+    let mut flags = 0xDEAD_BEEF;
+    let mut in_out = 0xDEAD_BEEF;
+    let mut break_mask = 0xDEAD_BEEF_DEAD_BEEF;
+    let mut review = core::ptr::null_mut();
     let rc = unsafe {
-        shlosilo_sign_session_ffi(
+        shlosilo_review_open_ffi(
             core::ptr::null(),
-            c"eth-sign-request".as_ptr(),
             payload.as_ptr(),
             payload.len() as u32,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
+            &context,
+            [0x37u8; 32].as_ptr(),
+            13,
+            ws.as_mut_slice().as_mut_ptr(),
+            ws.len() as u32,
+            lines.as_mut_ptr(),
+            lines.len() as u32,
             &mut actual,
-            ws.as_mut_ptr(),
-            need,
-            core::ptr::null(),
-            0,
+            &mut count,
+            &mut flags,
+            &mut in_out,
+            &mut break_mask,
+            &mut review,
         )
     };
     assert_eq!(rc, ERR_NULL_POINTER, "NULL session must be rejected");
     assert_eq!(actual, 0, "failure path must zero actual_len");
+    assert!(
+        review.is_null(),
+        "a rejected review must not publish a handle"
+    );
 }
 
 #[test]
 fn session_sign_ws_probe_reports_requirement() {
-    let payload = eth_fixture_payload();
     let mut out = [0u8; 512];
     let mut actual: u32 = 0;
     let rc = unsafe {
-        shlosilo_sign_session_ffi(
-            core::ptr::null(), // probe must return BEFORE the session null-check
-            c"eth-sign-request".as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
+        shlosilo_sign_prepared_ffi(
+            core::ptr::null_mut(),
             core::ptr::null(),
             0,
             out.as_mut_ptr(),
@@ -334,7 +429,7 @@ fn session_sign_ws_probe_reports_requirement() {
             &mut actual,
             core::ptr::null_mut(), // ws == NULL: pure probe
             0,
-            core::ptr::null(),
+            core::ptr::null_mut(),
             0,
         )
     };
@@ -348,107 +443,98 @@ fn session_sign_ws_probe_reports_requirement() {
 
 //-- 5. Negative probes (M2): buffers / pointers / entropy misuse — error codes, never UB --
 
-/// Undersized output buffer → BufferTooSmall, `actual_len` zeroed (Gate4 #2:
+/// Undersized output buffer → OutputPolicy, `actual_len` zeroed (Gate4 #2:
 /// zero on every failure path — a partial write is never reported as success).
 ///
-/// `chain-eth`-gated: the output-size verdict is only reached *after* the type
-/// dispatch, so on a face without that chain the entry answers -10 first — the
-/// documented order, not a buffer-code regression.
+/// `chain-eth`-gated: the fixture and prepared attempt use the ETH review face.
 #[cfg(feature = "chain-eth")]
 #[test]
 fn session_sign_output_buf_too_small_reports_buffer_too_small() {
     let payload = eth_fixture_payload();
-    let mut slot_mem = MaybeUninit::<KeySession>::uninit();
-    let handle = place_session(&mut slot_mem, &FIXTURE_ENTROPY);
-    let mut out = [0u8; 8]; // ≪ ETH signature output
+    let session = KeySession::from_entropy(&FIXTURE_ENTROPY, b"").expect("session");
+    let mut review = open_eth_review(&session, &payload);
+    assert_eq!(review.requirement(), 0);
+    let mut attempt = AttemptHandle::prepare(&mut review, None).expect("attempt prepares");
+    let mut out = [0u8; 8]; // ≪ the frozen signed-artifact budget
     let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
-    let rc = unsafe {
-        shlosilo_sign_session_ffi(
-            handle,
-            c"eth-sign-request".as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws.as_mut_ptr(),
-            need,
-            core::ptr::null(),
-            0,
-        )
-    };
+    let need = shlosilo_sign_ws_len() as usize;
+    let mut ws = AlignedWorkspace::new(need);
+    let mut scratch =
+        AlignedWorkspace::new(shlosilo::ffi::c_abi::shlosilo_sign_scratch_len() as usize);
+    let rc = sign_prepared_with_buffers(
+        &mut attempt,
+        &[],
+        &mut out,
+        &mut actual,
+        Some(ws.as_mut_slice()),
+        Some(scratch.as_mut_slice()),
+    );
     assert_eq!(
-        rc, ERR_BUFFER_TOO_SMALL,
-        "undersized output buffer must report BufferTooSmall"
+        rc, ERR_OUTPUT_POLICY,
+        "undersized output buffer must report OutputPolicy"
     );
     assert_eq!(actual, 0, "failure path must zero actual_len");
-
-    let mut slot = handle;
-    assert_eq!(unsafe { shlosilo_session_free_ffi(&mut slot) }, OK);
+    assert!(
+        !attempt.as_ptr().is_null(),
+        "preflight refusal keeps the attempt"
+    );
+    assert_eq!(attempt.close(), 0);
 }
 
-/// NULL required args (type_name / payload / output_buf) → ERR_NULL_POINTER,
+/// NULL required args (context / payload / output_buf) → ERR_NULL_POINTER,
 /// `actual_len` zeroed. The session handle may be NULL first (excluded in the
 /// entry prologue), so each case is probed with a live session.
 #[test]
 fn session_sign_null_required_args_rejected() {
     let payload = eth_fixture_payload();
-    let mut slot_mem = MaybeUninit::<KeySession>::uninit();
-    let handle = place_session(&mut slot_mem, &FIXTURE_ENTROPY);
-    let mut out = [0u8; 512];
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize];
+    let session = KeySession::from_entropy(&FIXTURE_ENTROPY, b"").expect("session");
+    let context = eth_context_ffi();
 
-    let cases: [(*const u8, *const u8, *mut u8); 3] = [
-        // (type_name, payload, output_buf)
-        (core::ptr::null(), payload.as_ptr(), out.as_mut_ptr()),
-        (
-            c"eth-sign-request".as_ptr().cast(),
-            core::ptr::null(),
-            out.as_mut_ptr(),
-        ),
-        (
-            c"eth-sign-request".as_ptr().cast(),
+    let (rc, actual) = unsafe {
+        review_open_null_arg_probe(
+            &session,
             payload.as_ptr(),
-            core::ptr::null_mut(),
-        ),
-    ];
-    for (i, (type_name, pl, ob)) in cases.into_iter().enumerate() {
-        let mut actual: u32 = 0;
-        let rc = unsafe {
-            shlosilo_sign_session_ffi(
-                handle,
-                type_name.cast(),
-                pl,
-                if pl.is_null() {
-                    0
-                } else {
-                    payload.len() as u32
-                },
-                core::ptr::null(),
-                0,
-                ob,
-                out.len() as u32,
-                &mut actual,
-                ws.as_mut_ptr(),
-                need,
-                core::ptr::null(),
-                0,
-            )
-        };
-        assert_eq!(
-            rc, ERR_NULL_POINTER,
-            "case {i}: NULL required arg must be rejected"
-        );
-        assert_eq!(actual, 0, "case {i}: failure path must zero actual_len");
-    }
+            payload.len() as u32,
+            core::ptr::null(),
+        )
+    };
+    assert_eq!(
+        rc, ERR_NULL_POINTER,
+        "case 0: NULL context must be rejected"
+    );
+    assert_eq!(actual, 0, "case 0: failure path must zero actual_len");
 
-    let mut slot = handle;
-    assert_eq!(unsafe { shlosilo_session_free_ffi(&mut slot) }, OK);
+    let (rc, actual) =
+        unsafe { review_open_null_arg_probe(&session, core::ptr::null(), 0, &context) };
+    assert_eq!(
+        rc, ERR_NULL_POINTER,
+        "case 1: NULL payload must be rejected"
+    );
+    assert_eq!(actual, 0, "case 1: failure path must zero actual_len");
+
+    let mut out = [0u8; 512];
+    let mut actual: u32 = 0;
+    let need = shlosilo_sign_ws_len() as usize;
+    let mut ws = AlignedWorkspace::new(need);
+    let rc = unsafe {
+        shlosilo_sign_prepared_ffi(
+            core::ptr::null_mut(),
+            core::ptr::null(),
+            0,
+            core::ptr::null_mut(),
+            out.len() as u32,
+            &mut actual,
+            ws.as_mut_slice().as_mut_ptr(),
+            need as u32,
+            core::ptr::null_mut(),
+            0,
+        )
+    };
+    assert_eq!(
+        rc, ERR_NULL_POINTER,
+        "case 2: NULL output buffer must be rejected"
+    );
+    assert_eq!(actual, 0, "case 2: failure path must zero actual_len");
 }
 
 /// ws under-capacity → BufferTooSmall AND `actual_len` reports the required
@@ -456,27 +542,21 @@ fn session_sign_null_required_args_rejected() {
 /// the caller needs the number to resize).
 #[test]
 fn session_sign_ws_under_capacity_reports_requirement() {
-    let payload = eth_fixture_payload();
-    let mut slot_mem = MaybeUninit::<KeySession>::uninit();
-    let handle = place_session(&mut slot_mem, &FIXTURE_ENTROPY);
     let mut out = [0u8; 512];
     let mut actual: u32 = 0;
-    let need = shlosilo_sign_ws_len();
-    let mut ws = std::vec![0u8; need as usize - 1]; // one byte short
+    let need = shlosilo_sign_ws_len() as usize;
+    let mut ws = AlignedWorkspace::new(need - 1); // one byte short
     let rc = unsafe {
-        shlosilo_sign_session_ffi(
-            handle,
-            c"eth-sign-request".as_ptr(),
-            payload.as_ptr(),
-            payload.len() as u32,
+        shlosilo_sign_prepared_ffi(
+            core::ptr::null_mut(),
             core::ptr::null(),
             0,
             out.as_mut_ptr(),
             out.len() as u32,
             &mut actual,
-            ws.as_mut_ptr(),
-            need - 1,
-            core::ptr::null(),
+            ws.as_mut_slice().as_mut_ptr(),
+            (need - 1) as u32,
+            core::ptr::null_mut(),
             0,
         )
     };
@@ -486,9 +566,6 @@ fn session_sign_ws_under_capacity_reports_requirement() {
         shlosilo_sign_ws_len(),
         "under-capacity ws must report the required length (documented exception)"
     );
-
-    let mut slot = handle;
-    assert_eq!(unsafe { shlosilo_session_free_ffi(&mut slot) }, OK);
 }
 
 /// §B.5 XMR entropy misuse guard through the SESSION path: an XMR sign request

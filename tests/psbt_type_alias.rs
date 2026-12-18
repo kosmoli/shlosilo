@@ -26,10 +26,15 @@
 // API it uses does not exist.
 #![cfg(feature = "chain-btc")]
 
+mod common;
+
+use common::rng_ffi::*;
 use sha2::{Digest, Sha256};
-use shlosilo::business::sign::{carve_sign_ws, sign_with_entropy_ws, SignInput};
+use shlosilo::network::Network;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::tx::tx_normalize;
 use shlosilo::types::chain_kind::ChainKind;
+use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
 
 /// A real Sparrow signet PSBT (single P2WPKH input) keyed to the project seed.
@@ -41,6 +46,7 @@ const PSBT: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
 const SMALL_PSBT: &[u8] = include_bytes!("fixtures/keystone_p2tr_keypath_288b.psbt");
 
 const SEED_HEX: &str = "d25e113e8f7be9936d67de81eb4d4bb94788b48b39f815f48f79dc029feddc918d07f5ac8ffbfb86514c4a0824ad187c5f6fc8b7c43b29356380aaeabc0267dc";
+const ENTROPY_HEX: &str = "f284fb6ca9f4d5835455be65e4b22916";
 
 const PRODUCT_TASK_C: &str = include_str!("../flux/forgebox/src/tasks/product_task.c");
 
@@ -63,26 +69,39 @@ fn seed() -> [u8; 64] {
     out
 }
 
-/// Sign `payload` through the device entry with a real workspace carve.
-fn device_sign(tag: UrTypeTag, payload: &[u8]) -> Vec<u8> {
-    let ws_need = shlosilo::business::sign::SignWsLayout::compute().total;
-    let mut ws_bytes = vec![0u8; ws_need];
-    let mut ws = carve_sign_ws(&mut ws_bytes).expect("workspace carve");
-    let s = seed();
-    let mut out = vec![0u8; payload.len() + 1024];
-    let n = sign_with_entropy_ws(
-        SignInput::Seed { seed: &s },
-        tag,
-        payload,
-        &[],
-        &[],
-        Some(&mut ws),
-        None,
-        &mut out,
-    )
-    .expect("signing must succeed under both names");
-    out.truncate(n);
+fn entropy() -> [u8; 16] {
+    let v = hex_decode(ENTROPY_HEX);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&v);
     out
+}
+
+fn session() -> KeySession {
+    let session = KeySession::from_entropy(&entropy(), b"").expect("project KeySession");
+    assert_eq!(
+        session.seed().expose(),
+        &seed(),
+        "fixture seed must stay pinned"
+    );
+    session
+}
+
+/// Sign `payload` through review → prepare → sign with the fixture KeySession.
+fn device_sign(tag: UrTypeTag, payload: &[u8]) -> Vec<u8> {
+    let session = session();
+    let context = ReviewContext::new(tag.type_name(), Network::BitcoinTestnet as u8, 255, 1, None);
+    let mut review =
+        ReviewHandle::open(&session, payload, &context, SessionIdentity([0x61; 32]), 0)
+            .expect("review opens under both names");
+    assert_eq!(
+        review.requirement(),
+        0,
+        "the P2WPKH fixture is deterministic"
+    );
+    let mut attempt = AttemptHandle::prepare(&mut review, None).expect("attempt prepares");
+    let signed = sign_prepared(&mut attempt, &[]);
+    assert_eq!(signed.rc, 0, "signing must succeed under both names");
+    signed.bytes
 }
 
 /// Build the `psbt`-named URI for the same payload by re-typing an encoded one:
@@ -133,43 +152,27 @@ fn psbt_named_ur_decodes() {
 }
 
 /// The multipart path is what the device actually uses for a 12 KB PSBT: the C
-/// side hands the reassembled (type, payload) pair to the typed sign entry, so
-/// the name has to survive that entry too. The entry rejects unknown type names
-/// before anything else, so the discriminating fact is that `psbt` follows
-/// exactly the same path as `crypto-psbt`.
+/// side hands the reassembled (type, payload) pair to the handle-backed typed
+/// review/sign path, so the name has to survive that path too. The review entry
+/// rejects unknown type names before anything else, so the discriminating fact
+/// is that `psbt` follows exactly the same path as `crypto-psbt`.
 #[test]
 fn typed_sign_entry_treats_both_names_alike() {
-    use core::ffi::c_uint;
-    use std::ffi::CString;
-
     fn call(tag: &str) -> i32 {
-        let tname = CString::new(tag).unwrap();
-        let idx: Vec<u16> = vec![0u16; 12]; // deliberately an invalid mnemonic
-        let passphrase: [u8; 0] = [];
-        let mut out = vec![0u8; PSBT.len() + 1024];
-        let mut actual: c_uint = 0;
-        let mut ws = vec![0u8; shlosilo::ffi::c_abi::shlosilo_sign_ws_len() as usize];
-        unsafe {
-            shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi(
-                tname.as_ptr(),
-                PSBT.as_ptr(),
-                PSBT.len() as c_uint,
-                idx.as_ptr(),
-                12,
-                passphrase.as_ptr(),
-                0,
-                0,
-                core::ptr::null(),
-                0,
-                out.as_mut_ptr(),
-                out.len() as c_uint,
-                &mut actual,
-                ws.as_mut_ptr(),
-                ws.len() as c_uint,
-                core::ptr::null_mut(),
-                0,
-            )
-        }
+        let session = session();
+        let context = ReviewContext::new(tag, Network::BitcoinTestnet as u8, 255, 1, None);
+        let mut review =
+            match ReviewHandle::open(&session, PSBT, &context, SessionIdentity([0x62; 32]), 0) {
+                Ok(review) => review,
+                Err(rc) => return rc,
+            };
+        assert_eq!(
+            review.requirement(),
+            0,
+            "the P2WPKH fixture is deterministic"
+        );
+        let mut attempt = AttemptHandle::prepare(&mut review, None).expect("attempt prepares");
+        sign_prepared(&mut attempt, &[]).rc
     }
 
     let rc_unknown = call("definitely-not-a-ur-type");

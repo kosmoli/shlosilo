@@ -14,7 +14,7 @@
 //!   -> (b) multipart 2-fragment animation frames   via shlosilo_ur_decode_feed/payload
 //!   -> byte-compare every payload against the raw container
 //!   -> pairing (business::xmr_pairing::process_output_export + the product
-//!      FFI face shlosilo_xmr_pairing_ffi) on each payload
+//!      FFI face shlosilo_xmr_pairing_prepared_ffi) on each payload
 //!   -> failure-mode bisect probes (multipart-into-single-frame exit,
 //!      CBOR byte-string wrapping, oversize single-frame) to see which layer
 //!      produces the device's exact -21.
@@ -23,6 +23,9 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+mod common;
+
+use common::rng_ffi::*;
 use rand_chacha::rand_core::SeedableRng as _;
 use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len, process_output_export};
 use shlosilo::chain::xmr::key_image_export::{
@@ -35,6 +38,7 @@ use shlosilo::ffi::c_abi::r3::{
     shlosilo_ur_decode_uri_ffi,
 };
 use shlosilo::ffi::error_code::to_ffi_code;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::ur::ur_multipart::UrMultipartEncoder;
 
 fn hex(bytes: &[u8]) -> String {
@@ -370,17 +374,17 @@ fn ur_layer_xmr_output_full_chain() {
     println!("    summary: raw={ok_raw} formA={ok_a} formB={ok_b}");
 
     // ── product FFI face end-to-end with a UR-derived payload ─────────────
-    println!("==== PRODUCT FFI (shlosilo_xmr_pairing_ffi) with UR-derived payload");
+    println!("==== PRODUCT FFI (shlosilo_xmr_pairing_prepared_ffi) with UR-derived payload");
     {
         use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
         use curve25519_dalek::scalar::Scalar;
         use rand_chacha::rand_core::SeedableRng as _;
         use shlosilo::chain::xmr::key_image_export::encrypt_export_payload_into;
         use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
-        use shlosilo::ffi::c_abi::r3::shlosilo_xmr_pairing_ffi;
         use shlosilo::types::key_session::KeySession;
 
         let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();
+        let session_id = SessionIdentity([0x44; 32]);
         let ks = session.monero();
         let v = *ks.view_sk.expose();
         let s = *ks.spend_sk.expose();
@@ -447,28 +451,16 @@ fn ur_layer_xmr_output_full_chain() {
                 p
             }),
         ] {
-            let entropy = [7u8; 32];
-            let mut out = vec![0u8; 8192];
-            let mut ws = vec![0u8; pairing_ws_len()];
-            let mut actual: core::ffi::c_uint = 0;
-            let rc = unsafe {
-                shlosilo_xmr_pairing_ffi(
-                    &session,
-                    payload.as_ptr(),
-                    payload.len() as core::ffi::c_uint,
-                    entropy.as_ptr(),
-                    entropy.len() as core::ffi::c_uint,
-                    out.as_mut_ptr(),
-                    out.len() as core::ffi::c_uint,
-                    &mut actual,
-                    ws.as_mut_ptr(),
-                    ws.len() as core::ffi::c_uint,
-                    core::ptr::null_mut(),
-                    0,
-                    core::ptr::null_mut(),
-                )
-            };
-            println!("    xmr_pairing_ffi[{label}]: rc={rc} out_len={}", actual);
+            let expected = pairing_attempt_id(&payload, session_id, 0);
+            let mut source = SourceHandle::open(EntropyScript::from_roots([[7u8; 32]]))
+                .expect("entropy source opens");
+            let mut entropy = source.acquire(&expected).expect("request entropy acquires");
+            let paired = pair_prepared(&session, &payload, session_id, 0, expected, &mut entropy);
+            println!(
+                "    xmr_pairing_prepared_ffi[{label}]: rc={} out_len={}",
+                paired.rc, paired.len
+            );
+            assert_eq!(source.close(), 0, "entropy source closes");
         }
     }
 

@@ -12,14 +12,16 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+mod common;
+
+use common::rng_ffi::*;
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
 use rand_chacha::rand_core::SeedableRng as _;
-use shlosilo::business::xmr_pairing::pairing_ws_len;
 use shlosilo::chain::xmr::key_image_export::encrypt_export_payload_into;
 use shlosilo::chain::xmr::key_image_export::OUTPUT_EXPORT_MAGIC;
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
-use shlosilo::ffi::c_abi::r3::shlosilo_xmr_pairing_ffi;
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::types::key_session::KeySession;
 
 fn point(sk: &[u8; 32]) -> [u8; 32] {
@@ -105,27 +107,33 @@ fn build_request(n: usize) -> (KeySession, Vec<u8>, [u8; 32]) {
 }
 
 fn run_pairing(session: &KeySession, req: &[u8], entropy: &[u8; 32]) -> i32 {
-    let ws_len = pairing_ws_len();
-    let mut ws = vec![0u8; ws_len as usize];
-    let mut out = vec![0u8; 16384];
-    let mut actual: u32 = 0;
-    unsafe {
-        shlosilo_xmr_pairing_ffi(
-            session,
-            req.as_ptr(),
-            req.len() as core::ffi::c_uint,
-            entropy.as_ptr(),
-            entropy.len() as core::ffi::c_uint,
-            out.as_mut_ptr(),
-            out.len() as core::ffi::c_uint,
-            &mut actual,
-            ws.as_mut_ptr(),
-            ws.len() as core::ffi::c_uint,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null_mut(),
-        )
-    }
+    use shlosilo::business::xmr_pairing::pairing_ws_len;
+    use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
+    let session_id = SessionIdentity([0x31; 32]);
+    let expected = pairing_attempt_id(req, session_id, 0);
+    let mut source =
+        SourceHandle::open(EntropyScript::from_roots([*entropy])).expect("entropy source opens");
+    let mut request_entropy = source.acquire(&expected).expect("request entropy acquires");
+    let mut out = vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+    let mut workspace = AlignedWorkspace::new(pairing_ws_len());
+    let mut actual = 0u32;
+    let mut records_len = 0u32;
+    let rc = pair_prepared_with_buffers(
+        session,
+        req,
+        session_id,
+        0,
+        expected,
+        &mut request_entropy,
+        &mut out,
+        &mut actual,
+        Some(workspace.as_mut_slice()),
+        &mut [],
+        &mut records_len,
+    );
+    assert_eq!(source.close(), 0, "entropy source closes");
+    rc
 }
 
 /// The live 2026-10-29 case: 38 records must pair (RED until the cap moves).

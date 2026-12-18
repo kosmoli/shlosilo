@@ -13,7 +13,7 @@
 //!   (b) `ExportedTransferDetails::from_bytes` — epee parse (field dump below)
 //!   (c) pk1/pk2 ownership check
 //!   (d) per-output key image derivation
-//! plus the product FFI face `shlosilo_xmr_pairing_ffi` end-to-end. Any segment
+//! plus the product FFI face `shlosilo_xmr_pairing_prepared_ffi` end-to-end. Any segment
 //! over [`HANG_LIMIT`] is treated as the hang reproducing on host; the run
 //! reports which segment it stopped in.
 //!
@@ -25,6 +25,9 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+mod common;
+
+use common::rng_ffi::*;
 use std::time::{Duration, Instant};
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
@@ -39,6 +42,7 @@ use shlosilo::chain::xmr::output_export::{
     KEY_IMAGE_RECORD_LEN,
 };
 use shlosilo::chain::xmr::subaddress::{calc_output_key_offset, hash_to_scalar};
+use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_multipart::UrMultipartDecoder;
 
@@ -567,7 +571,7 @@ fn cake_real_container_prologue_staged_timed() {
 #[test]
 fn cake_real_container_product_entry_ffi() {
     use shlosilo::business::xmr_pairing::pairing_ws_len;
-    use shlosilo::ffi::c_abi::r3::shlosilo_xmr_pairing_ffi;
+    use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
 
     let session = disk_session();
     let keys = session.monero();
@@ -576,29 +580,36 @@ fn cake_real_container_product_entry_ffi() {
     assert_eq!(hex(&view_sk), KNOWN_VIEW_SK, "derivation-chain guard");
 
     let container = real_container();
-    let entropy = [0x5Au8; 32]; // §B.5 signing-randomness stream
-    let mut out = vec![0u8; 8192];
-    let mut ws = vec![0u8; pairing_ws_len()];
-    let mut actual: core::ffi::c_uint = 0;
+    let session_id = SessionIdentity([0x43; 32]);
+    let expected = pairing_attempt_id(&container, session_id, 0);
+    let mut source =
+        SourceHandle::open(EntropyScript::from_roots([[0x5a; 32]])).expect("entropy source opens");
+    let mut entropy = source.acquire(&expected).expect("request entropy acquires");
+    let mut out = vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+    let mut workspace = AlignedWorkspace::new(pairing_ws_len());
+    let mut actual = 0u32;
+    let mut records_len = 0u32;
 
-    let (rc, dt) = timed("FFI shlosilo_xmr_pairing_ffi (whole chain)", || unsafe {
-        shlosilo_xmr_pairing_ffi(
-            &session,
-            container.as_ptr(),
-            container.len() as core::ffi::c_uint,
-            entropy.as_ptr(),
-            entropy.len() as core::ffi::c_uint,
-            out.as_mut_ptr(),
-            out.len() as core::ffi::c_uint,
-            &mut actual,
-            ws.as_mut_ptr(),
-            ws.len() as core::ffi::c_uint,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null_mut(),
-        )
-    });
-    println!("  rc={rc}  response len={}  total={dt:?}", actual);
+    let (rc, dt) = timed(
+        "FFI shlosilo_xmr_pairing_prepared_ffi (whole chain)",
+        || {
+            pair_prepared_with_buffers(
+                &session,
+                &container,
+                session_id,
+                0,
+                expected,
+                &mut entropy,
+                &mut out,
+                &mut actual,
+                Some(workspace.as_mut_slice()),
+                &mut [],
+                &mut records_len,
+            )
+        },
+    );
+    println!("  rc={rc}  response len={actual}  total={dt:?}");
+    assert_eq!(source.close(), 0, "entropy source closes");
     assert_eq!(rc, 0, "product FFI must accept the REAL Cake container");
 
     // Response read-back + independent key image check against the staged

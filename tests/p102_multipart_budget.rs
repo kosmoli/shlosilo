@@ -11,6 +11,9 @@
 //! fragment-count-message consistency) is covered at the ur_multipart::tests unit level.
 #![cfg(feature = "alloc-fallback")]
 
+mod common;
+
+use common::rng_ffi::*;
 use shlosilo::ur::ur_multipart::{UrMultipartDecoder, MULTIPART_PAYLOAD_MAX_LEN};
 
 /// Legal multipart roundtrip smoke (budget tightening must not break legal paths)
@@ -57,37 +60,69 @@ fn p102_encoder_over_budget_rejected() {
     );
 }
 
-/// FFI typed sign payload budget (the FFI exit of the same decoder-side budget)
+/// FFI review-open payload budget (the FFI exit of the same decoder-side budget)
 #[test]
 fn p102_typed_sign_over_budget_rejected() {
-    use shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi;
-    let big = std::vec![0u8; MULTIPART_PAYLOAD_MAX_LEN + 1];
-    let idx: [u16; 12] = [0; 12];
-    let mut out = [0u8; 64];
-    let mut actual: u32 = 0;
-    let tname = c"crypto-psbt";
-    let mut ws_buf = vec![0u8; shlosilo::ffi::c_abi::shlosilo_sign_ws_len() as usize];
-    let rc = unsafe {
-        shlosilo_sign_typed_ffi(
-            tname.as_ptr(),
-            big.as_ptr(),
-            big.len() as u32,
-            idx.as_ptr(),
-            12,
-            core::ptr::null(),
-            0,
-            0,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws_buf.as_mut_ptr(),
-            shlosilo::ffi::c_abi::shlosilo_sign_ws_len(),
-            core::ptr::null_mut(),
-            0,
-        )
+    use shlosilo::ffi::c_abi::REVIEW_LINES_BUF;
+    use shlosilo::ffi::rng_source::{
+        shlosilo_review_close_ffi, shlosilo_review_handle_ws_len, shlosilo_review_open_ffi,
+        ShlosiloSigningRequestContext,
     };
+    use shlosilo::network::Network;
+    use shlosilo::rng::identity::SessionIdentity;
+    use shlosilo::types::key_session::KeySession;
+
+    let session = KeySession::from_entropy(&[0x11; 16], b"").expect("real KeySession");
+    let context = ReviewContext::new("crypto-psbt", Network::BitcoinMainnet as u8, 255, 1, None);
+    let ffi_context = ShlosiloSigningRequestContext {
+        type_tag: context.type_name().as_ptr().cast::<u8>(),
+        type_tag_len: context.type_name().to_bytes().len() as u32,
+        network_fallback: context.network_fallback,
+        tail_view: context.tail_view,
+        key_source_id: context.key_source_id,
+        account_id: core::ptr::null(),
+    };
+    let session_id = SessionIdentity([0x51; 32]);
+    // Call review_open directly so the historical out_used == 0 assertions stay
+    // observable; ReviewHandle::open intentionally owns that out-param.
+    let review = |payload: &[u8]| -> (i32, u32) {
+        let need = unsafe { shlosilo_review_handle_ws_len(context.type_name().as_ptr()) } as usize;
+        let mut workspace = AlignedWorkspace::new(need);
+        let mut lines = vec![0u8; REVIEW_LINES_BUF];
+        let mut used = 0u32;
+        let mut count = 0u32;
+        let mut flags = 0u32;
+        let mut in_out = 0u32;
+        let mut break_mask = 0u64;
+        let mut review = core::ptr::null_mut();
+        let rc = unsafe {
+            shlosilo_review_open_ffi(
+                &session,
+                payload.as_ptr(),
+                payload.len() as u32,
+                &ffi_context,
+                session_id.0.as_ptr(),
+                0,
+                workspace.as_mut_slice().as_mut_ptr(),
+                workspace.len() as u32,
+                lines.as_mut_ptr(),
+                lines.len() as u32,
+                &mut used,
+                &mut count,
+                &mut flags,
+                &mut in_out,
+                &mut break_mask,
+                &mut review,
+            )
+        };
+        if rc == 0 {
+            assert_eq!(unsafe { shlosilo_review_close_ffi(&mut review) }, 0);
+        }
+        (rc, used)
+    };
+
+    let big = std::vec![0u8; MULTIPART_PAYLOAD_MAX_LEN + 1];
+    let (rc, actual) = review(&big);
     // T1-14 (2026-11-19 audit, closed 2026-11-20): "rc != 0" cannot tell a budget rejection from a
     // content rejection - the payload here is zero-filled garbage, so several later checks would also
     // fail. The two shapes are now told apart by their codes: the oversized payload must be refused
@@ -101,30 +136,14 @@ fn p102_typed_sign_over_budget_rejected() {
     assert_eq!(actual, 0, "a refused call must not report a written length");
 
     let small = std::vec![0u8; 16];
-    let rc_small = unsafe {
-        shlosilo_sign_typed_ffi(
-            tname.as_ptr(),
-            small.as_ptr(),
-            small.len() as u32,
-            idx.as_ptr(),
-            12,
-            core::ptr::null(),
-            0,
-            0,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as u32,
-            &mut actual,
-            ws_buf.as_mut_ptr(),
-            shlosilo::ffi::c_abi::shlosilo_sign_ws_len(),
-            core::ptr::null_mut(),
-            0,
-        )
-    };
+    let (rc_small, actual_small) = review(&small);
     assert_ne!(
         rc_small, budget_code,
         "the in-budget control must fail for content reasons, not with the capacity code"
+    );
+    assert_eq!(
+        actual_small, 0,
+        "a content refusal must not report a written length"
     );
 }
 

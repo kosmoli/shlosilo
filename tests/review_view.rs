@@ -329,7 +329,7 @@ fn unsupported_types_are_rejected() {
 
 /// The pagination contract the carrier depends on, pinned through the FFI (that is
 /// what the C host calls, not the Rust API):
-///  - `shlosilo_review_ffi` reports a glue mask (line `i` must not open a page),
+///  - `shlosilo_review_open_ffi` reports a glue mask (line `i` must not open a page),
 ///  - `shlosilo_review_page_count` / `_page_span` turn (count, mask, rows) into the
 ///    page geometry,
 ///  - and no page ever *starts* on a glued line.
@@ -343,42 +343,26 @@ fn unsupported_types_are_rejected() {
 #[cfg(feature = "chain-eth")]
 #[test]
 fn review_ffi_reports_a_glue_mask_and_pages_with_it() {
+    use common::rng_ffi::{ReviewContext, ReviewHandle};
     use core::ffi::c_uint;
     use shlosilo::ffi::c_abi;
-    use std::ffi::CString;
+    use shlosilo::ffi::rng_source::shlosilo_review_handle_ws_len;
+    use shlosilo::rng::identity::SessionIdentity;
+    use shlosilo::types::key_session::KeySession;
 
     let decoded = shlosilo::ur::ur_decode::decode(ETH_SIGN_REQUEST_URI).expect("ur decode");
     let payload = decoded.as_ref().to_vec();
-    let ty = CString::new("eth-sign-request").unwrap();
-
-    let ws_need = c_abi::shlosilo_review_ws_len() as usize;
-    let mut ws = vec![0u8; ws_need];
-    let mut lines = [0u8; c_abi::REVIEW_LINES_BUF];
-    let mut used: c_uint = 0;
-    let mut count: c_uint = 0;
-    let mut flags: c_uint = 0;
-    let mut in_out: c_uint = 0;
-    let mut mask: u64 = 0;
-    let rc = unsafe {
-        c_abi::shlosilo_review_ffi(
-            ty.as_ptr(),
-            payload.as_ptr(),
-            payload.len() as c_uint,
-            1, // EthereumMainnet — the fixture's chain id
-            core::ptr::null(),
-            ws.as_mut_ptr(),
-            ws_need as c_uint,
-            lines.as_mut_ptr(),
-            lines.len() as c_uint,
-            &mut used,
-            &mut count,
-            &mut flags,
-            &mut in_out,
-            &mut mask,
-            core::ptr::null_mut(),
-        )
-    };
-    assert_eq!(rc, 0, "review must build");
+    let session = KeySession::from_entropy(&[0x11; 16], b"").expect("real review KeySession");
+    let context = ReviewContext::new("eth-sign-request", 1, 255, 1, None);
+    let need = unsafe { shlosilo_review_handle_ws_len(context.type_name().as_ptr()) };
+    assert!(need > 0, "ETH review must have a handle workspace");
+    // ReviewHandle allocates zeroed, 16-byte-aligned storage from the same
+    // runtime query and keeps the session/request/workspace live until close.
+    let mut review =
+        ReviewHandle::open(&session, &payload, &context, SessionIdentity([0x41; 32]), 0)
+            .expect("review open must build");
+    let count = review.count();
+    let mask = review.break_mask();
     assert!(count > 0);
     assert_ne!(mask, 0, "the ETH view has label/value pairs to glue");
 
@@ -408,100 +392,128 @@ fn review_ffi_reports_a_glue_mask_and_pages_with_it() {
         covered, count,
         "the pages must cover every line exactly once"
     );
+    assert_eq!(review.close(), 0, "review handle closes");
 }
 
 #[test]
 fn review_ffi_packs_lines_and_meta() {
+    use common::rng_ffi::{AlignedWorkspace, ReviewContext, ReviewHandle};
     use core::ffi::c_uint;
-    use shlosilo::ffi::c_abi;
-    use std::ffi::CString;
+    use shlosilo::ffi::rng_source::{
+        shlosilo_review_close_ffi, shlosilo_review_handle_ws_len, shlosilo_review_open_ffi,
+        ShlosiloSigningRequestContext,
+    };
+    use shlosilo::rng::identity::SessionIdentity;
+    use shlosilo::types::key_session::KeySession;
 
-    let ws_need = c_abi::shlosilo_review_ws_len() as usize;
+    let session = KeySession::from_entropy(&[0x11; 16], b"").expect("real review KeySession");
+    let context = ReviewContext::new("crypto-psbt", 1, 255, 1, None);
+    let need = unsafe { shlosilo_review_handle_ws_len(context.type_name().as_ptr()) } as usize;
     assert!(
-        ws_need >= 16 * 1024,
+        need >= 16 * 1024,
         "ws budget should include the 16KiB arena"
     );
 
-    // ws = NULL is a pure probe: it reports the length only and does no work.
-    let mut probe: c_uint = 0;
-    let ty = CString::new("crypto-psbt").unwrap();
-    let rc = unsafe {
-        c_abi::shlosilo_review_ffi(
-            ty.as_ptr(),
-            SPARROW_PSBT.as_ptr(),
-            SPARROW_PSBT.len() as c_uint,
-            1, // testnet
-            core::ptr::null(),
-            core::ptr::null_mut(),
-            0,
-            [0u8; 16].as_mut_ptr(),
-            0,
-            &mut probe,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        )
-    };
-    assert_eq!(rc, 0);
-    assert_eq!(
-        probe as usize, ws_need,
-        "probe ws requirement should match the query"
-    );
+    let mut arena = [0u8; ARENA];
+    let mut recs = [KvRec::EMPTY; RECS];
+    let expected = review::build(
+        UrTypeTag::CryptoPsbt,
+        SPARROW_PSBT,
+        Network::BitcoinTestnet,
+        None,
+        &mut arena,
+        &mut recs,
+        &mut typed_data_ws(),
+    )
+    .expect("the Rust BTC review builds");
+    // ReviewHandle uses the runtime handle-workspace query, zero-initialized
+    // 16-byte-aligned storage, and keeps all borrowed inputs live until close.
+    let mut review = ReviewHandle::open(
+        &session,
+        SPARROW_PSBT,
+        &context,
+        SessionIdentity([0x42; 32]),
+        0,
+    )
+    .expect("review open must build");
 
-    // Real call
-    let mut ws = vec![0u8; ws_need];
-    let mut lines = [0u8; c_abi::REVIEW_LINES_BUF];
-    let mut used: c_uint = 0;
-    let mut count: c_uint = 0;
-    let mut flags: c_uint = 0;
-    let mut in_out: c_uint = 0;
-    let rc = unsafe {
-        c_abi::shlosilo_review_ffi(
-            ty.as_ptr(),
-            SPARROW_PSBT.as_ptr(),
-            SPARROW_PSBT.len() as c_uint,
-            1,
-            core::ptr::null(),
-            ws.as_mut_ptr(),
-            ws.len() as c_uint,
-            lines.as_mut_ptr(),
-            lines.len() as c_uint,
-            &mut used,
-            &mut count,
-            &mut flags,
-            &mut in_out,
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        )
-    };
-    assert_eq!(rc, 0, "review ffi should succeed");
-    assert!(count > 0);
     // NUL-separated blob: the number of split entries must equal count.
-    let blob = &lines[..used as usize];
+    let blob = review.lines();
     let parts: Vec<&[u8]> = blob.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
     assert_eq!(
         parts.len(),
-        count as usize,
+        review.count() as usize,
         "line count does not match the blob"
     );
+    let actual: Vec<String> = parts
+        .iter()
+        .map(|part| String::from_utf8((*part).to_vec()).expect("FFI lines are UTF-8"))
+        .collect();
+    assert_eq!(
+        actual,
+        lines(&expected),
+        "FFI lines must match the Rust view"
+    );
+    let expected_used: usize = expected
+        .lines()
+        .iter()
+        .map(|line| line.as_str().len() + 1)
+        .sum();
+    assert_eq!(
+        review.used() as usize,
+        expected_used,
+        "used must equal the exact NUL-separated line length"
+    );
+    assert_eq!(review.count() as usize, expected.lines().len());
+    assert_eq!(review.flags() as u16, expected.flags);
+    assert_eq!(
+        review.in_out(),
+        ((u32::from(expected.input_count) << 16) | u32::from(expected.output_count))
+    );
+    assert_eq!(review.break_mask(), expected.break_mask());
     assert_eq!(&parts[0], b"IN 1 / OUT 2");
-    assert_eq!(in_out >> 16, 1, "input count");
-    assert_eq!(in_out & 0xffff, 2, "output count");
-    assert!(flags & u32::from(flag::RBF) != 0, "flags should carry RBF");
+    assert_eq!(review.in_out() >> 16, 1, "input count");
+    assert_eq!(review.in_out() & 0xffff, 2, "output count");
+    assert!(
+        review.flags() & u32::from(flag::RBF) != 0,
+        "flags should carry RBF"
+    );
 
-    // An insufficient buffer must error out (no partial write).
+    // Reuse the successful metadata as the refusal sentinel, then prove the
+    // entry zeroes all four outputs and publishes no partial line bytes.
+    let mut used = review.used();
+    let mut count = review.count();
+    let mut flags = review.flags();
+    let mut in_out = review.in_out();
+    assert_eq!(review.close(), 0, "review handle closes");
+
+    let ffi_context = ShlosiloSigningRequestContext {
+        type_tag: context.type_name().as_ptr().cast::<u8>(),
+        type_tag_len: context.type_name().to_bytes().len() as c_uint,
+        network_fallback: context.network_fallback,
+        tail_view: context.tail_view,
+        key_source_id: context.key_source_id,
+        account_id: core::ptr::null(),
+    };
+    let mut workspace = AlignedWorkspace::new(need);
+    assert_eq!(
+        workspace.as_slice().as_ptr() as usize % 8,
+        0,
+        "review workspace must satisfy the handle alignment contract"
+    );
     let mut small = [0u8; 8];
+    let mut review_slot = core::ptr::null_mut();
+    let session_id = SessionIdentity([0x42; 32]);
     let rc = unsafe {
-        c_abi::shlosilo_review_ffi(
-            ty.as_ptr(),
+        shlosilo_review_open_ffi(
+            &session,
             SPARROW_PSBT.as_ptr(),
             SPARROW_PSBT.len() as c_uint,
-            1,
-            core::ptr::null(),
-            ws.as_mut_ptr(),
-            ws.len() as c_uint,
+            &ffi_context,
+            session_id.0.as_ptr(),
+            0,
+            workspace.as_mut_slice().as_mut_ptr(),
+            need as c_uint,
             small.as_mut_ptr(),
             small.len() as c_uint,
             &mut used,
@@ -509,9 +521,17 @@ fn review_ffi_packs_lines_and_meta() {
             &mut flags,
             &mut in_out,
             core::ptr::null_mut(),
-            core::ptr::null_mut(),
+            &mut review_slot,
         )
     };
+    if !review_slot.is_null() {
+        // Close an unexpected success before asserting the refusal contract.
+        let _ = unsafe { shlosilo_review_close_ffi(&mut review_slot) };
+    }
+    assert!(
+        review_slot.is_null(),
+        "refused open must not publish a handle"
+    );
     // T1-06 (2026-11-19 audit, closed 2026-11-20): the failing call reused the out-params from the
     // successful one, which is the best possible setup for catching a stale value - and then nothing was
     // read. The entry zeroes all four up front (write_actual_len(.., 0) in the prologue), so a refusal

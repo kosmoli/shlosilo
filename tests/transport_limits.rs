@@ -13,11 +13,22 @@
 //! 3. The Rust caps and the firmware constants must agree - a mismatch shows up
 //!    either as "collected but cannot buffer" or as a sign that succeeds into a
 //!    buffer the carousel cannot carry.
-//! 4. The outbound budget gate accepts the signed-artifact buffer and refuses one
-//!    byte more without writing partial output.
+//! 4. The outbound output-policy gate enforces a minimum signed-artifact
+//!    capacity; larger caller buffers are accepted and clamped to that budget.
 
-use core::ffi::c_uint;
-use std::ffi::CString;
+#[cfg(all(
+    feature = "chain-eth",
+    feature = "alloc-fallback",
+    feature = "prim-scalar-reduce"
+))]
+mod common;
+
+#[cfg(all(
+    feature = "chain-eth",
+    feature = "alloc-fallback",
+    feature = "prim-scalar-reduce"
+))]
+use common::rng_ffi::*;
 
 use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::ur::ur_multipart::{UrMultipartDecoder, UrMultipartEncoder};
@@ -26,59 +37,6 @@ const PRODUCT_TASK_C: &str = include_str!("../flux/forgebox/src/tasks/product_ta
 
 const INBOUND: usize = 256 * 240;
 const OUTBOUND: usize = shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
-
-fn hex_decode(s: &str) -> Vec<u8> {
-    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    clean
-        .chunks(2)
-        .map(|p| {
-            let hi = (p[0] as char).to_digit(16).unwrap();
-            let lo = (p[1] as char).to_digit(16).unwrap();
-            ((hi << 4) | lo) as u8
-        })
-        .collect()
-}
-
-/// Call the typed sign entry with a caller buffer of `out_len` bytes.
-/// The mnemonic is deliberately invalid, so the call stops right after the
-/// buffer-budget gate - which is the thing under test.
-fn typed_sign_with_buffer(out_len: usize) -> (i32, c_uint) {
-    // A minimal, well-formed request: the fixture only has to be large enough to
-    // exist, since the budget check precedes parsing.
-    let payload = hex_decode(
-        "70736274ff01005e02000000013aee4d6b51da574900e56d173041115bd1e1d01d4697a845784cf716a10c9806\
-         0000000000ffffffff0100190000000000002251202258f2d4637b2ca3fd27614868b33dee1a242b42582d5474\
-         f51730005fa99ce800000000",
-    );
-    let tname = CString::new("crypto-psbt").unwrap();
-    let idx: Vec<u16> = vec![0u16; 12];
-    let passphrase: [u8; 0] = [];
-    let mut out = vec![0u8; out_len];
-    let mut actual: c_uint = 0;
-    let mut ws = vec![0u8; shlosilo::ffi::c_abi::shlosilo_sign_ws_len() as usize];
-    let rc = unsafe {
-        shlosilo::ffi::c_abi::r3::shlosilo_sign_typed_ffi(
-            tname.as_ptr(),
-            payload.as_ptr(),
-            payload.len() as c_uint,
-            idx.as_ptr(),
-            12,
-            passphrase.as_ptr(),
-            0,
-            0,
-            core::ptr::null(),
-            0,
-            out.as_mut_ptr(),
-            out.len() as c_uint,
-            &mut actual,
-            ws.as_mut_ptr(),
-            ws.len() as c_uint,
-            core::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc, actual)
-}
 
 /// 1. The inbound cap is the slot-derived one, and the firmware agrees with it.
 #[test]
@@ -113,34 +71,140 @@ fn outbound_cap_is_64k_on_both_sides() {
     assert_eq!(OUTBOUND, shlosilo::limits::UR_PAYLOAD_MAX + 16 * 1024);
 }
 
-/// 3. The budget gate: a 64 KiB buffer reaches the mnemonic check (i.e. the
-///    budget accepted it), one byte more is refused as a buffer problem.
-#[test]
-fn outbound_budget_accepts_64k_and_refuses_more() {
-    let (rc_at, actual_at) = typed_sign_with_buffer(OUTBOUND);
-    let (rc_over, actual_over) = typed_sign_with_buffer(OUTBOUND + 1);
+/// Build one real deterministic ETH attempt for a minimum-cap policy case.
+#[cfg(all(
+    feature = "chain-eth",
+    feature = "alloc-fallback",
+    feature = "prim-scalar-reduce"
+))]
+fn with_prepared_attempt(
+    f: impl FnOnce(&mut AttemptHandle<'_>, &mut AlignedWorkspace, &mut AlignedWorkspace),
+) {
+    let session =
+        shlosilo::types::key_session::KeySession::from_entropy(&[0x11; 16], b"").expect("session");
+    let payload = common::eth_lab::real_request_payload();
+    let context = ReviewContext::new("eth-sign-request", 1, 255, 1, None);
+    let mut review = ReviewHandle::open(
+        &session,
+        &payload,
+        &context,
+        shlosilo::rng::identity::SessionIdentity([0x39; 32]),
+        15,
+    )
+    .expect("ETH review opens");
+    assert_eq!(review.requirement(), 0);
+    let mut attempt =
+        AttemptHandle::prepare(&mut review, None).expect("deterministic attempt prepares");
+    let mut ws = AlignedWorkspace::new(shlosilo::ffi::c_abi::shlosilo_sign_ws_len() as usize);
+    let mut scratch =
+        AlignedWorkspace::new(shlosilo::ffi::c_abi::shlosilo_sign_scratch_len() as usize);
+    f(&mut attempt, &mut ws, &mut scratch);
+}
 
-    // Exact codes, not just "they differ": 64 KiB stops at the (deliberately
-    // invalid) mnemonic, i.e. it passed the budget gate, while one byte more is
-    // refused as a buffer problem.
-    assert_eq!(
-        rc_at,
-        shlosilo::error::ShlosiloErrorCode::InvalidMnemonic as i32,
-        "64 KiB must clear the buffer gate and fail on the placeholder mnemonic"
-    );
-    assert_eq!(
-        rc_over,
-        shlosilo::error::ShlosiloErrorCode::BufferTooSmall as i32,
-        "64 KiB + 1 must be refused by the budget gate"
-    );
-    assert_eq!(
-        actual_over, 0,
-        "a refused buffer must not report a length (zero-partial-state rule)"
-    );
-    assert_eq!(
-        actual_at, 0,
-        "nothing is written when the mnemonic is invalid: no partial output"
-    );
+/// 3. The frozen output policy rejects one byte below the signed-artifact
+///    budget, while the exact budget and larger caller buffers reach signing.
+#[cfg(all(
+    feature = "chain-eth",
+    feature = "alloc-fallback",
+    feature = "prim-scalar-reduce"
+))]
+#[test]
+fn outbound_budget_enforces_minimum_cap_and_accepts_larger_buffers() {
+    with_prepared_attempt(|attempt, ws, scratch| {
+        let mut out_under = vec![0xA5; OUTBOUND - 1];
+        let mut actual_under = 0xDEAD_BEEF;
+        let rc_under = sign_prepared_with_buffers(
+            attempt,
+            &[],
+            &mut out_under,
+            &mut actual_under,
+            Some(ws.as_mut_slice()),
+            Some(scratch.as_mut_slice()),
+        );
+        assert_eq!(
+            rc_under, ERR_OUTPUT_POLICY,
+            "one byte below the signed-artifact budget must be refused"
+        );
+        assert_eq!(
+            actual_under, 0,
+            "a refused buffer must not report a length (zero-partial-state rule)"
+        );
+        assert!(
+            out_under.iter().all(|byte| *byte == 0),
+            "a refused output must be fully sanitized"
+        );
+        assert!(
+            !attempt.as_ptr().is_null(),
+            "the pre-sign policy refusal must leave the attempt retryable"
+        );
+
+        // The exact minimum clears the policy gate and performs the real sign.
+        let mut out_at = vec![0xA5; OUTBOUND];
+        let mut actual_at = 0;
+        let rc_at = sign_prepared_with_buffers(
+            attempt,
+            &[],
+            &mut out_at,
+            &mut actual_at,
+            Some(ws.as_mut_slice()),
+            Some(scratch.as_mut_slice()),
+        );
+        assert_eq!(
+            rc_at, 0,
+            "the exact signed-artifact budget must sign the real ETH fixture"
+        );
+        assert!(
+            actual_at > 0,
+            "the exact signed-artifact budget must publish an artifact"
+        );
+        assert!(
+            out_at[..actual_at as usize]
+                .iter()
+                .any(|byte| *byte != 0xA5),
+            "the exact signed-artifact budget must write the signed artifact"
+        );
+        assert!(
+            attempt.as_ptr().is_null(),
+            "a successful sign must consume the attempt"
+        );
+    });
+
+    // A larger caller buffer is valid under the frozen minimum-cap policy. It
+    // reaches the same real signing path and is clamped to the artifact budget.
+    with_prepared_attempt(|attempt, ws, scratch| {
+        let mut out_above = vec![0xA5; OUTBOUND + 1];
+        let mut actual_above = 0;
+        let rc_above = sign_prepared_with_buffers(
+            attempt,
+            &[],
+            &mut out_above,
+            &mut actual_above,
+            Some(ws.as_mut_slice()),
+            Some(scratch.as_mut_slice()),
+        );
+        assert_eq!(
+            rc_above, 0,
+            "a buffer above the signed-artifact budget must sign the real ETH fixture"
+        );
+        assert!(
+            actual_above > 0,
+            "a larger caller buffer must publish an artifact"
+        );
+        assert!(
+            out_above[..actual_above as usize]
+                .iter()
+                .any(|byte| *byte != 0xA5),
+            "a larger caller buffer must write the signed artifact"
+        );
+        assert_eq!(
+            out_above[OUTBOUND], 0xA5,
+            "signing must not write beyond the signed-artifact budget"
+        );
+        assert!(
+            attempt.as_ptr().is_null(),
+            "a successful sign must consume the attempt"
+        );
+    });
 }
 
 /// 4. The decoder's own limit is what makes the inbound cap structural: a

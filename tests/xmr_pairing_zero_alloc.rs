@@ -1,8 +1,8 @@
 //! Z6 runtime receipt: the Cake pairing receive leg
-//! (`shlosilo_xmr_pairing_ffi`, the product face the forgebox staticlib
+//! (`shlosilo_xmr_pairing_prepared_ffi`, the product face the forgebox staticlib
 //! exports) performs ZERO heap allocations in steady state once the deploy
 //! shape is provided: caller workspace (`PairingWs`, incl. the CryptoNight
-//! key-derivation scratchpad) + caller entropy stream. Mirrors the
+//! key-derivation scratchpad) + caller-owned request-entropy handle. Mirrors the
 //! `xmr_sign_zero_alloc` instrument (counting `#[global_allocator]`, one
 //! warm-up call first to absorb lazy init, only the FFI call inside the
 //! measured window).
@@ -14,6 +14,9 @@
 // API it uses does not exist.
 #![cfg(feature = "chain-xmr")]
 
+mod common;
+
+use common::rng_ffi::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -56,13 +59,15 @@ fn pairing_ffi_zero_alloc() {
     use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
     use curve25519_dalek::scalar::Scalar;
     use rand_chacha::rand_core::SeedableRng as _;
+    use shlosilo::business::sign::WalletKiRecord;
     use shlosilo::business::xmr_pairing::pairing_ws_len;
     use shlosilo::chain::xmr::key_image_export::{
         encrypt_export_payload_into, KEY_IMAGE_EXPORT_MAGIC, OUTPUT_EXPORT_MAGIC,
     };
     use shlosilo::chain::xmr::output_export::KEY_IMAGE_RECORD_LEN;
     use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
-    use shlosilo::ffi::c_abi::r3::shlosilo_xmr_pairing_ffi;
+    use shlosilo::rng::identity::SessionIdentity;
+    use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
     use shlosilo::types::key_session::KeySession;
 
     fn point(sk: &[u8; 32]) -> [u8; 32] {
@@ -113,31 +118,50 @@ fn pairing_ffi_zero_alloc() {
     .unwrap();
     let req = &req_buf[..req_n];
 
-    let entropy = [7u8; 32];
-    let mut out = vec![0u8; 8192];
-    let mut ws = vec![0u8; pairing_ws_len()];
+    let session_id = SessionIdentity([0x5a; 32]);
+    let expected = pairing_attempt_id(req, session_id, 0);
+    let mut source = SourceHandle::open(EntropyScript::from_roots([[7u8; 32], [7u8; 32]]))
+        .expect("entropy source opens");
+    let mut probe_entropy = source.acquire(&expected).expect("probe entropy acquires");
+
+    // Every allocating input is constructed before the measured window. The
+    // low-level helper only forwards caller storage to the FFI.
+    let mut out = vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+    let mut warm_ws = AlignedWorkspace::new(pairing_ws_len());
+    let mut measured_ws = AlignedWorkspace::new(pairing_ws_len());
+    let mut records = vec![
+        WalletKiRecord {
+            transfer_idx: 0,
+            wallet_fp: [0; 8],
+            key_image: [0; 32],
+            out_pub: [0; 32],
+        };
+        shlosilo::limits::PAIRING_RECORDS_MAX
+    ];
+    let mut records_len = 0u32;
+    let mut actual = 0u32;
 
     // PURE PROBE: ws == NULL reports the workspace requirement.
-    let mut actual: core::ffi::c_uint = 0;
-    let rc = unsafe {
-        shlosilo_xmr_pairing_ffi(
-            &session,
-            req.as_ptr(),
-            req.len() as core::ffi::c_uint,
-            entropy.as_ptr(),
-            entropy.len() as core::ffi::c_uint,
-            out.as_mut_ptr(),
-            out.len() as core::ffi::c_uint,
-            &mut actual,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null_mut(),
-        )
-    };
+    let rc = pair_prepared_with_buffers(
+        &session,
+        req,
+        session_id,
+        0,
+        expected,
+        &mut probe_entropy,
+        &mut out,
+        &mut actual,
+        None,
+        &mut records,
+        &mut records_len,
+    );
     assert_eq!(rc, 0, "pure probe must succeed");
     assert_eq!(actual as usize, pairing_ws_len());
+    assert_eq!(records_len, 0, "pure probe must not publish records");
+    assert!(
+        !probe_entropy.as_ptr().is_null(),
+        "probe keeps entropy retryable"
+    );
 
     // Instrument self-check: the counter must observe a known allocation —
     // a broken MEASURING flag would otherwise make every receipt vacuous.
@@ -148,48 +172,52 @@ fn pairing_ffi_zero_alloc() {
     );
 
     // Warm-up (lazy init outside the measured window).
-    let rc = unsafe {
-        shlosilo_xmr_pairing_ffi(
-            &session,
-            req.as_ptr(),
-            req.len() as core::ffi::c_uint,
-            entropy.as_ptr(),
-            entropy.len() as core::ffi::c_uint,
-            out.as_mut_ptr(),
-            out.len() as core::ffi::c_uint,
-            &mut actual,
-            ws.as_mut_ptr(),
-            ws.len() as core::ffi::c_uint,
-            core::ptr::null_mut(),
-            0,
-            core::ptr::null_mut(),
-        )
-    };
+    let rc = pair_prepared_with_buffers(
+        &session,
+        req,
+        session_id,
+        0,
+        expected,
+        &mut probe_entropy,
+        &mut out,
+        &mut actual,
+        Some(warm_ws.as_mut_slice()),
+        &mut records,
+        &mut records_len,
+    );
     assert_eq!(rc, 0, "warm-up pairing call must succeed");
+    assert!(probe_entropy.as_ptr().is_null(), "warm-up consumes entropy");
 
-    // ── measured section: only the FFI call ─────────────────────────────────
-    let (rc, events) = measured(|| unsafe {
-        shlosilo_xmr_pairing_ffi(
+    // Acquisition is also outside the measured window; only the prepared
+    // pairing FFI call is measured.
+    let mut measured_entropy = source
+        .acquire(&expected)
+        .expect("measured entropy acquires");
+    let (rc, events) = measured(|| {
+        pair_prepared_with_buffers(
             &session,
-            req.as_ptr(),
-            req.len() as core::ffi::c_uint,
-            entropy.as_ptr(),
-            entropy.len() as core::ffi::c_uint,
-            out.as_mut_ptr(),
-            out.len() as core::ffi::c_uint,
-            &mut actual,
-            ws.as_mut_ptr(),
-            ws.len() as core::ffi::c_uint,
-            core::ptr::null_mut(),
+            req,
+            session_id,
             0,
-            core::ptr::null_mut(),
+            expected,
+            &mut measured_entropy,
+            &mut out,
+            &mut actual,
+            Some(measured_ws.as_mut_slice()),
+            &mut records,
+            &mut records_len,
         )
     });
     assert_eq!(rc, 0, "measured pairing call must succeed");
+    assert!(
+        measured_entropy.as_ptr().is_null(),
+        "measured call consumes entropy"
+    );
     assert_eq!(
         events, 0,
         "Z6: the pairing receive leg allocated {events} time(s)"
     );
+    assert_eq!(source.close(), 0, "entropy source closes");
 
     // Response container shape: 1 key-image record (no CN — length math only).
     let n = actual as usize;
@@ -198,4 +226,5 @@ fn pairing_ffi_zero_alloc() {
         KEY_IMAGE_EXPORT_MAGIC.len() + 140 + KEY_IMAGE_RECORD_LEN,
         "response must carry exactly one 96B key-image record"
     );
+    assert_eq!(records_len as usize, 1, "one retained key-image record");
 }
