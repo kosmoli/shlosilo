@@ -3,6 +3,8 @@
 #[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
 pub mod eth_lab;
 
+pub mod rng_ffi;
+
 #[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
 pub mod xmr_lab;
 
