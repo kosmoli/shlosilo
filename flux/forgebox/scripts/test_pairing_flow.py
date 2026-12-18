@@ -426,7 +426,7 @@ def static_checks() -> None:
         fail("pairing_run source open must use product_trng_fill")
     if len(split_args(acquire[0].args)) != 5 or compact(split_args(acquire[0].args)[1]) != compact(split_args(attempt_id[0].args)[4]):
         fail("pairing_run entropy must be bound to the derived attempt id")
-    if len(split_args(prepared[0].args)) != 16:
+    if len(split_args(prepared[0].args)) != 15:
         fail("prepared pairing call shape drifted")
     if count_identifier(pairing, "k_sign_idx12") or count_identifier(pairing, "g_fixture_sign_ok"):
         fail("pairing_run must never touch the fixture key")
@@ -458,7 +458,7 @@ def static_checks() -> None:
     if pairing_pos < 0 or fixture_pos >= 0:
         fail("scan_ur_hit lost pairing dispatch or retained the fixture sign path")
     gate_pos = hit.find("!ur_type_is_sign(g_ur_type)")
-    sign_pos = hit.find("sign_run(NULL, g_ur_type, g_ur_payload, plen)")
+    sign_pos = hit.find("sign_run(g_ur_type, g_ur_payload, plen)")
     if gate_pos < 0 or sign_pos < 0 or gate_pos > sign_pos:
         fail("single-frame session sign must gate through ur_type_is_sign BEFORE sign_run")
     if len(iter_calls(hit, "sign_run")) != 2:
@@ -498,11 +498,10 @@ def static_checks() -> None:
     print("  ok: beat 4 shows wallet-scannable signed replies on the QR page")
 
     for literal in (
-        '"scan with Cake"',
-        '"key images ready"',
-        '"computing key images"',
-        '"pairing: output received"',
-        '"keep scanning"',
+        "key images ready - scan with Cake",
+        "computing key images",
+        "pairing: output received",
+        "keep scanning",
     ):
         require_literal(literal, "beat copy")
     print("  ok: four-beat copy strings present")

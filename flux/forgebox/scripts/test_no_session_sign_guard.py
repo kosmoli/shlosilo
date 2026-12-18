@@ -180,7 +180,7 @@ def main() -> int:
     typed_sign_calls = [
         call
         for call in sign_calls
-        if compact(call.args) == "NULL,g_ur_type,g_ur_payload,plen"
+        if compact(call.args) == "g_ur_type,g_ur_payload,plen"
     ]
     pin(
         "scan dispatch has exactly two typed live-session sign_run sites",

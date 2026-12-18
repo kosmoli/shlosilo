@@ -319,7 +319,7 @@ def success_guard_span(code: str) -> Span | None:
 def expand_local_helpers(
     code: str,
     body: str,
-    depth: int = 2,
+    depth: int = 3,
     excluded_names: set[str] | None = None,
 ) -> str:
     """Include local helper bodies for cleanup assertions."""
@@ -1014,9 +1014,9 @@ def check_pairing(code: str, raw_src: str) -> None:
         ),
     )
     pin(
-        "pairing_run: prepared pairing has the frozen sixteen-argument shape",
+        "pairing_run: prepared pairing has the frozen fifteen-argument shape",
         len(pairings) == 1
-        and len(split_args(pairings[0].args)) == 16
+        and len(split_args(pairings[0].args)) == 15
         and [compact(arg) for arg in split_args(pairings[0].args)[:4]]
         == [
             "g_key_session",
@@ -1135,11 +1135,41 @@ static uint8_t *product_ws_free(unsigned need);
     )
 
 
+def helper_expansion_self_test() -> bool:
+    sample = mask_c(
+        r"""
+static void storage_cleanup(void)
+{
+    wipe_volatile_bytes(buf, 8);
+    ExtFree(buf);
+}
+static void leaf_cleanup(void)
+{
+    storage_cleanup();
+}
+static void middle_cleanup(void)
+{
+    leaf_cleanup();
+}
+static void top_cleanup(void)
+{
+    middle_cleanup();
+}
+"""
+    )
+    expanded = expand_local_helpers(sample, function_body(sample, "top_cleanup"))
+    return has_call(expanded, "wipe_volatile_bytes") and has_call(expanded, "ExtFree")
+
+
 def main() -> int:
     print("== C function parser self-test")
     pin(
         "C function parser recognizes pointer-returning definitions",
         parser_self_test(),
+    )
+    pin(
+        "C helper expansion follows three-level cleanup chains",
+        helper_expansion_self_test(),
     )
     source = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_SOURCE
     if not source.is_file():
