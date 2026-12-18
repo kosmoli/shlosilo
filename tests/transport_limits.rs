@@ -10,9 +10,9 @@
 //! 2. **Outbound** (device → wallet) is bounded by the signed-artifact budget,
 //!    `SIGN_OUTPUT_BYTES = UR_PAYLOAD_MAX + 16 KiB`; the encoder may frame anything
 //!    the sign FFI can emit, while the decoder keeps the smaller inbound cap.
-//! 3. The Rust caps and the firmware constants must agree - a mismatch shows up
-//!    either as "collected but cannot buffer" or as a sign that succeeds into a
-//!    buffer the carousel cannot carry.
+//! 3. The Rust cap and firmware query must agree - the carrier allocates through
+//!    `shlosilo_sign_output_cap_ffi()`, so a profile change cannot leave a stale
+//!    literal in the C source.
 //! 4. The outbound output-policy gate enforces a minimum signed-artifact
 //!    capacity; larger caller buffers are accepted and clamped to that budget.
 
@@ -58,12 +58,23 @@ fn inbound_cap_is_the_slot_derived_value_on_both_sides() {
 /// 2. The outbound cap is 64 KiB + slack on both sides.
 #[test]
 fn outbound_cap_is_64k_on_both_sides() {
-    // The carrier must take the number from the header projection, not repeat the
-    // arithmetic: one expression, one home.
+    // The carrier must query the FFI's profile-derived capacity rather than
+    // repeat the arithmetic or pin a generated-header literal.
     assert!(
+        PRODUCT_TASK_C.contains("shlosilo_sign_output_cap_ffi()"),
+        "the firmware's signed-artifact buffer must use the FFI capacity query"
+    );
+    assert_eq!(
         PRODUCT_TASK_C
-            .contains("#define SIGN_OUT_MAX              SHLOSILO_LIMITS_SIGN_OUTPUT_BYTES"),
-        "the firmware's signed-artifact buffer must come from the generated limits header"
+            .matches("g_sign_out = (uint8_t *)ExtMalloc(out_cap);")
+            .count(),
+        2,
+        "both sign and pairing must allocate their output from the queried capacity"
+    );
+    assert!(
+        !PRODUCT_TASK_C.contains("SIGN_OUT_MAX")
+            && !PRODUCT_TASK_C.contains("SHLOSILO_LIMITS_SIGN_OUTPUT_BYTES"),
+        "legacy signed-output capacity literals must not remain in the product flow"
     );
     // ...and the projected constant is the outbound cap the FFI budget gate accepts.
     assert_eq!(OUTBOUND, shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN);
