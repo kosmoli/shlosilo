@@ -577,6 +577,8 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.4 — ABI version and production gates
 
+**Status:** In progress. Detailed plan: `docs/superpowers/plans/2026-12-19-rng-contract-task2-4.md`.
+
 **Objective:** Freeze the new exported surface and prevent regression/leakage.
 
 **Files:**
