@@ -342,6 +342,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 - Create: `tests/ffi_rng_source_contract.rs`
 - Create: `tests/ffi_rng_review_contract.rs`
 - Create: `tests/ffi_rng_pairing_contract.rs`
+- Modify: `tests/ffi_rng_handle_contract.rs` (raw busy/take/consume regressions)
 - Modify: `cbindgen.toml`
 - Modify: `shlosilo.h` (regenerated)
 - Modify: `scripts/gen_ffi_keep.py`
