@@ -1,43 +1,50 @@
 #!/usr/bin/env python3
-"""Host regression for the Bug A no-session sign guard in the product flow.
+"""Host regression for the ForgeBox no-session sign guard.
 
-Why this exists: the scan dispatch lives entirely in product_task.c (firmware
-C). Before the fix, a sign UR scanned with NO session silently fell into the
-legacy fixture-key path (k_sign_idx12) and signed with the smoke-anchor key --
-the wallet rejected it (Cake rc=-21, wrong key) with no prompt of any kind.
-A routing slip of this shape compiles clean and only misbehaves on device, so
-the wiring contract is pinned at the source level (same approach as
-test_pairing_flow.py's STATIC half).
+The scan dispatch lives entirely in product_task.c. This test pins the
+source-level routing contract with comments and literals masked:
 
-Pinned contract (2026-10-09):
-  1. single-frame leg, no session: prompt "scan seed plate first" + keep
-     scanning -- sign_run is ONLY reachable behind the
-     explicit one-shot 'sign fixture' arm;
-  2. multipart completion leg, no session: same prompt + ur_intake_reset() +
-     keep scanning, again arm-gated before sign_run;
-  3. the legacy fixture path survives as an EXPLICIT entry: 'sign fixture'
-     dev console (se_smoke.c) -> ProductSignFixtureArm -> one-shot arm
-     (cleared at every consume).
+  1. single-frame no-session sign requests prompt and keep scanning;
+  2. multipart no-session completions prompt, reset intake, and keep scanning;
+  3. neither path can reach sign_run, a fixture key, or a fixture arm;
+  4. the dev console has no 'sign fixture' command or ProductSignFixtureArm
+     wiring;
+  5. live-session paths still review before the two typed sign dispatches;
+  6. fixed prompt/failure copy, QR classification, latch behavior, and session
+     lifecycle remain intact.
 
 DYNAMIC half: not reachable from the host -- the guard is pure firmware C
 routing (scan frame -> sign_run), with no FFI surface to drive it. The
-on-device check is the acceptance run: scan xmr-txunsigned with no seed session ->
-"scan seed plate first" on screen + "keep scanning" on UART0.
+on-device check remains: scan a sign request with no seed session and observe
+"scan seed plate first" plus continued scanning.
 
 Run: python3 flux/forgebox/scripts/test_no_session_sign_guard.py
 """
 
-
 import re
 import sys
 from pathlib import Path
+
+from test_product_entropy import (
+    block_span,
+    compact,
+    count_identifier,
+    function_body,
+    has_call,
+    iter_calls,
+    mask_c,
+    mask_comments,
+    raw_function_body,
+    raw_literal_present,
+    ui_call_present,
+)
 
 REPO = Path(__file__).resolve().parents[3]
 PRODUCT_TASK = REPO / "flux/forgebox/src/tasks/product_task.c"
 SE_SMOKE = REPO / "flux/forgebox/src/tasks/se_smoke.c"
 FAILURE_TEXT = REPO / "forms/failure_text.rs"
 
-fails = []
+fails: list[str] = []
 
 
 def pin(name: str, cond: bool, detail: str = "") -> None:
@@ -48,164 +55,218 @@ def pin(name: str, cond: bool, detail: str = "") -> None:
 
 
 def block(src: str, opener: str) -> str:
-    """Extract the brace-balanced block that starts at `opener`."""
-    i = src.index(opener)
-    depth = 0
-    for j in range(i, len(src)):
-        if src[j] == "{":
-            depth += 1
-        elif src[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return src[i : j + 1]
-    raise AssertionError(f"unbalanced block after {opener!r}")
+    try:
+        start = src.index(opener)
+    except ValueError as exc:
+        raise AssertionError(f"opener not found: {opener!r}") from exc
+    span = block_span(src, start)
+    return src[span.start : span.end]
 
 
 def main() -> int:
-    src = PRODUCT_TASK.read_text(encoding="utf-8")
-    se = SE_SMOKE.read_text(encoding="utf-8")
+    raw = PRODUCT_TASK.read_text(encoding="utf-8")
+    src = mask_c(raw)
+    comments_masked = mask_comments(raw)
+    se_raw = SE_SMOKE.read_text(encoding="utf-8")
+    se = mask_c(se_raw)
+    se_comments_masked = mask_comments(se_raw)
     failure_src = FAILURE_TEXT.read_text(encoding="utf-8")
 
-    print("== no-session sign guard (Bug A, product_task.c)")
+    print("== no-session sign guard (product_task.c)")
 
-    # 0. prompt persistence (2026-10-09 device report: the scan-info copy is
-    #    overwritten by the next collect tick — the footer copy must survive)
+    prompt = function_body(src, "no_session_prompt")
+    prompt_raw = raw_function_body(raw, "no_session_prompt")
     pin(
         "prompt lives in the STATUS slot (l1) with progress cleared",
-        'UiScanProgress(0);' in block(src, "static void no_session_prompt(void)")
-        and 'UiScanInfo("scan seed plate first", "", "", "");' in block(src, "static void no_session_prompt(void)"),
+        ui_call_present(prompt_raw, prompt, "UiScanProgress(0);")
+        and ui_call_present(
+            prompt_raw,
+            prompt,
+            'UiScanInfo("scan seed plate first", "", "", "");',
+        ),
     )
+    scan_step = function_body(src, "scan_step")
     pin(
         "status-slot lifecycle: QR out of view clears slot + re-arms prompt",
-        "g_scan_miss" in src
-        and "g_no_session_prompted = 0;"
-        in src[src.index("static void scan_step(void)\n{") :],
+        count_identifier(src, "g_scan_miss") >= 1
+        and count_identifier(scan_step, "g_no_session_prompted") >= 1
+        and re.search(r"g_no_session_prompted\s*=\s*0\s*;", scan_step) is not None,
     )
     pin(
         "status slot empty by default + dev metrics removed from product face",
-        'UiScanInfo("", "point camera at QR", "", "");' in src
-        and "UiScanMetrics(" not in src
-        and 'UiScanInfo("scanning..."' not in src,
+        ui_call_present(
+            raw,
+            src,
+            'UiScanInfo("", "point camera at QR", "", "");',
+        )
+        and count_identifier(src, "UiScanMetrics") == 0
+        and not raw_literal_present(raw, comments_masked, '"scanning..."'),
     )
     pin(
         "no-session prompt throttled once per state-entry",
-        "g_no_session_prompted = 1;" in src
-        and "if (g_no_session_prompted) {" in src
-        and "g_no_session_prompted = 0;" in src,
+        re.search(r"g_no_session_prompted\s*=\s*1\s*;", prompt) is not None
+        and re.search(r"if\s*\(\s*g_no_session_prompted\s*\)", prompt) is not None
+        and re.search(r"g_no_session_prompted\s*=\s*0\s*;", scan_step) is not None,
     )
+    prompt_start = raw.find("static void no_session_prompt")
+    hit_start = raw.find("static void scan_ur_hit")
     pin(
-        "UI strings stay ASCII (font is ASCII-only; CJK renders as '?')",
-        not any(ord(c) > 127 for c in src[src.index("static void no_session_prompt"):src.index("static void scan_ur_hit")]),
+        "UI strings stay ASCII (font is ASCII-only)",
+        prompt_start >= 0
+        and hit_start > prompt_start
+        and not any(ord(char) > 127 for char in raw[prompt_start:hit_start]),
     )
-    hit = block(src, "static void scan_ur_hit(const char *text)")
+
+    hit = function_body(src, "scan_ur_hit")
+    feed = hit.find("shlosilo_ur_decode_feed")
+    classify = hit.find("ur_type_is_sign(ftype)")
+    no_session_prompt = hit.find("no_session_prompt();")
     pin(
-        "first-frame classification precedes the collector (Kosmo's state machine)",
-        "First-frame classification" in hit
-        and hit.index("First-frame classification") < hit.index("shlosilo_ur_decode_feed"),
+        "first-frame key-needing classification precedes the collector",
+        0 <= classify < no_session_prompt < feed,
+        f"classify={classify} prompt={no_session_prompt} feed={feed}",
     )
     pin(
         "frame-1 refusal for key-needing types without a session",
-        "no_session_prompt();" in hit.split("shlosilo_ur_decode_feed")[0],
+        0 <= no_session_prompt < feed
+        and re.search(r"if\s*\(\s*g_key_session\s*==\s*NULL\s*\)", hit[:feed]) is not None,
     )
 
-    # 1. single-frame no-session leg
-    single = block(src, "if (slash2 == NULL && g_key_session == NULL)")
+    single = block(hit, "if (slash2 == NULL && g_key_session == NULL)")
     pin(
-        "single-frame: sign_run only behind the one-shot arm",
-        "if (g_fixture_sign_ok)" in single
-        and "g_fixture_sign_ok" in single
-        and single.index("g_fixture_sign_ok")
-        < single.index("sign_run(text, NULL, NULL, 0)"),
+        "single-frame no-session path contains no signer/fixture call",
+        not has_call(single, "sign_run")
+        and count_identifier(single, "g_fixture_sign_ok") == 0
+        and count_identifier(single, "k_sign_idx12") == 0,
     )
     pin(
-        "single-frame: unarmed path prompts + keeps scanning (no sign_run)",
-        "no_session_prompt();" in single
-        and single.rstrip().endswith("}"),
+        "single-frame no-session path prompts and returns",
+        has_call(single, "no_session_prompt")
+        and re.search(r"\breturn\s*;", single) is not None,
     )
-    pin("single-frame: arm consumed one-shot", "g_fixture_sign_ok = 0;" in single)
-    # follow-up (2026-10-09): the single-frame no-session leg runs the SAME
-    # type filter as the multipart completion leg BEFORE the import prompt --
-    # a non-sign frame with no session is "not a sign request", not "scan seed
-    # plate first" (the pre-filter shape prompted import for every type).
+    type_filter = re.search(r"!\s*ur_type_is_sign\s*\(\s*g_ur_type\s*\)", single)
+    prompt_call = re.search(r"\bno_session_prompt\s*\(", single)
     pin(
-        "single-frame: type filter before the no-session prompt",
-        "ur_type_is_sign(g_ur_type)" in single
-        and single.index("!ur_type_is_sign(g_ur_type)")
-        < single.index("no_session_prompt();")
-        and "not a sign request" in single,
-    )
-    pin(
-        "fixture arm is volatile (cross-task flag)",
-        "static volatile int g_fixture_sign_ok;" in src,
+        "single-frame type filter runs before the no-session prompt",
+        type_filter is not None
+        and prompt_call is not None
+        and type_filter.start() < prompt_call.start()
+        and raw_literal_present(raw, comments_masked, '"not a sign request"'),
     )
 
-    # 2. shared prompt copy
-    prompt = block(src, "static void no_session_prompt(void)")
+    no_session_guards = list(re.finditer(r"if\s*\(\s*g_key_session\s*==\s*NULL\s*\)", hit))
+    if not no_session_guards:
+        multipart_guard = ""
+    else:
+        span = block_span(hit, no_session_guards[-1].start())
+        multipart_guard = hit[span.start : span.end]
     pin(
-        "prompt copy: single line 'scan seed plate first'",
-        "scan seed plate first" in prompt and "scan the plate first" not in prompt,
+        "multipart no-session path prompts, resets intake, and returns",
+        has_call(multipart_guard, "no_session_prompt")
+        and has_call(multipart_guard, "ur_intake_reset")
+        and re.search(r"\breturn\s*;", multipart_guard) is not None
+        and multipart_guard.index("no_session_prompt();")
+        < multipart_guard.index("ur_intake_reset();")
+        < multipart_guard.rindex("return;"),
+    )
+    pin(
+        "multipart no-session path contains no signer/fixture call",
+        not has_call(multipart_guard, "sign_run")
+        and count_identifier(multipart_guard, "g_fixture_sign_ok") == 0
+        and count_identifier(multipart_guard, "k_sign_idx12") == 0,
     )
 
-    # 3. multipart completion leg
-    hit = block(src, "static void scan_ur_hit(const char *text)")
-    complete_leg = hit[hit.index("ur: complete type"):]
-    guard = block(complete_leg, "if (g_key_session == NULL)")
+    sign_calls = iter_calls(hit, "sign_run")
+    typed_sign_calls = [
+        call
+        for call in sign_calls
+        if compact(call.args) == "NULL,g_ur_type,g_ur_payload,plen"
+    ]
     pin(
-        "multipart: session check + prompt + intake reset before sign",
-        "no_session_prompt();" in guard and "ur_intake_reset();" in guard,
+        "scan dispatch has exactly two typed live-session sign_run sites",
+        len(sign_calls) == 2
+        and len(typed_sign_calls) == 2
+        and "sign_run(text," not in hit,
+        f"count={len(sign_calls)}",
     )
+    review_sites = list(re.finditer(r"\breview_gate\s*\(", hit))
+    sign_sites = list(re.finditer(r"\bsign_run\s*\(", hit))
+    live_route_ok = len(review_sites) == 2 and len(sign_sites) == 2
+    for review_site, sign_site in zip(review_sites, sign_sites):
+        between = hit[review_site.end() : sign_site.start()]
+        guard = re.search(r"if\s*\(\s*gate\s*<=\s*0\s*\)", between)
+        live_route_ok = (
+            live_route_ok
+            and review_site.start() < sign_site.start()
+            and guard is not None
+            and "return;" in between[guard.start() :]
+        )
     pin(
-        "multipart: one-shot arm gates sign_run and is consumed",
-        "if (g_fixture_sign_ok)" in guard
-        and "g_fixture_sign_ok = 0;" in guard
-        and guard.index("if (g_fixture_sign_ok)")
-        < guard.index("sign_run(NULL, g_ur_type, g_ur_payload, plen);"),
-    )
-    pin(
-        "multipart: sign_run(NULL, ...) only after the session check",
-        hit.index("if (g_key_session == NULL)")
-        < hit.rindex("sign_run(NULL, g_ur_type, g_ur_payload, plen);"),
-    )
-    pin(
-        "multipart: the no-session guard returns before the sign",
-        guard.rstrip().endswith("return;\n        }"),
-    )
-    # Every sign_run site is pinned to a semantic guard above. The review-gate
-    # arms need their own ordering pin: the sign sits AFTER a `gate <= 0` block
-    # that returns, so a nearest-`if` grep would incorrectly see the nested
-    # `gate == 0` branch and report a false unguarded call.
-    sites = [m.start() for m in re.finditer(r"sign_run\(", hit)]
-    single_gate = block(hit, "if (gate <= 0)")
-    multipart_gate = block(complete_leg, "if (gate <= 0)")
-    single_sign = hit.index("sign_run(NULL, g_ur_type, g_ur_payload, plen);")
-    multipart_sign = complete_leg.rindex("sign_run(NULL, g_ur_type, g_ur_payload, plen);")
-    pin(
-        "scan dispatch: exactly four sign_run sites with the pinned call shapes",
-        len(sites) == 4
-        and hit.count("sign_run(text, NULL, NULL, 0);") == 1
-        and hit.count("sign_run(NULL, g_ur_type, g_ur_payload, plen);") == 3,
-    )
-    pin(
-        "single-frame session sign follows the returning review gate",
-        "return;" in single_gate
-        and hit.index(single_gate) + len(single_gate) <= single_sign,
-    )
-    pin(
-        "multipart session sign follows the returning review gate",
-        "return;" in multipart_gate
-        and complete_leg.index(multipart_gate) + len(multipart_gate) <= multipart_sign,
+        "both live-session sign paths follow a returning review gate",
+        live_route_ok,
     )
 
-    # 4. explicit legacy entry (smoke/acceptance anchor)
     pin(
-        "legacy entry: one-shot arm function present",
-        "int ProductSignFixtureArm(void)" in src
-        and "g_fixture_sign_ok = 1;" in src,
+        "product_task.c has no fixture fallback/arm symbols",
+        all(
+            count_identifier(src, name) == 0
+            for name in ("g_fixture_sign_ok", "ProductSignFixtureArm", "k_sign_idx12")
+        ),
     )
     pin(
-        "legacy entry: 'sign fixture' console command wired",
-        '"sign") == 0' in se and "RunSignFixture();" in se
-        and "ProductSignFixtureArm" in se,
+        "dev console has no fixture arm symbol or wiring",
+        count_identifier(se, "ProductSignFixtureArm") == 0
+        and count_identifier(se, "RunSignFixture") == 0
+        and count_identifier(se, "g_fixture_sign_ok") == 0,
+    )
+    pin(
+        "dev console has no 'sign fixture' command/help text",
+        not raw_literal_present(se_raw, se_comments_masked, '"sign fixture"')
+        and not raw_literal_present(se_raw, se_comments_masked, '"sign fixture (one-shot legacy anchor sign)"')
+        and not raw_literal_present(se_raw, se_comments_masked, '"sign fixture - arm one-shot legacy fixture-key sign"'),
+    )
+
+    pin(
+        "prompt copy remains the single line 'scan seed plate first'",
+        raw_literal_present(prompt_raw, mask_comments(prompt_raw), '"scan seed plate first"')
+        and not raw_literal_present(prompt_raw, mask_comments(prompt_raw), '"scan the plate first"'),
+    )
+
+    print("== injection red line (QR-derived text / failure templates)")
+    pin(
+        "UR type display goes through the fixed-name mapper",
+        count_identifier(src, "ur_type_display") >= 4
+        and count_identifier(src, "%.16s") == 0,
+    )
+    pin(
+        "sign failure screen uses the fixed failure vocabulary",
+        has_call(src, "shlosilo_sign_failure_text")
+        and raw_literal_present(
+            raw,
+            comments_masked,
+            '"sign failed\\nplease try again"',
+        ),
+    )
+    pin(
+        "scan failures are fixed templates",
+        raw_literal_present(raw, comments_masked, '"scan failed"')
+        and raw_literal_present(raw, comments_masked, '"code not recognized"')
+        and has_call(src, "scan_notice_sticky")
+        and has_call(src, "scan_notice_sticky_n"),
+    )
+
+    pairing = function_body(src, "pairing_run")
+    pin(
+        "failure latch: set on pairing fail, frames dropped, cleared on QR-away",
+        re.search(r"\bg_ur_latch\s*=\s*1\s*;", pairing) is not None
+        and re.search(r"if\s*\(\s*g_ur_latch\s*\)", hit) is not None
+        and re.search(r"\bg_ur_latch\s*=\s*0\s*;", scan_step) is not None,
+    )
+    pin(
+        "pairing failure vocabulary split by class",
+        '\"OUTPUT FORMAT NOT RECOGNIZED\"' in failure_src
+        and '\"OUTPUT SIGNATURE CHECK FAILED\"' in failure_src
+        and '\"OUTPUT NOT FROM THIS SEED\"' in failure_src,
     )
 
     print()
@@ -218,40 +279,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
-    # 4. injection red line (2026-10-09, Kosmo): QR-derived strings never
-    #    reach the screen verbatim; failures are fixed templates.
-    print("== injection red line (QR-derived text / failure templates)")
-    pin(
-        "UR type display goes through the fixed-name mapper",
-        src.count("ur_type_display(") >= 4 and "%.16s" not in src,
-    )
-    pin(
-        "sign failure screen is a fixed template (no rc / no type / no head)",
-        "sign failed\\nrequest could not be signed" in src
-        and "sign FAIL: rc=%d\\ntype:" not in src,
-    )
-    pin(
-        "scan failures are fixed templates",
-        'UiScanInfo("scan failed"' in src
-        and 'UiScanInfo("scan failed", "code not recognized", "rescan..."' in src,
-    )
-
-    print(f"\nPASS: no-session sign guard wiring contract holds ({PASS} pins)")
-
-    # 5. failure latch (2026-10-09): no doomed-message re-collection loop
-    pin(
-        "failure latch: set on pairing fail, frames dropped, cleared on QR-away",
-        "g_ur_latch = 1;" in src
-        and "if (g_ur_latch) {" in src
-        and "pairing_fail_reason" in src,
-    )
-
-    # 6. diagnostic class split (2026-10-11): three fixed phrases for the
-    #    three failure classes (format -21 / signature -40 / ownership -15)
-    pin(
-        "pairing failure vocabulary split by class",
-        '"OUTPUT FORMAT NOT RECOGNIZED"' in failure_src
-        and '"OUTPUT SIGNATURE CHECK FAILED"' in failure_src
-        and '"OUTPUT NOT FROM THIS SEED"' in failure_src,
-    )

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static host regression for ForgeBox product-attempt entropy.
+"""Static host regression for the ForgeBox handle-chain entropy contract.
 
 The product signing and pairing legs are firmware C and are not callable from
 the host test suite. This guard therefore pins their source-level safety
@@ -11,16 +11,16 @@ contract using two explicit views of the same C source:
     code skeleton in the masked view.
 
 Pinned contract:
-  * no constant 0x77 entropy in sign_run or pairing_run;
-  * one checked TRNG fill per attempt, after allocation and before the
-    entropy-consuming signer FFI;
-  * every signer FFI actually receives the entropy buffer and its length;
-  * g_sign_busy is set before acquisition and cleared on both outcomes;
-  * acquisition failure returns before the signer, clears every output datum,
-    wipes entropy, performs the leg's existing teardown, and shows fixed
-    generic operator text;
-  * entropy is volatile-wiped after the signer on every returning path;
-  * the pre-existing success/failure copy and session routing remain intact.
+  * no legacy sign/review/pairing entry or fixture-key symbol remains;
+  * the only direct TrngFillChecked call is inside product_trng_fill;
+  * each Once request opens a source, acquires request entropy bound to the
+    reviewed attempt id, then closes the source before prepare/sign;
+  * deterministic requests prepare with NULL entropy;
+  * review/attempt handles and caller workspaces are closed and wiped on
+    failure, and the prepared attempt is closed after every sign outcome;
+  * output/review capacities come from the FFI queries;
+  * existing fixed UI copy, QR routing, session/intake teardown, timing
+    diagnostics, KI merge, and pairing-beat ownership remain intact.
 
 Run from the repository root:
     python3 flux/forgebox/scripts/test_product_entropy.py
@@ -38,16 +38,24 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 DEFAULT_SOURCE = REPO / "flux/forgebox/src/tasks/product_task.c"
 
-SIGN_FFI_NAMES = (
-    "shlosilo_sign_session_view_ffi",
+LEGACY_FFI_NAMES = (
+    "shlosilo_sign_ffi",
     "shlosilo_sign_ur_ffi",
     "shlosilo_sign_typed_ffi",
+    "shlosilo_sign_session_ffi",
+    "shlosilo_sign_session_view_ffi",
+    "shlosilo_review_ffi",
+    "shlosilo_review_session_ffi",
+    "shlosilo_xmr_pairing_ffi",
 )
-PAIR_FFI_NAME = "shlosilo_xmr_pairing_ffi"
+FIXTURE_SYMBOLS = (
+    "g_fixture_sign_ok",
+    "ProductSignFixtureArm",
+    "k_sign_idx12",
+)
 FILL_NAME = "TrngFillChecked"
 WIPE_NAME = "wipe_volatile_bytes"
-FILL_ARGS = "entropy,sizeof(entropy),SIGN_TRNG_TIMEOUT_MS"
-WIPE_ARGS = "entropy,sizeof(entropy)"
+TEARDOWN_ONLY_HELPERS = {"key_session_close", "ur_intake_reset"}
 
 fails: list[str] = []
 
@@ -64,6 +72,14 @@ class Call:
 class Span:
     start: int
     end: int
+
+
+@dataclass(frozen=True)
+class Function:
+    name: str
+    start: int
+    opening_brace: int
+    body: Span
 
 
 def pin(name: str, cond: bool, detail: str = "") -> None:
@@ -96,6 +112,10 @@ def compact(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def is_zero_literal(text: str) -> bool:
+    return compact(text) in {"0", "0u", "0ul", "0ull", "UINT64_C(0)"}
+
+
 def block_span(code: str, start: int) -> Span:
     """Return a brace-balanced span from an already-masked C view."""
     opening = code.find("{", start)
@@ -112,13 +132,6 @@ def block_span(code: str, start: int) -> Span:
     raise AssertionError(f"unbalanced block at offset {start}")
 
 
-def function_span(code: str, name: str) -> Span | None:
-    match = re.search(rf"static\s+void\s+{re.escape(name)}\s*\(", code)
-    if not match:
-        return None
-    return block_span(code, match.start())
-
-
 def balanced_paren_span(code: str, opening: int) -> Span:
     """Return a balanced-parenthesis span from an already-masked C view."""
     if opening >= len(code) or code[opening] != "(":
@@ -132,6 +145,56 @@ def balanced_paren_span(code: str, opening: int) -> Span:
             if depth == 0:
                 return Span(opening, pos + 1)
     raise AssertionError(f"unbalanced parentheses at offset {opening}")
+
+
+def iter_functions(code: str) -> list[Function]:
+    """Find function definitions, not prototypes, in masked C."""
+    pattern = re.compile(
+        r"\b(?:static\s+)?(?:void|int|unsigned(?:\s+int)?|uint32_t|bool)"
+        r"\s+([A-Za-z_]\w*)\s*\("
+    )
+    found: list[Function] = []
+    for match in pattern.finditer(code):
+        opening = match.end() - 1
+        try:
+            parens = balanced_paren_span(code, opening)
+        except AssertionError:
+            continue
+        pos = parens.end
+        while pos < len(code) and code[pos].isspace():
+            pos += 1
+        if pos >= len(code) or code[pos] != "{":
+            continue
+        try:
+            body = block_span(code, pos)
+        except AssertionError:
+            continue
+        found.append(Function(match.group(1), match.start(), pos, body))
+    return found
+
+
+def function(code: str, name: str) -> Function | None:
+    return next((item for item in iter_functions(code) if item.name == name), None)
+
+
+def function_span(code: str, name: str) -> Span | None:
+    item = function(code, name)
+    return item.body if item else None
+
+
+def function_body(code: str, name: str) -> str:
+    span = function_span(code, name)
+    return code[span.start : span.end] if span else ""
+
+
+def raw_function_body(raw_src: str, name: str) -> str:
+    span = function_span(mask_c(raw_src), name)
+    return raw_src[span.start : span.end] if span else ""
+
+
+def function_signature(code: str, name: str) -> str:
+    item = function(code, name)
+    return code[item.start : item.opening_brace] if item else ""
 
 
 def iter_calls(code: str, names: str | tuple[str, ...]) -> list[Call]:
@@ -179,10 +242,6 @@ def has_arg(call: Call, expected: str) -> bool:
     return any(compact(arg) == compact(expected) for arg in split_args(call.args))
 
 
-def has_call(code: str, name: str) -> bool:
-    return bool(iter_calls(code, name))
-
-
 def call_with_args(code: str, name: str, expected_args: str) -> bool:
     return any(
         call.name == name and compact(call.args) == compact(expected_args)
@@ -190,16 +249,24 @@ def call_with_args(code: str, name: str, expected_args: str) -> bool:
     )
 
 
-def exact_wipes(code: str) -> list[Call]:
-    return [
-        call
-        for call in iter_calls(code, WIPE_NAME)
-        if compact(call.args) == WIPE_ARGS
-    ]
+def has_call(code: str, name: str) -> bool:
+    return bool(iter_calls(code, name))
 
 
-def fill_failure_span(code: str, fill: Call) -> Span | None:
-    """Locate the real `if (TrngFillChecked(...) != 0)` body in masked C."""
+def count_identifier(code: str, name: str) -> int:
+    return len(re.findall(rf"\b{re.escape(name)}\b", code))
+
+
+def assignment_var_for_call(code: str, call: Call) -> str | None:
+    prefix = code[max(0, call.start - 240) : call.start]
+    match = re.search(r"([A-Za-z_]\w*)\s*=\s*$", prefix)
+    return match.group(1) if match else None
+
+
+def failure_span_for_call(code: str, call: Call) -> Span | None:
+    """Find a post-call `rc != 0`/`rc < 0` guard, or a direct call guard."""
+    var = assignment_var_for_call(code, call)
+    failure_compare = r"(?:!=\s*0|<\s*0)"
     for match in re.finditer(r"\bif\s*\(", code):
         opening = match.end() - 1
         try:
@@ -207,36 +274,78 @@ def fill_failure_span(code: str, fill: Call) -> Span | None:
         except AssertionError:
             continue
         condition = code[opening + 1 : parens.end - 1]
-        if not (parens.start < fill.start and fill.end <= parens.end):
-            continue
-        if re.search(r"!=\s*0\s*$", condition) is None:
-            continue
-        return block_span(code, match.start())
+        direct = call.start >= parens.start and call.end <= parens.end
+        assigned = (
+            var is not None
+            and match.start() >= call.end
+            and re.search(rf"\b{re.escape(var)}\s*{failure_compare}\b", condition)
+        )
+        if (direct or assigned) and re.search(failure_compare, condition):
+            return block_span(code, match.start())
     return None
 
 
-def actual_signer_calls(name: str, code: str) -> list[Call]:
-    if name == "sign_run":
-        return iter_calls(code, SIGN_FFI_NAMES)
-    calls: list[Call] = []
-    for call in iter_calls(code, PAIR_FFI_NAME):
-        args = split_args(call.args)
-        if len(args) >= 3 and [compact(arg) for arg in args[:3]] == [
-            "g_key_session",
-            "payload",
-            "plen",
-        ]:
-            calls.append(call)
-    return calls
+def once_span_for_requirement(code: str, requirement_call: Call) -> Span | None:
+    """Find the Once branch for an assigned entropy-requirement query."""
+    var = assignment_var_for_call(code, requirement_call)
+    if var is None:
+        return None
+    for match in re.finditer(r"\bif\s*\(", code):
+        opening = match.end() - 1
+        try:
+            parens = balanced_paren_span(code, opening)
+        except AssertionError:
+            continue
+        condition = compact(code[opening + 1 : parens.end - 1])
+        if re.search(rf"\b{re.escape(var)}\s*(?:==\s*1|!=0|>0)\b", condition):
+            return block_span(code, match.start())
+    return None
 
 
-def one_assignment(text: str, pattern: str) -> bool:
-    return len(re.findall(pattern, text)) == 1
+def success_guard_span(code: str) -> Span | None:
+    """Find the common `rc != 0 || session == NULL` failure guard."""
+    for match in re.finditer(r"\bif\s*\(", code):
+        opening = match.end() - 1
+        try:
+            parens = balanced_paren_span(code, opening)
+        except AssertionError:
+            continue
+        condition = compact(code[opening + 1 : parens.end - 1])
+        if "rc!=0" in condition and "g_key_session==NULL" in condition:
+            return block_span(code, match.start())
+    return None
 
 
-def search_pos(text: str, pattern: str) -> int:
-    match = re.search(pattern, text)
-    return match.start() if match else -1
+def expand_local_helpers(
+    code: str,
+    body: str,
+    depth: int = 2,
+    excluded_names: set[str] | None = None,
+) -> str:
+    """Include local helper bodies for cleanup assertions."""
+    excluded = set(excluded_names or ())
+    scopes = [body]
+    seen: set[str] = set()
+    frontier = [body]
+    for _ in range(depth):
+        next_frontier: list[str] = []
+        for scope in frontier:
+            for item in iter_functions(code):
+                if (
+                    item.name in seen
+                    or item.name in excluded
+                    or item.name in {"sign_run", "pairing_run", "review_gate"}
+                    or not has_call(scope, item.name)
+                ):
+                    continue
+                seen.add(item.name)
+                helper = code[item.body.start : item.body.end]
+                scopes.append(helper)
+                next_frontier.append(helper)
+        frontier = next_frontier
+        if not frontier:
+            break
+    return "\n".join(scopes)
 
 
 def raw_literal_present(raw: str, comments_masked: str, literal: str) -> bool:
@@ -249,234 +358,783 @@ def ui_call_present(raw: str, masked: str, expected: str) -> bool:
     return expected in raw and mask_c(expected) in masked
 
 
-def check_leg(name: str, raw_body: str, masked_body: str) -> Span | None:
-    print(f"== {name} (structural checks: masked C)")
-    body = masked_body
-    if not body:
-        pin(f"{name}: function found", False)
-        return None
+def ordered(calls: list[Call]) -> bool:
+    return all(left.end <= right.start for left, right in zip(calls, calls[1:]))
 
-    pin(
-        f"{name}: no constant 0x77 entropy",
-        re.search(r"\b0[xX]77[uUlL]*\b", body) is None,
-    )
-    pin(
-        f"{name}: no raw TrngGet acquisition",
-        not iter_calls(body, "TrngGet"),
-    )
 
-    fills = iter_calls(body, FILL_NAME)
-    valid_fill = len(fills) == 1 and compact(fills[0].args) == FILL_ARGS
+def check_session_identity(code: str, comments_masked: str) -> None:
+    print("== session identity (masked C)")
     pin(
-        f"{name}: exactly one checked fill with the fixed timeout",
-        valid_fill,
-        f"calls={len(fills)} args={[compact(call.args) for call in fills]}",
+        "g_session_id is a 32-byte product-session identifier",
+        re.search(r"static\s+uint8_t\s+g_session_id\s*\[\s*32\s*\]\s*;", code)
+        is not None,
     )
-    fill = fills[0] if len(fills) == 1 else None
-
-    ffis = actual_signer_calls(name, body)
+    close = function_body(code, "key_session_close")
     pin(
-        f"{name}: entropy-consuming signer FFI present",
-        len(ffis) == (3 if name == "sign_run" else 1),
-        f"count={len(ffis)}",
-    )
-    pin(
-        f"{name}: every signer FFI receives the entropy buffer and length",
-        bool(ffis)
-        and all(has_arg(call, "entropy") and has_arg(call, "sizeof(entropy)") for call in ffis),
-    )
-    pin(
-        f"{name}: checked fill precedes every signer FFI",
-        fill is not None and all(fill.start < ffi.start for ffi in ffis),
-    )
-
-    if name == "sign_run":
-        alloc_patterns = (
-            r"g_sign_out\s*=\s*\(uint8_t\s*\*\)\s*ExtMalloc\s*\(\s*SIGN_OUT_MAX\s*\)\s*;",
-            r"ws\s*=\s*\(uint8_t\s*\*\)\s*ExtMalloc\s*\(\s*ws_need\s*\)\s*;",
-            r"gencache_prepare\s*\(\s*\)\s*;",
+        "key_session_close zeroizes g_session_id",
+        call_with_args(
+            expand_local_helpers(code, close),
+            WIPE_NAME,
+            "g_session_id,sizeof(g_session_id)",
         )
-    else:
-        alloc_patterns = (
-            r"ws_raw\s*=\s*\(uint8_t\s*\*\)\s*ExtMalloc\s*\(\s*ws_need\s*\+\s*15u\s*\)\s*;",
-            r"crash_bb_phase\s*\(\s*CRASH_PHASE_PAIR_ALLOC\s*\)\s*;",
-        )
-    alloc_positions = [search_pos(body, pattern) for pattern in alloc_patterns]
-    pin(
-        f"{name}: checked fill follows review/allocation setup",
-        fill is not None and all(pos >= 0 and pos < fill.start for pos in alloc_positions),
-    )
-
-    busy_set = list(re.finditer(r"\bg_sign_busy\s*=\s*1\s*;", body))
-    pin(
-        f"{name}: g_sign_busy is set once before acquisition",
-        len(busy_set) == 1 and fill is not None and busy_set[0].start() < fill.start,
-    )
-
-    failure_span = fill_failure_span(body, fill) if fill is not None else None
-    failure = body[failure_span.start : failure_span.end] if failure_span else ""
-    pin(f"{name}: checked-fill failure branch found", failure_span is not None)
-    pin(
-        f"{name}: failure branch precedes the signer and returns",
-        failure_span is not None
-        and all(failure_span.end <= ffi.start for ffi in ffis)
-        and re.search(r"\breturn\s*;", failure) is not None,
-    )
-    pin(
-        f"{name}: failure branch never calls a signer FFI",
-        failure_span is not None and not actual_signer_calls(name, failure),
-    )
-    pin(
-        f"{name}: failure clears local/global output and known timing",
-        one_assignment(failure, r"\bout_len\s*=\s*0\s*;")
-        and one_assignment(failure, r"\bg_sign_out_len\s*=\s*0\s*;")
-        and one_assignment(failure, r"\bg_last_sign_known\s*=\s*0\s*;")
-        and call_with_args(failure, "UiSetSignMs", "g_last_sign_ms,0"),
-    )
-    pin(
-        f"{name}: failure clears g_sign_busy before returning",
-        one_assignment(failure, r"\bg_sign_busy\s*=\s*0\s*;"),
-    )
-    pin(
-        f"{name}: failure wipes entropy",
-        len(exact_wipes(failure)) == 1,
-    )
-
-    wipes = exact_wipes(body)
-    pin(
-        f"{name}: one failure wipe plus one post-FFI wipe",
-        len(wipes) == 2 and len(exact_wipes(failure)) == 1,
-        f"count={len(wipes)}",
-    )
-    success_wipe: Call | None = None
-    if len(wipes) == 2 and failure_span is not None:
-        outside = [
-            wipe
-            for wipe in wipes
-            if not (failure_span.start <= wipe.start < failure_span.end)
-        ]
-        success_wipe = outside[0] if len(outside) == 1 else None
-    pin(
-        f"{name}: entropy is wiped after every signer FFI",
-        success_wipe is not None
-        and all(ffi.end < success_wipe.start for ffi in ffis)
-        and all(
-            re.search(r"\breturn\s*;", body[ffi.end : success_wipe.start]) is None
-            for ffi in ffis
-        ),
-    )
-    pin(
-        f"{name}: g_sign_busy is cleared after the signer",
-        success_wipe is not None
-        and any(
-            match.start() > max((ffi.end for ffi in ffis), default=-1)
-            and match.start() < success_wipe.start
-            for match in re.finditer(r"\bg_sign_busy\s*=\s*0\s*;", body)
+        or call_with_args(
+            expand_local_helpers(code, close),
+            "memset",
+            "g_session_id,0,sizeof(g_session_id)",
         ),
     )
 
-    if name == "sign_run":
+    open_names = (
+        "shlosilo_keysource_qr_open_ffi",
+        "shlosilo_keysource_se_open_ffi",
+    )
+    for name in ("ProductKeySeUnlock", "ProductKeyNew", "seed_confirm_step"):
+        body = function_body(code, name)
+        opens = iter_calls(body, open_names)
+        guard = success_guard_span(body)
         pin(
-            "sign_run: failure frees workspace/output and consumes review",
-            call_with_args(failure, "ExtFree", "ws")
-            and call_with_args(failure, "ExtFree", "g_sign_out")
-            and one_assignment(failure, r"\bg_sign_out\s*=\s*NULL\s*;")
-            and one_assignment(failure, r"\bg_reviewed_valid\s*=\s*0\s*;"),
-        )
-        pin(
-            "sign_run: failure uses existing session/intake teardown",
-            has_call(failure, "key_session_close") and has_call(failure, "ur_intake_reset"),
-        )
-        pin(
-            "sign_run: failure holds the fixed result page for retry after home",
-            call_with_args(
-                failure,
-                "UiSetPayload",
-                "SIGN_ENTROPY_FAIL_TEXT,(uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT)",
-            )
-            and has_call(failure, "hold_failure_page"),
-        )
-        pin(
-            "sign_run: failure cannot append diagnostics to operator text",
-            not has_call(failure, "strncat")
-            and not has_call(failure, "snprintf")
-            and not has_call(failure, "shlosilo_sign_failure_text"),
-        )
-        close_match = re.search(r"\bkey_session_close\s*\(", body[success_wipe.start :]) if success_wipe else None
-        reset_match = re.search(r"\bur_intake_reset\s*\(", body[success_wipe.start :]) if success_wipe else None
-        close_pos = success_wipe.start + close_match.start() if close_match and success_wipe else -1
-        reset_pos = success_wipe.start + reset_match.start() if reset_match and success_wipe else -1
-        pin(
-            "sign_run: existing post-FFI session/intake teardown preserved",
-            success_wipe is not None and close_pos > success_wipe.start and reset_pos > close_pos,
-        )
-    else:
-        pin(
-            "pairing_run: failure frees aligned workspace/output",
-            call_with_args(failure, "ExtFree", "ws_raw")
-            and call_with_args(failure, "ExtFree", "g_sign_out")
-            and one_assignment(failure, r"\bg_sign_out\s*=\s*NULL\s*;"),
-        )
-        pin(
-            "pairing_run: failure resets intake and crash phase, stays on scan",
-            has_call(failure, "ur_intake_reset")
-            and has_call(failure, "crash_bb_phase_clear")
-            and not call_with_args(failure, "UiGotoPage", "UI_PAGE_WELCOME")
-            and not has_call(failure, "hold_failure_page"),
-        )
-        pin(
-            "pairing_run: entropy failure preserves the live pairing session",
-            not has_call(failure, "key_session_close"),
-        )
-        pin(
-            "pairing_run: failure cannot call dynamic pairing failure text",
-            not has_call(failure, "shlosilo_pairing_failure_reason")
-            and not has_call(failure, "shlosilo_pairing_failure_hint"),
-        )
-        pin(
-            "pairing_run: existing FFI failure vocabulary preserved",
-            call_with_args(body, "shlosilo_pairing_failure_reason", "rc")
-            and call_with_args(body, "shlosilo_pairing_failure_hint", "rc"),
-        )
-        pin(
-            "pairing_run: existing success session/QR routing preserved",
-            one_assignment(body, r"\bg_pairing_qr\s*=\s*1\s*;")
-            and not has_call(body, "key_session_close"),
-        )
-
-    return failure_span
-
-
-def check_leg_ui(name: str, raw_body: str, masked_body: str, failure_span: Span | None) -> None:
-    """UI literal checks are deliberately separate and read the raw source."""
-    print(f"== {name} (UI literal checks: raw C)")
-    comments_masked = mask_comments(raw_body)
-    if name == "sign_run":
-        pin(
-            "sign_run: existing success copy preserved",
-            raw_literal_present(
-                raw_body,
-                comments_masked,
-                '"sign ok: %u bytes in %ums\\nout type: %s\\n"',
+            f"{name}: generates g_session_id after the successful key-source open",
+            bool(opens)
+            and guard is not None
+            and call_with_args(
+                expand_local_helpers(code, body[guard.end :]),
+                "TrngGet",
+                "g_session_id,sizeof(g_session_id)",
             ),
+            f"open_calls={len(opens)} guard={bool(guard)}",
         )
+
+
+def check_callback(code: str) -> None:
+    print("== entropy callback (masked C)")
+    callback = function_body(code, "product_trng_fill")
+    fills = iter_calls(code, FILL_NAME)
+    callback_fills = iter_calls(callback, FILL_NAME)
+    pin("product_trng_fill callback wrapper exists", bool(callback))
+    pin(
+        "TrngFillChecked appears exactly once in product_task.c",
+        len(fills) == 1,
+        f"calls={len(fills)}",
+    )
+    pin(
+        "the only TrngFillChecked call is inside product_trng_fill",
+        len(callback_fills) == 1 and len(fills) == 1,
+    )
+    pin(
+        "product_trng_fill uses the fixed timeout and returns a status",
+        len(callback_fills) == 1
+        and len(split_args(callback_fills[0].args)) == 3
+        and compact(split_args(callback_fills[0].args)[2]) == "SIGN_TRNG_TIMEOUT_MS"
+        and re.search(r"\breturn\b", callback) is not None,
+    )
+
+
+def check_workspace_carving(code: str) -> None:
+    print("== request workspace carving (masked C)")
+    sign = function_body(code, "sign_run")
+    pairing = function_body(code, "pairing_run")
+    review = function_body(code, "review_gate")
+    combined = expand_local_helpers(code, "\n".join((review, sign, pairing)))
+
+    queries = (
+        "shlosilo_review_handle_ws_len",
+        "shlosilo_entropy_source_ws_len",
+        "shlosilo_request_entropy_ws_len",
+        "shlosilo_attempt_ws_len",
+        "shlosilo_sign_ws_len",
+        "shlosilo_sign_scratch_len",
+        "shlosilo_review_lines_cap_ffi",
+        "shlosilo_sign_output_cap_ffi",
+    )
+    for query in queries:
+        pin(f"workspace/capacity query is wired: {query}", has_call(combined, query))
+
+    pin(
+        "review lines no longer use the limits-header projection",
+        count_identifier(code, "SHLOSILO_LIMITS_REVIEW_LINES_MAX") == 0,
+    )
+    pin(
+        "signed output no longer uses the limits-header projection",
+        count_identifier(code, "SIGN_OUT_MAX") == 0
+        and count_identifier(code, "SHLOSILO_LIMITS_SIGN_OUTPUT_BYTES") == 0,
+    )
+
+    allocators = [
+        item.name
+        for item in iter_functions(code)
+        if has_call(code[item.body.start : item.body.end], "ExtMalloc")
+        and re.search(
+            r"\+\s*(?:15[uUlL]*|0[xX][fF][uUlL]*)\s*\).*?&\s*~\s*\(uintptr_t\)\s*(?:15[uUlL]*|0[xX][fF][uUlL]*)",
+            code[item.body.start : item.body.end],
+            re.S,
+        )
+    ]
+    pin("a 16-byte-aligned PSRAM workspace allocator/carver exists", bool(allocators))
+    for name, body in (("review_gate", review), ("sign_run", sign), ("pairing_run", pairing)):
+        scope = expand_local_helpers(code, body)
+        direct_align = re.search(
+            r"\+\s*(?:15[uUlL]*|0[xX][fF][uUlL]*)\s*\).*?&\s*~\s*\(uintptr_t\)\s*(?:15[uUlL]*|0[xX][fF][uUlL]*)",
+            scope,
+            re.S,
+        )
+        helper_align = any(has_call(body, helper) for helper in allocators)
+        pin(
+            f"{name}: workspace is 16-byte aligned",
+            bool(direct_align or helper_align),
+        )
+        zero_calls = [
+            call
+            for call in iter_calls(scope, "memset")
+            if len(split_args(call.args)) == 3
+            and compact(split_args(call.args)[1]) == "0"
+            and compact(split_args(call.args)[0])
+            not in {"g_review_lines", "g_review_rows", "g_review_row_ptrs"}
+        ]
+        pin(
+            f"{name}: workspace is zero-initialized before handle use",
+            bool(zero_calls),
+        )
+
+
+def check_sign(code: str, raw_src: str) -> None:
+    print("== sign_run handle chain (masked C)")
+    body = function_body(code, "sign_run")
+    if not body:
+        pin("sign_run: function found", False)
         return
 
-    raw_failure = raw_body[failure_span.start : failure_span.end] if failure_span else ""
+    signature = compact(function_signature(code, "sign_run")).replace(
+        "unsignedint", "unsigned"
+    )
     pin(
-        "pairing_run: failure shows only fixed generic operator text",
-        ui_call_present(
-            raw_failure,
-            masked_body[failure_span.start : failure_span.end] if failure_span else "",
-            'scan_notice_sticky("pairing failed", "please try again", "keep scanning...");',
+        "sign_run is typed-only",
+        signature
+        == "staticvoidsign_run(constchar*type,constuint8_t*payload,unsignedplen)",
+        signature,
+    )
+    pin("sign_run: no uri/fixture branch remains", count_identifier(body, "uri") == 0)
+    pin(
+        "sign_run: signed output capacity comes from shlosilo_sign_output_cap_ffi",
+        has_call(body, "shlosilo_sign_output_cap_ffi")
+        and count_identifier(body, "SIGN_OUT_MAX") == 0,
+    )
+
+    requirement_calls = iter_calls(body, "shlosilo_review_entropy_requirement_ffi")
+    attempt_id_calls = iter_calls(body, "shlosilo_review_attempt_id_ffi")
+    source_opens = iter_calls(body, "shlosilo_entropy_source_open_ffi")
+    acquires = iter_calls(body, "shlosilo_request_entropy_acquire_ffi")
+    source_closes = iter_calls(body, "shlosilo_entropy_source_close_ffi")
+    prepares = iter_calls(body, "shlosilo_attempt_prepare_ffi")
+    signs = iter_calls(body, "shlosilo_sign_prepared_ffi")
+    attempt_closes = iter_calls(body, "shlosilo_attempt_close_ffi")
+    entropy_closes = iter_calls(body, "shlosilo_request_entropy_close_ffi")
+    review_closes = iter_calls(body, "shlosilo_review_close_ffi")
+
+    pin(
+        "sign_run: queries the reviewed entropy requirement exactly once",
+        len(requirement_calls) == 1,
+        f"count={len(requirement_calls)}",
+    )
+    pin(
+        "sign_run: queries the reviewed attempt id exactly once",
+        len(attempt_id_calls) == 1
+        and len(split_args(attempt_id_calls[0].args)) == 2
+        and compact(split_args(attempt_id_calls[0].args)[1]) != "NULL",
+        f"count={len(attempt_id_calls)}",
+    )
+    pin(
+        "sign_run: one source open/acquire/close chain",
+        len(source_opens) == 1 and len(acquires) == 1 and len(source_closes) == 1,
+        f"open={len(source_opens)} acquire={len(acquires)} close={len(source_closes)}",
+    )
+    pin(
+        "sign_run: source open uses product_trng_fill",
+        len(source_opens) == 1
+        and len(split_args(source_opens[0].args)) == 5
+        and compact(split_args(source_opens[0].args)[2]) == "product_trng_fill",
+    )
+    pin(
+        "sign_run: acquire is bound to the reviewed attempt id",
+        len(acquires) == 1
+        and len(split_args(acquires[0].args)) == 5
+        and compact(split_args(acquires[0].args)[1])
+        == compact(split_args(attempt_id_calls[0].args)[1])
+        if acquires and attempt_id_calls
+        else False,
+    )
+    pin(
+        "sign_run: source open -> acquire -> close ordering",
+        len(source_opens) == 1
+        and len(acquires) == 1
+        and len(source_closes) == 1
+        and ordered([source_opens[0], acquires[0], source_closes[0]]),
+    )
+    pin(
+        "sign_run: exactly one attempt_prepare and one sign_prepared",
+        len(prepares) == 1 and len(signs) == 1,
+        f"prepare={len(prepares)} sign={len(signs)}",
+    )
+    pin(
+        "sign_run: prepare precedes sign and receives review/entropy/workspace",
+        len(prepares) == 1
+        and len(split_args(prepares[0].args)) == 5
+        and compact(split_args(prepares[0].args)[0])
+        == compact(split_args(requirement_calls[0].args)[0])
+        and compact(split_args(prepares[0].args)[1]) != "NULL"
+        and len(signs) == 1
+        and prepares[0].end < signs[0].start,
+    )
+    pin(
+        "sign_run: sign_prepared has the frozen ten-argument shape",
+        len(signs) == 1
+        and len(split_args(signs[0].args)) == 10
+        and compact(split_args(signs[0].args)[0])
+        == compact(split_args(prepares[0].args)[4]).lstrip("&")
+        and has_arg(signs[0], "g_pairing_ki")
+        and has_arg(signs[0], "g_pairing_ki_n"),
+    )
+
+    once = once_span_for_requirement(body, requirement_calls[0]) if requirement_calls else None
+    once_text = body[once.start : once.end] if once else ""
+    pin("sign_run: Once requirement branch found", once is not None)
+    pin(
+        "sign_run: source chain is inside the Once branch",
+        bool(once_text)
+        and len(iter_calls(once_text, "shlosilo_entropy_source_open_ffi")) == 1
+        and len(iter_calls(once_text, "shlosilo_request_entropy_acquire_ffi")) == 1
+        and len(iter_calls(once_text, "shlosilo_entropy_source_close_ffi")) == 1,
+    )
+    pin(
+        "sign_run: deterministic path starts with NULL entropy",
+        re.search(r"\bentropy\s*=\s*NULL\s*;", body[: once.start] if once else body)
+        is not None,
+    )
+    pin(
+        "sign_run: source closes before attempt_prepare",
+        len(source_closes) == 1
+        and len(prepares) == 1
+        and source_closes[0].end < prepares[0].start,
+    )
+
+    requirement_failure = (
+        failure_span_for_call(body, requirement_calls[0]) if requirement_calls else None
+    )
+    requirement_failure_text = (
+        body[requirement_failure.start : requirement_failure.end]
+        if requirement_failure
+        else ""
+    )
+    requirement_failure_scope = expand_local_helpers(code, requirement_failure_text)
+    requirement_failure_workspace_scope = expand_local_helpers(
+        code,
+        requirement_failure_text,
+        excluded_names=TEARDOWN_ONLY_HELPERS,
+    )
+    pin(
+        "sign_run: entropy-requirement-query-failure branch found",
+        requirement_failure is not None,
+    )
+    pin(
+        "sign_run: entropy requirement query failure precedes source acquisition/signing",
+        requirement_failure is not None
+        and all((source_opens, acquires, prepares, signs))
+        and requirement_failure.end < source_opens[0].start
+        and requirement_failure.end < acquires[0].start
+        and requirement_failure.end < prepares[0].start
+        and requirement_failure.end < signs[0].start
+        and not has_call(requirement_failure_text, "shlosilo_entropy_source_open_ffi")
+        and not has_call(requirement_failure_text, "shlosilo_request_entropy_acquire_ffi")
+        and not has_call(requirement_failure_text, "shlosilo_attempt_prepare_ffi")
+        and not has_call(requirement_failure_text, "shlosilo_sign_prepared_ffi"),
+    )
+    pin(
+        "sign_run: entropy requirement query failure closes review handle",
+        has_call(requirement_failure_scope, "shlosilo_review_close_ffi"),
+    )
+    pin(
+        "sign_run: entropy requirement query failure clears outputs and timing",
+        re.search(r"\bout_len\s*=\s*0\s*;", requirement_failure_text) is not None
+        and re.search(r"\bg_sign_out_len\s*=\s*0\s*;", requirement_failure_text)
+        is not None
+        and re.search(r"\bg_last_sign_known\s*=\s*0\s*;", requirement_failure_text)
+        is not None
+        and call_with_args(
+            requirement_failure_text, "UiSetSignMs", "g_last_sign_ms,0"
         ),
     )
+    pin(
+        "sign_run: entropy requirement query failure wipes/frees request workspaces",
+        has_call(requirement_failure_workspace_scope, WIPE_NAME)
+        and has_call(requirement_failure_workspace_scope, "ExtFree"),
+    )
+    pin(
+        "sign_run: entropy requirement query failure preserves session/intake teardown and fixed copy",
+        has_call(requirement_failure_text, "key_session_close")
+        and has_call(requirement_failure_text, "ur_intake_reset")
+        and call_with_args(
+            requirement_failure_text,
+            "UiSetPayload",
+            "SIGN_ENTROPY_FAIL_TEXT,(uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT)",
+        )
+        and has_call(requirement_failure_text, "hold_failure_page"),
+    )
+
+    attempt_id_failure = (
+        failure_span_for_call(body, attempt_id_calls[0]) if attempt_id_calls else None
+    )
+    attempt_id_failure_text = (
+        body[attempt_id_failure.start : attempt_id_failure.end]
+        if attempt_id_failure
+        else ""
+    )
+    attempt_id_failure_scope = expand_local_helpers(code, attempt_id_failure_text)
+    attempt_id_failure_workspace_scope = expand_local_helpers(
+        code,
+        attempt_id_failure_text,
+        excluded_names=TEARDOWN_ONLY_HELPERS,
+    )
+    pin("sign_run: attempt-id-query-failure branch found", attempt_id_failure is not None)
+    pin(
+        "sign_run: attempt-id query failure precedes source acquisition/signing",
+        attempt_id_failure is not None
+        and all((source_opens, acquires, prepares, signs))
+        and attempt_id_failure.end < source_opens[0].start
+        and attempt_id_failure.end < acquires[0].start
+        and attempt_id_failure.end < prepares[0].start
+        and attempt_id_failure.end < signs[0].start
+        and not has_call(attempt_id_failure_text, "shlosilo_entropy_source_open_ffi")
+        and not has_call(attempt_id_failure_text, "shlosilo_request_entropy_acquire_ffi")
+        and not has_call(attempt_id_failure_text, "shlosilo_attempt_prepare_ffi")
+        and not has_call(attempt_id_failure_text, "shlosilo_sign_prepared_ffi"),
+    )
+    pin(
+        "sign_run: attempt-id query failure closes review handle",
+        has_call(attempt_id_failure_scope, "shlosilo_review_close_ffi"),
+    )
+    pin(
+        "sign_run: attempt-id query failure clears outputs and timing",
+        re.search(r"\bout_len\s*=\s*0\s*;", attempt_id_failure_text) is not None
+        and re.search(r"\bg_sign_out_len\s*=\s*0\s*;", attempt_id_failure_text)
+        is not None
+        and re.search(r"\bg_last_sign_known\s*=\s*0\s*;", attempt_id_failure_text)
+        is not None
+        and call_with_args(attempt_id_failure_text, "UiSetSignMs", "g_last_sign_ms,0"),
+    )
+    pin(
+        "sign_run: attempt-id query failure wipes/frees request workspaces",
+        has_call(attempt_id_failure_workspace_scope, WIPE_NAME)
+        and has_call(attempt_id_failure_workspace_scope, "ExtFree"),
+    )
+    pin(
+        "sign_run: attempt-id query failure preserves session/intake teardown and fixed copy",
+        has_call(attempt_id_failure_text, "key_session_close")
+        and has_call(attempt_id_failure_text, "ur_intake_reset")
+        and call_with_args(
+            attempt_id_failure_text,
+            "UiSetPayload",
+            "SIGN_ENTROPY_FAIL_TEXT,(uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT)",
+        )
+        and has_call(attempt_id_failure_text, "hold_failure_page"),
+    )
+
+    source_open_failure = (
+        failure_span_for_call(body, source_opens[0]) if source_opens else None
+    )
+    source_open_failure_text = (
+        body[source_open_failure.start : source_open_failure.end]
+        if source_open_failure
+        else ""
+    )
+    source_open_failure_scope = expand_local_helpers(code, source_open_failure_text)
+    source_open_failure_workspace_scope = expand_local_helpers(
+        code,
+        source_open_failure_text,
+        excluded_names=TEARDOWN_ONLY_HELPERS,
+    )
+    pin("sign_run: source-open-failure branch found", source_open_failure is not None)
+    pin(
+        "sign_run: source open failure calls no acquire/prepare/sign FFI",
+        source_open_failure is not None
+        and not has_call(source_open_failure_text, "shlosilo_request_entropy_acquire_ffi")
+        and not has_call(source_open_failure_text, "shlosilo_attempt_prepare_ffi")
+        and not has_call(source_open_failure_text, "shlosilo_sign_prepared_ffi"),
+    )
+    pin(
+        "sign_run: source open failure closes review handle",
+        has_call(source_open_failure_scope, "shlosilo_review_close_ffi"),
+    )
+    pin(
+        "sign_run: source open failure clears outputs and timing",
+        re.search(r"\bout_len\s*=\s*0\s*;", source_open_failure_text) is not None
+        and re.search(r"\bg_sign_out_len\s*=\s*0\s*;", source_open_failure_text)
+        is not None
+        and re.search(r"\bg_last_sign_known\s*=\s*0\s*;", source_open_failure_text)
+        is not None
+        and call_with_args(
+            source_open_failure_text, "UiSetSignMs", "g_last_sign_ms,0"
+        ),
+    )
+    pin(
+        "sign_run: source open failure wipes/frees request workspaces",
+        has_call(source_open_failure_workspace_scope, WIPE_NAME)
+        and has_call(source_open_failure_workspace_scope, "ExtFree"),
+    )
+    pin(
+        "sign_run: source open failure preserves session/intake teardown and fixed copy",
+        has_call(source_open_failure_text, "key_session_close")
+        and has_call(source_open_failure_text, "ur_intake_reset")
+        and call_with_args(
+            source_open_failure_text,
+            "UiSetPayload",
+            "SIGN_ENTROPY_FAIL_TEXT,(uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT)",
+        )
+        and has_call(source_open_failure_text, "hold_failure_page"),
+    )
+
+    acquire_failure = failure_span_for_call(body, acquires[0]) if acquires else None
+    acquire_failure_text = (
+        body[acquire_failure.start : acquire_failure.end] if acquire_failure else ""
+    )
+    acquire_scope = expand_local_helpers(code, acquire_failure_text)
+    pin("sign_run: acquire-failure branch found", acquire_failure is not None)
+    pin(
+        "sign_run: acquire failure calls no prepare/sign FFI",
+        not has_call(acquire_failure_text, "shlosilo_attempt_prepare_ffi")
+        and not has_call(acquire_failure_text, "shlosilo_sign_prepared_ffi"),
+    )
+    pin(
+        "sign_run: acquire failure closes source/review/entropy handles",
+        has_call(acquire_scope, "shlosilo_entropy_source_close_ffi")
+        and has_call(acquire_scope, "shlosilo_review_close_ffi")
+        and has_call(acquire_scope, "shlosilo_request_entropy_close_ffi"),
+    )
+    pin(
+        "sign_run: acquire failure clears outputs and timing",
+        re.search(r"\bout_len\s*=\s*0\s*;", acquire_failure_text) is not None
+        and re.search(r"\bg_sign_out_len\s*=\s*0\s*;", acquire_failure_text) is not None
+        and re.search(r"\bg_last_sign_known\s*=\s*0\s*;", acquire_failure_text) is not None
+        and call_with_args(acquire_failure_text, "UiSetSignMs", "g_last_sign_ms,0"),
+    )
+    pin(
+        "sign_run: acquire failure wipes/frees request workspaces",
+        has_call(acquire_scope, WIPE_NAME) and has_call(acquire_scope, "ExtFree"),
+    )
+    pin(
+        "sign_run: acquire failure preserves session/intake teardown and fixed copy",
+        has_call(acquire_failure_text, "key_session_close")
+        and has_call(acquire_failure_text, "ur_intake_reset")
+        and call_with_args(
+            acquire_failure_text,
+            "UiSetPayload",
+            "SIGN_ENTROPY_FAIL_TEXT,(uint32_t)strlen(SIGN_ENTROPY_FAIL_TEXT)",
+        )
+        and has_call(acquire_failure_text, "hold_failure_page"),
+    )
+
+    prepare_failure = failure_span_for_call(body, prepares[0]) if prepares else None
+    prepare_failure_text = (
+        body[prepare_failure.start : prepare_failure.end] if prepare_failure else ""
+    )
+    prepare_scope = expand_local_helpers(code, prepare_failure_text)
+    pin("sign_run: prepare-failure branch found", prepare_failure is not None)
+    pin(
+        "sign_run: prepare failure never reaches sign_prepared",
+        not has_call(prepare_failure_text, "shlosilo_sign_prepared_ffi"),
+    )
+    pin(
+        "sign_run: prepare failure closes attempt/review/entropy handles",
+        has_call(prepare_scope, "shlosilo_attempt_close_ffi")
+        and has_call(prepare_scope, "shlosilo_review_close_ffi")
+        and has_call(prepare_scope, "shlosilo_request_entropy_close_ffi"),
+    )
+    pin(
+        "sign_run: prepare failure wipes/frees request workspaces",
+        has_call(prepare_scope, WIPE_NAME) and has_call(prepare_scope, "ExtFree"),
+    )
+    pin(
+        "sign_run: prepare failure clears g_sign_busy",
+        re.search(r"\bg_sign_busy\s*=\s*0\s*;", prepare_failure_text) is not None,
+    )
+
+    pin(
+        "sign_run: prepared attempt is closed after sign_prepared",
+        len(signs) == 1
+        and any(call.start > signs[0].end for call in attempt_closes),
+        f"close_calls={len(attempt_closes)}",
+    )
+    outcome_split = re.search(
+        r"\bif\s*\(\s*rc\s*==\s*0\s*&&\s*out_len\s*>\s*0\s*\)", body
+    )
+    sign_success = block_span(body, outcome_split.start()) if outcome_split else None
+    sign_failure = None
+    if sign_success is not None:
+        else_pos = sign_success.end
+        while else_pos < len(body) and body[else_pos].isspace():
+            else_pos += 1
+        if body.startswith("else", else_pos):
+            brace_pos = else_pos + len("else")
+            while brace_pos < len(body) and body[brace_pos].isspace():
+                brace_pos += 1
+            if brace_pos < len(body) and body[brace_pos] == "{":
+                sign_failure = block_span(body, else_pos)
+    common_sign_tail = (
+        body[signs[0].end : outcome_split.start()]
+        if signs and outcome_split and outcome_split.start() > signs[0].end
+        else ""
+    )
+    common_sign_scope = expand_local_helpers(code, common_sign_tail)
+    success_sign_scope = expand_local_helpers(
+        code, body[sign_success.start : sign_success.end] if sign_success else ""
+    )
+    failure_sign_scope = expand_local_helpers(
+        code, body[sign_failure.start : sign_failure.end] if sign_failure else ""
+    )
+
+    def close_covers_both_sign_outcomes(name: str) -> bool:
+        return has_call(common_sign_scope, name) or (
+            sign_failure is not None
+            and has_call(success_sign_scope, name)
+            and has_call(failure_sign_scope, name)
+        )
+
+    pin(
+        "sign_run: request entropy and review handles close for both sign outcomes",
+        len(signs) == 1
+        and outcome_split is not None
+        and sign_failure is not None
+        and re.search(r"\breturn\b", common_sign_tail) is None
+        and close_covers_both_sign_outcomes("shlosilo_request_entropy_close_ffi")
+        and close_covers_both_sign_outcomes("shlosilo_review_close_ffi"),
+    )
+    pin(
+        "sign_run: request entropy is closed on every returning path",
+        bool(entropy_closes)
+        and has_call(acquire_scope, "shlosilo_request_entropy_close_ffi")
+        and has_call(prepare_scope, "shlosilo_request_entropy_close_ffi"),
+        f"close_calls={len(entropy_closes)}",
+    )
+    pin(
+        "sign_run: review handle is closed on every returning path",
+        bool(review_closes)
+        and has_call(acquire_scope, "shlosilo_review_close_ffi")
+        and has_call(prepare_scope, "shlosilo_review_close_ffi"),
+        f"close_calls={len(review_closes)}",
+    )
+    busy_set = re.search(r"\bg_sign_busy\s*=\s*1\s*;", body)
+    pin(
+        "sign_run: g_sign_busy is set once before acquisition",
+        len(re.findall(r"\bg_sign_busy\s*=\s*1\s*;", body)) == 1
+        and bool(acquires)
+        and busy_set is not None
+        and busy_set.start() < acquires[0].start,
+    )
+    sign_tail = expand_local_helpers(code, body[signs[0].end :]) if signs else ""
+    pin(
+        "sign_run: g_sign_busy is cleared after acquire failure and signing",
+        re.search(r"\bg_sign_busy\s*=\s*0\s*;", acquire_failure_text) is not None
+        and re.search(r"\bg_sign_busy\s*=\s*0\s*;", sign_tail) is not None,
+    )
+
+    raw_body = raw_function_body(raw_src, "sign_run")
+    comments_masked = mask_comments(raw_body)
+    print("== sign_run UI/routing (raw C)")
+    pin(
+        "sign_run: existing success copy preserved",
+        raw_literal_present(
+            raw_body,
+            comments_masked,
+            '"sign ok: %u bytes in %ums\\nout type: %s\\n"',
+        ),
+    )
+    pin(
+        "sign_run: existing sign failure vocabulary preserved",
+        call_with_args(body, "shlosilo_sign_failure_text", "rc"),
+    )
+    pin(
+        "sign_run: existing QR routing preserved",
+        has_call(body, "shlosilo_ur_type_goes_to_qr_ffi")
+        and call_with_args(body, "UiGotoPage", "UI_PAGE_QR"),
+    )
+    pin(
+        "sign_run: existing post-FFI session/intake teardown preserved",
+        has_call(body, "key_session_close") and has_call(body, "ur_intake_reset"),
+    )
+
+
+def check_pairing(code: str, raw_src: str) -> None:
+    print("== pairing_run handle chain (masked C)")
+    body = function_body(code, "pairing_run")
+    if not body:
+        pin("pairing_run: function found", False)
+        return
+
+    guard = re.search(r"if\s*\(\s*g_key_session\s*==\s*NULL\s*\)", body)
+    attempt_ids = iter_calls(body, "shlosilo_pairing_attempt_id_ffi")
+    source_opens = iter_calls(body, "shlosilo_entropy_source_open_ffi")
+    acquires = iter_calls(body, "shlosilo_request_entropy_acquire_ffi")
+    source_closes = iter_calls(body, "shlosilo_entropy_source_close_ffi")
+    pairings = iter_calls(body, "shlosilo_xmr_pairing_prepared_ffi")
+    entropy_closes = iter_calls(body, "shlosilo_request_entropy_close_ffi")
+
+    pin(
+        "pairing_run: session guard precedes attempt-id and pairing FFI",
+        guard is not None
+        and bool(attempt_ids)
+        and guard.start() < attempt_ids[0].start
+        and bool(pairings)
+        and guard.start() < pairings[0].start,
+    )
+    pin(
+        "pairing_run: no fixture key/fallback",
+        count_identifier(body, "k_sign_idx12") == 0
+        and count_identifier(body, "g_fixture_sign_ok") == 0,
+    )
+    pin(
+        "pairing_run: output capacity comes from shlosilo_sign_output_cap_ffi",
+        has_call(body, "shlosilo_sign_output_cap_ffi")
+        and count_identifier(body, "SIGN_OUT_MAX") == 0,
+    )
+    pin(
+        "pairing_run: derives the attempt id from payload/session/nonce zero",
+        len(attempt_ids) == 1
+        and len(split_args(attempt_ids[0].args)) == 5
+        and [compact(arg) for arg in split_args(attempt_ids[0].args)[:3]]
+        == ["payload", "plen", "g_session_id"]
+        and is_zero_literal(split_args(attempt_ids[0].args)[3]),
+    )
+    pin(
+        "pairing_run: one source open/acquire/close chain",
+        len(source_opens) == 1 and len(acquires) == 1 and len(source_closes) == 1,
+        f"open={len(source_opens)} acquire={len(acquires)} close={len(source_closes)}",
+    )
+    pin(
+        "pairing_run: source open uses product_trng_fill",
+        len(source_opens) == 1
+        and len(split_args(source_opens[0].args)) == 5
+        and compact(split_args(source_opens[0].args)[2]) == "product_trng_fill",
+    )
+    pin(
+        "pairing_run: acquire is bound to the pairing attempt id",
+        len(acquires) == 1
+        and len(attempt_ids) == 1
+        and compact(split_args(acquires[0].args)[1])
+        == compact(split_args(attempt_ids[0].args)[4]),
+    )
+    pin(
+        "pairing_run: attempt-id -> source open -> acquire -> close -> prepared pairing",
+        len(attempt_ids) == 1
+        and len(source_opens) == 1
+        and len(acquires) == 1
+        and len(source_closes) == 1
+        and len(pairings) == 1
+        and ordered(
+            [
+                attempt_ids[0],
+                source_opens[0],
+                acquires[0],
+                source_closes[0],
+                pairings[0],
+            ]
+        ),
+    )
+    pin(
+        "pairing_run: prepared pairing has the frozen sixteen-argument shape",
+        len(pairings) == 1
+        and len(split_args(pairings[0].args)) == 16
+        and [compact(arg) for arg in split_args(pairings[0].args)[:4]]
+        == [
+            "g_key_session",
+            "payload",
+            "plen",
+            "g_session_id",
+        ]
+        and is_zero_literal(split_args(pairings[0].args)[4])
+        and compact(split_args(pairings[0].args)[5])
+        == compact(split_args(attempt_ids[0].args)[4])
+        and compact(split_args(pairings[0].args)[6])
+        == compact(split_args(acquires[0].args)[4]).lstrip("&")
+        and has_arg(pairings[0], "g_pairing_ki_tmp")
+        and has_arg(pairings[0], "PAIRING_KI_MAX")
+        and has_arg(pairings[0], "&pair_n"),
+    )
+    pin(
+        "pairing_run: request entropy is closed after the prepared pairing call",
+        len(pairings) == 1
+        and has_call(
+            expand_local_helpers(code, body[pairings[0].end :]),
+            "shlosilo_request_entropy_close_ffi",
+        ),
+        f"close_calls={len(entropy_closes)}",
+    )
+
+    acquire_failure = failure_span_for_call(body, acquires[0]) if acquires else None
+    acquire_failure_text = (
+        body[acquire_failure.start : acquire_failure.end] if acquire_failure else ""
+    )
+    acquire_scope = expand_local_helpers(code, acquire_failure_text)
+    pin("pairing_run: acquire-failure branch found", acquire_failure is not None)
+    pin(
+        "pairing_run: acquire failure calls no prepared pairing FFI",
+        not has_call(acquire_failure_text, "shlosilo_xmr_pairing_prepared_ffi"),
+    )
+    pin(
+        "pairing_run: acquire failure closes source/entropy handles",
+        has_call(acquire_scope, "shlosilo_entropy_source_close_ffi")
+        and has_call(acquire_scope, "shlosilo_request_entropy_close_ffi"),
+    )
+    pin(
+        "pairing_run: acquire failure clears outputs and wipes/frees workspaces",
+        re.search(r"\bout_len\s*=\s*0\s*;", acquire_failure_text) is not None
+        and re.search(r"\bg_sign_out_len\s*=\s*0\s*;", acquire_failure_text) is not None
+        and re.search(r"\bg_last_sign_known\s*=\s*0\s*;", acquire_failure_text) is not None
+        and has_call(acquire_scope, WIPE_NAME)
+        and has_call(acquire_scope, "ExtFree"),
+    )
+    pin(
+        "pairing_run: acquire failure preserves the live pairing session",
+        not has_call(acquire_failure_text, "key_session_close"),
+    )
+    pin(
+        "pairing_run: acquire failure resets intake/crash phase and stays on scan",
+        has_call(acquire_failure_text, "ur_intake_reset")
+        and has_call(acquire_failure_text, "crash_bb_phase_clear")
+        and not has_call(acquire_failure_text, "hold_failure_page"),
+    )
+
+    pin(
+        "pairing_run: KI merge remains on successful prepared pairing",
+        has_call(body, "shlosilo_ki_store_merge_ffi")
+        and re.search(r"if\s*\(\s*rc\s*==\s*0\s*\)", body) is not None,
+    )
+    pin(
+        "pairing_run: existing failure vocabulary preserved",
+        call_with_args(body, "shlosilo_pairing_failure_reason", "rc")
+        and call_with_args(body, "shlosilo_pairing_failure_hint", "rc"),
+    )
+    pin(
+        "pairing_run: existing success session/QR routing preserved",
+        re.search(r"\bg_pairing_qr\s*=\s*1\s*;", body) is not None
+        and not has_call(body, "key_session_close")
+        and call_with_args(body, "UiGotoPage", "UI_PAGE_QR"),
+    )
+
+    raw_body = raw_function_body(raw_src, "pairing_run")
+    comments_masked = mask_comments(raw_body)
+    print("== pairing_run UI (raw C)")
     pin(
         "pairing_run: existing success copy preserved",
         ui_call_present(
             raw_body,
-            masked_body,
+            body,
             'UiSetLast("key images ready - scan with Cake");',
+        ),
+    )
+    pin(
+        "pairing_run: failure shows only fixed generic operator text",
+        ui_call_present(
+            raw_body,
+            body,
+            'scan_notice_sticky("pairing failed", "please try again", "keep scanning...");',
         ),
     )
 
@@ -489,7 +1147,7 @@ def main() -> int:
     raw_src = source.read_text(encoding="utf-8")
     code_src = mask_c(raw_src)
     comments_masked_src = mask_comments(raw_src)
-    print(f"== ForgeBox product entropy ({source})")
+    print(f"== ForgeBox product handle-chain entropy ({source})")
     print("== global structural checks (masked C)")
 
     pin(
@@ -512,6 +1170,15 @@ def main() -> int:
         re.search(r"static\s+volatile\s+uint8_t\s+g_sign_busy\s*;", code_src)
         is not None,
     )
+    for name in LEGACY_FFI_NAMES:
+        pin(f"legacy FFI symbol absent: {name}", count_identifier(code_src, name) == 0)
+    for name in FIXTURE_SYMBOLS:
+        pin(f"fixture symbol absent: {name}", count_identifier(code_src, name) == 0)
+    pin(
+        "reviewed-digest global state is absent",
+        count_identifier(code_src, "g_reviewed_digest") == 0
+        and count_identifier(code_src, "g_reviewed_valid") == 0,
+    )
 
     print("== global UI literal checks (raw C)")
     sign_failure_define = re.compile(
@@ -525,31 +1192,17 @@ def main() -> int:
         and sign_failure_define.search(comments_masked_src) is not None,
     )
 
-    failure_spans: dict[str, Span | None] = {}
-    masked_bodies: dict[str, str] = {}
-    for name in ("sign_run", "pairing_run"):
-        span = function_span(code_src, name)
-        if span is None:
-            check_leg(name, "", "")
-            check_leg_ui(name, "", "", None)
-            failure_spans[name] = None
-            continue
-        raw_body = raw_src[span.start : span.end]
-        masked_body = code_src[span.start : span.end]
-        masked_bodies[name] = masked_body
-        failure_spans[name] = check_leg(name, raw_body, masked_body)
-        check_leg_ui(name, raw_body, masked_body, failure_spans[name])
-
-    pin(
-        "existing sign FFI failure vocabulary preserved",
-        call_with_args(masked_bodies.get("sign_run", ""), "shlosilo_sign_failure_text", "rc"),
-    )
+    check_session_identity(code_src, comments_masked_src)
+    check_callback(code_src)
+    check_workspace_carving(code_src)
+    check_sign(code_src, raw_src)
+    check_pairing(code_src, raw_src)
 
     print()
     if fails:
         print(f"FAIL: {len(fails)} pin(s) broken: {', '.join(fails)}")
         return 1
-    print("PASS: ForgeBox product entropy acquisition contract holds")
+    print("PASS: ForgeBox product handle-chain entropy contract holds")
     return 0
 
 

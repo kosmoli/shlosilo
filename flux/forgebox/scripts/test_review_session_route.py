@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""Source-route regression for ForgeBox session-bound review.
+"""Source-route regression for ForgeBox session-bound review handles.
 
 The review/sign wiring lives in firmware C and is not directly callable from
-the host suite. Pin the routing contract at the source level, like the existing
-no-session and pairing flow tests:
+the host suite. Pin the routing contract at the source level:
 
-  * both review classification queries participate in the gate;
-  * a live session selects the session review ABI and its typed workspace;
-  * no-session XMR is refused through the review-unavailable path;
-  * keyless BTC/ETH keep the old review ABI;
-  * a reviewed digest is published only after a successful review and is the
-    only digest passed to session signing;
+  * both review classification queries still participate in the gate;
+  * review_open builds the exact view and publishes one live review handle,
+    including for ungated signing types;
+  * the handle stays live across review pages and is closed on cancel, open
+    failure, render failure, and every other returning path;
+  * no reviewed-digest global or legacy review/sign ABI remains;
   * both live-session dispatch paths review before signing and return on a
     failed/cancelled gate;
   * no-session dispatch prompts and stops before the normal sign path, with
-    the explicit fixture arm kept separate.
+    no fixture arm or fallback;
+  * existing pagination, wrapping, layout, network selection, and fixed copy
+    remain intact.
 
 Run: python3 flux/forgebox/scripts/test_review_session_route.py
 """
@@ -26,6 +27,24 @@ import sys
 import tempfile
 from pathlib import Path
 
+from test_product_entropy import (
+    block_span,
+    compact,
+    count_identifier,
+    expand_local_helpers,
+    failure_span_for_call,
+    function_body,
+    function_signature,
+    has_call,
+    is_zero_literal,
+    iter_calls,
+    mask_c,
+    mask_comments,
+    raw_function_body,
+    raw_literal_present,
+    split_args,
+)
+
 REPO = Path(__file__).resolve().parents[3]
 PRODUCT_TASK = REPO / "flux/forgebox/src/tasks/product_task.c"
 UI_LAYOUT = REPO / "flux/forgebox/src/ui/ui_layout.h"
@@ -34,7 +53,7 @@ CMAKE = REPO / "flux/forgebox/CMakeLists.txt"
 BUILD_SH = REPO / "flux/forgebox/build.sh"
 REVIEW_WRAP = REPO / "flux/forgebox/src/tasks/review_wrap.h"
 
-fails = []
+fails: list[str] = []
 
 
 def pin(name: str, cond: bool, detail: str = "") -> None:
@@ -44,30 +63,10 @@ def pin(name: str, cond: bool, detail: str = "") -> None:
         fails.append(name)
 
 
-def block_at(src: str, start: int) -> str:
-    """Extract the brace-balanced block beginning at `start`."""
-    depth = 0
-    for j in range(start, len(src)):
-        if src[j] == "{":
-            depth += 1
-        elif src[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return src[start : j + 1]
-    raise AssertionError(f"unbalanced block at offset {start}")
-
-
-def block(src: str, opener: str, start: int = 0) -> str:
-    """Extract the brace-balanced block that starts at `opener`."""
-    return block_at(src, src.index(opener, start))
-
-
-def compact(src: str) -> str:
-    return re.sub(r"\s+", "", src)
-
-
 def c_define(path: Path, name: str) -> int:
-    match = re.search(rf"^#define\s+{name}\s+(\d+)", path.read_text(encoding="utf-8"), re.M)
+    match = re.search(
+        rf"^#define\s+{name}\s+(\d+)", path.read_text(encoding="utf-8"), re.M
+    )
     if not match:
         raise AssertionError(f"missing numeric define {name} in {path}")
     return int(match.group(1))
@@ -177,34 +176,42 @@ def compiled_wrap_check() -> bool:
     return result.returncode == 0
 
 
-def reviews_before_sign(path: str) -> bool:
-    if path.count("review_gate(") != 1 or path.count("sign_run(") != 1:
-        return False
-    review = path.index("review_gate(")
-    sign = path.index("sign_run(")
-    return 0 <= review < sign
+def block(src: str, opener: str) -> str:
+    try:
+        start = src.index(opener)
+    except ValueError as exc:
+        raise AssertionError(f"opener not found: {opener!r}") from exc
+    span = block_span(src, start)
+    return src[span.start : span.end]
 
 
-def gate_failure_returns_before_sign(path: str) -> bool:
-    review = path.find("review_gate(")
-    if review < 0:
+def dispatch_reviews_before_sign(path: str) -> bool:
+    reviews = list(re.finditer(r"\breview_gate\s*\(", path))
+    signs = list(re.finditer(r"\bsign_run\s*\(", path))
+    if len(reviews) != 1 or len(signs) != 1 or reviews[0].start() >= signs[0].start():
         return False
-    guard_at = path.find("if (gate <= 0)", review + 1)
-    sign_at = path.find("sign_run(", review + 1)
-    if guard_at < 0 or sign_at < 0 or guard_at >= sign_at:
-        return False
-    guard = block(path, "if (gate <= 0)", guard_at)
-    return "return;" in guard and guard_at + len(guard) <= sign_at
+    between = path[reviews[0].end() : signs[0].start()]
+    guard = re.search(r"if\s*\(\s*gate\s*<=\s*0\s*\)", between)
+    return guard is not None and "return;" in between[guard.start() :]
+
+
+def contains_in_order(text: str, *tokens: str) -> bool:
+    position = 0
+    for token in tokens:
+        found = text.find(token, position)
+        if found < 0:
+            return False
+        position = found + len(token)
+    return True
 
 
 def main() -> int:
-    src = PRODUCT_TASK.read_text(encoding="utf-8")
-    gated = block(src, "static int review_type_gated(const char *type)")
-    gate = block(
-        src,
-        "static int review_gate(const char *type, const uint8_t *payload, unsigned plen)",
-    )
-    sign = block(src, "static void sign_run(const char *uri, const char *type,")
+    raw = PRODUCT_TASK.read_text(encoding="utf-8")
+    src = mask_c(raw)
+    comments_masked = mask_comments(raw)
+    gated = function_body(src, "review_type_gated")
+    gate = function_body(src, "review_gate")
+    sign = function_body(src, "sign_run")
 
     print("== ForgeBox review session route (product_task.c)")
 
@@ -215,199 +222,291 @@ def main() -> int:
         and gated_c.count("shlosilo_ur_type_review_needs_key_ffi(") == 1
         and "!=0||shlosilo_ur_type_review_needs_key_ffi(" in gated_c,
     )
-
-    ws_query = "shlosilo_review_session_ws_len("
     pin(
-        "review workspace budget is queried for the request type before allocation",
-        ws_query in gate and gate.index(ws_query) < gate.index("ExtMalloc(ws_need)"),
+        "legacy review/sign FFI symbols are absent",
+        all(
+            count_identifier(src, name) == 0
+            for name in (
+                "shlosilo_review_ffi",
+                "shlosilo_review_session_ffi",
+                "shlosilo_review_session_ws_len",
+                "shlosilo_sign_session_view_ffi",
+                "shlosilo_sign_session_ffi",
+                "shlosilo_sign_ur_ffi",
+                "shlosilo_sign_typed_ffi",
+                "shlosilo_sign_ffi",
+            )
+        ),
+    )
+    pin(
+        "reviewed-digest global state is absent",
+        count_identifier(src, "g_reviewed_digest") == 0
+        and count_identifier(src, "g_reviewed_valid") == 0,
+    )
+    pin(
+        "fixture fallback/arm symbols are absent",
+        all(
+            count_identifier(src, name) == 0
+            for name in ("g_fixture_sign_ok", "ProductSignFixtureArm", "k_sign_idx12")
+        ),
+    )
+
+    opens = iter_calls(gate, "shlosilo_review_open_ffi")
+    closes = iter_calls(gate, "shlosilo_review_close_ffi")
+    pin(
+        "review_gate opens exactly one review handle",
+        len(opens) == 1,
+        f"count={len(opens)}",
+    )
+    open_args = split_args(opens[0].args) if opens else []
+    pin(
+        "review_open has the frozen sixteen-argument shape",
+        len(open_args) == 16
+        and [compact(arg) for arg in open_args[:3]]
+        == ["g_key_session", "payload", "plen"]
+        and compact(open_args[4]) == "g_session_id"
+        and is_zero_literal(open_args[5])
+        and compact(open_args[14]).startswith("&")
+        and compact(open_args[15]).startswith("&"),
+    )
+    pin(
+        "review_open is bound to the product session id and nonce zero",
+        len(open_args) == 16
+        and compact(open_args[4]) == "g_session_id"
+        and is_zero_literal(open_args[5]),
+    )
+    pin(
+        "review workspace budget is queried before open/allocation",
+        has_call(gate, "shlosilo_review_handle_ws_len")
+        and bool(opens)
+        and gate.index("shlosilo_review_handle_ws_len") < opens[0].start,
+    )
+    pin(
+        "review lines use the FFI capacity query",
+        has_call(gate, "shlosilo_review_lines_cap_ffi")
+        and bool(opens)
+        and gate.index("shlosilo_review_lines_cap_ffi") < opens[0].start
+        and count_identifier(src, "SHLOSILO_LIMITS_REVIEW_LINES_MAX") == 0,
+    )
+    pin(
+        "review context stages type/network/tail/key-source/account facts",
+        count_identifier(gate, "ShlosiloSigningRequestContext") >= 1
+        and all(
+            count_identifier(gate, field) >= 1
+            for field in (
+                "type_tag",
+                "type_tag_len",
+                "network_fallback",
+                "tail_view",
+                "key_source_id",
+                "account_id",
+            )
+        ),
+    )
+
+    gated_call = re.search(r"\breview_type_gated\s*\(", gate)
+    pin(
+        "review handle opens before the ungated-type decision",
+        bool(opens) and gated_call is not None and opens[0].end < gated_call.start(),
+    )
+    ungated_match = re.search(
+        r"if\s*\(\s*(?:!\s*review_type_gated\s*\(\s*type\s*\)|"
+        r"review_type_gated\s*\(\s*type\s*\)\s*==\s*0)\s*\)",
+        gate,
+    )
+    ungated = (
+        gate[block_span(gate, ungated_match.start()).start : block_span(gate, ungated_match.start()).end]
+        if ungated_match
+        else ""
+    )
+    ungated_scope = expand_local_helpers(src, ungated)
+    pin(
+        "ungated review closes the handle and returns confirmed without rendering",
+        bool(ungated)
+        and has_call(ungated_scope, "shlosilo_review_close_ffi")
+        and re.search(r"\breturn\s+1\s*;", ungated) is not None
+        and not has_call(ungated, "review_render")
+        and "UI_PAGE_REVIEW" not in ungated,
     )
 
     try:
         no_key = block(gate, "if (g_key_session == NULL")
     except (ValueError, AssertionError):
         no_key = ""
+    no_key_guard = re.search(
+        r"if\s*\([^)]*g_key_session\s*==\s*NULL[^)]*needs_key[^)]*\)", gate
+    ) or re.search(r"if\s*\([^)]*needs_key[^)]*g_key_session\s*==\s*NULL[^)]*\)", gate)
     pin(
         "no-session key-needing review fails closed through review-unavailable",
-        "needs_key" in no_key
-        and 'UiSetLast("review unavailable - not signed");' in no_key
-        and "return 0;" in no_key
-        and (
-            not no_key
-            or gate.index("int needs_key = shlosilo_ur_type_review_needs_key_ffi(")
-            < gate.index(no_key)
-            < gate.index(ws_query)
+        no_key_guard is not None
+        and raw_literal_present(
+            raw_function_body(raw, "review_gate"),
+            mask_comments(raw_function_body(raw, "review_gate")),
+            '"review unavailable - not signed"',
+        )
+        and re.search(r"\breturn\s+0\s*;", no_key) is not None
+        and (not opens or no_key_guard.start() < opens[0].start),
+    )
+
+    open_failure = failure_span_for_call(gate, opens[0]) if opens else None
+    open_failure_text = gate[open_failure.start : open_failure.end] if open_failure else ""
+    open_failure_scope = expand_local_helpers(src, open_failure_text)
+    pin("review_open failure branch found", open_failure is not None)
+    pin(
+        "review_open failure never renders or signs",
+        not has_call(open_failure_text, "review_render")
+        and not has_call(open_failure_text, "sign_run"),
+    )
+    pin(
+        "review_open failure closes any published handle and wipes/frees workspace",
+        has_call(open_failure_scope, "shlosilo_review_close_ffi")
+        and has_call(open_failure_scope, "wipe_volatile_bytes")
+        and has_call(open_failure_scope, "ExtFree"),
+    )
+    pin(
+        "review_open failure preserves fixed failure vocabulary",
+        has_call(open_failure_text, "shlosilo_sign_failure_text")
+        or raw_literal_present(
+            raw_function_body(raw, "review_gate"),
+            mask_comments(raw_function_body(raw, "review_gate")),
+            '"review unavailable - not signed"',
         ),
     )
 
-    try:
-        live = block(gate, "if (g_key_session != NULL)")
-    except (ValueError, AssertionError):
-        live = ""
-    keyless = ""
-    if live:
-        live_end = gate.index(live) + len(live)
-        try:
-            keyless = block(gate[live_end:], "else")
-        except (ValueError, AssertionError):
-            pass
+    first_render = gate.find("review_render(")
+    review_page = gate.find("UiGotoPage(UI_PAGE_REVIEW)")
+    loop_match = re.search(r"while\s*\(\s*g_review_active\s*\)", gate)
     pin(
-        "live-session review calls shlosilo_review_session_ffi with the session",
-        "shlosilo_review_session_ffi(g_key_session," in compact(live)
-        and "shlosilo_review_ffi(" not in live,
+        "review handle stays live until the first rendered page",
+        bool(opens)
+        and 0 < first_render
+        and opens[0].end < first_render < review_page
+        and not any(opens[0].end < call.start < first_render for call in closes),
     )
     pin(
-        "no-session keyless review keeps shlosilo_review_ffi",
-        "shlosilo_review_ffi(" in keyless
-        and "shlosilo_review_session_ffi(" not in keyless,
+        "review handle stays live across the review page loop",
+        bool(opens)
+        and review_page > first_render
+        and loop_match is not None
+        and review_page < loop_match.start()
+        and not any(review_page < call.start < loop_match.start() for call in closes),
     )
+    loop = block_span(gate, loop_match.start()) if loop_match else None
+    after_loop = gate[loop.end :] if loop else ""
     pin(
-        "both review ABIs publish into g_reviewed_digest",
-        "g_reviewed_digest" in live and "g_reviewed_digest" in keyless,
-    )
-
-    pin(
-        "review invalidates the old digest before classification",
-        gate.index("g_reviewed_valid = 0;") < gate.index("review_type_gated(type)"),
-    )
-    pin(
-        "review publishes the digest only after a non-empty successful summary",
-        gate.index("g_reviewed_valid = 1;")
-        > gate.index("if (rc != 0 || count == 0)")
-        and gate.index("g_reviewed_valid = 1;") < gate.index("review_render("),
-    )
-    pin(
-        "review page rendering and review-page routing are preserved",
-        "review_render(" in gate and "UiGotoPage(UI_PAGE_REVIEW);" in gate,
+        "review handle closes after cancel/confirmation and before return",
+        bool(loop)
+        and contains_in_order(
+            after_loop,
+            "shlosilo_review_close_ffi",
+            "return confirmed",
+        ),
     )
 
-    sign_calls = list(re.finditer(r"shlosilo_sign_session_view_ffi\(", sign))
-    sign_call = ""
-    if len(sign_calls) == 1:
-        call_match = re.search(
-            r"shlosilo_sign_session_view_ffi\(.*?\);", sign, flags=re.DOTALL
+    render_guards = list(re.finditer(r"if\s*\(\s*!review_render\s*\(\s*\)\s*\)", gate))
+    guard_blocks = [block_span(gate, match.start()) for match in render_guards]
+    render_failure_ok = bool(guard_blocks)
+    for span in guard_blocks:
+        text = gate[span.start : span.end]
+        scope = expand_local_helpers(src, text)
+        render_failure_ok = (
+            render_failure_ok
+            and has_call(scope, "shlosilo_review_close_ffi")
+            and has_call(scope, "wipe_volatile_bytes")
+            and has_call(scope, "ExtFree")
+            and has_call(text, "review_render_wipe")
+            and (re.search(r"\breturn\s+0\s*;", text) is not None or "break;" in text)
         )
-        if call_match:
-            sign_call = call_match.group(0)
     pin(
-        "session sign receives only a published reviewed digest",
-        len(sign_calls) == 1
-        and "(g_reviewed_valid!=0)?g_reviewed_digest:NULL" in compact(sign_call),
-    )
-    pin(
-        "session sign consumes the reviewed digest after the attempt",
-        bool(sign_call)
-        and "g_reviewed_valid = 0;" in sign[sign.index(sign_call) + len(sign_call) :],
+        "both review_render failure branches close/wipe/free and stop the flow",
+        len(guard_blocks) == 2 and render_failure_ok,
+        f"branches={len(guard_blocks)}",
     )
 
-    # Dispatch-level contract: review_gate's own fail-closed branch is only
-    # defense in depth if scan_ur_hit can still reach sign_run after a refusal.
-    hit = block(src, "static void scan_ur_hit(const char *text)")
-    single_matches = list(re.finditer(r"if \(slash2 == NULL[^)]*\) \{", hit))
-    no_session_matches = list(
-        re.finditer(r"if \(g_key_session == NULL\) \{", hit)
-    )
-    single_no_session = ""
-    single_live = ""
-    if len(single_matches) == 2:
-        single_no_session = block_at(hit, single_matches[0].start())
-        single_live = block_at(hit, single_matches[1].start())
-    multi_no_session = ""
-    if len(no_session_matches) == 2:
-        multi_no_session = block_at(hit, no_session_matches[1].start())
-    multi_live = ""
-    if multi_no_session:
-        multi_live = hit[hit.index(multi_no_session) + len(multi_no_session) :]
-
+    review_handle = compact(open_args[15]).lstrip("&") if len(open_args) == 16 else ""
+    requirements = iter_calls(sign, "shlosilo_review_entropy_requirement_ffi")
+    attempt_ids = iter_calls(sign, "shlosilo_review_attempt_id_ffi")
+    prepares = iter_calls(sign, "shlosilo_attempt_prepare_ffi")
     pin(
-        "scan_ur_hit keeps two review-gated live sign dispatches",
-        len(list(re.finditer(r"review_gate\(", hit))) == 2
-        and len(list(re.finditer(r"sign_run\(", hit))) == 4,
+        "sign_run consumes the exact review handle opened by review_gate",
+        bool(review_handle)
+        and len(requirements) == 1
+        and compact(split_args(requirements[0].args)[0]) == review_handle
+        and len(attempt_ids) == 1
+        and compact(split_args(attempt_ids[0].args)[0]) == review_handle
+        and len(prepares) == 1
+        and compact(split_args(prepares[0].args)[0]) == review_handle,
+        f"review_handle={review_handle!r}",
     )
     pin(
-        "single-frame live-session path calls review_gate before sign_run",
-        reviews_before_sign(single_live),
-    )
-    pin(
-        "multipart live-session path calls review_gate before sign_run",
-        reviews_before_sign(multi_live),
-    )
-    pin(
-        "single-frame gate<=0 branch returns before sign_run",
-        gate_failure_returns_before_sign(single_live),
-    )
-    pin(
-        "multipart gate<=0 branch returns before sign_run",
-        gate_failure_returns_before_sign(multi_live),
+        "sign_run remains typed-only",
+        compact(function_signature(src, "sign_run")).replace("unsignedint", "unsigned")
+        == "staticvoidsign_run(constchar*type,constuint8_t*payload,unsignedplen)",
     )
 
-    # Keep the explicit one-shot fixture arm separate from the normal
-    # no-session refusal. Single-frame decoding creates no multipart intake;
-    # the multipart completion path must reset that intake before returning.
-    single_fixture = ""
-    single_refusal = ""
-    if single_no_session:
-        try:
-            single_fixture = block(single_no_session, "if (g_fixture_sign_ok)")
-            single_refusal = single_no_session[
-                single_no_session.index(single_fixture) + len(single_fixture) :
-            ]
-        except (ValueError, AssertionError):
-            pass
-    multi_fixture = ""
-    multi_refusal = ""
-    if multi_no_session:
-        try:
-            multi_fixture = block(multi_no_session, "if (g_fixture_sign_ok)")
-            multi_refusal = multi_no_session[
-                multi_no_session.index(multi_fixture) + len(multi_fixture) :
-            ]
-        except (ValueError, AssertionError):
-            pass
+    hit = function_body(src, "scan_ur_hit")
+    review_calls = list(re.finditer(r"\breview_gate\s*\(", hit))
+    sign_calls = list(re.finditer(r"\bsign_run\s*\(", hit))
     pin(
-        "single-frame no-session path prompts + returns before normal sign_run",
-        bool(single_fixture)
-        and "sign_run(" in single_fixture
-        and "no_session_prompt();" in single_refusal
-        and "return;" in single_refusal
-        and single_refusal.index("no_session_prompt();")
-        < single_refusal.index("return;")
-        and "sign_run(" not in single_refusal,
+        "scan_ur_hit keeps exactly two live review/sign dispatches",
+        len(review_calls) == 2 and len(sign_calls) == 2,
+        f"review={len(review_calls)} sign={len(sign_calls)}",
     )
+    dispatch_ok = len(review_calls) == 2 and len(sign_calls) == 2
+    for review_call, sign_call in zip(review_calls, sign_calls):
+        between = hit[review_call.end() : sign_call.start()]
+        guard = re.search(r"if\s*\(\s*gate\s*<=\s*0\s*\)", between)
+        dispatch_ok = (
+            dispatch_ok
+            and review_call.start() < sign_call.start()
+            and guard is not None
+            and "return;" in between[guard.start() :]
+        )
     pin(
-        "multipart no-session path prompts + resets intake + returns before normal sign_run",
-        bool(multi_fixture)
-        and "sign_run(" in multi_fixture
-        and "no_session_prompt();" in multi_refusal
-        and "ur_intake_reset();" in multi_refusal
-        and "return;" in multi_refusal
-        and multi_refusal.index("no_session_prompt();")
-        < multi_refusal.index("ur_intake_reset();")
-        < multi_refusal.index("return;")
-        and "sign_run(" not in multi_refusal,
+        "both live dispatch paths return on gate failure before sign_run",
+        dispatch_ok,
     )
 
-    gate_c = compact(gate)
-    wdt_set = gate_c.find("g_sign_busy=1;")
-    wdt_clear = gate_c.find("g_sign_busy=0;")
-    session_review = gate_c.find("shlosilo_review_session_ffi(")
-    keyless_review = gate_c.find("shlosilo_review_ffi(")
+    render = function_body(src, "review_render")
+    render_c = compact(render)
     pin(
-        "WDT busy flag covers both review FFI branches",
-        gate.count("g_sign_busy = 1;") == 1
-        and gate.count("g_sign_busy = 0;") == 1
-        and 0 <= wdt_set < session_review
-        and 0 <= wdt_set < keyless_review
-        and session_review < wdt_clear
-        and keyless_review < wdt_clear
-        and wdt_clear < gate_c.index("ExtFree(g_review_ws)"),
+        "review_render hard-wraps semantic lines with review_wrap helpers",
+        bool(render)
+        and "review_wrap_count(" in render_c
+        and "review_wrap_chunk(" in render_c
+        and "UI_RV_LINES" in render_c,
     )
+    try:
+        overflow = block(render, "if (n >= UI_RV_LINES)")
+    except (ValueError, AssertionError):
+        overflow = ""
     pin(
-        "XMR review uses SHLOSILO_XMR_NETWORK while keyless review keeps network 0",
-        "intneeds_key=shlosilo_ur_type_review_needs_key_ffi(" in gate_c
-        and "unsignednetwork=needs_key?SHLOSILO_XMR_NETWORK:0u;" in gate_c
-        and "shlosilo_review_session_ffi(g_key_session,type,payload,plen,network,fp_ptr,"
-        in gate_c
-        and "shlosilo_review_ffi(type,payload,plen,0,fp_ptr," in gate_c,
+        "review_render fails closed on physical-row overflow",
+        raw_literal_present(
+            raw_function_body(raw, "review_render"),
+            mask_comments(raw_function_body(raw, "review_render")),
+            '"review unavailable - not signed"',
+        )
+        and re.search(r"\breturn\s+0\s*;", overflow) is not None,
+    )
+
+    wipe = function_body(src, "review_render_wipe")
+    wipe_c = compact(wipe)
+    pin(
+        "wrapped review rows are file-scope and wiped on every render exit",
+        "staticcharg_review_rows[UI_RV_LINES][REVIEW_WRAP_COLS+1];" in compact(src)
+        and "staticconstchar*g_review_row_ptrs[UI_RV_LINES];" in compact(src)
+        and "memset(g_review_rows,0,sizeof(g_review_rows));" in wipe_c
+        and "memset(g_review_row_ptrs,0,sizeof(g_review_row_ptrs));" in wipe_c
+        and all(
+            has_call(gate[span.start : span.end], "review_render_wipe")
+            for span in guard_blocks
+        )
+        and "review_render_wipe();" in after_loop
+        and (
+            has_call(expand_local_helpers(src, after_loop), "wipe_volatile_bytes")
+            or re.search(r"\bmemset\s*\(", after_loop) is not None
+        ),
     )
 
     cmake_src = CMAKE.read_text(encoding="utf-8")
@@ -431,9 +530,18 @@ def main() -> int:
         "review layout allows 24 physical rows at 18 px pitch",
         c_define(UI_LAYOUT, "UI_RV_LINES") == 24
         and c_define(UI_LAYOUT, "UI_RV_LINE_PITCH") == 18
-        and "_Static_assert(UI_RV_FOOT_Y >= UI_RV_BODY_Y0 + UI_RV_LINES * UI_RV_LINE_PITCH"
-        in ui_src
-        and "_Static_assert(UI_RV_FOOT_Y + UI_FONT_GLYPH_H <= UI_FOOTER_L1_Y" in ui_src,
+        and re.search(
+            r"_Static_assert\s*\(\s*UI_RV_FOOT_Y\s*>=\s*UI_RV_BODY_Y0\s*\+\s*"
+            r"UI_RV_LINES\s*\*\s*UI_RV_LINE_PITCH",
+            ui_src,
+        )
+        is not None
+        and re.search(
+            r"_Static_assert\s*\(\s*UI_RV_FOOT_Y\s*\+\s*UI_FONT_GLYPH_H\s*<=\s*"
+            r"UI_FOOTER_L1_Y",
+            ui_src,
+        )
+        is not None,
     )
     pin(
         "review storage holds 56 chars plus NUL and keeps the static assert",
@@ -447,63 +555,13 @@ def main() -> int:
         c_define(PRODUCT_TASK, "REVIEW_PAGE_LINES") == 12,
     )
 
-    try:
-        render = block(src, "static int review_render(void)")
-    except (ValueError, AssertionError):
-        render = ""
-    render_c = compact(render)
-    pin(
-        "review_render hard-wraps semantic lines with review_wrap helpers",
-        "staticintreview_render(void)" in compact(src)
-        and "review_wrap_count(" in render_c
-        and "review_wrap_chunk(" in render_c
-        and "UI_RV_LINES" in render_c,
-    )
-    try:
-        overflow = block(render, "if (n >= UI_RV_LINES)")
-    except (ValueError, AssertionError):
-        overflow = ""
-    pin(
-        "review_render fails closed on physical-row overflow",
-        'UiSetLast("review unavailable - not signed");' in overflow
-        and "return0;" in compact(overflow),
-    )
-    render_guards = list(re.finditer(r"if \(!review_render\(\)\)", gate))
-    guard_blocks = [block_at(gate, match.start()) for match in render_guards]
-    pin(
-        "review_gate honors render failure before rendering or signing",
-        len(guard_blocks) == 2
-        and all("g_reviewed_valid = 0;" in guard for guard in guard_blocks)
-        and all("return 0;" in guard or "break;" in guard for guard in guard_blocks),
-    )
-
-    try:
-        wipe = block(src, "static void review_render_wipe(void)")
-    except (ValueError, AssertionError):
-        wipe = ""
-    wipe_c = compact(wipe)
-    loop = block_at(gate, gate.index("while (g_review_active)"))
-    after_loop = gate[gate.index(loop) + len(loop) :]
-    pin(
-        "wrapped review rows are file-scope and wiped on every render exit",
-        "staticcharg_review_rows[UI_RV_LINES][REVIEW_WRAP_COLS+1];" in compact(src)
-        and "staticconstchar*g_review_row_ptrs[UI_RV_LINES];" in compact(src)
-        and "memset(g_review_rows,0,sizeof(g_review_rows));" in wipe_c
-        and "memset(g_review_row_ptrs,0,sizeof(g_review_row_ptrs));" in wipe_c
-        and len(guard_blocks) == 2
-        and all("review_render_wipe();" in guard for guard in guard_blocks)
-        and "review_render_wipe();" in after_loop
-        and after_loop.index("memset(g_review_lines, 0, sizeof(g_review_lines));")
-        < after_loop.index("review_render_wipe();"),
-    )
-
     pin("compiled review_wrap harness preserves 99/104-char lines", compiled_wrap_check())
 
     print()
     if fails:
         print(f"FAIL: {len(fails)} pin(s) broken: {', '.join(fails)}")
         return 1
-    print("PASS: ForgeBox review session route wiring contract holds")
+    print("PASS: ForgeBox review handle route wiring contract holds")
     return 0
 
 
