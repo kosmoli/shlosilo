@@ -457,6 +457,8 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 
 **Still blocked on Task 2.3b-pre:** ForgeBox randomized XMR smoke and the real XMR fixture/tamper path in `tests/f1_cabi_sign_smoke.rs`. Host-sim additionally needs the approved internal keysource dependency and a fixed CompactSeedQR test session.
 
+**API-mandated expectation migration:** `sign_prepared` enforces a minimum output capacity, not the legacy exact cap. `out_cap < SIGN_OUTPUT_BUF_MAX_LEN` is `-49`; larger buffers are accepted. `transport_limits` therefore pins the below-minimum refusal and at/above-minimum acceptance instead of the legacy `cap + 1` refusal.
+
 **Steps:**
 1. Add a small shared test helper that opens a real `KeySession` and executes review → optional entropy → prepare → sign/pairing through the new FFI, plus a dedicated helper contract target for RAII, consumed-handle, and retryability regressions.
 2. Migrate each caller; preserve byte goldens, error precedence, probe behavior, and no-alloc evidence.
