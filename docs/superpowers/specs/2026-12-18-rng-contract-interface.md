@@ -305,6 +305,7 @@ int shlosilo_pairing_attempt_id_ffi(
 int shlosilo_xmr_pairing_prepared_ffi(
     const struct KeySession *session,
     const uint8_t *payload, unsigned payload_len,
+    const uint8_t session_id[32], uint64_t attempt_nonce,
     const uint8_t expected_attempt_id[32],
     ShlosiloRequestEntropy *entropy,
     uint8_t *out, unsigned out_cap, unsigned *out_len,
@@ -338,7 +339,7 @@ pairing_attempt_id =
          || session_id[32] || attempt_nonce(u64 LE))
 ```
 
-The shell and ForgeBox use nonce zero per product session; the domain separates pairing from signing. The generic acquire binds the fresh root to this id. `xmr_pairing_prepared` recomputes/compares the expected id before consuming entropy. The Rust shell pairing path uses the same forms-owned helper and a `RequestEntropy` consumer instead of deriving an export RNG directly from a raw root.
+The shell and ForgeBox use nonce zero per product session; the domain separates pairing from signing. The generic acquire binds the fresh root to this id. `xmr_pairing_prepared` receives `session_id` and `attempt_nonce` explicitly, recomputes the id from the exact payload/session/nonce, and compares it with both `expected_attempt_id` and the entropy handle's bound attempt id before consuming entropy. The Rust shell pairing path uses the same forms-owned helper and a `RequestEntropy` consumer instead of deriving an export RNG directly from a raw root.
 
 ### 9.7 TOCTOU and failure atomicity
 

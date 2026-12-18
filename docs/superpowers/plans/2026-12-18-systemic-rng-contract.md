@@ -348,6 +348,8 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 - Modify: `scripts/gen_ffi_keep.py`
 - Modify: `flux/forgebox/staticlib/src/lib.rs` (regenerated keep table)
 
+**Frozen signature correction (approved 2026-12-18):** `shlosilo_xmr_pairing_prepared_ffi` takes `session_id[32]` and `attempt_nonce` immediately after `payload_len`, enabling the §9.6 pairing attempt-id recomputation.
+
 **Steps:**
 1. Write C-host/Rust tests for callback count, pure-probe zero-call, callback failure, all-zero rejection, re-entry, review context classification, exact review lines plus handle, requirement query, attempt mismatch, prepared sign, request mutation after callback, pairing attempt-id derivation, and pairing entropy consumption.
 2. Run tests; confirm red.
