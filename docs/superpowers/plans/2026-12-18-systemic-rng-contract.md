@@ -414,7 +414,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 ### Task 2.3b — Migrate Rust FFI tests, host-sim, and probes
 
-**Status:** Shared helper + contract 已提交 `a0767331`；reviewed attempt-id query + alias-safe payload derivation 已提交 `16d0c242`。Group A/B 与 ForgeBox ETH smoke 已迁移，root all-features 1899/0/45 ignored；剩余 host-sim keysource 接入、ForgeBox randomized XMR smoke、`f1_cabi_sign_smoke` real XMR、`review_view`/`session_review` 可迁移 FFI 测试。
+**Status:** Shared helper + contract 已提交 `a0767331`；reviewed attempt-id query + alias-safe payload derivation 已提交 `16d0c242`；host capacity queries + host-sim keysource/handle-chain migration 已提交 `957c9dc2`（真实 build/run 绿）。Group A/B 与 ForgeBox ETH smoke 已迁移，root all-features 1902/0/45 ignored；剩余 ForgeBox randomized XMR smoke、`f1_cabi_sign_smoke` real XMR、`review_view`/`session_review` 可迁移 FFI 测试。
 
 **Objective:** Move every Rust/C host caller to the handle chain while legacy exports still exist.
 
@@ -456,9 +456,9 @@ Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/re
 - `flux/keysource/tests/qr_ffi.rs`: `qr_session_sign_matches_typed_entry_byte_for_byte` only.
 - `tests/f1_cabi_sign_smoke.rs`: `f1_typed_entry_refuses_xmr_without_records` only; real-fixture/tamper coverage migrates after Task 2.3b-pre.
 
-**Task 2.3b-pre complete:** `shlosilo_review_attempt_id_ffi` is available for ForgeBox randomized XMR smoke and the real XMR fixture/tamper path in `tests/f1_cabi_sign_smoke.rs`. Host-sim still needs the approved internal keysource dependency and a fixed CompactSeedQR test session.
+**Task 2.3b-pre complete:** `shlosilo_review_attempt_id_ffi` is available for ForgeBox randomized XMR smoke and the real XMR fixture/tamper path in `tests/f1_cabi_sign_smoke.rs`. Host-sim's approved internal keysource dependency and fixed CompactSeedQR test session landed in `957c9dc2`.
 
-**Host-sim capacity gap:** `limits/host.toml` has `c_header = 0`, while `build.rs` hardcodes the generated limits-header destination to the ForgeBox tree. Enabling the host projection would overwrite ForgeBox's header. Add pure `shlosilo_review_lines_cap_ffi()` and `shlosilo_sign_output_cap_ffi()` queries instead; host-sim uses them for exact output/review-line capacities and sizes its decoded payload buffer from the input URI length. No limits/profile change.
+**Host-sim capacity gap — resolved in `957c9dc2`:** `limits/host.toml` has `c_header = 0`, while `build.rs` hardcodes the generated limits-header destination to the ForgeBox tree. Enabling the host projection would overwrite ForgeBox's header. The pure `shlosilo_review_lines_cap_ffi()` and `shlosilo_sign_output_cap_ffi()` queries now provide exact host capacities; host-sim sizes its decoded payload buffer from the input URI length. No limits/profile change.
 
 **API-mandated expectation migration:** `sign_prepared` enforces a minimum output capacity, not the legacy exact cap. `out_cap < SIGN_OUTPUT_BUF_MAX_LEN` is `-49`; larger buffers are accepted. `transport_limits` therefore pins the below-minimum refusal and at/above-minimum acceptance instead of the legacy `cap + 1` refusal.
 
