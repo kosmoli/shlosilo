@@ -17,6 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gen_ffi_keep  # noqa: E402
+import header_chain_surface  # noqa: E402
 
 LEGACY = {
     "shlosilo_sign_ffi",
@@ -83,6 +84,18 @@ def strip_comments_and_strings(text: str) -> str:
 
 def header_names(text: str) -> set[str]:
     return set(HEADER_RE.findall(strip_comments_and_strings(text)))
+
+
+def header_names_for_chains(text: str, chains: set[str]) -> set[str]:
+    """Reuse the header gate's chain-guard model instead of duplicating it."""
+    items, error = header_chain_surface.scan(text)
+    if error:
+        raise RuntimeError(f"header chain surface: {error}")
+    return {
+        item[2]
+        for item in header_chain_surface.exposed(items, chains)
+        if item[1] == "proto"
+    }
 
 
 def keep_names(text: str) -> set[str]:
@@ -183,6 +196,22 @@ def self_test() -> int:
         )
         assert header == {"shlosilo_review_open_ffi"}, header
 
+        guarded_header = "\n".join(
+            [
+                "int shlosilo_review_open_ffi(void);",
+                "#if defined(SHLOSILO_CHAIN_XMR)",
+                "int shlosilo_xmr_pairing_prepared_ffi(void);",
+                "#endif",
+            ],
+        )
+        assert header_names_for_chains(guarded_header, {"btc"}) == {
+            "shlosilo_review_open_ffi"
+        }
+        assert header_names_for_chains(guarded_header, {"xmr"}) == {
+            "shlosilo_review_open_ffi",
+            "shlosilo_xmr_pairing_prepared_ffi",
+        }
+
         keep = keep_names(
             "\n".join(
                 [
@@ -259,10 +288,11 @@ def run(args: argparse.Namespace) -> int:
         )
 
         header_path = args.header or REPO / "shlosilo.h"
+        header_chains = chains if supplied_header else {"btc", "eth", "xmr"}
         errors.extend(
             check_names(
                 f"header:{header_path}",
-                header_names(read_text(header_path)),
+                header_names_for_chains(read_text(header_path), header_chains),
                 required=header_required,
                 xmr_required=xmr_required if supplied_header else True,
                 check_xmr_absence=supplied_header,
