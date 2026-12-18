@@ -328,6 +328,7 @@ Lifecycle details:
 - `prepare` moves review/entropy state into the attempt workspace. The review and entropy workspaces may be closed/freed after successful prepare; the attempt workspace must remain live until sign/close.
 - `review_open` writes the exact review lines/flags and the one-shot review handle in the same call. The handle does not authorize signing; the product state machine still owns confirmation.
 - `review_attempt_id` is a pure query over the live review handle: it validates the handle, zeros `out_attempt_id` before validation, writes the stored 32-byte signing attempt id on success, and never calls entropy, parses the request, accesses key material, or consumes the review. C callers use it to acquire request entropy bound to the exact reviewed request before `attempt_prepare`.
+- Output ranges cleared before validation (`out_entropy`, `out_attempt_id`) must not overlap either the canonical workspace or the storage holding the caller-visible handle value.
 
 ### 9.5 Callback and error contract
 

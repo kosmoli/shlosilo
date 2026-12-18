@@ -1111,22 +1111,26 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 typedef struct KeySession KeySession;
 
 /**
- * Opaque C entropy-source handle. The pointer refers to the inline handle in caller workspace memory.
+ * Opaque C entropy-source handle alias. The pointer refers to readable
+ * handle-value storage; the validated handle identifies the canonical workspace.
  */
 typedef struct ShlosiloEntropySource ShlosiloEntropySource;
 
 /**
- * Opaque C prepared-attempt handle. The pointer refers to the inline handle in caller workspace memory.
+ * Opaque C prepared-attempt handle alias. The pointer refers to readable
+ * handle-value storage; the validated handle identifies the canonical workspace.
  */
 typedef struct ShlosiloPreparedAttempt ShlosiloPreparedAttempt;
 
 /**
- * Opaque C request-entropy handle. The pointer refers to the inline handle in caller workspace memory.
+ * Opaque C request-entropy handle alias. The pointer refers to readable
+ * handle-value storage; the validated handle identifies the canonical workspace.
  */
 typedef struct ShlosiloRequestEntropy ShlosiloRequestEntropy;
 
 /**
- * Opaque C reviewed-request handle. The pointer refers to the inline handle in caller workspace memory.
+ * Opaque C reviewed-request handle alias. The pointer refers to readable
+ * handle-value storage; the validated handle identifies the canonical workspace.
  */
 typedef struct ShlosiloReviewedRequest ShlosiloReviewedRequest;
 
@@ -2545,8 +2549,9 @@ int shlosilo_entropy_source_open_ffi(uint8_t *ws,
  * # Safety
  *
  * `source` must be a writable handle slot that does not overlap the source
- * workspace. A non-NULL incoming handle must be live and point into its
- * original source workspace.
+ * workspace. A non-NULL incoming slot must contain a readable live handle
+ * value; copied handle aliases are allowed. Close targets the workspace stored
+ * in that validated handle.
  */
 int shlosilo_entropy_source_close_ffi(struct ShlosiloEntropySource **source);
 
@@ -2558,13 +2563,16 @@ int shlosilo_entropy_source_close_ffi(struct ShlosiloEntropySource **source);
  *
  * # Safety
  *
- * `source` must be a live source handle, `attempt_id` 32 readable bytes, and
- * `ws` `ws_len` writable, 8-byte-aligned bytes. `ws` must be zero-initialized
+ * `source` must supply a readable live source handle value; copied handle
+ * aliases are allowed. Payload access is derived from the workspace stored in
+ * that validated handle. `attempt_id` must be 32 readable bytes, and `ws`
+ * `ws_len` writable, 8-byte-aligned bytes. `ws` must be zero-initialized
  * before first use and remain live and unaliased until close; after first use
  * its bytes are opaque and may only be reused through the handle API.
  * `out_entropy` must be writable and non-overlapping with `ws`, `attempt_id`,
- * and the source workspace. The source workspace must remain live and
- * immutable while its handle lives.
+ * the source workspace, and the storage holding the caller-visible `source`
+ * handle value. The source workspace must remain live and immutable while its
+ * handle lives.
  */
 int shlosilo_request_entropy_acquire_ffi(struct ShlosiloEntropySource *source,
                                          const uint8_t *attempt_id,
@@ -2578,8 +2586,9 @@ int shlosilo_request_entropy_acquire_ffi(struct ShlosiloEntropySource *source,
  * # Safety
  *
  * `entropy` must be a writable handle slot that does not overlap the
- * request-entropy workspace. A non-NULL incoming handle must be live and point
- * into its original request-entropy workspace.
+ * request-entropy workspace. A non-NULL incoming slot must contain a readable
+ * live handle value; copied handle aliases are allowed. Close targets the
+ * workspace stored in that validated handle.
  */
 int shlosilo_request_entropy_close_ffi(struct ShlosiloRequestEntropy **entropy);
 
@@ -2621,8 +2630,9 @@ int shlosilo_review_open_ffi(const struct KeySession *session,
  * # Safety
  *
  * `reviewed` must be a writable handle slot that does not overlap the review
- * workspace. A non-NULL incoming handle must be live and point into its
- * original review workspace.
+ * workspace. A non-NULL incoming slot must contain a readable live handle
+ * value; copied handle aliases are allowed. Close targets the workspace stored
+ * in that validated handle.
  */
 int shlosilo_review_close_ffi(struct ShlosiloReviewedRequest **reviewed);
 
@@ -2631,9 +2641,29 @@ int shlosilo_review_close_ffi(struct ShlosiloReviewedRequest **reviewed);
  *
  * # Safety
  *
- * `reviewed` must be a live reviewed-request handle or NULL.
+ * `reviewed` must supply a readable live reviewed-request handle value or
+ * NULL; copied handle aliases are allowed. Payload access is derived from the
+ * workspace stored in that validated handle.
  */
 int shlosilo_review_entropy_requirement_ffi(const struct ShlosiloReviewedRequest *reviewed);
+
+/**
+ * Copy the signing attempt id stored in a live reviewed-request handle.
+ *
+ * This pure query does not acquire entropy, parse the request, access keys, or
+ * consume the review. Repeated queries are allowed. The output is zeroed before
+ * handle validation.
+ *
+ * # Safety
+ *
+ * `reviewed` must supply a readable live reviewed-request handle value or
+ * NULL; copied handle aliases are allowed. Payload access is derived from the
+ * workspace stored in that validated handle. `out_attempt_id` must point to 32
+ * writable bytes that do not overlap either the review workspace or the storage
+ * holding the caller-visible `reviewed` handle value.
+ */
+int shlosilo_review_attempt_id_ffi(const struct ShlosiloReviewedRequest *reviewed,
+                                   uint8_t *out_attempt_id);
 
 /**
  * Consume a review and optional entropy into a one-shot prepared attempt.
@@ -2661,8 +2691,9 @@ int shlosilo_attempt_prepare_ffi(struct ShlosiloReviewedRequest *reviewed,
  * # Safety
  *
  * `attempt` must be a writable handle slot that does not overlap the attempt
- * workspace. A non-NULL incoming handle must be live and point into its
- * original attempt workspace.
+ * workspace. A non-NULL incoming slot must contain a readable live handle
+ * value; copied handle aliases are allowed. Close targets the workspace stored
+ * in that validated handle.
  */
 int shlosilo_attempt_close_ffi(struct ShlosiloPreparedAttempt **attempt);
 
@@ -2719,8 +2750,10 @@ int shlosilo_pairing_attempt_id_ffi(const uint8_t *payload,
  *
  * All pointer/length pairs must be valid for their stated ranges. `out_len`
  * and `ki_records_actual` are required and caller-writable. The entropy handle
- * and its caller-owned workspace must be live, 8-byte-aligned, unaliased, and
- * immutable for this call. `ws` must be zero-initialized before first use and
+ * pointer must supply a readable live handle value; copied handle aliases are
+ * allowed, and payload access is derived from its validated workspace. The
+ * entropy workspace must be live, 8-byte-aligned, unaliased, and immutable for
+ * this call. `ws` must be zero-initialized before first use and
  * remain live and unaliased for the call; after first use its bytes are opaque
  * and may only be reused through the handle API. Every pointer and out-param
  * range must be non-overlapping, including read-only `payload`, `session_id`,

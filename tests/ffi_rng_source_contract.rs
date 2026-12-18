@@ -1,10 +1,12 @@
 //! Contract tests for the handle-backed entropy source and request-entropy FFI.
 
 use core::ffi::{c_int, c_uint, c_void};
+use core::mem::size_of;
 use core::ptr;
 use core::slice;
 use std::cell::Cell;
 
+use shlosilo::ffi::rng_handle::ShlosiloHandle;
 use shlosilo::ffi::rng_source::{
     shlosilo_attempt_ws_len, shlosilo_entropy_source_close_ffi, shlosilo_entropy_source_open_ffi,
     shlosilo_entropy_source_ws_len, shlosilo_pairing_attempt_id_ffi,
@@ -213,6 +215,88 @@ fn acquire_calls_fill_exactly_once_and_binds_attempt_id() {
     assert_eq!(ctx.calls.get(), 1);
     let rc = unsafe { shlosilo_entropy_source_close_ffi(&mut source) };
     assert_eq!(rc, 0);
+}
+
+#[test]
+fn acquire_through_copied_source_alias_keeps_canonical_source_usable() {
+    let mut ctx = FillContext {
+        calls: Cell::new(0),
+        mode: Cell::new(0),
+        root: [0x5a; 32],
+        reenter: Cell::new(false),
+        source_alias: Cell::new(ptr::null_mut()),
+        reentry_rc: Cell::new(99),
+    };
+    let (source_storage, mut source) = open_source(&mut ctx);
+    let handle_value = unsafe { ptr::read(source.cast::<ShlosiloHandle>()) };
+    let mut alias_storage = aligned_storage(size_of::<ShlosiloHandle>());
+    // SAFETY: the separate allocation is aligned for ShlosiloHandle and live for the test.
+    let source_alias = unsafe {
+        ptr::write(
+            alias_storage.as_mut_ptr().cast::<ShlosiloHandle>(),
+            handle_value,
+        );
+        alias_storage.as_mut_ptr().cast::<ShlosiloEntropySource>()
+    };
+    let source_need = shlosilo_entropy_source_ws_len() as usize;
+    let canonical_start = source_storage.as_ptr() as usize;
+    let canonical_end = canonical_start + source_need;
+    let alias_start = alias_storage.as_ptr() as usize;
+    let alias_end = alias_start + size_of::<ShlosiloHandle>();
+    assert!(
+        alias_end <= canonical_start || canonical_end <= alias_start,
+        "copied handle alias must use separate storage"
+    );
+
+    let need = shlosilo_request_entropy_ws_len() as usize;
+    let mut first_storage = aligned_storage(need);
+    let mut entropy = ptr::dangling_mut::<ShlosiloRequestEntropy>();
+    let rc = unsafe {
+        shlosilo_request_entropy_acquire_ffi(
+            source_alias,
+            [0x61u8; 32].as_ptr(),
+            first_storage.as_mut_ptr().cast::<u8>(),
+            need as c_uint,
+            &mut entropy,
+        )
+    };
+    assert_eq!(rc, 0, "acquire must accept a copied source handle alias");
+    assert_eq!(
+        ctx.calls.get(),
+        1,
+        "alias acquire must call fill exactly once"
+    );
+    assert!(!entropy.is_null());
+    assert_eq!(
+        unsafe { shlosilo_request_entropy_close_ffi(&mut entropy) },
+        0
+    );
+
+    let mut second_storage = aligned_storage(need);
+    let rc = unsafe {
+        shlosilo_request_entropy_acquire_ffi(
+            source,
+            [0x62u8; 32].as_ptr(),
+            second_storage.as_mut_ptr().cast::<u8>(),
+            need as c_uint,
+            &mut entropy,
+        )
+    };
+    assert_eq!(
+        rc, 0,
+        "canonical source must remain usable after alias acquire"
+    );
+    assert_eq!(
+        ctx.calls.get(),
+        2,
+        "canonical retry must call fill exactly once"
+    );
+    assert!(!entropy.is_null());
+    assert_eq!(
+        unsafe { shlosilo_request_entropy_close_ffi(&mut entropy) },
+        0
+    );
+    assert_eq!(unsafe { shlosilo_entropy_source_close_ffi(&mut source) }, 0);
 }
 
 #[test]

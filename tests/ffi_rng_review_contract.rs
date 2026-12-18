@@ -10,7 +10,8 @@ use shlosilo::ffi::rng_source::{
     shlosilo_attempt_close_ffi, shlosilo_attempt_prepare_ffi, shlosilo_attempt_ws_len,
     shlosilo_entropy_source_close_ffi, shlosilo_entropy_source_open_ffi,
     shlosilo_entropy_source_ws_len, shlosilo_request_entropy_acquire_ffi,
-    shlosilo_request_entropy_close_ffi, shlosilo_request_entropy_ws_len, shlosilo_review_close_ffi,
+    shlosilo_request_entropy_close_ffi, shlosilo_request_entropy_ws_len,
+    shlosilo_review_attempt_id_ffi, shlosilo_review_close_ffi,
     shlosilo_review_entropy_requirement_ffi, shlosilo_review_handle_ws_len,
     shlosilo_review_open_ffi, shlosilo_sign_prepared_ffi, ShlosiloEntropySource,
     ShlosiloPreparedAttempt, ShlosiloRequestEntropy, ShlosiloReviewedRequest,
@@ -616,6 +617,282 @@ fn requirement_query_rejects_misaligned_review_and_keeps_handle_usable() {
         0
     );
     assert_eq!(unsafe { shlosilo_review_close_ffi(&mut handle.review) }, 0);
+}
+
+#[cfg(feature = "chain-eth")]
+#[test]
+fn review_queries_accept_copied_handle_alias_and_preserve_canonical_review() {
+    let session = session();
+    let request = eth_payload();
+    let type_name = CString::new("eth-sign-request").unwrap();
+    let mut handle = open_review(
+        &session, &request, &type_name, 1, 255, 1, None, [0x36; 32], 23,
+    );
+    let expected_requirement = unsafe { shlosilo_review_entropy_requirement_ffi(handle.review) };
+    assert_eq!(expected_requirement, 0);
+    let mut expected_id = [0u8; 32];
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(handle.review, expected_id.as_mut_ptr()) },
+        0
+    );
+
+    let handle_value = unsafe { ptr::read(handle.review.cast::<ShlosiloHandle>()) };
+    let mut alias_storage = aligned_storage(size_of::<ShlosiloHandle>());
+    // SAFETY: the separate allocation is aligned for ShlosiloHandle and live for the test.
+    let alias = unsafe {
+        ptr::write(
+            alias_storage.as_mut_ptr().cast::<ShlosiloHandle>(),
+            handle_value,
+        );
+        alias_storage.as_mut_ptr().cast::<ShlosiloReviewedRequest>()
+    };
+    let need = unsafe { shlosilo_review_handle_ws_len(type_name.as_ptr()) } as usize;
+    let canonical_start = handle._storage.as_ptr() as usize;
+    let canonical_end = canonical_start + need;
+    let alias_start = alias_storage.as_ptr() as usize;
+    let alias_end = alias_start + size_of::<ShlosiloHandle>();
+    assert!(
+        alias_end <= canonical_start || canonical_end <= alias_start,
+        "copied handle alias must use separate storage"
+    );
+
+    assert_eq!(
+        unsafe { shlosilo_review_entropy_requirement_ffi(alias) },
+        expected_requirement
+    );
+    let mut alias_id = [0xa5; 32];
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(alias, alias_id.as_mut_ptr()) },
+        0
+    );
+    assert_eq!(alias_id, expected_id);
+
+    let (_attempt_storage, attempt, rc) = prepare(handle.review, ptr::null_mut());
+    assert_eq!(
+        rc, 0,
+        "canonical review must remain preparable after alias queries"
+    );
+    assert!(!attempt.is_null());
+    let mut attempt_alias = attempt;
+    assert_eq!(unsafe { shlosilo_attempt_close_ffi(&mut attempt_alias) }, 0);
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn attempt_id_query_returns_expected_btc_id_repeatedly_without_consuming_review() {
+    let session = session();
+    let type_name = CString::new("crypto-psbt").unwrap();
+    let session_id = [0x31; 32];
+    let attempt_nonce = 18;
+    let mut handle = open_review(
+        &session,
+        P2TR_PSBT,
+        &type_name,
+        1,
+        255,
+        1,
+        None,
+        session_id,
+        attempt_nonce,
+    );
+    let expected = expected_btc_attempt_id(&session, P2TR_PSBT, session_id, attempt_nonce);
+    let mut out = [0xa5; 32];
+    for _ in 0..2 {
+        assert_eq!(
+            unsafe { shlosilo_review_attempt_id_ffi(handle.review, out.as_mut_ptr()) },
+            0
+        );
+        assert_eq!(out, expected);
+    }
+    assert_eq!(
+        unsafe { shlosilo_review_entropy_requirement_ffi(handle.review) },
+        1
+    );
+
+    let (_entropy_storage, entropy, calls) = acquire_entropy(expected);
+    assert_eq!(calls, 1);
+    let (_attempt_storage, attempt, rc) = prepare(handle.review, entropy);
+    assert_eq!(
+        rc, 0,
+        "querying the attempt id must leave review preparable"
+    );
+    assert!(!attempt.is_null());
+    let mut alias = attempt;
+    assert_eq!(unsafe { shlosilo_attempt_close_ffi(&mut alias) }, 0);
+}
+
+#[test]
+fn attempt_id_query_null_output_returns_null_pointer() {
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(ptr::null(), ptr::null_mut()) },
+        ERR_NULL_POINTER
+    );
+}
+
+#[test]
+fn attempt_id_query_null_review_returns_handle_invalid_and_zeroes_output() {
+    let mut out = [0xa5; 32];
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(ptr::null(), out.as_mut_ptr()) },
+        ERR_HANDLE_INVALID
+    );
+    assert_eq!(out, [0; 32]);
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn attempt_id_query_rejects_misaligned_review_zeroes_output_and_keeps_handle_usable() {
+    let session = session();
+    let type_name = CString::new("crypto-psbt").unwrap();
+    let session_id = [0x32; 32];
+    let attempt_nonce = 19;
+    let mut handle = open_review(
+        &session,
+        P2TR_PSBT,
+        &type_name,
+        1,
+        255,
+        1,
+        None,
+        session_id,
+        attempt_nonce,
+    );
+    let expected = expected_btc_attempt_id(&session, P2TR_PSBT, session_id, attempt_nonce);
+    let misaligned = handle
+        .review
+        .cast::<u8>()
+        .wrapping_add(1)
+        .cast::<ShlosiloReviewedRequest>();
+    let mut out = [0xa5; 32];
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(misaligned, out.as_mut_ptr()) },
+        ERR_HANDLE_INVALID
+    );
+    assert_eq!(out, [0; 32]);
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(handle.review, out.as_mut_ptr()) },
+        0
+    );
+    assert_eq!(out, expected);
+    assert_eq!(unsafe { shlosilo_review_close_ffi(&mut handle.review) }, 0);
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn attempt_id_query_consumed_review_alias_returns_consumed_and_zeroes_output() {
+    let session = session();
+    let type_name = CString::new("crypto-psbt").unwrap();
+    let session_id = [0x33; 32];
+    let attempt_nonce = 20;
+    let handle = open_review(
+        &session,
+        P2TR_PSBT,
+        &type_name,
+        1,
+        255,
+        1,
+        None,
+        session_id,
+        attempt_nonce,
+    );
+    let expected = expected_btc_attempt_id(&session, P2TR_PSBT, session_id, attempt_nonce);
+    let (_entropy_storage, entropy, calls) = acquire_entropy(expected);
+    assert_eq!(calls, 1);
+    let (_attempt_storage, attempt, rc) = prepare(handle.review, entropy);
+    assert_eq!(rc, 0);
+    assert!(!attempt.is_null());
+
+    let mut out = [0xa5; 32];
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(handle.review, out.as_mut_ptr()) },
+        ERR_HANDLE_CONSUMED
+    );
+    assert_eq!(out, [0; 32]);
+    let mut alias = attempt;
+    assert_eq!(unsafe { shlosilo_attempt_close_ffi(&mut alias) }, 0);
+}
+
+#[cfg(feature = "chain-eth")]
+#[test]
+fn attempt_id_query_closed_review_alias_returns_consumed_and_zeroes_output() {
+    let session = session();
+    let request = eth_payload();
+    let type_name = CString::new("eth-sign-request").unwrap();
+    let mut handle = open_review(
+        &session, &request, &type_name, 1, 255, 1, None, [0x34; 32], 21,
+    );
+    let alias = handle.review;
+    assert_eq!(unsafe { shlosilo_review_close_ffi(&mut handle.review) }, 0);
+    assert!(handle.review.is_null());
+
+    let mut out = [0xa5; 32];
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(alias, out.as_mut_ptr()) },
+        ERR_HANDLE_CONSUMED
+    );
+    assert_eq!(out, [0; 32]);
+}
+
+#[cfg(feature = "chain-btc")]
+#[test]
+fn attempt_id_query_does_not_call_entropy_or_consume_review() {
+    let mut fill_ctx = FillContext {
+        calls: Cell::new(0),
+        root: [0x5a; 32],
+    };
+    let source_need = shlosilo_entropy_source_ws_len() as usize;
+    let mut source_storage = aligned_storage(source_need);
+    let mut source = ptr::dangling_mut::<ShlosiloEntropySource>();
+    assert_eq!(
+        unsafe {
+            shlosilo_entropy_source_open_ffi(
+                source_storage.as_mut_ptr().cast::<u8>(),
+                source_need as u32,
+                Some(fill),
+                (&mut fill_ctx as *mut FillContext).cast::<core::ffi::c_void>(),
+                &mut source,
+            )
+        },
+        0
+    );
+
+    let session = session();
+    let type_name = CString::new("crypto-psbt").unwrap();
+    let session_id = [0x35; 32];
+    let attempt_nonce = 22;
+    let mut handle = open_review(
+        &session,
+        P2TR_PSBT,
+        &type_name,
+        1,
+        255,
+        1,
+        None,
+        session_id,
+        attempt_nonce,
+    );
+    let expected = expected_btc_attempt_id(&session, P2TR_PSBT, session_id, attempt_nonce);
+    let mut out = [0xa5; 32];
+    for _ in 0..2 {
+        assert_eq!(
+            unsafe { shlosilo_review_attempt_id_ffi(handle.review, out.as_mut_ptr()) },
+            0
+        );
+        assert_eq!(out, expected);
+    }
+    assert_eq!(fill_ctx.calls.get(), 0);
+    assert_eq!(
+        unsafe { shlosilo_review_entropy_requirement_ffi(handle.review) },
+        1
+    );
+    assert_eq!(
+        unsafe { shlosilo_review_attempt_id_ffi(handle.review, out.as_mut_ptr()) },
+        0
+    );
+    assert_eq!(out, expected);
+    assert_eq!(fill_ctx.calls.get(), 0);
+    assert_eq!(unsafe { shlosilo_review_close_ffi(&mut handle.review) }, 0);
+    assert_eq!(unsafe { shlosilo_entropy_source_close_ffi(&mut source) }, 0);
 }
 
 #[test]

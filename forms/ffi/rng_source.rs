@@ -45,16 +45,20 @@ const REQUIREMENT_ONCE: u8 = 1;
 
 type EntropyFill = extern "C" fn(*mut u8, c_uint, *mut c_void) -> c_int;
 
-/// Opaque C entropy-source handle. The pointer refers to the inline handle in caller workspace memory.
+/// Opaque C entropy-source handle alias. The pointer refers to readable
+/// handle-value storage; the validated handle identifies the canonical workspace.
 pub struct ShlosiloEntropySource;
 
-/// Opaque C request-entropy handle. The pointer refers to the inline handle in caller workspace memory.
+/// Opaque C request-entropy handle alias. The pointer refers to readable
+/// handle-value storage; the validated handle identifies the canonical workspace.
 pub struct ShlosiloRequestEntropy;
 
-/// Opaque C reviewed-request handle. The pointer refers to the inline handle in caller workspace memory.
+/// Opaque C reviewed-request handle alias. The pointer refers to readable
+/// handle-value storage; the validated handle identifies the canonical workspace.
 pub struct ShlosiloReviewedRequest;
 
-/// Opaque C prepared-attempt handle. The pointer refers to the inline handle in caller workspace memory.
+/// Opaque C prepared-attempt handle alias. The pointer refers to readable
+/// handle-value storage; the validated handle identifies the canonical workspace.
 pub struct ShlosiloPreparedAttempt;
 
 #[repr(C)]
@@ -441,8 +445,9 @@ pub unsafe extern "C" fn shlosilo_entropy_source_open_ffi(
 /// # Safety
 ///
 /// `source` must be a writable handle slot that does not overlap the source
-/// workspace. A non-NULL incoming handle must be live and point into its
-/// original source workspace.
+/// workspace. A non-NULL incoming slot must contain a readable live handle
+/// value; copied handle aliases are allowed. Close targets the workspace stored
+/// in that validated handle.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_entropy_source_close_ffi(
     source: *mut *mut ShlosiloEntropySource,
@@ -471,13 +476,16 @@ pub unsafe extern "C" fn shlosilo_entropy_source_close_ffi(
 ///
 /// # Safety
 ///
-/// `source` must be a live source handle, `attempt_id` 32 readable bytes, and
-/// `ws` `ws_len` writable, 8-byte-aligned bytes. `ws` must be zero-initialized
+/// `source` must supply a readable live source handle value; copied handle
+/// aliases are allowed. Payload access is derived from the workspace stored in
+/// that validated handle. `attempt_id` must be 32 readable bytes, and `ws`
+/// `ws_len` writable, 8-byte-aligned bytes. `ws` must be zero-initialized
 /// before first use and remain live and unaliased until close; after first use
 /// its bytes are opaque and may only be reused through the handle API.
 /// `out_entropy` must be writable and non-overlapping with `ws`, `attempt_id`,
-/// and the source workspace. The source workspace must remain live and
-/// immutable while its handle lives.
+/// the source workspace, and the storage holding the caller-visible `source`
+/// handle value. The source workspace must remain live and immutable while its
+/// handle lives.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_request_entropy_acquire_ffi(
     source: *mut ShlosiloEntropySource,
@@ -522,11 +530,14 @@ pub unsafe extern "C" fn shlosilo_request_entropy_acquire_ffi(
     } {
         return handle_error_code(error);
     }
-    // SAFETY: SourcePayload's first field is the opaque marker, so the marker
-    // pointer is also the payload pointer. Copy callback state before marking
-    // busy; no payload reference survives into the callback.
+    // SAFETY: the caller pointer supplies only a readable handle value. Raw
+    // validation established the stored workspace; derive the payload from it
+    // so copied aliases in separate storage are never cast as payloads.
+    let source_layout = HandleWorkspace::<SourcePayload>::layout();
     let (fill, ctx) = unsafe {
-        let payload = &*(source.cast::<SourcePayload>());
+        let payload = &*(workspace
+            .add(source_layout.payload_offset)
+            .cast::<SourcePayload>());
         (payload.fill, payload.ctx)
     };
     let Some(fill) = fill else {
@@ -612,8 +623,9 @@ pub unsafe extern "C" fn shlosilo_request_entropy_acquire_ffi(
 /// # Safety
 ///
 /// `entropy` must be a writable handle slot that does not overlap the
-/// request-entropy workspace. A non-NULL incoming handle must be live and point
-/// into its original request-entropy workspace.
+/// request-entropy workspace. A non-NULL incoming slot must contain a readable
+/// live handle value; copied handle aliases are allowed. Close targets the
+/// workspace stored in that validated handle.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_request_entropy_close_ffi(
     entropy: *mut *mut ShlosiloRequestEntropy,
@@ -973,8 +985,9 @@ pub unsafe extern "C" fn shlosilo_review_open_ffi(
 /// # Safety
 ///
 /// `reviewed` must be a writable handle slot that does not overlap the review
-/// workspace. A non-NULL incoming handle must be live and point into its
-/// original review workspace.
+/// workspace. A non-NULL incoming slot must contain a readable live handle
+/// value; copied handle aliases are allowed. Close targets the workspace stored
+/// in that validated handle.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_review_close_ffi(
     reviewed: *mut *mut ShlosiloReviewedRequest,
@@ -986,7 +999,9 @@ pub unsafe extern "C" fn shlosilo_review_close_ffi(
 ///
 /// # Safety
 ///
-/// `reviewed` must be a live reviewed-request handle or NULL.
+/// `reviewed` must supply a readable live reviewed-request handle value or
+/// NULL; copied handle aliases are allowed. Payload access is derived from the
+/// workspace stored in that validated handle.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_review_entropy_requirement_ffi(
     reviewed: *const ShlosiloReviewedRequest,
@@ -994,17 +1009,68 @@ pub unsafe extern "C" fn shlosilo_review_entropy_requirement_ffi(
     if reviewed.is_null() {
         return ERR_HANDLE_INVALID;
     }
-    let (_handle, _workspace_len) = match validate_review_handle_raw(reviewed) {
+    let (handle, _workspace_len) = match validate_review_handle_raw(reviewed) {
         Ok(validated) => validated,
         Err(error) => return handle_error_code(error),
     };
-    // SAFETY: typed validation established the ReviewPayload layout.
-    let payload = unsafe { &*(reviewed.cast::<ReviewPayload<'_>>()) };
+    // SAFETY: the caller pointer supplies only a readable handle value. Raw
+    // validation established the stored workspace; derive the payload from it
+    // so copied aliases in separate storage are never cast as payloads.
+    let review_layout = HandleWorkspace::<ReviewPayload<'_>>::layout();
+    let payload = unsafe {
+        &*(handle
+            .workspace_ptr()
+            .add(review_layout.payload_offset)
+            .cast::<ReviewPayload<'_>>())
+    };
     match payload.requirement {
         REQUIREMENT_NONE => 0,
         REQUIREMENT_ONCE => 1,
         _ => ERR_HANDLE_INVALID,
     }
+}
+
+/// Copy the signing attempt id stored in a live reviewed-request handle.
+///
+/// This pure query does not acquire entropy, parse the request, access keys, or
+/// consume the review. Repeated queries are allowed. The output is zeroed before
+/// handle validation.
+///
+/// # Safety
+///
+/// `reviewed` must supply a readable live reviewed-request handle value or
+/// NULL; copied handle aliases are allowed. Payload access is derived from the
+/// workspace stored in that validated handle. `out_attempt_id` must point to 32
+/// writable bytes that do not overlap either the review workspace or the storage
+/// holding the caller-visible `reviewed` handle value.
+#[no_mangle]
+pub unsafe extern "C" fn shlosilo_review_attempt_id_ffi(
+    reviewed: *const ShlosiloReviewedRequest,
+    out_attempt_id: *mut u8,
+) -> c_int {
+    if out_attempt_id.is_null() {
+        return ERR_NULL_POINTER;
+    }
+    // SAFETY: the caller guarantees 32 writable, non-overlapping output bytes.
+    zeroize_region(out_attempt_id, 32);
+    let (handle, _workspace_len) = match validate_review_handle_raw(reviewed) {
+        Ok(validated) => validated,
+        Err(error) => return handle_error_code(error),
+    };
+    // SAFETY: the caller pointer supplies only a readable handle value. Raw
+    // validation established the stored workspace; derive the payload from it
+    // so copied aliases in separate storage are never cast as payloads.
+    let review_layout = HandleWorkspace::<ReviewPayload<'_>>::layout();
+    let payload = unsafe {
+        &*(handle
+            .workspace_ptr()
+            .add(review_layout.payload_offset)
+            .cast::<ReviewPayload<'_>>())
+    };
+    let attempt_id = payload.reviewed.attempt_id();
+    // SAFETY: the caller guarantees 32 writable, non-overlapping output bytes.
+    unsafe { ptr::copy_nonoverlapping(attempt_id.0.as_ptr(), out_attempt_id, 32) };
+    OK
 }
 
 /// Rebind a reviewed request stored in a C workspace to a type-tag region that
@@ -1318,8 +1384,9 @@ pub unsafe extern "C" fn shlosilo_attempt_prepare_ffi(
 /// # Safety
 ///
 /// `attempt` must be a writable handle slot that does not overlap the attempt
-/// workspace. A non-NULL incoming handle must be live and point into its
-/// original attempt workspace.
+/// workspace. A non-NULL incoming slot must contain a readable live handle
+/// value; copied handle aliases are allowed. Close targets the workspace stored
+/// in that validated handle.
 #[no_mangle]
 pub unsafe extern "C" fn shlosilo_attempt_close_ffi(
     attempt: *mut *mut ShlosiloPreparedAttempt,
@@ -1613,8 +1680,10 @@ pub unsafe extern "C" fn shlosilo_pairing_attempt_id_ffi(
 ///
 /// All pointer/length pairs must be valid for their stated ranges. `out_len`
 /// and `ki_records_actual` are required and caller-writable. The entropy handle
-/// and its caller-owned workspace must be live, 8-byte-aligned, unaliased, and
-/// immutable for this call. `ws` must be zero-initialized before first use and
+/// pointer must supply a readable live handle value; copied handle aliases are
+/// allowed, and payload access is derived from its validated workspace. The
+/// entropy workspace must be live, 8-byte-aligned, unaliased, and immutable for
+/// this call. `ws` must be zero-initialized before first use and
 /// remain live and unaliased for the call; after first use its bytes are opaque
 /// and may only be reused through the handle API. Every pointer and out-param
 /// range must be non-overlapping, including read-only `payload`, `session_id`,
@@ -1734,10 +1803,15 @@ pub unsafe extern "C" fn shlosilo_xmr_pairing_prepared_ffi(
     let expected = AttemptId(unsafe { ptr::read(expected_attempt_id.cast::<[u8; 32]>()) });
     let session_ref = unsafe { &*session };
     let derived = AttemptId::derive_pairing(payload_slice, sid, attempt_nonce);
-    // SAFETY: validation above established the RequestEntropyPayload layout.
-    // Borrow only the bound id for the frozen pre-consume comparison.
+    // SAFETY: the caller pointer supplies only a readable handle value. Raw
+    // validation established the stored workspace; derive the payload from it
+    // so copied aliases in separate storage are never cast as payloads.
+    let entropy_layout = HandleWorkspace::<RequestEntropyPayload>::layout();
     let bound_attempt_id = unsafe {
-        (&*(entropy.cast::<RequestEntropyPayload>()))
+        (&*(handle
+            .workspace_ptr()
+            .add(entropy_layout.payload_offset)
+            .cast::<RequestEntropyPayload>()))
             .entropy
             .attempt_id()
     };

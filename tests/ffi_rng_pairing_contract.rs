@@ -3,6 +3,7 @@
 #![cfg(feature = "chain-xmr")]
 
 use core::ffi::c_void;
+use core::mem::size_of;
 use std::cell::Cell;
 use std::ptr;
 
@@ -16,6 +17,7 @@ use shlosilo::chain::xmr::key_image_export::{
 };
 use shlosilo::chain::xmr::output_export::KEY_IMAGE_RECORD_LEN;
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
+use shlosilo::ffi::rng_handle::ShlosiloHandle;
 use shlosilo::ffi::rng_source::{
     shlosilo_entropy_source_close_ffi, shlosilo_entropy_source_open_ffi,
     shlosilo_entropy_source_ws_len, shlosilo_pairing_attempt_id_ffi,
@@ -607,6 +609,49 @@ fn entropy_id_mismatch_consumes_entropy_without_pairing() {
     assert_eq!(
         unsafe { shlosilo_request_entropy_close_ffi(&mut alias) },
         ERR_HANDLE_CONSUMED
+    );
+}
+
+#[test]
+fn prepared_pairing_accepts_copied_entropy_alias_and_consumes_real_workspace() {
+    let (session, payload, session_id, nonce, expected) = pairing_case();
+    let (_entropy_storage, entropy, calls) = acquire_entropy(expected);
+    assert_eq!(calls, 1);
+    let handle_value = unsafe { ptr::read(entropy.cast::<ShlosiloHandle>()) };
+    let mut alias_storage = aligned_storage(size_of::<ShlosiloHandle>());
+    // SAFETY: the separate allocation is aligned for ShlosiloHandle and live for the test.
+    let entropy_alias = unsafe {
+        ptr::write(
+            alias_storage.as_mut_ptr().cast::<ShlosiloHandle>(),
+            handle_value,
+        );
+        alias_storage.as_mut_ptr().cast::<ShlosiloRequestEntropy>()
+    };
+    let entropy_need = shlosilo_request_entropy_ws_len() as usize;
+    let canonical_start = _entropy_storage.as_ptr() as usize;
+    let canonical_end = canonical_start + entropy_need;
+    let alias_start = alias_storage.as_ptr() as usize;
+    let alias_end = alias_start + size_of::<ShlosiloHandle>();
+    assert!(
+        alias_end <= canonical_start || canonical_end <= alias_start,
+        "copied handle alias must use separate storage"
+    );
+
+    pair_actual_retry(
+        &session,
+        &payload,
+        session_id,
+        nonce,
+        expected,
+        entropy_alias,
+    );
+    assert_eq!(calls, 1, "pairing must not re-enter the entropy callback");
+
+    let mut canonical = entropy;
+    assert_eq!(
+        unsafe { shlosilo_request_entropy_close_ffi(&mut canonical) },
+        ERR_HANDLE_CONSUMED,
+        "pairing through the alias must consume the real entropy workspace"
     );
 }
 

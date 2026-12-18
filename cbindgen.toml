@@ -148,6 +148,7 @@ include = [
   "shlosilo_review_open_ffi",
   "shlosilo_review_close_ffi",
   "shlosilo_review_entropy_requirement_ffi",
+  "shlosilo_review_attempt_id_ffi",
   "shlosilo_attempt_prepare_ffi",
   "shlosilo_attempt_close_ffi",
   "shlosilo_sign_prepared_ffi",
