@@ -338,6 +338,7 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 - Modify: `forms/ffi/error_code.rs`
 - Modify: `forms/ffi/mod.rs`
 - Modify: `forms/rng/identity.rs`
+- Modify: `forms/rng/request.rs` (crate-internal Seed accessor and test-only identity corruption accessors)
 - Modify: `forms/business/xmr_pairing.rs`
 - Create: `tests/ffi_rng_source_contract.rs`
 - Create: `tests/ffi_rng_review_contract.rs`
