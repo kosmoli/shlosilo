@@ -388,24 +388,34 @@ Authoritative interface: `docs/superpowers/specs/2026-12-18-rng-contract-interfa
 
 **Objective:** Move every Rust/C host caller to the handle chain while legacy exports still exist.
 
-**Files (inventory from the Phase 2 base):**
-- `tests/p002_ffi_boundary.rs`
-- `tests/ffi_scratch_contract.rs`
-- `tests/review_view.rs`
-- `tests/session_review.rs`
-- `tests/ffi_len_ceiling.rs`
-- `tests/key_session_ffi.rs`
-- `tests/f1_cabi_sign_smoke.rs`
-- `tests/xmr_sign_zero_alloc.rs`
-- `tests/transport_limits.rs`
-- `tests/cake_real_container_probe.rs`
-- `tests/ur_layer_probe.rs`
-- `tests/epee_domain_probe.rs`
-- `tests/pin_pairing_records_cap.rs`
-- `examples/review_eth_erc20.rs`
-- `flux/host-sim/sim_l3.c`
-- `flux/host-sim/staticlib/src/lib.rs`
-- `flux/forgebox/staticlib/src/lib.rs`
+**Files (complete inventory; includes callers found after the Phase 2 base):**
+- Create: `tests/support/rng-ffi-support/` (shared host FFI helper crate)
+- Modify: `Cargo.toml` (dev-dependency and workspace exclude for the helper)
+- Modify: `flux/keysource/Cargo.toml` (dev-dependency for keysource FFI tests)
+- Modify: `tests/p002_ffi_boundary.rs`
+- Modify: `tests/ffi_scratch_contract.rs`
+- Modify: `tests/review_view.rs`
+- Modify: `tests/session_review.rs`
+- Modify: `tests/ffi_len_ceiling.rs`
+- Modify: `tests/key_session_ffi.rs`
+- Modify: `tests/f1_cabi_sign_smoke.rs`
+- Modify: `tests/xmr_sign_zero_alloc.rs`
+- Modify: `tests/transport_limits.rs`
+- Modify: `tests/cake_real_container_probe.rs`
+- Modify: `tests/ur_layer_probe.rs`
+- Modify: `tests/epee_domain_probe.rs`
+- Modify: `tests/pin_pairing_records_cap.rs`
+- Modify: `tests/xmr_pairing_zero_alloc.rs`
+- Modify: `tests/p102_multipart_budget.rs`
+- Modify: `tests/psbt_type_alias.rs`
+- Modify: `examples/review_eth_erc20.rs`
+- Modify: `flux/host-sim/sim_l3.c`
+- Modify: `flux/host-sim/staticlib/src/lib.rs`
+- Modify: `flux/forgebox/staticlib/src/lib.rs` (verify/regenerate if needed)
+- Modify: `flux/forgebox/src/tasks/shlosilo_smoke_task.c`
+- Modify: `flux/keysource/tests/qr_ffi.rs`
+
+Legacy unit tests inside `forms/ffi/c_abi.rs` are not host callers; they move/retire with the legacy exports in Task 2.3d. `flux/forgebox/src/tasks/product_task.c` remains Task 2.3c.
 
 **Steps:**
 1. Add a small shared test helper that opens a real `KeySession` and executes review → optional entropy → prepare → sign/pairing through the new FFI.
