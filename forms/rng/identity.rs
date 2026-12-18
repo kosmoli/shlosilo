@@ -164,7 +164,7 @@ fn validate_lengths(
 ) -> Result<EncodedLengths, IdentityError> {
     let derivation_path = u16::try_from(derivation_path_len)
         .map_err(|_| IdentityError::DerivationPathLengthOverflow(derivation_path_len))?;
-    if derivation_path_len % 4 != 0 {
+    if !derivation_path_len.is_multiple_of(4) {
         return Err(IdentityError::InvalidDerivationPathLength(
             derivation_path_len,
         ));

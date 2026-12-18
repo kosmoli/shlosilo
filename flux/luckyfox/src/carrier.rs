@@ -7052,7 +7052,7 @@ mod tests {
         crate::memory::ShellMemory,
         LuckyFoxCarrier,
     ) {
-        let mut carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(file));
+        let carrier = LuckyFoxCarrier::dump_frames(RequestSource::file(file));
         let mut memory = crate::memory::ShellMemory::new();
         let mut scripted = ScriptedEntropyCarrier {
             inner: carrier,

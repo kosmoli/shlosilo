@@ -168,14 +168,23 @@ fn decode_ur_frames(frames: &str) -> Vec<u8> {
     let mut workspace = vec![0u8; layout.total];
     let handle = ur_decode_ws_place(&mut workspace).expect("place UR decode workspace");
     let decoder = unsafe { &mut *handle };
-    for frame in frames
+    let frames: Vec<&str> = frames
         .lines()
         .map(str::trim)
-        .filter(|line| line.starts_with("ur:"))
-    {
+        .filter(|line| {
+            line.get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ur:"))
+        })
+        .collect();
+    for frame in &frames {
         decoder.receive_frame(frame).expect("receive UR frame");
     }
-    assert!(decoder.complete(), "the UR frame set must complete");
+    assert!(
+        decoder.complete(),
+        "the UR frame set must complete ({} frames): {}",
+        frames.len(),
+        frames.join("\n")
+    );
     let needed = decoder
         .payload_len()
         .expect("payload length")

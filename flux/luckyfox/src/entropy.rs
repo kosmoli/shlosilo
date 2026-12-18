@@ -137,7 +137,7 @@ mod tests {
 
     #[test]
     fn two_source_calls_return_different_nonzero_roots() {
-        let mut source = HwrngEntropySource::default();
+        let mut source = HwrngEntropySource;
         let first = source.fill_request().expect("first source read");
         let second = source.fill_request().expect("second source read");
 
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn source_failures_do_not_latch_and_are_retryable() {
         let path = fixture_path("retry");
-        let source = HwrngEntropySource::default();
+        let source = HwrngEntropySource;
         let error = source
             .fill_request_from(&path)
             .expect_err("missing node must fail");
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn short_and_all_zero_reads_fail_closed() {
         let path = fixture_path("invalid");
-        let source = HwrngEntropySource::default();
+        let source = HwrngEntropySource;
 
         fs::write(&path, [0x5au8; ENTROPY_LEN - 1]).expect("write short fixture");
         let error = source
@@ -200,13 +200,13 @@ mod tests {
         const CHILD: &str = "SHLOSILO_ENTROPY_RECEIPT_CHILD";
         match std::env::var(CHILD).as_deref() {
             Ok("success") => {
-                HwrngEntropySource::default()
+                HwrngEntropySource
                     .fill_request()
                     .expect("host entropy read");
                 return;
             }
             Ok("failure") => {
-                let error = HwrngEntropySource::default()
+                let error = HwrngEntropySource
                     .fill_request_with_receipt("/nonexistent/shlosilo-entropy-receipt", true)
                     .expect_err("missing node must fail");
                 assert!(error.contains("nonexistent"), "{error}");

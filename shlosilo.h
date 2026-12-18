@@ -656,6 +656,78 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 
 #define SHLOSILO_CABI_VERSION_PATCH 0
 
+
+
+
+
+
+
+/**
+ * ECDSA-secp256k1 algorithm identifier.
+ */
+#define ALGORITHM_ID_ECDSA 1
+
+/**
+ * BIP-340 Schnorr algorithm identifier.
+ */
+#define ALGORITHM_ID_BIP340 2
+
+/**
+ * Monero CLSAG algorithm identifier.
+ */
+#define ALGORITHM_ID_CLSAG 3
+
+/**
+ * Monero Schnorr algorithm identifier.
+ */
+#define ALGORITHM_ID_MONERO_SCHNORR 4
+
+/**
+ * Indexed/CAKE tail-view identifier.
+ */
+#define TAIL_VIEW_INDEXED 0
+
+/**
+ * Keyed tail-view identifier.
+ */
+#define TAIL_VIEW_KEYED 1
+
+/**
+ * Tail view not applicable to this request.
+ */
+#define TAIL_VIEW_NOT_APPLICABLE 255
+
+/**
+ * Seed-backed key source.
+ */
+#define KEY_SOURCE_SEED 0
+
+/**
+ * Ephemeral session key source.
+ */
+#define KEY_SOURCE_SESSION 1
+
+/**
+ * Secure-element key source.
+ */
+#define KEY_SOURCE_SECURE_ELEMENT 2
+
+/**
+ * Physical/dice entropy key source.
+ */
+#define KEY_SOURCE_PHYSICAL_DICE 3
+
+/**
+ * Key source not applicable to an accountless request.
+ */
+#define KEY_SOURCE_NOT_APPLICABLE 255
+
+
+
+
+
+
+
 /**
  * CLSAG ring signature (variable length, depends on ring size)
  */

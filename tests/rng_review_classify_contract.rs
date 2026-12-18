@@ -104,7 +104,13 @@ fn account_probe() -> (UrTypeTag, &'static [u8], &'static [u8], Network) {
         (
             UrTypeTag::EthSignRequest,
             b"eth-sign-request",
-            common::eth_lab::real_request_payload().leak(),
+            Box::leak(
+                shlosilo::ur::ur_decode::decode(common::ETH_SIGN_REQUEST_URI)
+                    .expect("the shared Ethereum UR decodes")
+                    .as_ref()
+                    .to_vec()
+                    .into_boxed_slice(),
+            ),
             Network::EthereumMainnet,
         )
     }
@@ -123,7 +129,7 @@ fn account_probe() -> (UrTypeTag, &'static [u8], &'static [u8], Network) {
     }
 }
 
-#[cfg(feature = "chain-eth")]
+#[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
 fn hex_bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
         .step_by(2)
@@ -622,7 +628,7 @@ fn raw_type_tag_case_is_preserved_in_identity_and_request_digest() {
     assert_ne!(upper.request_digest(), lower.request_digest());
 }
 
-#[cfg(feature = "chain-eth")]
+#[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
 #[test]
 fn eth_sepolia_payload_beats_a_btc_fallback() {
     // Real Sepolia legacy preimage from the from_rlp chain-id fixture, wrapped by
@@ -650,7 +656,7 @@ fn eth_sepolia_payload_beats_a_btc_fallback() {
     );
 }
 
-#[cfg(feature = "chain-eth")]
+#[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
 #[test]
 fn eth_no_chain_id_preserves_an_eth_sepolia_fallback() {
     let payload = common::eth_lab::request_map(b"personal message", 3, None);
@@ -673,7 +679,7 @@ fn eth_no_chain_id_preserves_an_eth_sepolia_fallback() {
     );
 }
 
-#[cfg(feature = "chain-eth")]
+#[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
 #[test]
 fn eth_typed_data_domain_network_beats_a_btc_fallback() {
     let permit = common::eth_lab::permit();
@@ -702,7 +708,7 @@ fn eth_typed_data_domain_network_beats_a_btc_fallback() {
     );
 }
 
-#[cfg(feature = "chain-eth")]
+#[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
 #[test]
 fn unknown_eth_chain_id_is_refused() {
     // The same shipped fixture family carries Polygon (137), which has no Network
@@ -726,7 +732,7 @@ fn unknown_eth_chain_id_is_refused() {
     assert_eq!(error.kind, ShlosiloErrorKind::NetworkUnrecognized);
 }
 
-#[cfg(feature = "chain-eth")]
+#[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
 #[test]
 fn eth_personal_message_with_wrong_chain_fallback_defaults_mainnet() {
     let payload = common::eth_lab::request_map(b"personal message", 3, None);

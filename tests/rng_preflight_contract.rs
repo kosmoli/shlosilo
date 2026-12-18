@@ -11,7 +11,7 @@ use shlosilo::canonical::{KeyImagesPositionalView, TailView, TxKeyImagesView};
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::network::Network;
-use shlosilo::rng::identity::{registry, AttemptId, RequestIdentity, SessionIdentity};
+use shlosilo::rng::identity::{registry, RequestIdentity, SessionIdentity};
 use shlosilo::rng::request::{
     EntropyRequirement, PreparedAttempt, RequestEntropy, ReviewError, ReviewedRequest,
 };
@@ -60,25 +60,14 @@ fn identity<'a>(
 }
 
 fn review<'a>(
-    payload: &'a [u8],
-    type_tag: &'a [u8],
-    chain_id: u8,
-    network_id: u8,
-    algorithm_id: u16,
-    tail_view: u8,
+    identity: RequestIdentity<'a>,
     tail: TailView,
     sign_input: SignInput<'a>,
 ) -> Result<ReviewedRequest<'a>, ReviewError> {
+    let payload = identity.payload;
     ReviewedRequest::review(
         payload,
-        identity(
-            payload,
-            type_tag,
-            chain_id,
-            network_id,
-            algorithm_id,
-            tail_view,
-        ),
+        identity,
         sign_input,
         tail,
         REVIEW_MODEL,
@@ -115,12 +104,14 @@ fn review_btc_with_algorithm<'a>(
     sign_input: SignInput<'a>,
 ) -> Result<ReviewedRequest<'a>, ReviewError> {
     review(
-        payload,
-        type_tag,
-        registry::CHAIN_ID_BTC,
-        shlosilo::network::Network::BitcoinTestnet as u8,
-        algorithm_id,
-        identity_tail,
+        identity(
+            payload,
+            type_tag,
+            registry::CHAIN_ID_BTC,
+            shlosilo::network::Network::BitcoinTestnet as u8,
+            algorithm_id,
+            identity_tail,
+        ),
         tail,
         sign_input,
     )
@@ -134,12 +125,14 @@ fn review_eth<'a>(
     sign_input: SignInput<'a>,
 ) -> Result<ReviewedRequest<'a>, ReviewError> {
     review(
-        payload,
-        b"eth-sign-request",
-        registry::CHAIN_ID_ETH,
-        shlosilo::network::Network::EthereumMainnet as u8,
-        registry::ALGORITHM_ID_ECDSA,
-        identity_tail,
+        identity(
+            payload,
+            b"eth-sign-request",
+            registry::CHAIN_ID_ETH,
+            shlosilo::network::Network::EthereumMainnet as u8,
+            registry::ALGORITHM_ID_ECDSA,
+            identity_tail,
+        ),
         tail,
         sign_input,
     )
@@ -153,12 +146,14 @@ fn review_xmr<'a>(
     sign_input: SignInput<'a>,
 ) -> Result<ReviewedRequest<'a>, ReviewError> {
     review(
-        payload,
-        b"xmr-txunsigned",
-        registry::CHAIN_ID_XMR,
-        shlosilo::network::Network::MoneroMainnet as u8,
-        registry::ALGORITHM_ID_CLSAG,
-        identity_tail,
+        identity(
+            payload,
+            b"xmr-txunsigned",
+            registry::CHAIN_ID_XMR,
+            shlosilo::network::Network::MoneroMainnet as u8,
+            registry::ALGORITHM_ID_CLSAG,
+            identity_tail,
+        ),
         tail,
         sign_input,
     )
@@ -239,9 +234,9 @@ fn keystone_seed() -> [u8; 64] {
 #[cfg(feature = "chain-btc")]
 #[test]
 fn btc_ecdsa_fixture_requires_no_entropy() {
-    let payload = shlosilo::encoding::cbor::encode_bytes(BTC_ECDSA);
+    let payload = BTC_ECDSA;
     let reviewed = review_btc(
-        &payload,
+        payload,
         b"crypto-psbt",
         registry::TAIL_VIEW_NOT_APPLICABLE,
         TailView::CAKE,
@@ -486,19 +481,28 @@ fn btc_identity_tail_must_be_not_applicable() {
 #[test]
 fn preflight_rejects_a_valid_but_wrong_network_identity() {
     let reviewed = review(
-        BTC_ECDSA,
-        b"crypto-psbt",
-        registry::CHAIN_ID_BTC,
-        Network::BitcoinMainnet as u8,
-        registry::ALGORITHM_ID_ECDSA,
-        registry::TAIL_VIEW_NOT_APPLICABLE,
+        identity(
+            BTC_ECDSA,
+            b"crypto-psbt",
+            registry::CHAIN_ID_BTC,
+            Network::BitcoinMainnet as u8,
+            registry::ALGORITHM_ID_ECDSA,
+            registry::TAIL_VIEW_NOT_APPLICABLE,
+        ),
         TailView::CAKE,
         SignInput::Seed { seed: &ZERO_SEED },
     )
     .expect("valid registry network, wrong for the inferred signet request");
 
-    let error = preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None)
-        .expect_err("classified network must match the reviewed identity");
+    let mut arena = vec![0u8; 64 * 1024];
+    let mut recs = vec![KvRec::EMPTY; 2048];
+    let error = preflight(
+        &reviewed,
+        SIGN_OUTPUT_BUF_MAX_LEN,
+        Some(&mut arena),
+        Some(&mut recs),
+    )
+    .expect_err("classified network must match the reviewed identity");
     assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
 }
 
@@ -515,8 +519,15 @@ fn preflight_rejects_ecdsa_identity_for_a_taproot_payload() {
     )
     .expect("valid registry algorithm, wrong for the Taproot payload");
 
-    let error = preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None)
-        .expect_err("classified algorithm must match the reviewed identity");
+    let mut arena = vec![0u8; 64 * 1024];
+    let mut recs = vec![KvRec::EMPTY; 2048];
+    let error = preflight(
+        &reviewed,
+        SIGN_OUTPUT_BUF_MAX_LEN,
+        Some(&mut arena),
+        Some(&mut recs),
+    )
+    .expect_err("classified algorithm must match the reviewed identity");
     assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
 }
 
@@ -524,19 +535,28 @@ fn preflight_rejects_ecdsa_identity_for_a_taproot_payload() {
 #[test]
 fn preflight_rejects_eth_identity_for_a_btc_payload() {
     let reviewed = review(
-        BTC_ECDSA,
-        b"crypto-psbt",
-        registry::CHAIN_ID_ETH,
-        Network::BitcoinTestnet as u8,
-        registry::ALGORITHM_ID_ECDSA,
-        registry::TAIL_VIEW_NOT_APPLICABLE,
+        identity(
+            BTC_ECDSA,
+            b"crypto-psbt",
+            registry::CHAIN_ID_ETH,
+            Network::BitcoinTestnet as u8,
+            registry::ALGORITHM_ID_ECDSA,
+            registry::TAIL_VIEW_NOT_APPLICABLE,
+        ),
         TailView::CAKE,
         SignInput::Seed { seed: &ZERO_SEED },
     )
     .expect("chain and type tag are independently constructible at the low-level API");
 
-    let error = preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None)
-        .expect_err("classified chain must match the reviewed identity");
+    let mut arena = vec![0u8; 64 * 1024];
+    let mut recs = vec![KvRec::EMPTY; 2048];
+    let error = preflight(
+        &reviewed,
+        SIGN_OUTPUT_BUF_MAX_LEN,
+        Some(&mut arena),
+        Some(&mut recs),
+    )
+    .expect_err("classified chain must match the reviewed identity");
     assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
 }
 
@@ -551,8 +571,15 @@ fn preflight_accepts_the_correct_classified_identity() {
         SignInput::Seed { seed: &ZERO_SEED },
     )
     .expect("valid BTC review");
+    let mut arena = vec![0u8; 64 * 1024];
+    let mut recs = vec![KvRec::EMPTY; 2048];
     assert_eq!(
-        preflight(&reviewed, SIGN_OUTPUT_BUF_MAX_LEN, None, None),
+        preflight(
+            &reviewed,
+            SIGN_OUTPUT_BUF_MAX_LEN,
+            Some(&mut arena),
+            Some(&mut recs),
+        ),
         Ok(EntropyRequirement::None)
     );
 }
@@ -952,6 +979,7 @@ fn deterministic_algorithm_rejects_randomized_variant() {
 #[test]
 fn direct_randomized_attempt_with_mismatched_id_is_rejected_before_signer() {
     use shlosilo::business::sign::{carve_sign_ws, SignWsLayout};
+    use shlosilo::rng::identity::AttemptId;
     use shlosilo::types::key_session::KeySession;
 
     let session = KeySession::from_entropy(&[0x22; 32], b"").expect("public lab session");
