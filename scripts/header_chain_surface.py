@@ -22,6 +22,8 @@ import argparse
 import re
 import sys
 
+from gen_ffi_keep import mask_comments_and_strings
+
 CHAIN_MACROS = {
     "SHLOSILO_CHAIN_BTC": "btc",
     "SHLOSILO_CHAIN_ETH": "eth",
@@ -49,6 +51,9 @@ def _guard_macros(directive):
 
 def scan(text):
     """Yield (line_no, kind, name, chain_set_that_exposes_it_is_empty_or_not, active_macros)."""
+    # Prototype-shaped text inside comments or string literals is not a C
+    # declaration. Mask both while preserving line numbers and #if directives.
+    text = mask_comments_and_strings(text, mask_strings=True, rust=False)
     stack = []  # list of (line_no, frozenset(macros) or None)
     out = []
     for no, raw in enumerate(text.split("\n"), 1):

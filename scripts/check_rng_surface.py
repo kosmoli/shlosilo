@@ -61,29 +61,11 @@ KEEP_RE = re.compile(
     r"(shlosilo[a-z0-9_]+)\s+as\s+\*const"
 )
 NM_RE = re.compile(r"shlosilo_[a-z0-9_]+")
-COMMENT_OR_STRING_RE = re.compile(
-    r"("
-    r'"(?:\\.|[^"\\])*"'
-    r"|'(?:\\.|[^'\\])*'"
-    r")"
-    r"|(/\*.*?\*/|//[^\n]*)",
-    re.DOTALL,
-)
-
-
-def strip_comments_and_strings(text: str) -> str:
-    """Blank comments while preserving string/char literal text."""
-
-    def replace(match: re.Match[str]) -> str:
-        if match.group(1) is not None:
-            return match.group(1)
-        return ""
-
-    return COMMENT_OR_STRING_RE.sub(replace, text)
 
 
 def header_names(text: str) -> set[str]:
-    return set(HEADER_RE.findall(strip_comments_and_strings(text)))
+    masked = gen_ffi_keep.mask_comments_and_strings(text, mask_strings=True, rust=False)
+    return set(HEADER_RE.findall(masked))
 
 
 def header_names_for_chains(text: str, chains: set[str]) -> set[str]:
@@ -99,7 +81,8 @@ def header_names_for_chains(text: str, chains: set[str]) -> set[str]:
 
 
 def keep_names(text: str) -> set[str]:
-    return set(KEEP_RE.findall(strip_comments_and_strings(text)))
+    masked = gen_ffi_keep.mask_comments_and_strings(text, mask_strings=True, rust=True)
+    return set(KEEP_RE.findall(masked))
 
 
 def source_names() -> set[str]:
@@ -173,6 +156,12 @@ def self_test() -> int:
                 "\n".join(
                     [
                         "// pub extern \"C\" fn shlosilo_sign_ffi() {}",
+                        "/*",
+                        "pub extern \"C\" fn shlosilo_sign_ur_ffi() {}",
+                        "*/",
+                        "const _: &str = r#\"",
+                        "pub extern \"C\" fn shlosilo_sign_typed_ffi() {}",
+                        "\"#;",
                         "pub extern \"C\" fn shlosilo_review_open_ffi() {}",
                         "#[cfg(test)]",
                         "pub extern \"C\" fn shlosilo_test_only() {}",
@@ -183,13 +172,19 @@ def self_test() -> int:
             names = {name for name, _module, _cfg in gen_ffi_keep.collect_root(root, "fixture")}
             assert "shlosilo_review_open_ffi" in names, names
             assert "shlosilo_sign_ffi" not in names, names
+            assert "shlosilo_sign_ur_ffi" not in names, names
+            assert "shlosilo_sign_typed_ffi" not in names, names
             assert "shlosilo_test_only" not in names, names
 
         header = header_names(
             "\n".join(
                 [
                     "/* int shlosilo_sign_ffi(void); */",
+                    "/*",
+                    "int shlosilo_sign_ur_ffi(void);",
+                    "*/",
                     "// int shlosilo_review_ffi(void);",
+                    "#define NOTE \"int shlosilo_sign_typed_ffi(void);\"",
                     "int shlosilo_review_open_ffi(void);",
                 ],
             ),
@@ -198,6 +193,9 @@ def self_test() -> int:
 
         guarded_header = "\n".join(
             [
+                "/*",
+                "int shlosilo_sign_session_view_ffi(void);",
+                "*/",
                 "int shlosilo_review_open_ffi(void);",
                 "#if defined(SHLOSILO_CHAIN_XMR)",
                 "int shlosilo_xmr_pairing_prepared_ffi(void);",
@@ -216,6 +214,7 @@ def self_test() -> int:
             "\n".join(
                 [
                     "// Addr(shlosilo::ffi::c_abi::shlosilo_sign_ffi as *const ()),",
+                    "const _: &str = \"Addr(shlosilo::ffi::c_abi::shlosilo_sign_ur_ffi as *const ())\";",
                     "Addr(shlosilo::ffi::rng_source::shlosilo_review_open_ffi as *const ()),",
                 ],
             ),

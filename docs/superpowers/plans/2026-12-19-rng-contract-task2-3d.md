@@ -115,6 +115,7 @@ Assertions:
 Implementation rules:
 
 - Reuse `scripts/gen_ffi_keep.py`'s production parser for Rust source extraction and `scripts/header_chain_surface.py` for chain-guarded C header visibility; do not grow a second divergent parser.
+- Mask comments and literals across the whole file before line-based parsing, preserving newlines and the `extern "C"` token. Self-tests must cover line comments, nested/multiline block comments, raw strings, and prototype/keep-shaped string spoofing.
 - Strip comments/string literals before header/keep scans so historical prose and guard strings do not create false positives.
 - Check actual declarations/definitions/keep references/`nm` symbols, not arbitrary documentation mentions.
 - Self-tests must prove each extractor sees a real symbol, ignores a comment-only symbol, and fails when a legacy symbol is inserted or a required symbol is removed.

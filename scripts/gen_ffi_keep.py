@@ -43,35 +43,96 @@ def module_path(rel: Path, crate: str) -> str:
     return crate + "::" + "::".join(parts)
 
 
-def strip_strings_and_comments(line: str) -> str:
-    """Blank out //-comments and string/char literals so brace counting is safe."""
-    out = []
-    i, n = 0, len(line)
+def mask_comments_and_strings(
+    text: str,
+    *,
+    mask_strings: bool = True,
+    rust: bool = True,
+    preserve_extern_c: bool = False,
+) -> str:
+    """Blank comments and optionally literals while preserving every newline.
+
+    Rust mode understands nested block comments, raw strings, char literals,
+    and lifetimes. ``preserve_extern_c`` keeps the literal in ``extern "C"``
+    so function-shape regexes can run on fully masked source without losing
+    the ABI token.
+    """
+    out = list(text)
+    n = len(text)
+
+    def blank(start: int, end: int) -> None:
+        for index in range(start, end):
+            if out[index] not in "\r\n":
+                out[index] = " "
+
+    i = 0
     while i < n:
-        c = line[i]
-        if c == "/" and i + 1 < n and line[i + 1] == "/":
-            break
-        if c == '"':
-            j = i + 1
-            while j < n:
-                if line[j] == "\\":
-                    j += 2
-                    continue
-                if line[j] == '"':
-                    break
-                j += 1
-            i = j + 1
-            out.append(" ")
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            if end < 0:
+                end = n
+            blank(i, end)
+            i = end
             continue
-        if c == "'":  # char literal or lifetime; blank short char literals only
-            if i + 2 < n and line[i + 2] == "'":
-                i += 3
-                out.append(" ")
-                continue
-            out.append(c)
+        if text.startswith("/*", i):
+            end = i + 2
+            depth = 1
+            while end < n and depth:
+                if rust and text.startswith("/*", end):
+                    depth += 1
+                    end += 2
+                    continue
+                if text.startswith("*/", end):
+                    depth -= 1
+                    end += 2
+                    continue
+                end += 1
+            blank(i, end)
+            i = end
+            continue
+        if not mask_strings:
             i += 1
             continue
-        out.append(c)
+        if rust and text[i] == "r":
+            end = i + 1
+            while end < n and text[end] == "#":
+                end += 1
+            if end < n and text[end] == '"':
+                hashes = end - i - 1
+                marker = '"' + "#" * hashes
+                close = text.find(marker, end + 1)
+                end = n if close < 0 else close + len(marker)
+                blank(i, end)
+                i = end
+                continue
+        if text[i] == "'":
+            end = i + 1
+            if end < n and text[end] == "\\":
+                end += 2
+            else:
+                end += 1
+            if end < n and text[end] == "'":
+                end += 1
+                blank(i, end)
+                i = end
+                continue
+            # A lifetime such as 'a or 'static is code, not a char literal.
+        if text[i] == '"':
+            end = i + 1
+            while end < n:
+                if text[end] == "\\":
+                    end += 2
+                    continue
+                if text[end] == '"':
+                    end += 1
+                    break
+                end += 1
+            if preserve_extern_c and text[:i].rstrip().endswith("extern"):
+                i = end
+                continue
+            blank(i, end)
+            i = end
+            continue
         i += 1
     return "".join(out)
 
@@ -94,7 +155,8 @@ def decl_cfg(path, name: str):
     """The cfg attribute on the `mod <name>;` / `mod <name> {` declaration in `path`."""
     if path is None or not path.is_file():
         return None
-    lines = path.read_text().splitlines()
+    text = mask_comments_and_strings(path.read_text(), mask_strings=False, rust=True)
+    lines = text.splitlines()
     pat = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+" + re.escape(name) + r"\s*[;{]")
     for i, raw in enumerate(lines):
         if not pat.match(raw):
@@ -181,15 +243,18 @@ def collect_root(ROOT: Path, crate: str):
     entries = []
     for path in sorted(ROOT.rglob("*.rs")):
         rel = path.relative_to(ROOT)
-        lines = path.read_text().splitlines()
+        text = path.read_text()
+        code_lines = mask_comments_and_strings(
+            text, mask_strings=True, rust=True, preserve_extern_c=True
+        ).splitlines()
+        attr_lines = mask_comments_and_strings(text, mask_strings=False, rust=True).splitlines()
         base = module_path(rel, crate)
         file_cfg = inherited_cfg(ROOT, crate, rel)
         # stack of (is_mod, name) for currently open blocks
         stack = []
         stmt = ""  # statement text since the last brace/semicolon boundary
-        for i, raw in enumerate(lines):
-            line = strip_strings_and_comments(raw)
-            m = FUNC_RE.match(raw)  # match on the raw line: stripping blanks "C" in extern "C"
+        for i, raw in enumerate(code_lines):
+            m = FUNC_RE.match(raw)
             if m:
                 name = m.group(1)
                 mods = [nm for is_mod, nm in stack if is_mod]
@@ -198,7 +263,7 @@ def collect_root(ROOT: Path, crate: str):
                 attrs = []
                 j = i - 1
                 while j >= 0:
-                    s = lines[j].strip()
+                    s = attr_lines[j].strip()
                     if s == "" or s.startswith("//"):
                         j -= 1
                         continue
@@ -222,7 +287,7 @@ def collect_root(ROOT: Path, crate: str):
                     combined = " && ".join(local) or None
                     entries.append((name, full_mod, combined))
             # update the block stack for this line
-            for c in line:
+            for c in raw:
                 if c == "{":
                     mm = MOD_HEAD_RE.search(stmt)
                     if mm:
