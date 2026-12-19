@@ -3,7 +3,7 @@
 //! Layered contract:
 //! - L3 is responsible for entropy acquisition (TRNG / getrandom() / dice / camera) and commits to a source and a minimum
 //!   min-entropy (≥128 bit recommended). This module does not verify entropy quality; the length check is only a misuse guard.
-//! - L2 uses HKDF-SHA256 to derive an independent RNG seed per [`RngPurpose`] sub-domain.
+//! - L2 uses HKDF-SHA256 to derive an independent RNG seed per crate-internal purpose sub-domain.
 //! - The L1 chain layer only consumes `RngCore + CryptoRng` and is unaware of the entropy source.
 //!
 //! Security roles (§B.5 bolded decision):
@@ -36,7 +36,7 @@ pub const ENTROPY_MIN_LEN: usize = 16;
 /// RNG purpose sub-domains. Each purpose gets an independent KDF derivation; they share no byte stream —
 /// refactoring the internal RNG consumption order in sign no longer breaks deterministic vectors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RngPurpose {
+pub(crate) enum RngPurpose {
     /// Transaction ephemeral key r (tx public key R = rG, standard notation; the subaddress special case is noted separately)
     TxKey,
     /// Bulletproof+ blinding
@@ -105,7 +105,7 @@ impl From<RngSeedError> for crate::error::ShlosiloError {
 ///
 /// info = label ‖ context ‖ purpose_index (u32 LE; the clsag input index also lives in this segment),
 /// with non-overlapping semantics per purpose.
-pub fn purpose_rng(
+pub(crate) fn purpose_rng(
     entropy: &[u8],
     purpose: RngPurpose,
     context: &[u8; 32],

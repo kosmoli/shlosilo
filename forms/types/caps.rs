@@ -212,7 +212,7 @@ pub const SIGN_WS_TX_BYTES: usize = 16 * 1024 * 8;
 /// Workspace: key images (flat).
 /// Raised 32 -> 128 (WP4): the Indexed positional array spans
 /// max(selected_transfers)+1 over the wallet's transfer space.
-// NOT chain-gated: this is a *number* the generic sign entry clamps its
+// NOT chain-gated: this is a *number* the `sign_prepared` entry clamps its
 // `ki_records` slice against (`ffi/rng_source.rs::shlosilo_sign_prepared_ffi`) and the
 // KI-store merge entry bounds its caller arrays with. The MEMORY it describes
 // (the `ki` region, `SIGN_WS_KI * 32` B) is gated in `SignWsLayout`, which is

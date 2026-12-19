@@ -718,9 +718,10 @@ pub unsafe extern "C" fn shlosilo_supported_networks_ffi(
     let result = ffi_catch_unwind!(|| -> Result<usize, ShlosiloError> {
         let out_slice = unsafe { checked_slice_mut(output_buf, output_buf_len as usize, 256) }
             .ok_or(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))?;
-        // Gate4 #1: the real matrix — only list networks the business entries can actually complete:
-        // BTC crypto-psbt is mainnet only (check_network rejects the rest); ETH mainnet/sepolia/goerli;
-        // XMR is fixed to MoneroPath::mainnet. testnet/signet/stagenet are unsupported and not claimed.
+        // Gate4 #1: the real matrix — this discovery list advertises the frozen
+        // UI defaults: BTC mainnet; ETH mainnet/sepolia/goerli; XMR mainnet.
+        // Capability classification derives the effective BTC/ETH network from
+        // the request, so testnet/signet/stagenet are simply not claimed here.
         const SUPPORTED: [u8; 5] = [
             0,  // BitcoinMainnet
             10, // EthereumMainnet
@@ -1716,7 +1717,7 @@ pub mod r3 {
 
         /// P0-C E2E: multipart (real Sparrow signet PSBT ~12KB) → decode_type
         /// → payload equals the raw PSBT. Handle-backed signing is pinned by
-        /// `ffi_ws_path_matches_shell_path` below.
+        /// `ffi_ws_path_matches_public_capability_path` below.
         #[cfg(feature = "chain-btc")]
         #[test]
         fn p0c_multipart_vertical_slice() {
@@ -2496,17 +2497,24 @@ mod tests {
     }
 
     /// End-to-end through the handle-backed workspace path: review → prepare
-    /// → sign must produce byte-identical output to the direct business path
-    /// for the same BTC PSBT and seed.
+    /// → sign must produce byte-identical output to the public capability path
+    /// for the same BTC PSBT, seed, review digest, session, and nonce.
     #[test]
     #[cfg(feature = "alloc-fallback")]
     #[cfg(feature = "chain-btc")]
-    fn ffi_ws_path_matches_shell_path() {
+    fn ffi_ws_path_matches_public_capability_path() {
+        use crate::business::review::{self, ReviewKeys, ReviewWorkspace};
+        use crate::business::sign::{
+            carve_sign_ws, review_and_classify, sign_prepared, SignInput, SigningRequestContext,
+        };
+        use crate::canonical::TailView;
         use crate::ffi::rng_source::{
             shlosilo_attempt_prepare_ffi, shlosilo_attempt_ws_len, shlosilo_review_handle_ws_len,
             shlosilo_review_open_ffi, shlosilo_sign_prepared_ffi, ShlosiloSigningRequestContext,
         };
-        use crate::rng::identity::SessionIdentity;
+        use crate::network::Network;
+        use crate::rng::identity::{registry, SessionIdentity};
+        use crate::rng::request::{EntropyRequirement, PreparedAttempt};
         use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
         use crate::types::key_session::KeySession;
 
@@ -2516,16 +2524,17 @@ mod tests {
             0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2,
             0x29, 0x16,
         ];
-        let mnem = crate::entropy::mnemonic::Mnemonic::from_entropy(&ent).unwrap();
         let session = KeySession::from_entropy(&ent, b"").unwrap();
 
         let type_name = c"crypto-psbt";
+        let network = Network::BitcoinMainnet;
+        let tail = TailView::CAKE;
         let context = ShlosiloSigningRequestContext {
             type_tag: type_name.as_ptr().cast::<u8>(),
             type_tag_len: b"crypto-psbt".len() as u32,
-            network_fallback: 0,
+            network_fallback: network as u8,
             tail_view: 255,
-            key_source_id: 1,
+            key_source_id: registry::KEY_SOURCE_SESSION,
             account_id: core::ptr::null(),
         };
         let session_id = SessionIdentity([0x36; 32]);
@@ -2580,7 +2589,6 @@ mod tests {
         );
 
         let mut out_ws = [0u8; SIGN_OUTPUT_BUF_MAX_LEN];
-        let mut out_shell = [0u8; SIGN_OUTPUT_BUF_MAX_LEN];
         let mut a1: c_uint = 0;
         let sign_need = shlosilo_sign_ws_len() as usize;
         let mut sign_ws = alloc::vec![0u64; sign_need.div_ceil(8)];
@@ -2600,21 +2608,75 @@ mod tests {
         };
         assert_eq!(sign_rc, OK, "handle sign must succeed (rc={sign_rc})");
 
-        let n2 = crate::business::sign::sign(
-            crate::business::sign::SignInput::Mnemonic {
-                mnemonic: mnem,
-                passphrase: b"",
-            },
-            crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
-            &payload,
-            &mut out_shell,
+        // Public capability oracle. Build the same Legacy review view and
+        // digest that build_review_handle computes, then classify/prepare/sign
+        // directly through the public business API.
+        let mut oracle_review_arena = alloc::vec![0u8; REVIEW_WS_ARENA];
+        let mut oracle_review_recs =
+            alloc::vec![crate::chain::btc::psbt::KvRec::EMPTY; REVIEW_WS_RECS];
+        let master_fingerprint = crate::derivation::bip32_secp256k1::master_fingerprint_from_seed(
+            session.seed().expose(),
         )
         .unwrap();
+        let oracle_view = review::build_request(
+            ReviewKeys::Session(&session),
+            crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
+            &payload,
+            network,
+            Some(master_fingerprint),
+            ReviewWorkspace {
+                arena: &mut oracle_review_arena,
+                recs: &mut oracle_review_recs,
+                typed_data: &mut [],
+                sign_ws: &mut [],
+            },
+        )
+        .unwrap();
+        let review_digest = review::review_digest(&oracle_view);
+        drop(oracle_view);
+
+        let mut oracle_backing = alloc::vec![0u8; sign_need];
+        let mut oracle_sign_ws = carve_sign_ws(&mut oracle_backing).unwrap();
+        let oracle_context = SigningRequestContext {
+            type_tag: crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
+            type_tag_bytes: b"crypto-psbt",
+            network,
+            tail,
+            key_source_id: registry::KEY_SOURCE_SESSION,
+            account_id: None,
+        };
+        let (reviewed, requirement) = review_and_classify(
+            &payload,
+            oracle_context,
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
+            review_digest,
+            session_id,
+            0,
+            SIGN_OUTPUT_BUF_MAX_LEN,
+            Some(&mut oracle_sign_ws.psbt_arena),
+            Some(&mut oracle_sign_ws.psbt_recs),
+        )
+        .unwrap();
+        assert_eq!(requirement, EntropyRequirement::None);
+        let oracle_attempt = PreparedAttempt::prepare(reviewed, requirement, None).unwrap();
+
+        let mut out_capability = [0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let n2 = sign_prepared(
+            oracle_attempt,
+            &[],
+            Some(&mut oracle_sign_ws),
+            None,
+            &mut out_capability,
+        )
+        .unwrap();
+
         assert_eq!(a1 as usize, n2);
         assert_eq!(
             &out_ws[..a1 as usize],
-            &out_shell[..n2],
-            "handle workspace path == direct business path"
+            &out_capability[..n2],
+            "handle workspace path == public capability path"
         );
     }
 

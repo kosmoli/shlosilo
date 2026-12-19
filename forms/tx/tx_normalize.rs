@@ -54,7 +54,7 @@ pub fn to_template<'a>(type_tag: UrTypeTag, payload: &'a [u8]) -> Result<TxTempl
         | UrTypeTag::CryptoAccount
         // multi-account bundles are an export, never a sign request
         // Cake direct pairing containers are not signing requests — they have
-        // their own business entry (`business::xmr_pairing`), never `sign`.
+        // their own business entry (`business::xmr_pairing`), never `sign_prepared`.
         | UrTypeTag::XmrOutput
         | UrTypeTag::XmrKeyImage
         // `eth-signature` is our own outbound reply (E-0), not an inbound request:

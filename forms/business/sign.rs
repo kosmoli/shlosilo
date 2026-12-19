@@ -97,129 +97,6 @@ fn resolve_seed<'a>(sign_input: &'a SignInput<'_>) -> Result<SeedMaterial<'a>> {
     }
 }
 
-/// Signing business entry: typed UR payload → dispatch by chain → signed bytes written to output_buf
-///
-/// **P1-01 (2026-08-26)**: `type_tag` is carried by the UR decode layer, not inferred from the payload's first byte
-/// inference; the payload is the CBOR as handed over by the codec (crypto-psbt=bytes item,
-/// eth-sign-request=map). Each chain handler parses with its own codec.
-pub fn sign(
-    sign_input: SignInput<'_>,
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    output_buf: &mut [u8],
-) -> Result<usize> {
-    sign_with_entropy(sign_input, type_tag, ur_payload, &[], output_buf)
-}
-
-/// Signing business entry (§B.5 RNG injection extension): the entropy parameter feeds the XMR path's signing randomness stream.
-///
-/// - XMR(xmr-txunsigned / xmr-txsigned / crypto-monero-tx): entropy **REQUIRED**,
-///   < 16B raises `EntropyInjectionInvalid` (misuse guard, not an entropy-quality check)
-/// - BTC / ETH: deterministic backend **entropy NOT REQUIRED by current backend**
-///   (the RFC-6979 path) — just pass an empty slice
-///
-/// XMR wallet key image records: none supplied. The XMR path then requires the
-/// spent transfers to cover every wallet index below `max(selected_transfers)`
-/// (see [`sign_with_entropy_records`]); anything else refuses to sign.
-/// Sign a request **that was reviewed**, refusing unless the payload still hashes to the digest
-/// the review face produced.
-///
-/// This is the "所审即所签" half of the two signing invariants (the other — "未授权不得签" — is the
-/// product flow's, held by `flux/shell`; see [`crate::business::review_binding`]). The check runs
-/// **before** anything else — no entropy staging, no workspace carve, no key material — so a
-/// mismatch costs one SHA-256 and cannot leave a half-signed state behind.
-///
-/// Carriers that review and sign in one uninterrupted call, with the same buffer, get this for
-/// free by construction; carriers that keep the payload across a reboot (or hand it through a
-/// static buffer in C) are the ones this exists for.
-///
-/// # Errors
-/// `ReviewedPayloadMismatch` when the payload is not the reviewed one. Every other error comes from
-/// the underlying signing path, unchanged.
-pub fn sign_reviewed(
-    sign_input: SignInput<'_>,
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    reviewed: crate::business::review_binding::ReviewedDigest,
-    entropy: &[u8],
-    output_buf: &mut [u8],
-) -> Result<usize> {
-    crate::business::review_binding::verify_reviewed(ur_payload, reviewed)?;
-    sign_with_entropy(sign_input, type_tag, ur_payload, entropy, output_buf)
-}
-
-/// [`sign_reviewed_ws`] with an explicit canonical wire-tail view.
-///
-/// The reviewed digest is verified before the view signer performs seed, workspace or output
-/// work, preserving the same binding order as the compatibility entry.
-#[allow(clippy::too_many_arguments)] // frozen view + the legacy arg list
-pub fn sign_reviewed_ws_views(
-    tail: TailView,
-    sign_input: SignInput<'_>,
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    reviewed: crate::business::review_binding::ReviewedDigest,
-    ki_records: &[WalletKiRecord],
-    entropy: &[u8],
-    ws: Option<&mut SignWs<'_>>,
-    scratch: Option<&mut [u8]>,
-    output_buf: &mut [u8],
-) -> Result<usize> {
-    crate::business::review_binding::verify_reviewed(ur_payload, reviewed)?;
-    sign_with_entropy_ws_views(
-        tail, sign_input, type_tag, ur_payload, ki_records, entropy, ws, scratch, output_buf,
-    )
-}
-
-/// [`sign_reviewed`] for callers that provision their own workspace (the zero-heap path).
-///
-/// Same ordering guarantee as the simple form: the digest is checked **before** the workspace is
-/// touched, so a mismatch cannot leave a carved workspace half-populated.
-#[allow(clippy::too_many_arguments)] // mirrors `sign_with_entropy_ws`'s frozen arg list
-pub fn sign_reviewed_ws(
-    sign_input: SignInput<'_>,
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    reviewed: crate::business::review_binding::ReviewedDigest,
-    ki_records: &[WalletKiRecord],
-    entropy: &[u8],
-    ws: Option<&mut SignWs<'_>>,
-    scratch: Option<&mut [u8]>,
-    output_buf: &mut [u8],
-) -> Result<usize> {
-    sign_reviewed_ws_views(
-        TailView::CAKE,
-        sign_input,
-        type_tag,
-        ur_payload,
-        reviewed,
-        ki_records,
-        entropy,
-        ws,
-        scratch,
-        output_buf,
-    )
-}
-
-pub fn sign_with_entropy(
-    sign_input: SignInput<'_>,
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    entropy: &[u8],
-    output_buf: &mut [u8],
-) -> Result<usize> {
-    sign_with_entropy_ws(
-        sign_input,
-        type_tag,
-        ur_payload,
-        &[],
-        entropy,
-        None,
-        None,
-        output_buf,
-    )
-}
-
 /// True key image of one wallet transfer, retained from the pairing beat
 /// (`xmr-output` → `xmr-keyimage`): the device derived it on-device while
 /// answering the key image export and the flow hands it back to the sign leg.
@@ -297,67 +174,6 @@ pub fn wallet_fingerprint_from_seed(seed: &[u8]) -> [u8; 8] {
     wallet_fingerprint(&spend_pub, &view_pub)
 }
 
-/// Signing business entry with XMR wallet key image records (the tx2 wire fix:
-/// `key_images` is wallet-transfer-indexed, wallet2.cpp:8074 gold semantics).
-///
-/// The signed container's outer `key_images` array is filled ONE TRUE key image
-/// per wallet transfer position:
-/// - selected (spent) transfer positions: derived from the tx sources
-///   (authoritative);
-/// - all other positions: taken from `ki_records` (the pairing-beat retention).
-///
-/// Any position below `max(selected_transfers, record indices) + 1` that
-/// neither source can fill refuses the sign with `KeyImageRecordMissing` —
-/// a placeholder would be written positionally into the phone wallet's
-/// `m_transfers` by `import_key_images` and corrupt its spent-tracking.
-pub fn sign_with_entropy_records(
-    sign_input: SignInput<'_>,
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    ki_records: &[WalletKiRecord],
-    entropy: &[u8],
-    output_buf: &mut [u8],
-) -> Result<usize> {
-    sign_with_entropy_ws(
-        sign_input, type_tag, ur_payload, ki_records, entropy, None, None, output_buf,
-    )
-}
-
-/// Workspace-aware signing entry (Z3.3a).
-///
-/// `ws = Some(...)` provisions the XMR flow from caller memory — forms
-/// allocates nothing (the zero-heap path; flux owns its memory strategy).
-/// `ws = None` falls back to the **transitional shell** (forms-side alloc,
-/// policy-labeled C-ABI/legacy seam; removed when every caller provisions).
-/// BTC/ETH chain layers ignore `ws` (their provisioning lands in the
-/// chain-tile round).
-///
-/// `ki_records`: the pairing-beat wallet key image retention (XMR only; see
-/// [`sign_with_entropy_records`]). Empty = no retention available.
-#[allow(clippy::too_many_arguments)] // frozen legacy arg list + the scratch region
-pub fn sign_with_entropy_ws(
-    sign_input: SignInput<'_>,
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    ki_records: &[WalletKiRecord],
-    entropy: &[u8],
-    ws: Option<&mut SignWs<'_>>,
-    scratch: Option<&mut [u8]>,
-    output_buf: &mut [u8],
-) -> Result<usize> {
-    sign_with_entropy_ws_views(
-        crate::canonical::TailView::CAKE,
-        sign_input,
-        type_tag,
-        ur_payload,
-        ki_records,
-        entropy,
-        ws,
-        scratch,
-        output_buf,
-    )
-}
-
 /// Reject mixed positional/keyed tail views before seed derivation or workspace work.
 fn validate_tail_view(tail: crate::canonical::TailView) -> Result<()> {
     use crate::canonical::{KeyImagesPositionalView, TxKeyImagesView};
@@ -409,9 +225,10 @@ struct RequestClassification {
     requirement: EntropyRequirement,
 }
 
-/// Extract the effective Ethereum network from the same payload fields checked
-/// by [`check_network`]. Envelope and transaction/domain chain IDs must agree;
-/// personal messages and typed data without a domain chain have no payload network.
+/// Extract the effective Ethereum network from the same payload fields used
+/// by capability classification. Envelope and transaction/domain chain IDs
+/// must agree; personal messages and typed data without a domain chain have no
+/// payload network.
 #[cfg(feature = "chain-eth")]
 fn eth_payload_network(payload: &[u8], fallback: Network) -> Result<Network> {
     use crate::chain::eth::scheme::EthScheme;
@@ -701,13 +518,14 @@ pub fn review_and_classify<'a>(
     Ok((reviewed, classification.requirement))
 }
 
-/// Consume a prepared attempt through the production reviewed-request path.
+/// The only production signing entry: consume a prepared reviewed-request attempt.
 ///
 /// Direct construction of [`PreparedAttempt`] is part of the frozen interface,
-/// so this entry revalidates the entropy attempt binding and reruns preflight
-/// before delegating to the unchanged legacy signer implementation. BTC
-/// requires `ws = Some(...)`; the no-workspace alloc-fallback convenience path
-/// is rejected to avoid double parsing and double pool leakage.
+/// so this entry revalidates the entropy attempt binding, request/identity byte
+/// equality, and canonical request digest before BTC workspace checks, preflight,
+/// seed resolution, or output writes. It then delegates to the crate-private raw
+/// signer. BTC requires `ws = Some(...)`; the no-workspace alloc-fallback
+/// convenience path is rejected to avoid double parsing and double pool leakage.
 pub fn sign_prepared(
     attempt: PreparedAttempt<'_>,
     ki_records: &[WalletKiRecord],
@@ -724,6 +542,17 @@ pub fn sign_prepared(
             (reviewed, Some(entropy))
         }
     };
+
+    let identity = reviewed.identity();
+    if reviewed.request() != identity.payload {
+        return Err(err(ShlosiloErrorKind::ReviewedPayloadMismatch));
+    }
+    let current_request_digest = identity
+        .request_digest()
+        .map_err(|_| err(ShlosiloErrorKind::InvariantViolation))?;
+    if current_request_digest != reviewed.request_digest() {
+        return Err(err(ShlosiloErrorKind::ReviewedPayloadMismatch));
+    }
 
     #[cfg(feature = "chain-btc")]
     if matches!(
@@ -774,12 +603,14 @@ pub fn sign_prepared(
     )
 }
 
+/// Crate-private raw signer behind [`sign_prepared`].
+///
 /// Wire-tail-view entry (WP3): the same signing flow, materializing the tail
 /// per the caller's canonical view. The profile layer maps `ProfileId` onto
 /// [`crate::canonical::TailView`] — the core consumes only canonical
 /// (I1/C1: `profile::` never appears in core code).
-#[allow(clippy::too_many_arguments)] // frozen view + the legacy arg list
-pub fn sign_with_entropy_ws_views(
+#[allow(clippy::too_many_arguments)] // frozen view plus raw signer inputs
+fn sign_with_entropy_ws_views(
     tail: crate::canonical::TailView,
     sign_input: SignInput<'_>,
     type_tag: crate::ur::ur_encode::UrTypeTag,
@@ -813,8 +644,8 @@ pub fn sign_with_entropy_ws_views(
         #[cfg(feature = "chain-btc")]
         crate::types::chain_kind::ChainKind::Btc => {
             // Z4-7d: the PSBT map pool lives in the caller's workspace (the
-            // zero-heap path); without a ws the leaking convenience serves
-            // the transitional shell.
+            // zero-heap production path); the alloc-fallback branch serves
+            // crate-internal low-level tests.
             let (arena, recs) = match ws {
                 Some(ws) => (Some(&mut *ws.psbt_arena), Some(&mut *ws.psbt_recs)),
                 None => (None, None),
@@ -931,7 +762,7 @@ pub struct SignWs<'a> {
     pub dests: &'a mut [crate::chain::xmr::unsigned_txset::TxDestinationEntry],
     #[cfg(feature = "chain-xmr")]
     pub subaddr_indices: &'a mut [u32],
-    /// Leg-3 transfer details parsed by the strict sign entry.
+    /// Leg-3 transfer details parsed by [`sign_prepared`].
     #[cfg(feature = "chain-xmr")]
     pub transfers: &'a mut [crate::chain::xmr::output_export::ExportedTransferDetail],
     // Z3.2b: sign-face backings (the SignedTxSet model + per-tx carve pools).
@@ -1374,9 +1205,10 @@ impl SignWsLayout {
     }
 }
 
-/// Z3.3b: carve a `SignWs` out of a caller workspace buffer (the C-ABI and the
-/// transitional shell share this path). Returns `None` when `buf` is smaller
-/// than `SignWsLayout::compute().total` — the carve never partially succeeds.
+/// Z3.3b: carve a `SignWs` out of a caller workspace buffer shared by the
+/// C-ABI, capability callers, and the alloc-fallback branch. Returns `None`
+/// when `buf` is smaller than `SignWsLayout::compute().total` — the carve
+/// never partially succeeds.
 ///
 /// # Safety contract (internal unsafe, ffi-seam pattern)
 /// The typed spans reinterpret caller bytes; every slot is explicitly
@@ -2348,14 +2180,14 @@ fn sign_xmr_with_ws<'a>(
 /// value format (BIP-174): master_key_fingerprint(4B) || derivation_index(u32LE) × depth
 /// P1-02: fingerprint returned together with the path (the caller compares against our master fingerprint to prevent signing for the wrong chain)
 /// BIP32_DERIVATION value = master_fingerprint(4B) + path(u32LE × depth)
-/// Z3.2a TRANSITIONAL SHELL — the `ws = None` path of `sign_with_entropy_ws`:
+/// Z3.2a alloc-fallback branch — the `ws = None` path of the crate-private raw
+/// signer on XMR:
 /// the sole remaining business-boundary alloc cluster on the XMR path (was 18
 /// scattered roots before Z3.2). Provisions the flow workspace over heap backing
 /// with the historical generous caps (behavior-identical to the pre-Z3.2 flow)
-/// and delegates to `sign_xmr_with_ws`. Policy-labeled seam for C-ABI/legacy
-/// callers; Rust flux hosts pass `Some(ws)` over their own memory instead and
-/// the shell leaves their path entirely. Removed when the C-ABI workspace lands
-/// (Z3.3b) — see the Z3 design doc for the proposed C shape.
+/// and delegates to `sign_xmr_with_ws`. Production capability callers pass
+/// `Some(ws)` over their own memory; this branch exists for alloc-fallback
+/// low-level tests.
 #[cfg(all(feature = "alloc-fallback", feature = "chain-xmr"))]
 fn sign_xmr(
     tail: crate::canonical::TailView,
@@ -2918,9 +2750,9 @@ fn sign_eth(
         // and only the 32-byte digest leaves this arm.
         crate::chain::eth::scheme::EthScheme::TypedData => {
             // Envelope-vs-document chain consistency, before the container is even built:
-            // `check_network` compares the payload against the network the CALLER declared,
-            // which a carrier without a network selection never reaches, so the check that
-            // must hold on every face lives here (and in the review gate, same function).
+            // this payload-internal gate must hold on every face. Capability
+            // classification uses the same domain scan; the review gate calls
+            // this same function.
             crate::business::review::typed_data_request_chain_gate(req.chain_id, req.sign_data)?;
             let region = region.ok_or_else(|| err(ShlosiloErrorKind::BufferTooSmall))?;
             let t_hash = crate::device_timing::Mark::start(crate::device_timing::STAGE_KECCAK);
@@ -3033,111 +2865,6 @@ fn sign_eth(
     )
 }
 
-/// Signing (network enters the decision; closed out at P1-02)
-///
-/// Validation rules:
-/// - BTC: only BitcoinMainnet is supported (v1 scope; non-mainnet explicitly rejected, consistent with the P2-05 xpub policy)
-/// - ETH: tx.chain_id must equal the EIP-155 chain id mapped from the network
-/// - other chains: the network is only validated for legality (done by the FFI layer's from_u8); the business layer no longer gates it
-pub fn sign_with_network(
-    sign_input: SignInput<'_>,
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    network: Network,
-    output_buf: &mut [u8],
-) -> Result<usize> {
-    check_network(type_tag, ur_payload, network)?;
-    sign(sign_input, type_tag, ur_payload, output_buf)
-}
-
-/// P1-02: the network parameter enters the decision
-///
-/// - BTC (crypto-psbt): v1 only supports BitcoinMainnet (consistent with the P2-05 xpub mainnet-only policy)
-/// - ETH (eth-sign-request): the network maps to an EIP-155 chain id, which must match the tx's actual chain_id
-///   (and the request's own chain_id field, if given) must match
-/// - other chains: the FFI layer already validates the u8; the business layer does not gate it
-///
-/// **Scope — what this gate is NOT.** It compares the payload against the network the
-/// caller declared. The handle-backed review classifies the request's own chain/network
-/// before signing, and the product firmware carries that reviewed identity through the
-/// prepared attempt. What protects the operator there is (a) the chain the payload itself
-/// names, which the review page prints, and (b) the payload-internal consistency checks in
-/// `sign_eth` (`req.chain_id` vs the transaction, and
-/// `review::typed_data_request_chain_gate` for typed data). Do not add a rule here that
-/// must hold on every carrier — put it with the payload instead.
-pub(crate) fn check_network(
-    type_tag: crate::ur::ur_encode::UrTypeTag,
-    ur_payload: &[u8],
-    network: Network,
-) -> Result<()> {
-    // A build with neither BTC nor ETH compiled in has no arm below; the pair stays
-    // named so the ABI-shaped signature does not sprout `_` prefixes per feature.
-    let _ = (&ur_payload, network);
-    match type_tag {
-        #[cfg(feature = "chain-btc")]
-        crate::ur::ur_encode::UrTypeTag::CryptoPsbt if network != Network::BitcoinMainnet => {
-            return Err(err(ShlosiloErrorKind::NetworkUnrecognized));
-        }
-        #[cfg(feature = "chain-eth")]
-        crate::ur::ur_encode::UrTypeTag::EthSignRequest
-            if matches!(
-                network,
-                Network::EthereumMainnet | Network::EthereumSepolia | Network::EthereumGoerli
-            ) =>
-        {
-            let expected_chain_id = match network {
-                Network::EthereumMainnet => 1u64,
-                Network::EthereumSepolia => 11_155_111,
-                _ => 5, // Goerli
-            };
-            let req = crate::ur::codec::eth_sign_request::parse_eth_sign_request(ur_payload)?;
-            if let Some(req_chain) = req.chain_id {
-                if req_chain != expected_chain_id as i128 {
-                    return Err(err(ShlosiloErrorKind::NetworkUnrecognized));
-                }
-            }
-            // Dispatch on `data_type` exactly like the sign path does: a legacy
-            // request is the EIP-155 preimage (item 6 is its chain id), a typed one
-            // is `0x02 || rlp([...])` (its first field is the chain id). Reading a
-            // legacy payload with the 1559 parser would report a format error for a
-            // wrong-chain request — the operator would see "malformed" where the
-            // truth is "this is not the network you asked for".
-            use crate::ur::codec::eth_sign_request::EthSignDataType;
-            let tx_chain_id = match req.data_type {
-                EthSignDataType::Transaction => {
-                    crate::chain::eth::from_rlp::parse_eip155_signing_request(req.sign_data)?
-                        .chain_id
-                }
-                EthSignDataType::TypedTransaction => {
-                    crate::chain::eth::from_rlp::parse_eip1559_raw(req.sign_data)?.chain_id
-                }
-                // E-3 P3: typed data carries no transaction, so its chain lives in the
-                // document's own `domain.chainId`. Read it without a workspace (the
-                // pre-check only scans; it fills no pool), and compare it under the same
-                // rule the two transaction schemes use. A document without a readable
-                // `chainId` has nothing to compare: the gate is skipped rather than
-                // turned into a format error, because the digest layer already refuses a
-                // domain whose declared fields have no values.
-                EthSignDataType::TypedData => {
-                    match crate::chain::eth::eip712_pool::domain_chain_id(req.sign_data)? {
-                        Some(id) => id,
-                        None => return Ok(()),
-                    }
-                }
-                // data_type 3 signs a raw message: no chain id to compare, so the
-                // network gate has nothing to check and must not turn it into a format
-                // error.
-                EthSignDataType::PersonalMessage => return Ok(()),
-            };
-            if tx_chain_id != expected_chain_id {
-                return Err(err(ShlosiloErrorKind::NetworkUnrecognized));
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3155,6 +2882,25 @@ mod tests {
     use crate::chain::xmr::signing_rng::{purpose_rng, RngPurpose};
     #[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
     use alloc::vec::Vec;
+
+    fn sign_raw_for_test(
+        sign_input: SignInput<'_>,
+        type_tag: UrTypeTag,
+        ur_payload: &[u8],
+        output_buf: &mut [u8],
+    ) -> Result<usize> {
+        sign_with_entropy_ws_views(
+            TailView::CAKE,
+            sign_input,
+            type_tag,
+            ur_payload,
+            &[],
+            &[],
+            None,
+            None,
+            output_buf,
+        )
+    }
 
     #[cfg(feature = "chain-xmr")]
     mod clsag_rng_for_tx_tests {
@@ -3383,7 +3129,7 @@ mod tests {
         let input = SignInput::Seed { seed: &seed };
         let ur_payload = [99u8, 1, 2, 3]; // arbitrary payload
         let mut output_buf = [0u8; 4096];
-        let result = sign(
+        let result = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::Unknown,
             &ur_payload,
@@ -3408,7 +3154,7 @@ mod tests {
         // sign_xmr derives the keypair before decrypting; the entropy guard triggers on the first purpose_rng call)
         let ur_payload = [1u8, 2, 3];
         let mut output_buf = [0u8; 4096];
-        let result = sign(
+        let result = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::XmrTxUnsigned,
             &ur_payload,
@@ -3473,7 +3219,7 @@ mod tests {
 
         let input = SignInput::Seed { seed: &test_seed };
         let mut output_buf = [0u8; 512];
-        let n = sign(
+        let n = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -3525,7 +3271,7 @@ mod tests {
         for (i, id) in ids.iter().enumerate() {
             let ur_payload = encode_eth_sign_request_full_for_test(&raw, 4, 1, None, Some(*id));
             let input = SignInput::Seed { seed: &test_seed };
-            let n = sign(
+            let n = sign_raw_for_test(
                 input,
                 crate::ur::ur_encode::UrTypeTag::EthSignRequest,
                 &ur_payload,
@@ -3592,7 +3338,7 @@ mod tests {
         let raw = encode_unsigned_tx_for_test(&tx);
         let ur_payload = encode_eth_sign_request_for_test(&raw, 4, 1);
         let mut output_buf = [0u8; 512];
-        let n = sign(
+        let n = sign_raw_for_test(
             SignInput::Seed { seed: &test_seed },
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -3644,7 +3390,7 @@ mod tests {
         let ur_payload = encode_eth_sign_request_full_for_test(&raw, 4, 1, None, None);
         let test_seed = [7u8; 64];
         let mut output_buf = [0u8; 512];
-        let result = sign(
+        let result = sign_raw_for_test(
             SignInput::Seed { seed: &test_seed },
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -3677,7 +3423,7 @@ mod tests {
         let test_seed = [7u8; 64];
         let input = SignInput::Seed { seed: &test_seed };
         let mut output_buf = [0u8; 512];
-        let result = sign(
+        let result = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -3703,7 +3449,7 @@ mod tests {
         let ur_payload = encode_eth_sign_request_for_test(message, 3, 1);
         let test_seed = [7u8; 64];
         let mut output_buf = [0u8; 512];
-        let n = sign(
+        let n = sign_raw_for_test(
             SignInput::Seed { seed: &test_seed },
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -3794,7 +3540,7 @@ mod tests {
         .expect("oracle");
 
         let mut output_buf = [0u8; 512];
-        let n = sign(
+        let n = sign_raw_for_test(
             SignInput::Seed { seed: &test_seed },
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &review_payload,
@@ -3855,7 +3601,7 @@ mod tests {
 
         let ur_payload = encode_eth_sign_request_for_test(&sign_data, 1, 1);
         let mut output_buf = [0u8; 512];
-        let n = sign(
+        let n = sign_raw_for_test(
             SignInput::Seed { seed: &test_seed },
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -3932,7 +3678,7 @@ mod tests {
 
             let ur_payload = encode_eth_sign_request_for_test(&sign_data, 1, chain_id);
             let mut output_buf = [0u8; 512];
-            let n = sign(
+            let n = sign_raw_for_test(
                 SignInput::Seed { seed: &test_seed },
                 crate::ur::ur_encode::UrTypeTag::EthSignRequest,
                 &ur_payload,
@@ -3974,7 +3720,7 @@ mod tests {
         let ur_payload = encode_eth_sign_request_for_test(&sign_data, 1, 1);
         let test_seed = [7u8; 64];
         let mut output_buf = [0u8; 512];
-        let result = sign(
+        let result = sign_raw_for_test(
             SignInput::Seed { seed: &test_seed },
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -4011,7 +3757,7 @@ mod tests {
 
         let test_seed = [7u8; 64];
         let mut output_buf = [0u8; 512];
-        let result = sign(
+        let result = sign_raw_for_test(
             SignInput::Seed { seed: &test_seed },
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -4046,7 +3792,7 @@ mod tests {
         let ur_payload = encode_eth_sign_request_for_test(&sign_data, 1, 5);
         let test_seed = [7u8; 64];
         let mut output_buf = [0u8; 512];
-        let result = sign(
+        let result = sign_raw_for_test(
             SignInput::Seed { seed: &test_seed },
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -4117,7 +3863,7 @@ mod tests {
         for (sign_data, expected, why) in cases {
             let ur_payload = encode_eth_sign_request_for_test(&sign_data, 4, 1);
             let mut output_buf = [0u8; 512];
-            let result = sign(
+            let result = sign_raw_for_test(
                 SignInput::Seed { seed: &test_seed },
                 crate::ur::ur_encode::UrTypeTag::EthSignRequest,
                 &ur_payload,
@@ -4310,7 +4056,7 @@ mod tests {
         cbor::encode_map(&pairs)
     }
 
-    /// BTC end-to-end: build a P2WPKH PSBT → crypto-psbt CBOR → sign() → verify PARTIAL_SIG
+    /// BTC end-to-end: build a P2WPKH PSBT → crypto-psbt CBOR → sign_raw_for_test() → verify PARTIAL_SIG
     #[cfg(feature = "chain-btc")]
     #[test]
     #[cfg(feature = "alloc-fallback")]
@@ -4398,7 +4144,7 @@ mod tests {
         // 5. Go through the business entry point (P1-01: type carried explicitly by the tag)
         let mut output_buf = [0u8; 4096];
         let input = SignInput::Seed { seed: &seed };
-        let n = sign(
+        let n = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
             &ur_payload,
@@ -4517,7 +4263,7 @@ mod tests {
 
         let mut output_buf = [0u8; 4096];
         let input = SignInput::Seed { seed: &seed };
-        let result = sign(
+        let result = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
             &ur_payload,
@@ -4608,7 +4354,7 @@ mod tests {
 
         let mut output_buf = [0u8; 4096];
         let input = SignInput::Seed { seed: &seed };
-        let result = sign(
+        let result = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
             &ur_payload,
@@ -4701,7 +4447,7 @@ mod tests {
         let ur_payload = cbor::encode_bytes(&psbt_bytes);
         let mut output_buf = [0u8; 4096];
         let input = SignInput::Seed { seed: &seed };
-        let result = sign(
+        let result = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
             &ur_payload,
@@ -4761,7 +4507,7 @@ mod tests {
         let ur_payload = cbor::encode_bytes(&psbt_bytes);
         let mut output_buf = [0u8; 4096];
         let input = SignInput::Seed { seed: &seed };
-        let result = sign(
+        let result = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
             &ur_payload,
@@ -4808,7 +4554,7 @@ mod tests {
 
         let mut output_buf = [0u8; 512];
         let input = SignInput::Seed { seed: &test_seed };
-        let n = sign(
+        let n = sign_raw_for_test(
             input,
             crate::ur::ur_encode::UrTypeTag::EthSignRequest,
             &ur_payload,
@@ -4847,32 +4593,57 @@ mod tests {
         );
     }
 
-    /// P1-02: network in decision — BTC rejects non-mainnet
+    /// The retired caller-declared BTC mainnet policy is replaced by the
+    /// frozen capability contract: the PSBT's derivation coin type is
+    /// authoritative, so the real Sparrow signet fixture derives testnet even
+    /// when the caller supplies a mainnet fallback.
     #[cfg(feature = "chain-btc")]
     #[test]
-    fn sign_with_network_btc_rejects_testnet() {
+    fn review_and_classify_btc_derives_testnet_identity() {
+        use crate::encoding::cbor;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
+        const PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
+        let payload = cbor::encode_bytes(PSBT);
         let seed = [0xA5u8; 64];
-        let input = SignInput::Seed { seed: &seed };
-        let ur_payload = [1u8, 2, 3]; // contents don't matter: the network check happens before parsing
-        let mut output_buf = [0u8; 4096];
-        let result = sign_with_network(
-            input,
-            crate::ur::ur_encode::UrTypeTag::CryptoPsbt,
-            &ur_payload,
-            Network::BitcoinTestnet,
-            &mut output_buf,
-        );
+        let mut backing = alloc::vec![0u8; SignWsLayout::compute().total];
+        let mut ws = carve_sign_ws(&mut backing).unwrap();
+        let context = SigningRequestContext {
+            type_tag: UrTypeTag::CryptoPsbt,
+            type_tag_bytes: b"crypto-psbt",
+            network: Network::BitcoinMainnet,
+            tail: TailView::CAKE,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: None,
+        };
+        let (reviewed, _requirement) = review_and_classify(
+            &payload,
+            context,
+            SignInput::Seed { seed: &seed },
+            ReviewDigest::from_canonical_segments(core::iter::empty()),
+            SessionIdentity([0x53; 32]),
+            0,
+            SIGN_OUTPUT_BUF_MAX_LEN,
+            Some(&mut ws.psbt_arena),
+            Some(&mut ws.psbt_recs),
+        )
+        .expect("the real signet PSBT must classify");
+
         assert_eq!(
-            result.unwrap_err().kind,
-            ShlosiloErrorKind::NetworkUnrecognized
+            reviewed.identity().network_id,
+            Network::BitcoinTestnet as u8,
+            "BTC identity network must come from the PSBT, not the fallback"
         );
     }
 
-    /// P1-02: network in decision — ETH rejects when network(10=mainnet,chain_id=1) does not match the tx chain_id
+    /// Capability classification derives Ethereum network from the payload:
+    /// Polygon chain 137 is rejected even with an EthereumMainnet fallback.
     #[cfg(feature = "chain-eth")]
     #[test]
-    fn sign_with_network_eth_rejects_chain_id_mismatch() {
+    fn review_and_classify_eth_rejects_chain_id_mismatch() {
         use crate::chain::eth::eip1559::Eip1559Transaction;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
         let tx = Eip1559Transaction {
             chain_id: 137, // polygon, ≠ mainnet 1
             nonce: 0,
@@ -4886,14 +4657,24 @@ mod tests {
         let raw = encode_unsigned_tx_for_test(&tx);
         let ur_payload = encode_eth_sign_request_for_test(&raw, 4, 1);
         let seed = [7u8; 64];
-        let input = SignInput::Seed { seed: &seed };
-        let mut output_buf = [0u8; 4096];
-        let result = sign_with_network(
-            input,
-            crate::ur::ur_encode::UrTypeTag::EthSignRequest,
+        let context = SigningRequestContext {
+            type_tag: UrTypeTag::EthSignRequest,
+            type_tag_bytes: b"eth-sign-request",
+            network: Network::EthereumMainnet,
+            tail: TailView::CAKE,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: None,
+        };
+        let result = review_and_classify(
             &ur_payload,
-            Network::EthereumMainnet,
-            &mut output_buf,
+            context,
+            SignInput::Seed { seed: &seed },
+            ReviewDigest::from_canonical_segments(core::iter::empty()),
+            SessionIdentity([0x53; 32]),
+            0,
+            SIGN_OUTPUT_BUF_MAX_LEN,
+            None,
+            None,
         );
         assert_eq!(
             result.unwrap_err().kind,
@@ -4901,11 +4682,15 @@ mod tests {
         );
     }
 
-    /// P1-02: network in decision — ETH allows when the network matches the tx chain_id (successful signing)
+    /// A matching mainnet ETH request classifies as deterministic and signs
+    /// through the only production entry.
     #[cfg(feature = "chain-eth")]
     #[test]
-    fn sign_with_network_eth_accepts_matching() {
+    fn sign_prepared_eth_accepts_matching() {
         use crate::chain::eth::eip1559::Eip1559Transaction;
+        use crate::rng::request::PreparedAttempt;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
         let tx = Eip1559Transaction {
             chain_id: 1,
             nonce: 0,
@@ -4919,16 +4704,36 @@ mod tests {
         let raw = encode_unsigned_tx_for_test(&tx);
         let ur_payload = encode_eth_sign_request_for_test(&raw, 4, 1);
         let seed = [7u8; 64];
-        let input = SignInput::Seed { seed: &seed };
-        let mut output_buf = [0u8; 4096];
-        let result = sign_with_network(
-            input,
-            crate::ur::ur_encode::UrTypeTag::EthSignRequest,
+        let context = SigningRequestContext {
+            type_tag: UrTypeTag::EthSignRequest,
+            type_tag_bytes: b"eth-sign-request",
+            network: Network::EthereumMainnet,
+            tail: TailView::CAKE,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: None,
+        };
+        let (reviewed, requirement) = review_and_classify(
             &ur_payload,
-            Network::EthereumMainnet,
-            &mut output_buf,
+            context,
+            SignInput::Seed { seed: &seed },
+            ReviewDigest::from_canonical_segments(core::iter::empty()),
+            SessionIdentity([0x53; 32]),
+            0,
+            SIGN_OUTPUT_BUF_MAX_LEN,
+            None,
+            None,
+        )
+        .expect("matching mainnet request must classify");
+        assert_eq!(requirement, EntropyRequirement::None);
+        assert_eq!(
+            reviewed.identity().network_id,
+            Network::EthereumMainnet as u8
         );
-        assert!(result.is_ok());
+        let attempt = PreparedAttempt::prepare(reviewed, requirement, None).unwrap();
+        let mut output_buf = [0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let written = sign_prepared(attempt, &[], None, None, &mut output_buf)
+            .expect("matching mainnet request must sign");
+        assert!(written > 0, "the capability path must publish a signature");
     }
 }
 

@@ -7,11 +7,12 @@
 //! two payloads were the same buffer — the invariant rested on the carrier's discipline, which is
 //! exactly the kind of guarantee that survives until someone refactors a buffer.
 //!
-//! This module gives the invariant a shape that can be checked: the digest-based review step
-//! supplies a [`ReviewedDigest`] of the exact bytes it rendered, and [`sign_reviewed`] refuses to
-//! sign unless the payload it was given hashes to that digest. A mismatch is
-//! `ReviewedPayloadMismatch` — the dedicated kind for a request changing between review and
-//! signing.
+//! This module gives the invariant a shape that can be checked: capability
+//! construction through [`crate::rng::request::ReviewedRequest::review`] binds
+//! the exact request bytes to their canonical identity, and
+//! [`crate::business::sign::sign_prepared`] revalidates that binding at the
+//! final production boundary. A mismatch is `ReviewedPayloadMismatch` — the
+//! dedicated kind for a request changing between review and signing.
 //!
 //! Production C-ABI note: the handle-backed path publishes a
 //! [`crate::rng::request::ReviewedRequest`] and uses
@@ -62,7 +63,7 @@ impl ReviewedDigest {
         Ok(Self(digest))
     }
 
-    /// Wrap a digest supplied by a legacy review/sign caller, such as one retained across a reboot.
+    /// Wrap a digest supplied by a caller retaining a raw digest across a reboot.
     pub const fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
@@ -86,8 +87,11 @@ impl core::fmt::Debug for ReviewedDigest {
 
 /// Check that `payload` is byte-for-byte the request `reviewed` was taken from.
 ///
-/// Split out from [`sign_reviewed`] so a carrier can fail fast — before it stages entropy, opens a
-/// workspace or touches the key material — and so the check itself is testable without a signer.
+/// Pure raw-digest utility retained for callers that already carry
+/// [`ReviewedDigest`]; the capability path uses
+/// [`crate::rng::request::ReviewedRequest`] and revalidates at `sign_prepared`.
+/// A carrier can still fail fast before it stages entropy, opens a workspace,
+/// or touches key material.
 ///
 /// # Errors
 /// `ReviewedPayloadMismatch` when the digests differ.
@@ -104,8 +108,37 @@ pub fn verify_reviewed(payload: &[u8], reviewed: ReviewedDigest) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rng::request::ReviewedRequest;
 
     const REQUEST: &[u8] = b"\x01\x02\x03 a request the operator reviewed";
+
+    fn keyed_review<'a>(request: &'a [u8], seed: &'a [u8; 64]) -> ReviewedRequest<'a> {
+        use crate::business::sign::SignInput;
+        use crate::canonical::TailView;
+        use crate::rng::identity::{registry, RequestIdentity, SessionIdentity};
+
+        let identity = RequestIdentity {
+            chain_id: registry::CHAIN_ID_XMR,
+            network_id: registry::NETWORK_ID_MONERO_MAINNET,
+            algorithm_id: registry::ALGORITHM_ID_CLSAG,
+            tail_view: registry::TAIL_VIEW_KEYED,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: Some([0x11; 32]),
+            derivation_path: &[],
+            type_tag: b"xmr-txunsigned",
+            payload: request,
+        };
+        ReviewedRequest::review(
+            request,
+            identity,
+            SignInput::Seed { seed },
+            TailView::KEYED,
+            b"",
+            SessionIdentity([0x36; 32]),
+            0,
+        )
+        .unwrap()
+    }
 
     #[test]
     fn digest_is_of_the_exact_bytes() {
@@ -150,73 +183,82 @@ mod tests {
         assert_eq!(err.kind, ShlosiloErrorKind::ReviewedPayloadMismatch);
     }
 
-    /// The gate must fire **before** the signer looks at keys, entropy or the payload: a bogus
-    /// mnemonic and an empty output buffer are enough to prove nothing downstream ran.
+    /// Two independent immutable same-length buffers make the mirror explicit:
+    /// review A must not carry request B, and the constructor rejects before
+    /// prepare/sign can touch seed, workspace, output, or signer state.
     #[test]
-    fn sign_reviewed_refuses_before_touching_the_signer() {
-        use crate::business::sign::{sign_reviewed, SignInput};
-        use crate::ur::ur_encode::UrTypeTag;
+    fn review_rejects_immutable_mirror_before_prepare() {
+        use crate::business::sign::SignInput;
+        use crate::canonical::TailView;
+        use crate::rng::identity::{registry, RequestIdentity, SessionIdentity};
+        use crate::rng::request::ReviewError;
 
-        let reviewed = ReviewedDigest::of(REQUEST).unwrap();
-        let mut other = REQUEST.to_vec();
-        other[0] ^= 0xFF;
-
-        // A deliberately unusable mnemonic/seed: if the digest gate did not run first, this would
-        // answer a mnemonic or key error instead of the invariant violation.
+        let other = b"\x01\x02\x03 a request the operator revieweX";
+        assert_eq!(other.len(), REQUEST.len());
+        let identity = RequestIdentity {
+            chain_id: registry::CHAIN_ID_BTC,
+            network_id: registry::NETWORK_ID_BITCOIN_MAINNET,
+            algorithm_id: registry::ALGORITHM_ID_ECDSA,
+            tail_view: registry::TAIL_VIEW_NOT_APPLICABLE,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: Some([0x11; 32]),
+            derivation_path: &[],
+            type_tag: b"crypto-psbt",
+            payload: REQUEST,
+        };
         let seed = [0u8; 64];
-        let mut out = [0u8; 0]; // also too small for any signature
-        let err = sign_reviewed(
+        let error = ReviewedRequest::review(
+            other,
+            identity,
             SignInput::Seed { seed: &seed },
-            UrTypeTag::CryptoPsbt,
-            &other,
-            reviewed,
-            &[],
-            &mut out,
+            TailView::CAKE,
+            b"canonical-review-model",
+            SessionIdentity([0x36; 32]),
+            0,
         )
-        .expect_err("signing bytes that were not reviewed must be refused");
-        assert_eq!(
-            err.kind,
-            ShlosiloErrorKind::ReviewedPayloadMismatch,
-            "the refusal must be the binding, not a downstream key/buffer error"
-        );
+        .expect_err("review A must not carry request B");
+        assert_eq!(error, ReviewError::RequestPayloadMismatch);
     }
 
+    /// The keyed-tail digest constructor keeps the same mismatch ordering even
+    /// when mnemonic restoration would fail first on the signing path.
     #[test]
-    fn sign_reviewed_ws_views_refuses_before_touching_the_signer() {
-        use crate::business::sign::{sign_reviewed_ws_views, SignInput};
+    fn review_with_digest_rejects_keyed_immutable_mirror_before_prepare() {
+        use crate::business::sign::SignInput;
         use crate::canonical::TailView;
         use crate::entropy::mnemonic::{Mnemonic, WordCount};
-        use crate::ur::ur_encode::UrTypeTag;
+        use crate::rng::identity::{registry, RequestIdentity, ReviewDigest, SessionIdentity};
+        use crate::rng::request::ReviewError;
 
-        let reviewed = ReviewedDigest::of(REQUEST).unwrap();
-        let mut other = REQUEST.to_vec();
-        other[0] ^= 0xFF;
-
-        // This mnemonic has an invalid checksum: if signing ran first, seed
-        // resolution would refuse it before the zero-length output was used.
+        let other = b"\x01\x02\x03 a request the operator revieweX";
+        assert_eq!(other.len(), REQUEST.len());
+        let identity = RequestIdentity {
+            chain_id: registry::CHAIN_ID_XMR,
+            network_id: crate::network::Network::MoneroMainnet as u8,
+            algorithm_id: registry::ALGORITHM_ID_CLSAG,
+            tail_view: registry::TAIL_VIEW_KEYED,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: Some([0x11; 32]),
+            derivation_path: &[],
+            type_tag: b"xmr-txunsigned",
+            payload: REQUEST,
+        };
         let mnemonic = Mnemonic::from_indices(&[0; 12], WordCount::Words12).unwrap();
-        let mut out = [0u8; 0];
-        let err = sign_reviewed_ws_views(
-            TailView::KEYED,
+        let review_digest = ReviewDigest::from_canonical_segments(core::iter::empty());
+        let error = ReviewedRequest::review_with_digest(
+            other,
+            identity,
             SignInput::Mnemonic {
                 mnemonic,
                 passphrase: &[],
             },
-            UrTypeTag::CryptoPsbt,
-            &other,
-            reviewed,
-            &[],
-            &[],
-            None,
-            None,
-            &mut out,
+            TailView::KEYED,
+            review_digest,
+            SessionIdentity([0x36; 32]),
+            0,
         )
-        .expect_err("signing bytes that were not reviewed must be refused");
-        assert_eq!(
-            err.kind,
-            ShlosiloErrorKind::ReviewedPayloadMismatch,
-            "the refusal must be the binding, not a downstream seed/buffer error"
-        );
+        .expect_err("keyed review A must not carry request B");
+        assert_eq!(error, ReviewError::RequestPayloadMismatch);
     }
 
     #[test]
@@ -226,5 +268,132 @@ mod tests {
         let empty = ReviewedDigest::of(b"").unwrap();
         verify_reviewed(b"", empty).expect("empty binds to empty");
         assert!(verify_reviewed(b"x", empty).is_err());
+    }
+
+    #[test]
+    fn sign_prepared_revalidates_immutable_mirror_before_preflight() {
+        use crate::business::sign::sign_prepared;
+        use crate::error::ShlosiloErrorKind;
+        use crate::rng::request::PreparedAttempt;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
+        let request_a = b"request-A";
+        let request_b = b"request-B";
+        assert_eq!(request_a.len(), request_b.len());
+        let seed = [0u8; 64];
+        let mut reviewed = keyed_review(request_a, &seed);
+
+        // Test-only mirror: neither borrowed request buffer is mutated.
+        reviewed.identity_mut().payload = request_b;
+        let mut out = [0xa5u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let error = sign_prepared(
+            PreparedAttempt::Deterministic(reviewed),
+            &[],
+            None,
+            None,
+            &mut out,
+        )
+        .expect_err("a mismatched immutable mirror must be refused");
+
+        assert_eq!(
+            error.kind,
+            ShlosiloErrorKind::ReviewedPayloadMismatch,
+            "the final boundary must reject the mirror before preflight or signing"
+        );
+        assert!(
+            out.iter().all(|byte| *byte == 0xa5),
+            "the consumed attempt must leave the output sentinel untouched"
+        );
+    }
+
+    #[test]
+    fn sign_prepared_byte_guard_rejects_mirror_with_matching_recomputed_digest() {
+        use crate::business::sign::sign_prepared;
+        use crate::error::ShlosiloErrorKind;
+        use crate::rng::request::PreparedAttempt;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
+        let request_a = b"request-A";
+        let request_b = b"request-B";
+        assert_eq!(request_a.len(), request_b.len());
+        let seed = [0u8; 64];
+        let mut reviewed = keyed_review(request_a, &seed);
+        reviewed.identity_mut().payload = request_b;
+        // Make the digest guard agree with the mutated identity so this pin
+        // reaches the independent byte-equality guard at the final boundary.
+        *reviewed.request_digest_mut() = reviewed.identity().request_digest().unwrap();
+
+        let mut out = [0xa5u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let error = sign_prepared(
+            PreparedAttempt::Deterministic(reviewed),
+            &[],
+            None,
+            None,
+            &mut out,
+        )
+        .expect_err("request and identity bytes must match even when digests agree");
+
+        assert_eq!(error.kind, ShlosiloErrorKind::ReviewedPayloadMismatch);
+        assert!(out.iter().all(|byte| *byte == 0xa5));
+    }
+
+    #[test]
+    fn sign_prepared_revalidates_identity_digest_before_preflight() {
+        use crate::business::sign::sign_prepared;
+        use crate::error::ShlosiloErrorKind;
+        use crate::network::Network;
+        use crate::rng::request::PreparedAttempt;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
+        let request = b"request-A";
+        let seed = [0u8; 64];
+        let mut reviewed = keyed_review(request, &seed);
+        reviewed.identity_mut().network_id = Network::MoneroStagenet as u8;
+
+        let mut out = [0xa5u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let error = sign_prepared(
+            PreparedAttempt::Deterministic(reviewed),
+            &[],
+            None,
+            None,
+            &mut out,
+        )
+        .expect_err("a changed identity must not retain the reviewed request digest");
+
+        assert_eq!(
+            error.kind,
+            ShlosiloErrorKind::ReviewedPayloadMismatch,
+            "the recomputed identity digest must match the reviewed digest"
+        );
+        assert!(
+            out.iter().all(|byte| *byte == 0xa5),
+            "digest rejection must leave the output sentinel untouched"
+        );
+    }
+
+    #[test]
+    fn sign_prepared_maps_invalid_identity_to_invariant_violation() {
+        use crate::business::sign::sign_prepared;
+        use crate::error::ShlosiloErrorKind;
+        use crate::rng::request::PreparedAttempt;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
+        let request = b"request-A";
+        let seed = [0u8; 64];
+        let mut reviewed = keyed_review(request, &seed);
+        reviewed.identity_mut().chain_id = 0xff;
+
+        let mut out = [0xa5u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let error = sign_prepared(
+            PreparedAttempt::Deterministic(reviewed),
+            &[],
+            None,
+            None,
+            &mut out,
+        )
+        .expect_err("an invalid mutated identity must be refused");
+
+        assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
+        assert!(out.iter().all(|byte| *byte == 0xa5));
     }
 }

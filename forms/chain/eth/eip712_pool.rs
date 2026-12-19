@@ -2550,11 +2550,12 @@ pub(crate) fn parse_in<'a>(wire: &'a [u8], ws: &'a mut [u8]) -> Result<Eip712Poo
 /// The `chainId` a typed-data document declares in its top-level `domain`, if it has
 /// one this device can read.
 ///
-/// This is the pre-check `check_network` can afford: it walks the document with the
-/// same [`Scanner`] the parser uses but fills no pool, so it runs on the C-ABI network
-/// gate where no workspace exists. `Ok(None)` means "nothing to compare" (no `domain`,
-/// no `chainId`, or a value that is not a non-negative integer that fits a `u64`) and
-/// the network gate is skipped; a document that is not valid JSON at all is
+/// This is the no-workspace scan used by `sign::eth_payload_network` and
+/// capability classification: it walks the document with the same [`Scanner`]
+/// the parser uses but fills no pool. `Ok(None)` means "nothing to compare"
+/// (no `domain`, no `chainId`, or a value that is not a non-negative integer
+/// that fits a `u64`) and classification falls back within the Ethereum
+/// family; a document that is not valid JSON at all is
 /// `EncodingInvalidFormat`, because then there is no request to reason about.
 ///
 /// Only the shape `eip712.rs::json_to_domain` accepts can reach the digest (a JSON

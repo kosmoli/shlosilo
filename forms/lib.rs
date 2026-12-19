@@ -1,7 +1,8 @@
 //! shlosilo L1 functional core (C-ABI called by the L3 imperative shell)
 //!
 //! **Architecture**: v2 §0 three-sentence summary
-//! 1. Only 3 business functions: sign / export_readonly / create_account (+ restore_seed)
+//! 1. Production signing is capability-only: review/classify a request, then
+//!    consume its `PreparedAttempt` through `sign_prepared`.
 //! 2. Modules split independently into five layers: "curve primitives + signature schemes + derivation schemes + address encoding + UR encoding"
 //! 3. functional core + imperative shell: business is a pure function chain; side effects live only at the boundary
 //!
@@ -10,7 +11,7 @@
 //! - network.rs + types/chain_kind.rs（Network enum + ChainKind enum）
 //! - entropy/mnemonic.rs（Mnemonic struct + WordCount enum）
 //! - derivation/path.rs（DerivationPath struct）
-//! - signatures of the 4 business functions (sign / export_readonly / create_account / restore_seed)
+//! - signatures of the business entry points (capability signing / export_readonly / create_account / restore_seed)
 //!
 //! **Phase 2.1+ to add**: Layer A/B/C/D/E stub modules, EntropySource enum, sr25519/cosmos/polkadot
 //!
@@ -60,7 +61,7 @@ pub mod ur;
 pub use business::{
     export_readonly::{export_readonly, ExportProtocol},
     restore_seed::restore_seed,
-    sign::{sign, SignInput},
+    sign::SignInput,
 };
 /// Type-name re-export for caller-side workspace constructors (the SignWs BP+
 /// scratch element types); no API surface beyond naming.

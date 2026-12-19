@@ -11,7 +11,7 @@
 //!
 //! This module is the data half of the gate: a **pure, zero-heap** conversion
 //! from a request payload into a bounded list of ASCII lines plus risk flags.
-//! The platform layer renders the lines and must not call the sign entry until
+//! The platform layer renders the lines and must not call `sign_prepared` until
 //! the operator has confirmed them.
 //!
 //! ## Display safety (UI red line, read this before adding text)
@@ -1902,10 +1902,9 @@ pub(crate) fn typed_data_fold_gate(pool: &Eip712Pool<'_>) -> Result<()> {
 /// Refuse a typed-data request whose own `chain_id` (key 4) disagrees with the chain its
 /// document names.
 ///
-/// This is a **payload-internal** consistency check, deliberately not part of
-/// `sign::check_network`: that gate compares the payload against the network the *caller*
-/// declared, and a carrier with no network selection (the product device passes a
-/// placeholder, and the session-view entry has no such parameter) never reaches it. Key 4
+/// This is a **payload-internal** consistency check. Capability classification
+/// derives the effective network from the request and uses the same domain
+/// scan; this gate does not compare against a caller-declared network. Key 4
 /// is metadata the wallet fills in; the digest is built from `domain.chainId`. Letting the
 /// two disagree means a request can claim one chain in the envelope and sign another, and
 /// the operator's only evidence for the mismatch would be reading both screens.

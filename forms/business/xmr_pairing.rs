@@ -242,33 +242,9 @@ pub struct OutputExportOutcome {
     pub output_count: usize,
 }
 
-/// The Cake direct pairing receive leg: `xmr-output` payload in,
-/// `xmr-keyimage` container bytes out.
+/// Crate-private raw pairing signer behind
+/// [`process_output_export_with_entropy_keys`].
 ///
-/// `view_sk`/`spend_sk` are borrows (no copies leave the key holder — see the
-/// module docs); `payload` is the raw decrypted-container bytes of the
-/// `xmr-output` UR; `out` receives the response container.
-pub fn process_output_export<R: RngCore + CryptoRng>(
-    view_sk: &[u8; 32],
-    spend_sk: &[u8; 32],
-    payload: &[u8],
-    ws: &mut PairingWs<'_>,
-    out: &mut [u8],
-    rng: &mut R,
-) -> Result<OutputExportOutcome> {
-    process_output_export_with_records(
-        view_sk,
-        spend_sk,
-        payload,
-        ws,
-        out,
-        rng,
-        &mut [],
-        &mut 0,
-        None,
-    )
-}
-
 /// Records-retention face (tx2 wire fix): in addition to the response
 /// container, hands back the (wallet transfer index, true key image) pairs
 /// the device just derived — the sign leg fills the signed container's
@@ -280,7 +256,7 @@ pub fn process_output_export<R: RngCore + CryptoRng>(
 /// Record `i` is the true key image of wallet transfer `offset + i` (the
 /// phone imports the response positionally at the export offset).
 #[allow(clippy::too_many_arguments)] // caller-storage records face (8 args, one call site each)
-pub fn process_output_export_with_records<R: RngCore + CryptoRng>(
+fn process_output_export_with_records<R: RngCore + CryptoRng>(
     view_sk: &[u8; 32],
     spend_sk: &[u8; 32],
     payload: &[u8],
@@ -367,35 +343,6 @@ pub fn process_output_export_with_records<R: RngCore + CryptoRng>(
         written,
         output_count,
     })
-}
-
-/// Session-bound face: keys are borrowed from the [`KeySession`] read port
-/// (`KeySession::monero`) — the FFI layer calls this so plaintext key bytes
-/// never cross the boundary. `ki_out`/`ki_written` see
-/// [`process_output_export_with_records`].
-#[allow(clippy::too_many_arguments)] // caller-storage session face; the trace parameter is the ABI boundary's business
-pub fn process_output_export_session<R: RngCore + CryptoRng>(
-    session: &KeySession,
-    payload: &[u8],
-    ws: &mut PairingWs<'_>,
-    out: &mut [u8],
-    rng: &mut R,
-    ki_out: &mut [crate::business::sign::WalletKiRecord],
-    ki_written: &mut usize,
-    trace: crate::types::phase_trace::PhaseTrace,
-) -> Result<OutputExportOutcome> {
-    let keys = session.monero();
-    process_output_export_with_records(
-        keys.view_sk.expose(),
-        keys.spend_sk.expose(),
-        payload,
-        ws,
-        out,
-        rng,
-        ki_out,
-        ki_written,
-        trace,
-    )
 }
 
 /// Failure of the request-entropy-bound pairing consumer.
@@ -631,8 +578,9 @@ pub(crate) mod tests {
         vec![0u8; pairing_ws_len()]
     }
 
-    /// End-to-end: request container → process_output_export → decrypt the
-    /// response → 1 record, key image matches the independent recomputation.
+    /// End-to-end: request container → process_output_export_with_records →
+    /// decrypt the response → 1 record, key image matches the independent
+    /// recomputation.
     #[test]
     fn process_output_export_end_to_end() {
         let (spend_sk, _, view_sk, _) = make_keypair(5);
@@ -641,8 +589,18 @@ pub(crate) mod tests {
         let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
         let mut rng = rng_from(11);
         let mut out = vec![0u8; 2048];
-        let outcome =
-            process_output_export(&view_sk, &spend_sk, &req, &mut ws, &mut out, &mut rng).unwrap();
+        let outcome = process_output_export_with_records(
+            &view_sk,
+            &spend_sk,
+            &req,
+            &mut ws,
+            &mut out,
+            &mut rng,
+            &mut [],
+            &mut 0,
+            None,
+        )
+        .unwrap();
         assert_eq!(outcome.output_count, 1);
         assert_eq!(
             outcome.written,
@@ -682,7 +640,17 @@ pub(crate) mod tests {
         let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
         let mut rng = rng_from(1);
         let mut out = vec![0u8; 2048];
-        let r = process_output_export(&view_sk, &spend_sk, &req, &mut ws, &mut out, &mut rng);
+        let r = process_output_export_with_records(
+            &view_sk,
+            &spend_sk,
+            &req,
+            &mut ws,
+            &mut out,
+            &mut rng,
+            &mut [],
+            &mut 0,
+            None,
+        );
         assert!(r.is_err(), "foreign pk1/pk2 must be rejected");
 
         // Case 2: OUR envelope (signature + ChaCha verify) but foreign pk1/pk2
@@ -709,7 +677,17 @@ pub(crate) mod tests {
         let mut ws_raw = ws_buf();
         let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
         let mut out = vec![0u8; 2048];
-        let r = process_output_export(&view_sk, &spend_sk, &buf, &mut ws, &mut out, &mut rng);
+        let r = process_output_export_with_records(
+            &view_sk,
+            &spend_sk,
+            &buf,
+            &mut ws,
+            &mut out,
+            &mut rng,
+            &mut [],
+            &mut 0,
+            None,
+        );
         assert!(
             r.is_err(),
             "foreign pk1/pk2 must be rejected (post-decrypt)"
@@ -719,49 +697,6 @@ pub(crate) mod tests {
         assert!(
             ws.scratch.iter().all(|&b| b == 0),
             "error path must wipe the pairing ws scratch"
-        );
-    }
-
-    /// Session face: keys only enter through the KeySession read port.
-    #[test]
-    fn session_face_matches_raw_keys() {
-        let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();
-        let keys = session.monero();
-        let view_sk = *keys.view_sk.expose();
-        let spend_sk = *keys.spend_sk.expose();
-        let (req, _) = make_request(&view_sk, &spend_sk, 7);
-
-        let mut ws_a = ws_buf();
-        let mut wa = carve_pairing_ws(&mut ws_a).unwrap();
-        let mut ws_b = ws_buf();
-        let mut wb = carve_pairing_ws(&mut ws_b).unwrap();
-        let mut out_a = vec![0u8; 2048];
-        let mut out_b = vec![0u8; 2048];
-        let a = process_output_export_session(
-            &session,
-            &req,
-            &mut wa,
-            &mut out_a,
-            &mut rng_from(3),
-            &mut [],
-            &mut 0,
-            None,
-        )
-        .unwrap();
-        let b = process_output_export(
-            &view_sk,
-            &spend_sk,
-            &req,
-            &mut wb,
-            &mut out_b,
-            &mut rng_from(3),
-        )
-        .unwrap();
-        assert_eq!(a.written, b.written);
-        assert_eq!(
-            out_a[..a.written],
-            out_b[..b.written],
-            "session face byte-identical"
         );
     }
 
@@ -958,22 +893,28 @@ pub(crate) mod tests {
         let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
         let mut out1 = vec![0u8; 2048];
         let mut out2 = vec![0u8; 2048];
-        let a = process_output_export(
+        let a = process_output_export_with_records(
             &view_sk,
             &spend_sk,
             &req,
             &mut ws,
             &mut out1,
             &mut rng_from(21),
+            &mut [],
+            &mut 0,
+            None,
         )
         .unwrap();
-        let b = process_output_export(
+        let b = process_output_export_with_records(
             &view_sk,
             &spend_sk,
             &req,
             &mut ws,
             &mut out2,
             &mut rng_from(21),
+            &mut [],
+            &mut 0,
+            None,
         )
         .unwrap();
         assert_eq!(a.written, b.written);
