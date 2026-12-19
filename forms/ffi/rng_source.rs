@@ -2196,6 +2196,7 @@ mod tests {
     }
 
     #[cfg(feature = "chain-btc")]
+    #[cfg(feature = "prim-scalar-reduce")]
     #[test]
     fn corrupted_review_workspace_length_is_rejected_before_tail_access() {
         let session = KeySession::from_entropy(&[0x11u8; 16], b"").unwrap();

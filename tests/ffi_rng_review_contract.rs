@@ -1,41 +1,59 @@
 //! Contract tests for handle-backed review, prepare, and prepared signing.
 
+#[cfg(feature = "prim-scalar-reduce")]
 use core::mem::{align_of, offset_of, size_of};
-#[cfg(feature = "chain-btc")]
+#[cfg(all(feature = "chain-btc", feature = "prim-scalar-reduce"))]
 use shlosilo::business::review as review_mod;
+#[cfg(all(feature = "chain-btc", feature = "prim-scalar-reduce"))]
 use shlosilo::business::sign::{review_and_classify, SignInput, SigningRequestContext};
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::ffi::c_abi;
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::ffi::rng_handle::ShlosiloHandle;
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::ffi::rng_source::{
     shlosilo_attempt_close_ffi, shlosilo_attempt_prepare_ffi, shlosilo_attempt_ws_len,
     shlosilo_entropy_source_close_ffi, shlosilo_entropy_source_open_ffi,
     shlosilo_entropy_source_ws_len, shlosilo_request_entropy_acquire_ffi,
-    shlosilo_request_entropy_close_ffi, shlosilo_request_entropy_ws_len,
-    shlosilo_review_attempt_id_ffi, shlosilo_review_close_ffi,
-    shlosilo_review_entropy_requirement_ffi, shlosilo_review_handle_ws_len,
-    shlosilo_review_open_ffi, shlosilo_sign_prepared_ffi, ShlosiloEntropySource,
-    ShlosiloPreparedAttempt, ShlosiloRequestEntropy, ShlosiloReviewedRequest,
-    ShlosiloSigningRequestContext,
+    shlosilo_request_entropy_close_ffi, shlosilo_request_entropy_ws_len, shlosilo_review_close_ffi,
+    shlosilo_review_entropy_requirement_ffi, shlosilo_sign_prepared_ffi, ShlosiloEntropySource,
+    ShlosiloPreparedAttempt, ShlosiloRequestEntropy,
 };
+use shlosilo::ffi::rng_source::{
+    shlosilo_review_attempt_id_ffi, shlosilo_review_handle_ws_len, shlosilo_review_open_ffi,
+    ShlosiloReviewedRequest, ShlosiloSigningRequestContext,
+};
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::rng::identity::SessionIdentity;
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::rng::request::{PreparedAttempt, ReviewedRequest};
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::types::key_session::KeySession;
+#[cfg(feature = "prim-scalar-reduce")]
 use std::cell::Cell;
 use std::ffi::CString;
 use std::ptr;
 
 mod common;
 
+#[cfg(feature = "prim-scalar-reduce")]
 const ERR_BUFFER_TOO_SMALL: i32 = -20;
 const ERR_NULL_POINTER: i32 = -2;
 const ERR_HANDLE_INVALID: i32 = -43;
+#[cfg(feature = "prim-scalar-reduce")]
 const ERR_HANDLE_CONSUMED: i32 = -44;
+#[cfg(feature = "prim-scalar-reduce")]
 const ERR_REQUEST_IDENTITY: i32 = -46;
+#[cfg(feature = "prim-scalar-reduce")]
 const ERR_ATTEMPT_MISMATCH: i32 = -47;
+#[cfg(feature = "prim-scalar-reduce")]
 const ERR_ENTROPY_REQUIREMENT: i32 = -48;
+#[cfg(feature = "prim-scalar-reduce")]
 const ERR_OUTPUT_POLICY: i32 = -49;
 
+#[cfg(feature = "prim-scalar-reduce")]
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct HandleHeaderMirror {
@@ -48,23 +66,27 @@ struct HandleHeaderMirror {
     reserved2: u32,
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 unsafe fn read_handle_header(ws: *const u8) -> HandleHeaderMirror {
     // SAFETY: callers keep the aligned workspace live for this read.
     unsafe { ptr::read_unaligned(ws.cast::<HandleHeaderMirror>()) }
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn aligned_payload_offset<T>() -> usize {
     let align = align_of::<T>();
     (size_of::<HandleHeaderMirror>() + align - 1) & !(align - 1)
 }
 
-#[cfg(feature = "chain-btc")]
+#[cfg(all(feature = "chain-btc", feature = "prim-scalar-reduce"))]
 const P2TR_PSBT: &[u8] = include_bytes!("fixtures/sparrow_signet_b3_p2tr_2in2out.psbt");
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn aligned_storage(len: usize) -> Vec<u128> {
     vec![0; len.div_ceil(16)]
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn fill_tail(storage: &mut [u128], total: usize, len: usize, value: u8) {
     assert!(len <= total);
     let start = storage.as_mut_ptr().cast::<u8>();
@@ -76,6 +98,7 @@ fn fill_tail(storage: &mut [u128], total: usize, len: usize, value: u8) {
     }
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn assert_zero_tail(storage: &[u128], total: usize, len: usize) {
     assert!(len <= total);
     let start = storage.as_ptr().cast::<u8>();
@@ -87,6 +110,7 @@ fn assert_zero_tail(storage: &[u128], total: usize, len: usize) {
     }
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn session() -> KeySession {
     KeySession::from_entropy(&[0x11u8; 16], b"").expect("real KeySession")
 }
@@ -110,6 +134,7 @@ fn context(
     }
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 struct ReviewHandle {
     _storage: Vec<u128>,
     lines: Vec<u8>,
@@ -121,6 +146,7 @@ struct ReviewHandle {
     break_mask: u64,
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 #[allow(clippy::too_many_arguments)] // test fixture mirrors the frozen review call
 fn open_review(
     session: &KeySession,
@@ -184,6 +210,7 @@ fn open_review(
     }
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn line_strings(handle: &ReviewHandle) -> Vec<String> {
     let bytes = &handle.lines[..handle.used as usize];
     bytes
@@ -193,11 +220,13 @@ fn line_strings(handle: &ReviewHandle) -> Vec<String> {
         .collect()
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 struct FillContext {
     calls: Cell<u32>,
     root: [u8; 32],
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 extern "C" fn fill(out: *mut u8, out_len: u32, ctx: *mut core::ffi::c_void) -> i32 {
     // SAFETY: the test keeps FillContext live for the call.
     let ctx = unsafe { &mut *(ctx.cast::<FillContext>()) };
@@ -214,6 +243,7 @@ extern "C" fn fill(out: *mut u8, out_len: u32, ctx: *mut core::ffi::c_void) -> i
     0
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn acquire_entropy(attempt_id: [u8; 32]) -> (Vec<u128>, *mut ShlosiloRequestEntropy, u32) {
     let mut ctx = FillContext {
         calls: Cell::new(0),
@@ -252,6 +282,7 @@ fn acquire_entropy(attempt_id: [u8; 32]) -> (Vec<u128>, *mut ShlosiloRequestEntr
     (storage, entropy, ctx.calls.get())
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn prepare(
     review: *mut ShlosiloReviewedRequest,
     entropy: *mut ShlosiloRequestEntropy,
@@ -265,6 +296,7 @@ fn prepare(
     (storage, attempt, rc)
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn sign_once_raw(
     attempt: *mut ShlosiloPreparedAttempt,
     out: &mut [u8],
@@ -288,6 +320,7 @@ fn sign_once_raw(
     }
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn sign_once(
     attempt: *mut ShlosiloPreparedAttempt,
     out: &mut [u8],
@@ -298,7 +331,7 @@ fn sign_once(
     sign_once_raw(attempt, out, out_len, ws, ws_len)
 }
 
-#[cfg(feature = "chain-eth")]
+#[cfg(all(feature = "chain-eth", feature = "prim-scalar-reduce"))]
 fn eth_payload() -> Vec<u8> {
     shlosilo::ur::ur_decode::decode(common::ETH_SIGN_REQUEST_URI)
         .expect("shared Ethereum UR decodes")
@@ -307,6 +340,7 @@ fn eth_payload() -> Vec<u8> {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 fn prepared_eth_attempt() -> (KeySession, Vec<u8>, Vec<u128>, *mut ShlosiloPreparedAttempt) {
     let session = session();
     let request = eth_payload();
@@ -355,6 +389,7 @@ fn review_handle_workspace_queries_and_unknown_returns_zero() {
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn review_open_ffi_attempt_id_binds_canonical_review_and_request() {
     let type_name = CString::new("crypto-psbt").unwrap();
@@ -434,6 +469,7 @@ fn review_open_ffi_attempt_id_binds_canonical_review_and_request() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn failed_review_open_releases_workspace_for_retry() {
     let session = session();
@@ -501,6 +537,7 @@ fn failed_review_open_releases_workspace_for_retry() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn review_close_wipes_type_tag_and_scratch_tail() {
     let session = session();
@@ -516,6 +553,7 @@ fn review_close_wipes_type_tag_and_scratch_tail() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn review_consume_wipes_type_tag_and_scratch_tail() {
     let session = session();
@@ -534,6 +572,7 @@ fn review_consume_wipes_type_tag_and_scratch_tail() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn attempt_close_wipes_tag_tail() {
     let (_session, _request, mut attempt_storage, attempt) = prepared_eth_attempt();
@@ -545,6 +584,7 @@ fn attempt_close_wipes_tag_tail() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn attempt_sign_wipes_tag_tail() {
     let (_session, _request, mut attempt_storage, attempt) = prepared_eth_attempt();
@@ -566,6 +606,7 @@ fn attempt_sign_wipes_tag_tail() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn review_pack_failure_zeroes_lines_and_allows_retry() {
     let session = session();
@@ -669,6 +710,7 @@ fn review_pack_failure_zeroes_lines_and_allows_retry() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn requirement_query_rejects_misaligned_review_and_keeps_handle_usable() {
     let session = session();
@@ -698,6 +740,7 @@ fn requirement_query_rejects_misaligned_review_and_keeps_handle_usable() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn review_queries_accept_copied_handle_alias_and_preserve_canonical_review() {
     let session = session();
@@ -756,6 +799,7 @@ fn review_queries_accept_copied_handle_alias_and_preserve_canonical_review() {
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn attempt_id_query_returns_expected_btc_id_repeatedly_without_consuming_review() {
     let session = session();
@@ -818,6 +862,7 @@ fn attempt_id_query_null_review_returns_handle_invalid_and_zeroes_output() {
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn attempt_id_query_rejects_misaligned_review_zeroes_output_and_keeps_handle_usable() {
     let session = session();
@@ -856,6 +901,7 @@ fn attempt_id_query_rejects_misaligned_review_zeroes_output_and_keeps_handle_usa
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn attempt_id_query_consumed_review_alias_returns_consumed_and_zeroes_output() {
     let session = session();
@@ -891,6 +937,7 @@ fn attempt_id_query_consumed_review_alias_returns_consumed_and_zeroes_output() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn attempt_id_query_closed_review_alias_returns_consumed_and_zeroes_output() {
     let session = session();
@@ -912,6 +959,7 @@ fn attempt_id_query_closed_review_alias_returns_consumed_and_zeroes_output() {
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn attempt_id_query_does_not_call_entropy_or_consume_review() {
     let mut fill_ctx = FillContext {
@@ -1013,6 +1061,7 @@ fn review_open_clears_all_out_params_before_validation() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn review_open_returns_exact_eth_lines_flags_and_handle() {
     let session = session();
@@ -1051,6 +1100,7 @@ fn review_open_returns_exact_eth_lines_flags_and_handle() {
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn btc_taproot_classification_requires_once_and_rejects_missing_entropy() {
     let session = session();
@@ -1072,6 +1122,7 @@ fn btc_taproot_classification_requires_once_and_rejects_missing_entropy() {
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn attempt_mismatch_consumes_review_and_entropy() {
     let session = session();
@@ -1096,6 +1147,7 @@ fn attempt_mismatch_consumes_review_and_entropy() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn deterministic_review_rejects_unexpected_entropy_and_consumes_both() {
     let session = session();
@@ -1120,6 +1172,7 @@ fn deterministic_review_rejects_unexpected_entropy_and_consumes_both() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn prepare_failure_wipes_attempt_tag_tail_and_workspace_is_reusable() {
     let session = session();
@@ -1181,6 +1234,7 @@ fn prepare_failure_wipes_attempt_tag_tail_and_workspace_is_reusable() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn prepared_deterministic_sign_succeeds_once_and_probe_is_pure() {
     let session = session();
@@ -1241,6 +1295,7 @@ fn prepared_deterministic_sign_succeeds_once_and_probe_is_pure() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn sign_probe_rejects_null_out_len_and_keeps_attempt_retryable() {
     let (_session, _request, _attempt_storage, attempt) = prepared_eth_attempt();
@@ -1269,6 +1324,7 @@ fn sign_probe_rejects_null_out_len_and_keeps_attempt_retryable() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn sign_actual_rejects_null_out_len_and_keeps_attempt_retryable() {
     let (_session, _request, _attempt_storage, attempt) = prepared_eth_attempt();
@@ -1287,6 +1343,7 @@ fn sign_actual_rejects_null_out_len_and_keeps_attempt_retryable() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn prepare_rejects_misaligned_review_and_keeps_inputs_retryable() {
     let session = session();
@@ -1321,6 +1378,7 @@ fn prepare_rejects_misaligned_review_and_keeps_inputs_retryable() {
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn prepare_rejects_misaligned_entropy_and_keeps_inputs_retryable() {
     let session = session();
@@ -1366,6 +1424,7 @@ fn prepare_rejects_misaligned_entropy_and_keeps_inputs_retryable() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn sign_rejects_misaligned_attempt_and_keeps_attempt_retryable() {
     let (_session, _request, _attempt_storage, attempt) = prepared_eth_attempt();
@@ -1389,6 +1448,7 @@ fn sign_rejects_misaligned_attempt_and_keeps_attempt_retryable() {
 }
 
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn rebind_failure_consumes_attempt_and_publishes_no_artifact() {
     let (_session, _request, mut attempt_storage, attempt) = prepared_eth_attempt();
@@ -1449,7 +1509,7 @@ fn rebind_failure_consumes_attempt_and_publishes_no_artifact() {
     assert_eq!(rc, ERR_HANDLE_CONSUMED);
 }
 
-#[cfg(feature = "chain-btc")]
+#[cfg(all(feature = "chain-btc", feature = "prim-scalar-reduce"))]
 fn expected_btc_attempt_id(
     session: &KeySession,
     request: &[u8],
@@ -1501,6 +1561,7 @@ fn expected_btc_attempt_id(
 }
 
 #[cfg(feature = "chain-btc")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn request_mutation_after_callback_consumes_attempt_and_publishes_no_artifact() {
     let session = session();

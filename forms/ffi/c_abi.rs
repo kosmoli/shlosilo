@@ -2502,6 +2502,7 @@ mod tests {
     #[test]
     #[cfg(feature = "alloc-fallback")]
     #[cfg(feature = "chain-btc")]
+    #[cfg(feature = "prim-scalar-reduce")]
     fn ffi_ws_path_matches_public_capability_path() {
         use crate::business::review::{self, ReviewKeys, ReviewWorkspace};
         use crate::business::sign::{
