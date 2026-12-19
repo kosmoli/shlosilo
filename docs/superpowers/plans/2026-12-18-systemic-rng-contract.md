@@ -599,7 +599,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.5 — Unsafe/FFI boundary audit
 
-**Status:** ✅ 只读规格审计完成（`8ccebcfa`）；规格审 **REQUEST_CHANGES**，返工顺序待 Kosmo 确认。证据：`~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-5/SPEC_REVIEW.md`、`REMEDIATION.md`。
+**Status:** ✅ 只读规格审计完成（`8ccebcfa`）；规格审 **REQUEST_CHANGES**。Kosmo 已于 2026-12-19 确认：先修 F-02~F-05，F-01 单独立 Task 2.6。证据：`~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-5/SPEC_REVIEW.md`、`REMEDIATION.md`；详细返工计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-5-remediation.md`。
 
 **Objective:** Independently audit the final Phase 2 diff against interface §9.
 
@@ -621,7 +621,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 | F-04 | Minor | busy source 被 callback 重新 open 时返回 `-43`，冻结契约要求 `-50`。 | 当前聚焦返工轮修复。 |
 | F-05 | Minor | base-to-HEAD `git diff --check` 因 Task 2.3d 计划行尾空格为红，且状态仍写 `In progress`。 | 当前聚焦返工轮修复。 |
 
-**Proposed order (待确认):** 先修 F-02/F-03/F-04/F-05，并做 focused spec + quality 复审；再执行 F-01 的 Task 2.6；最后重跑完整 Task 2.5 双审。双审通过前不启动 Phase 2 全量门禁、CI 或真机验收。
+**Approved order (Kosmo, 2026-12-19):** 先修 F-02/F-03/F-04/F-05，并做 focused spec + quality 复审；再执行 F-01 的 Task 2.6；最后重跑完整 Task 2.5 双审。双审通过前不启动 Phase 2 全量门禁、CI 或真机验收。
 
 **Verification:**
 - Read-only spec review followed by quality review; both must PASS/APPROVE before full gates.
@@ -629,24 +629,22 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ---
 
-### Task 2.6 — Rust production API surface closure（proposed，待拍板）
+### Task 2.6 — Rust production API surface closure（approved as separate task）
 
-**Status:** 待拍板；F-01 的候选承接任务，尚未批准开工。
+**Status:** Kosmo 已于 2026-12-19 批准单独立项；详细实现计划待编写，F-01 关闭前 Phase 2 不得 closeout。
 
 **Objective:** Remove the safe-Rust raw-entropy/unreviewed-request bypass and make the capability path the only production business API.
 
-**Proposed scope:**
+**Approved scope:**
 - Inventory every production, test, example, probe, and benchmark caller of `sign`, `sign_reviewed*`, `sign_with_entropy*`, and raw-RNG `process_output_export*`.
 - Make the raw signer and raw-RNG pairing helpers crate-private or test-only; migrate production carriers (at least pico2 console/sign pool/sign smoke) to `ReviewedRequest` / `RequestEntropy` / `PreparedAttempt`.
 - Migrate integration tests/examples that cannot access crate-private helpers to the public capability API, or move genuinely internal tests into the owning module.
 - Add a source-face gate that rejects public raw-entropy/unreviewed production entry points and proves the gate is wired into local gates and CI.
 - Preserve all seven chain-subset compile faces and the no-alloc/device-face constraints.
 
-**Open decisions for Kosmo:**
-1. F-01 是否按上述范围单独立 Task 2.6，而不是混入当前 Task 2.5 返工轮？
-2. raw helpers 的默认处置是否为 `pub(crate)`（内部测试可用），而不是保留任何 public compatibility shim？
+**Open decision for Task 2.6 planning:** raw helpers 的默认处置是否为 `pub(crate)`（内部测试可用），而不是保留任何 public compatibility shim？
 
-**Verification (to be expanded after approval):**
+**Verification (to be expanded in the Task 2.6 plan):**
 - Full caller inventory with zero unclassified production call sites.
 - Source-face gate RED on the current tree, GREEN after migration, plus mutation proof.
 - Root all-features tests and BTC/ETH/XMR-only contract targets.
