@@ -1,0 +1,172 @@
+# Task 2.6 — Rust production API surface closure
+
+> **For Hermes:** Use subagent-driven-development skill to implement this plan task-by-task. Each task requires spec-compliance review, then quality review, before commit.
+
+**Goal:** Remove the safe-Rust raw-entropy/unreviewed-request bypass and make the capability path the only production business API.
+
+**Architecture:** `sign_prepared` remains the only production signing entry. Pairing keeps the frozen `RequestEntropy` + attempt-id consumer APIs. Raw signers become crate-internal; unused compatibility wrappers are deleted. Production carriers stage request identity and entropy before calling forms. Integration tests and examples use a shared helper that calls only the public capability API.
+
+**Tech Stack:** Rust (no_std + std tests), Python source/CI gates, C host regressions, existing pico2/ForgeBox build gates.
+
+**Confirmed decision (Kosmo, 2026-12-19):** raw helpers use minimum visibility — private, `pub(super)`, `pub(in …)`, then `pub(crate)` only for real cross-module production use. Test-only helpers use `#[cfg(test)]`. Unused compatibility wrappers are deleted. Low-level unit tests stay; integration tests and examples migrate to the public capability API. Production call chains must not bypass `PreparedAttempt`.
+
+## Non-goals
+
+- No C-ABI signature/header/version change. `shlosilo.h` must remain byte-identical.
+- No new chain support, no new Taproot entropy job on pico2, no new pairing retention on pico2.
+- No dependency, vendor, limits-profile, or device/flash change without separate approval.
+- No full `scripts/gates_run.sh` run by implementers; parent owns final integration and full verification.
+- No commit/push by subagents.
+
+## Inventory and evidence
+
+- Full machine-generated hit list: `~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-6/raw-api-inventory.md` and `.json`.
+- Counts are search hits (definitions + calls + comments), not deduplicated call sites.
+- Production raw callers:
+  - `flux/pico2/src/console.rs:2068` — `sign_with_entropy` (BTC/ETH console).
+  - `flux/pico2/src/sign_pool.rs:320` — `sign_with_entropy_ws` (XMR measured stretch).
+  - `flux/pico2/src/sign_smoke.rs:279` — `sign_with_entropy` (bench boot smoke).
+- `flux/luckyfox/src/carrier.rs:7349` is a `#[cfg(test)]` call to `sign_reviewed_ws`, not production. Shell production already uses `sign_prepared`; C FFI production already uses the handle-backed entries.
+
+## Visibility table
+
+| Item | Final visibility | Reason |
+|---|---|---|
+| `sign_prepared` | public | Frozen only production signing entry. |
+| `review_and_classify`, `preflight`, `SigningRequestContext`, `SignInput`, `WalletKiRecord`, `SignWs`, `SignWsLayout`, `carve_sign_ws` | public | Frozen carrier review/workspace API. |
+| `process_output_export_with_entropy`, `process_output_export_with_entropy_keys`, `PairingWs`, `pairing_ws_len`, `carve_pairing_ws`, `OutputExportOutcome`, `PairingEntropyError`, `REQUEST_MAGIC` | public | Frozen pairing capability API. |
+| `export_encrypt_rng` | public | Deliberate sanctioned exception: the frozen reconciliation list names only `purpose_rng`/`RngPurpose` for crate-private conversion; this helper is the export-envelope derivation used by the pairing capability path and fixture re-encryption, not a signing/pairing entry. |
+| `ENTROPY_MIN_LEN` | public | LuckyFox uses it in a compile-time carrier assertion; Phase 3 Task 3.2 owns the 32-byte root change. |
+| `wallet_fingerprint`, `wallet_fingerprint_from_seed`, `verify_reviewed` | public | Pure utilities, not signing/pairing entries. |
+| `purpose_rng`, `RngPurpose` | `pub(crate)` | Explicit §8 reconciliation requirement; removes the general-purpose raw RNG surface. |
+| `sign_with_entropy_ws_views` | private | Crate-internal raw signer behind `sign_prepared`. |
+| `process_output_export_with_records` | private | Crate-internal raw pairing signer behind the capability consumer. |
+| `sign`, `sign_reviewed`, `sign_reviewed_ws_views`, `sign_reviewed_ws`, `sign_with_entropy`, `sign_with_entropy_records`, `sign_with_entropy_ws`, `sign_with_network`, `check_network` | delete | No production callers after migration; old compatibility wrappers. |
+| `process_output_export`, `process_output_export_session` | delete | No production callers after migration; old raw-RNG wrappers. |
+
+The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_LEN`, `wallet_fingerprint*`, and `verify_reviewed` are allowed; the deleted/private raw names are not allowed to be public or publicly re-exported.
+
+## Task 1 — Source-face RED gate + external compile probe
+
+**Files:**
+- Modify: `scripts/check_rng_surface.py`
+- Modify: `scripts/gates_run.sh`
+- Modify: `.github/workflows/ci.yml`
+
+**Steps:**
+1. Extend the existing masked Rust parser (`gen_ffi_keep.mask_comments_and_strings`) with a public-surface scanner for `forms/business/sign.rs`, `forms/business/xmr_pairing.rs`, `forms/chain/xmr/signing_rng.rs`, `forms/business/mod.rs`, and `forms/lib.rs`.
+2. Reject explicit public definitions and public re-exports of the raw name set. Allow private, `pub(super)`, `pub(in …)`, `pub(crate)`, and exact test-only `#[cfg(test)]` helpers. Feature-gated public raw helpers remain violations.
+3. Mask comments, normal strings, and raw strings. Add self-tests for: clean minimized control, public raw function, public re-export, comment spoof, string/raw-string spoof, feature-gated public raw function, `#[cfg(test)] pub` allowance, `pub(crate)` allowance, and the sanctioned exceptions.
+4. Add the check to `run()` so the existing local/CI RNG surface step enforces it. Update the step names/comments to mention the Rust production surface.
+5. Add an opt-in `--compile-probe` mode (plus `--probe-dir`) that generates an external crate, proves the capability API imports compile, and proves every raw name fails to import. Run it only in final local verification, not the fast CI step.
+6. Run the real gate on the current tree and archive the expected RED log listing the current public raw surface. Run `--self-test` and require `RNG_SURFACE_SELFTEST_OK`.
+
+**Acceptance:**
+- `python3 scripts/check_rng_surface.py --self-test` passes.
+- `python3 scripts/check_rng_surface.py` fails on the current public raw surface with a precise list.
+- The compile probe has a positive capability control and negative raw controls; it is runnable after migration.
+
+## Task 2 — Shared public capability helpers + parity characterization
+
+**Files:**
+- Create: `tests/common/capability_sign.rs`
+- Create: `tests/common/capability_pairing.rs`
+- Modify: `tests/common/mod.rs`
+- Create: `tests/capability_sign_parity.rs` (temporary migration gate)
+- Create: `tests/capability_pairing_contract.rs`
+
+**Steps:**
+1. Build a self-contained `capability_sign` helper that uses only public forms API. It must be includable from root tests, desktop/keysource tests, and examples via `#[path = "..."] mod capability_sign;` without depending on `tests/common/mod.rs` constants or private crates.
+2. Provide:
+   - `sign(input, tag, payload, entropy, out)` — same shape as the old common raw entry; allocates a caller workspace and a max-cap temporary output, then copies to `out`.
+   - `sign_with_options(...)` — network, tail, KI records, key-source, session id, nonce, review digest, account id.
+   - `sign_with_workspace(...)` — caller-provided `SignWs`/scratch for workspace-specific tests.
+   - `review_and_prepare(...)` — returns a public `PreparedAttempt` for preflight/attempt-binding tests.
+3. Defaults: request-appropriate mainnet fallback, `TailView::CAKE`, `KEY_SOURCE_SEED`, fixed `SessionIdentity`, nonce 0, empty review digest, `account_id = None`. `EntropyRequirement::None` ignores supplied entropy; `Once` requires exactly 32 bytes and constructs `RequestEntropy::from_platform`.
+4. Use volatile scrub guards for workspace/root temporaries on every exit. Do not add a production dependency.
+5. Build a self-contained `capability_pairing` helper that derives `AttemptId`, constructs `RequestEntropy`, and calls `process_output_export_with_entropy_keys`. Provide a business-error wrapper for tests that only need `ShlosiloError`.
+6. Add a temporary parity test comparing the old raw signer and the new capability path byte-for-byte for valid BTC ECDSA, ETH EIP-1559, XMR CLSAG, and XMR KEYED fixtures with the same 32-byte root. Use separate workspaces. Mark it “records current behavior”; archive its raw log and remove it when the raw APIs are deleted.
+7. Add a capability pairing contract test that verifies attempt binding, key images, record retention, and signature/wire semantics against an independent oracle or stored golden — never helper-vs-itself.
+
+**Acceptance:**
+- Parity test passes with zero byte differences on all selected fixtures.
+- Pairing contract test passes and contains an independent oracle/golden assertion.
+- Helpers compile from an external crate context and use no private forms API.
+
+## Task 3 — Production pico2 migration
+
+**Files:**
+- Create: `flux/pico2/src/sign_capability.rs`
+- Modify: `flux/pico2/src/sign_pool.rs`
+- Modify: `flux/pico2/src/console.rs`
+- Modify: `flux/pico2/src/sign_smoke.rs`
+- Modify: `flux/pico2/src/main.rs`
+
+**Steps:**
+1. Add a no-alloc `sign_capability` module:
+   - restore `Mnemonic` once into `SecretBytes<64>` and use `SignInput::Seed`;
+   - build `SigningRequestContext`, empty review digest, fixed session id, fresh atomic nonce;
+   - call `review_and_classify`, construct `RequestEntropy` only for `Once`, call `PreparedAttempt::prepare`, then `sign_prepared`;
+   - use the first 32 bytes of the pico2 conditioned buffer as the forms root; the second 32 bytes stays carrier assurance data. Existing 32-byte `xmrseed` A/B fixtures remain byte-identical.
+2. Carve the static sign arena into `SignWs` + a `SIGN_OUTPUT_BUF_MAX_LEN` temporary output. Sign into the temporary output, then copy into the caller’s existing smaller buffer. Update `note_capacity` to require `SignWsLayout.total + SIGN_OUTPUT_BUF_MAX_LEN <= SIGN_ARENA_BYTES`.
+3. Add volatile wipe-on-drop for `SignArena` and `BpScratch`. Add a host microbenchmark for the wipe cost and report binary-size/total-sign-time impact; device timing remains part of the later unified hardware regression.
+4. Keep `sign_pool::sign_stretch` named and `#[inline(never)]`; generalize it to tag/network/optional entropy and route both XMR and BTC/ETH through the capability helper.
+5. Console BTC/ETH passes no entropy. If preflight classifies `Once` (Taproot), refuse without signing; do not add a new entropy job in this task. XMR continues through the existing deferred TRNG job.
+6. Bench boot smoke uses the public capability API with a heap max-cap temporary output and a scrub guard, then copies into the existing 512-byte report buffer. Bench-only allocation is acceptable; production remains no-alloc.
+7. Add regressions for root selection, nonce uniqueness, output copy/capacity, arena/scratch wipe, Taproot refusal without entropy, and the combined arena capacity check.
+
+**Acceptance:**
+- Production, bench, and perf pico2 flavors build.
+- `scripts/pico2_sign_noalloc_check.sh` passes; archive its `/tmp` logs and restore the tracked report with SHA-256 verification.
+- `scripts/check_pico2_flavors.sh` passes.
+- 32-byte fixed-entropy A/B outputs remain byte-identical; production TRNG signatures are fresh and not golden-pinned to the old 64-byte raw path.
+
+## Task 4 — Integration tests and examples migration
+
+**Source of truth:** the full hit list in `raw-api-inventory.md`. Split into disjoint file groups; no group may edit another group’s files or the shared helper.
+
+**Groups:**
+- BTC/ETH deterministic and review tests: `p63_btc_sign`, `btc_legacy_p2pkh_core_gold`, `cake_*`, `eth_keystone_cross_validation`, `eth_metamask_interop`, `eip712_review_page`, `review_sign_agreement`, `ur_inject_matrix`, `psbt_43_inputs_end_to_end`, `p2sh_p2wpkh_device_path`, `p2tr_device_path`.
+- XMR record/workspace/keyed tests: `p1_06_xmr_business`, `p64_xmr_multi_input`, `e_case_walker`, `golden_vin_order_1024`, `golden_wallet2_bytes`, `pin_import_key_images_pollution`, `pin_signed_key_images_wallet_indexed`, `tx2_whitebox_tools`, `tx_key_images_wallet2_view`, `xmr_leg3_keyed_sign`, `rng_preflight_contract`, `xmr_device_blob_verify`, `xmr_device_peak_fixture`, `xmr_subaddr_sign_roundtrip`, `pico2_smoke_parity`.
+- Pairing tests/examples: `pin_details_pool_over8`, `real_fixture`, `ur_layer_probe`, `pin_failure_text`, `wp0b_ki_sync_matrix`, `wp0c_malformed_inputs`, `epee_domain_probe`, `examples/probe_leg2_keyimages.rs`.
+- Cross-crate/oracle tests: `flux/desktop/tests/multipart.rs`, `flux/keysource/tests/qr_ffi.rs`, `flux/luckyfox/src/carrier.rs` test module, `examples/dump_sdk_artifacts.rs`, `examples/dump_signed_psbt.rs`.
+
+**Rules:**
+- Use the shared public capability helpers; no raw forms calls remain in integration tests/examples.
+- Preserve test intent. Tests dedicated to removed wrappers are deleted or converted to capability contract tests, not kept alive by public shims.
+- Any signing entropy shorter than 32 bytes is migrated to an explicit 32-byte fixture. Every changed golden gets an entry in `GOLDEN_ACCOUNTING.md`: old/new hash, reason, and independent oracle.
+- Update stale example docs (for example, a referenced oracle script that is absent).
+- Keep ignored tests ignored, but ensure they compile.
+- Run each group’s targeted tests and archive RED/GREEN logs. Parent runs the complete root suite and external oracles after integration.
+
+## Task 5 — Forms visibility minimization and wrapper deletion
+
+**Files:**
+- Modify: `forms/business/sign.rs`
+- Modify: `forms/business/xmr_pairing.rs`
+- Modify: `forms/business/review_binding.rs`
+- Modify: `forms/ffi/c_abi.rs`
+- Modify: `forms/chain/xmr/signing_rng.rs`
+
+**Steps:**
+1. Make `sign_with_entropy_ws_views` and `process_output_export_with_records` private.
+2. Delete the wrappers listed in the visibility table. Rewrite internal unit tests to call the private raw signer or the public capability API; add narrow `#[cfg(test)]` helpers only where they preserve genuine low-level coverage.
+3. Rewrite `review_binding.rs`’s old `sign_reviewed*` tests to prove capability construction/revalidation using the established immutable-input mirror pattern. Keep pure `verify_reviewed` tests.
+4. Migrate the `c_abi.rs` direct-sign oracle to the public capability API.
+5. Make `RngPurpose` and `purpose_rng` `pub(crate)`; keep `export_encrypt_rng` public as the sanctioned exception.
+6. Update docs/comments: `sign_prepared` is the only production signing entry; remove stale “legacy entry” wording.
+7. Run fmt, root tests, clippy, no-panic, source-face gate, and compile probe. `shlosilo.h` must not change.
+
+## Task 6 — Integration, full matrix, and reviews
+
+**Parent-owned:**
+1. Integrate patches in order: gate/helper → pico2 production → test/example groups → forms minimization.
+2. Run `python3 scripts/check_rng_surface.py --self-test`, the real surface gate, and `--compile-probe` with an archived probe directory.
+3. Run root all-features tests, the seven-combination `scripts/check_chain_axes.sh`, default/all-features clippy, no-panic, pico2 flavors/noalloc, ForgeBox/host-sim builds, and the SDK gate.
+4. Review `GOLDEN_ACCOUNTING.md`; no unexplained golden drift.
+5. Run Task 2.6 spec review, then quality review. After both pass, run the full Task 2.5 spec and quality re-reviews to close F-01.
+6. Only then may Phase 2 closeout/full gates/CI/device acceptance start.
+
+## Final report
+
+Report changed files, deleted public symbols, caller inventory closure, parity/golden accounting, source-face and compile-probe logs, full matrix results, pico2 wipe/size measurements, deviations, remaining items, and `git status --short`.

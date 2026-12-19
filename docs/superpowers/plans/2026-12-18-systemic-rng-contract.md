@@ -633,7 +633,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.6 — Rust production API surface closure（approved as separate task）
 
-**Status:** Kosmo 已于 2026-12-19 批准单独立项；详细实现计划待编写，F-01 关闭前 Phase 2 不得 closeout。
+**Status:** Kosmo 已于 2026-12-19 批准单独立项并拍板最小可见性；详细计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-6.md`。F-01 关闭前 Phase 2 不得 closeout。
 
 **Objective:** Remove the safe-Rust raw-entropy/unreviewed-request bypass and make the capability path the only production business API.
 
@@ -644,7 +644,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 - Add a source-face gate that rejects public raw-entropy/unreviewed production entry points and proves the gate is wired into local gates and CI.
 - Preserve all seven chain-subset compile faces and the no-alloc/device-face constraints.
 
-**Open decision for Task 2.6 planning:** raw helpers 的默认处置是否为 `pub(crate)`（内部测试可用），而不是保留任何 public compatibility shim？
+**Confirmed visibility decision (Kosmo, 2026-12-19):** raw helpers 按最小可见性处理——优先 private、`pub(super)`、`pub(in …)`，确有跨模块生产调用需求才用 `pub(crate)`；仅供测试的 helper 用 `#[cfg(test)]`；无实际用途的旧兼容 wrapper 直接删除。保留底层独立单元测试，integration tests 与 examples 全部迁到 public capability API；生产调用链不得绕过 `PreparedAttempt`。
 
 **Verification (to be expanded in the Task 2.6 plan):**
 - Full caller inventory with zero unclassified production call sites.
