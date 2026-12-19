@@ -3365,10 +3365,19 @@ impl Carrier for LuckyFoxCarrier {
     }
 }
 
+// Rust resolves an inline module's `#[path]` against a synthetic
+// `carrier/tests/` directory, so this test-only helper module stays beside the
+// inline test module. Production builds do not compile it.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../tests/common/capability_sign.rs"]
+mod capability_sign;
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
+    use super::capability_sign;
     use super::*;
     use crate::keys::{KeyState, Keys};
     use crate::product::ProductUiState;
@@ -7298,8 +7307,8 @@ mod tests {
     ///
     /// * the full session — the lab container is served to `run_once`, which now builds the
     ///   review page (the gate is on for `xmr-txunsigned`), pages through it, confirms, and signs;
-    /// * `sign_reviewed_ws` called directly on the same container with the same key material
-    ///   and the same entropy, no page built at all.
+    /// * `capability_sign::sign_with_workspace` called directly on the same container with the
+    ///   same key material, identity, review digest and entropy, no page built at all.
     ///
     /// Equality is the statement that building the page touches nothing the signer reads. The
     /// host session injects the fixed `[0x55; 32]` root through `ScriptedEntropyCarrier`, so the
@@ -7307,8 +7316,11 @@ mod tests {
     /// contribute to those signed bytes.
     #[test]
     fn the_xmr_review_page_does_not_change_the_signed_artifact() {
-        use shlosilo::business::review_binding::ReviewedDigest;
+        use shlosilo::business::review::{self, ReviewKeys, ReviewWorkspace};
         use shlosilo::business::sign::{carve_sign_ws, SignInput};
+        use shlosilo::canonical::TailView;
+        use shlosilo::network::Network;
+        use shlosilo::rng::identity::registry;
         use shlosilo::ur::ur_encode::UrTypeTag;
 
         let unsigned = include_bytes!("../../../tests/fixtures/xmr_stagenet_lab_unsigned.bin");
@@ -7341,29 +7353,66 @@ mod tests {
             "the signed container's size is part of the acceptance receipt"
         );
 
-        // The same signature, straight through forms' entry, with no review on the path.
+        println!(
+            "reviewed receipt: bytes={} digest={:?}",
+            reviewed.bytes, reviewed.digest
+        );
+
+        // Rebuild the exact canonical review view committed by the shell, then
+        // sign directly through the shared capability helper with the same identity.
+        let config = session_config(&seed);
+        let mut review_ws_bytes =
+            vec![0u8; shlosilo::business::sign::SignWsLayout::compute().total];
+        let review_view = review::build_request_with_style(
+            ReviewKeys::Seed(&seed),
+            UrTypeTag::XmrTxUnsigned,
+            unsigned,
+            Network::MoneroStagenet,
+            config.review_style,
+            config.master_fingerprint,
+            ReviewWorkspace {
+                arena: &mut [],
+                recs: &mut [],
+                typed_data: &mut [],
+                sign_ws: &mut review_ws_bytes,
+            },
+        )
+        .expect("the direct capability review view builds");
+        let options = capability_sign::SignOptions {
+            network: Network::MoneroStagenet,
+            tail: TailView::CAKE,
+            ki_records: &[],
+            key_source_id: registry::KEY_SOURCE_SEED,
+            session_id: config.session_id,
+            attempt_nonce: 0,
+            review_digest: review::review_digest(&review_view),
+            account_id: None,
+        };
+
+        // The same signature, straight through the public capability path, with no
+        // review page presented by this direct arm.
         let mut sign_ws_bytes = vec![0u8; shlosilo::business::sign::SignWsLayout::compute().total];
         let mut out = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
         let written = {
             let mut sign_ws = carve_sign_ws(&mut sign_ws_bytes).expect("sign workspace");
-            shlosilo::business::sign::sign_reviewed_ws(
+            capability_sign::sign_with_workspace(
                 SignInput::Seed { seed: &seed },
                 UrTypeTag::XmrTxUnsigned,
                 unsigned,
-                ReviewedDigest::of(unsigned).expect("digest"),
-                &[],
                 &entropy,
-                Some(&mut sign_ws),
+                options,
+                &mut sign_ws,
                 None,
                 &mut out,
             )
-            .expect("the direct sign entry")
+            .expect("the direct capability sign entry")
         };
         assert_eq!(
             written, reviewed.bytes,
             "the review must not add or drop a byte of the artifact"
         );
         let direct = shlosilo::encoding::sha256::hash(&out[..written]).expect("sha256");
+        println!("direct receipt: bytes={written} digest={direct:?}");
         assert_eq!(
             Some(direct),
             reviewed.digest,

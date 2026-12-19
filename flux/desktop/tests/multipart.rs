@@ -9,9 +9,10 @@
 //! gets one frame per line back, `--frag` sets the outbound fragment length. Everything
 //! between (assembly, review, sign, framing) is the carrier plus the shell plus forms.
 //!
-//! The oracle for the signed artifact is forms' direct sign entry, called from this test
-//! with the same seed: signing is deterministic (RFC-6979), so a byte-for-byte match is a
-//! real comparison and not a self-consistency check.
+//! The oracle for the signed artifact is the shared public capability helper,
+//! called from this test with the same seed: signing is deterministic
+//! (RFC-6979), so a byte-for-byte match is a real comparison and not a
+//! self-consistency check.
 //!
 //! Tests, in order:
 //! 1. the 12 KB fixture: multi-frame in → review → sign → multi-frame out, decoded back and
@@ -30,11 +31,18 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use shlosilo::business::sign::SignInput;
 use shlosilo::chain::btc::psbt;
 use shlosilo::entropy::bip39_passphrase::mnemonic_to_seed;
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo::ur::ur_multipart::{self, UrMultipartDecoder, UrMultipartEncoder};
+
+#[allow(dead_code)]
+#[allow(unexpected_cfgs)]
+#[path = "../../../tests/common/capability_sign.rs"]
+mod capability_sign;
 
 /// Sparrow signet PSBT, 12,437 B (tests/fixtures/README.md).
 const SPARROW_12K: &[u8] = include_bytes!("../../../tests/fixtures/sparrow_signet_12k.psbt");
@@ -283,20 +291,25 @@ fn sparrow_12k_round_trips_through_multiframe_frames() {
         out_frames.len()
     );
 
-    // ── the same request through forms' direct entry: same bytes, no carrier involved ──
+    // ── the same request through the shared capability helper: same bytes, no carrier ──
     let mut oracle = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
-    let oracle_len = shlosilo::business::sign::sign_with_entropy(
-        shlosilo::business::sign::SignInput::Seed { seed: &seed() },
+    let options = capability_sign::SignOptions {
+        network: Network::BitcoinTestnet,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt)
+    };
+    let oracle_len = capability_sign::sign_with_options(
+        SignInput::Seed { seed: &seed() },
         UrTypeTag::CryptoPsbt,
         SPARROW_12K,
         &[],
+        options,
         &mut oracle,
     )
-    .expect("the direct sign entry signs the fixture");
+    .expect("the direct capability helper signs the fixture");
     assert_eq!(
         signed.as_slice(),
         &oracle[..oracle_len],
-        "the multi-frame round trip must produce exactly what the direct entry produces"
+        "the multi-frame round trip must produce exactly what the capability helper produces"
     );
 
     // ── and the artifact is a signed PSBT: signature present, counts unchanged ──
@@ -416,14 +429,19 @@ fn psbt_43_inputs_assembles_reviews_signs_and_frames_the_signed_artifact() {
         );
     }
     let mut oracle = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
-    let oracle_len = shlosilo::business::sign::sign_with_entropy(
-        shlosilo::business::sign::SignInput::Seed { seed: &seed() },
+    let options = capability_sign::SignOptions {
+        network: Network::BitcoinTestnet,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt)
+    };
+    let oracle_len = capability_sign::sign_with_options(
+        SignInput::Seed { seed: &seed() },
         UrTypeTag::CryptoPsbt,
         PSBT_43,
         &[],
+        options,
         &mut oracle,
     )
-    .expect("the 43-input request signs");
+    .expect("the 43-input request signs through the capability helper");
     let signed = &oracle[..oracle_len];
     let mut expected_encoder = UrMultipartEncoder::new("crypto-psbt", signed, OUT_FRAG)
         .expect("the direct signed artifact is frameable");
@@ -432,7 +450,7 @@ fn psbt_43_inputs_assembles_reviews_signs_and_frames_the_signed_artifact() {
         .collect();
     assert_eq!(
         out_frames, expected_frames,
-        "the carrier must frame the direct sign entry's exact bytes"
+        "the carrier must frame the capability helper's exact bytes"
     );
     assert!(
         signed.len() > ur_multipart::MULTIPART_PAYLOAD_MAX_LEN,

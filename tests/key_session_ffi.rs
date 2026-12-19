@@ -21,6 +21,10 @@
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
 use common::rng_ffi::*;
 use core::mem::MaybeUninit;
 
@@ -32,9 +36,11 @@ use core::mem::MaybeUninit;
 // workspace-probe tests stay ungated on purpose: they are rejected before dispatch
 // and are exactly the surface a non-ETH carrier also runs.
 #[cfg(feature = "chain-eth")]
-use shlosilo::business;
+use shlosilo::business::review::{self, ReviewKeys, ReviewWorkspace};
 #[cfg(feature = "chain-eth")]
 use shlosilo::business::sign::SignInput;
+#[cfg(feature = "chain-eth")]
+use shlosilo::canonical::TailView;
 #[cfg(feature = "chain-eth")]
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloErrorCode;
@@ -44,7 +50,9 @@ use shlosilo::ffi::rng_source::{
     shlosilo_review_open_ffi, shlosilo_sign_prepared_ffi, ShlosiloSigningRequestContext,
 };
 #[cfg(feature = "chain-eth")]
-use shlosilo::rng::identity::SessionIdentity;
+use shlosilo::network::Network;
+#[cfg(feature = "chain-eth")]
+use shlosilo::rng::identity::{registry, SessionIdentity};
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_decode;
 
@@ -172,6 +180,32 @@ fn ffi_sign_prepared_eth_end_to_end_matches_direct_oracle() {
         .request_id
         .expect("fixture request carries an id");
 
+    let mut review_ws = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
+    let review_view = review::build_request(
+        ReviewKeys::None,
+        decoded.type_tag(),
+        payload,
+        Network::EthereumMainnet,
+        None,
+        ReviewWorkspace {
+            arena: &mut [],
+            recs: &mut [],
+            typed_data: &mut review_ws,
+            sign_ws: &mut [],
+        },
+    )
+    .expect("direct capability review view builds");
+    let options = capability_sign::SignOptions {
+        network: Network::EthereumMainnet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        key_source_id: registry::KEY_SOURCE_SESSION,
+        session_id: SessionIdentity([0x37; 32]),
+        attempt_nonce: 13,
+        review_digest: review::review_digest(&review_view),
+        account_id: None,
+    };
+
     // Preserve both supported mnemonic shapes in the migrated parity coverage.
     for entropy in [&FIXTURE_ENTROPY[..], &FIXTURE_ENTROPY_24[..]] {
         let input = SignInput::Mnemonic {
@@ -179,14 +213,22 @@ fn ffi_sign_prepared_eth_end_to_end_matches_direct_oracle() {
             passphrase: b"",
         };
         let mut expected = [0u8; 512];
-        let expected_len = business::sign::sign_with_entropy(
+        let expected_len = capability_sign::sign_with_options(
             input,
             decoded.type_tag(),
             payload,
             &[],
+            options,
             &mut expected,
         )
-        .expect("direct business sign");
+        .expect("direct capability sign");
+        let expected_digest =
+            shlosilo::encoding::sha256::hash(&expected[..expected_len]).expect("sha256");
+        println!(
+            "key_session_ffi golden: entropy_bytes={} artifact_bytes={} sha256={expected_digest:?}",
+            entropy.len(),
+            expected_len
+        );
 
         let session = KeySession::from_entropy(entropy, b"").expect("session");
         let actual = sign_via_prepared_eth(&session, payload);

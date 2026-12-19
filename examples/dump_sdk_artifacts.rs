@@ -9,14 +9,19 @@
 //! independently and compares against the expectations written next to each
 //! artifact.
 
-use shlosilo::business::sign::{carve_sign_ws, sign, sign_with_entropy_ws, SignInput};
+use shlosilo::business::sign::{carve_sign_ws, SignInput};
 use shlosilo::chain::eth::eip1559::Eip1559Transaction;
 use shlosilo::chain::eth::rlp;
 use shlosilo::derivation::bip32_secp256k1::{master_fingerprint_from_seed, xpub_from_seed};
 use shlosilo::derivation::path::DerivationPath;
+use shlosilo::network::Network;
 use shlosilo::types::wire_bytes::{wire_from, wire_slice};
 use shlosilo::ur::codec::{crypto_account, crypto_hd_key};
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
+
+#[allow(dead_code)]
+#[path = "../tests/common/capability_sign.rs"]
+mod capability_sign;
 
 /// Project test seed (entropy f284fb6c…, empty passphrase).
 const SEED_HEX: &str = "d25e113e8f7be9936d67de81eb4d4bb94788b48b39f815f48f79dc029feddc918d07f5ac8ffbfb86514c4a0824ad187c5f6fc8b7c43b29356380aaeabc0267dc";
@@ -205,18 +210,44 @@ fn main() {
     let mut ws_bytes = vec![0u8; ws_need];
     let mut ws = carve_sign_ws(&mut ws_bytes).expect("ws carve");
     let mut out = vec![0u8; P2TR_PSBT.len() + 1024];
-    let n = sign_with_entropy_ws(
+    // tests/fixtures/README.md identifies this Keystone vector as testnet/signet
+    // (coin type 1), so keep the capability identity on that network explicitly.
+    let options = capability_sign::SignOptions {
+        network: Network::BitcoinTestnet,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt)
+    };
+    let n = capability_sign::sign_with_workspace(
         SignInput::Seed { seed: &ks_seed },
         UrTypeTag::CryptoPsbt,
         P2TR_PSBT,
-        &[],
-        &[],
-        Some(&mut ws),
+        &[0u8; 32],
+        options,
+        &mut ws,
         None,
         &mut out,
     )
     .expect("sign");
     let signed = &out[..n];
+    #[cfg(feature = "chain-btc")]
+    {
+        use shlosilo::chain::btc::psbt::{self, KvRec};
+
+        const KEYSTONE_SIG_HEX: &str = "92864dc9e56b6260ecbd54ec16b94bb597a2e6be7cca0de89d75e17921e0e1528cba32dd04217175c237e1835b5db1c8b384401718514f9443dce933c6ba9c87";
+        let mut arena = vec![0u8; shlosilo::limits::PSBT_ARENA_BYTES];
+        let mut recs = vec![KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
+        let parsed = psbt::parse_psbt_any(signed, Some(&mut arena), Some(&mut recs))
+            .expect("the signed P2TR PSBT parses");
+        let signature = parsed
+            .input_map_checked(0)
+            .expect("input 0")
+            .get(&[0x13])
+            .expect("taproot key-path signature");
+        assert_eq!(
+            signature,
+            hex_decode(KEYSTONE_SIG_HEX).as_slice(),
+            "P2TR zero-aux signature must match the rust-bitcoin/Keystone golden"
+        );
+    }
     std::fs::write(dir.join("psbt_signed.hex"), hex_encode(signed)).expect("write psbt hex");
     let ur = ur_encode::encode(UrTypeTag::CryptoPsbt, signed).expect("ur encode");
     std::fs::write(dir.join("psbt_signed.ur.txt"), ur.as_str()).expect("write psbt ur");
@@ -264,10 +295,11 @@ fn main() {
         ] {
             let request = eth_sign_request(&sign_data, origin);
             let mut out = vec![0u8; 512];
-            let n = sign(
+            let n = capability_sign::sign(
                 SignInput::Seed { seed: &seed },
                 UrTypeTag::EthSignRequest,
                 &request,
+                &[],
                 &mut out,
             )
             .expect("eth sign");

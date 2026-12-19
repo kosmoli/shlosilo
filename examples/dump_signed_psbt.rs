@@ -1,13 +1,19 @@
 //! Emit both signed-PSBT dialects for the Bitcoin Core oracle.
 //!
-//! `tools/psbt-oracle/finalize_cmp.sh` feeds these to `bitcoin-cli finalizepsbt`
-//! and compares the transactions Core extracts with the one our own finalizer
-//! produces. That is the invariant worth having (2026-11-13): not "does our PSBT
-//! contain 0x08", but "does an independent implementation extract the same bytes".
+//! Feed these files to `bitcoin-cli finalizepsbt` and compare the transactions
+//! Core extracts with the one our own finalizer produces. That is the invariant
+//! worth having (2026-11-13): not "does our PSBT contain 0x08", but "does an
+//! independent implementation extract the same bytes". No repository wrapper
+//! script is currently provided.
 
-use shlosilo::business::sign::{sign, SignInput};
+use shlosilo::business::sign::SignInput;
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "../tests/common/capability_sign.rs"]
+mod capability_sign;
 
 const PSBT: &[u8] = include_bytes!("../tests/fixtures/sparrow_signet_12k.psbt");
 
@@ -51,13 +57,19 @@ fn main() {
         ("finalized", UrTypeTag::Psbt),
     ] {
         let mut out = vec![0u8; PSBT.len() + 4096];
-        let n = sign(
+        let options = capability_sign::SignOptions {
+            network: Network::BitcoinTestnet,
+            ..capability_sign::SignOptions::for_tag(tag)
+        };
+        let n = capability_sign::sign_with_options(
             SignInput::Mnemonic {
                 mnemonic: Mnemonic::from_entropy(&entropy).expect("mnemonic"),
                 passphrase: b"",
             },
             tag,
             PSBT,
+            &[],
+            options,
             &mut out,
         )
         .expect("sign");

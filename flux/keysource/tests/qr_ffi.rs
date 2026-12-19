@@ -17,6 +17,10 @@
 #[path = "../../../tests/common/rng_ffi.rs"]
 mod rng_ffi;
 
+#[allow(dead_code)]
+#[path = "../../../tests/common/capability_sign.rs"]
+mod capability_sign;
+
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::ffi::c_abi::r3::shlosilo_ur_decode_uri_ffi;
 use shlosilo::types::key_session::KeySession;
@@ -643,9 +647,12 @@ fn qr_session_sign_matches_handle_chain_oracle() {
     use rng_ffi::{
         sign_prepared, AttemptHandle, EntropyScript, ReviewContext, ReviewHandle, SourceHandle,
     };
-    use shlosilo::business::sign::{sign_with_entropy, SignInput};
+    use shlosilo::business::review::{self, ReviewKeys, ReviewWorkspace};
+    use shlosilo::business::sign::SignInput;
+    use shlosilo::canonical::TailView;
     use shlosilo::ffi::rng_source::shlosilo_review_attempt_id_ffi;
-    use shlosilo::rng::identity::SessionIdentity;
+    use shlosilo::network::Network;
+    use shlosilo::rng::identity::{registry, SessionIdentity};
     use shlosilo::ur::ur_encode::UrTypeTag;
 
     // Scan-flow leg: plate -> QR glue open -> live session -> UR decode ->
@@ -677,9 +684,31 @@ fn qr_session_sign_matches_handle_chain_oracle() {
     // SAFETY: QR-open published this live session; `ws` stays live until the
     // handle chain has consumed the review/attempt below.
     let session_ref = unsafe { &*session };
-    let context = ReviewContext::new("eth-sign-request", ETHEREUM_MAINNET as u8, 255, 1, None);
+    let context = ReviewContext::new(
+        "eth-sign-request",
+        ETHEREUM_MAINNET as u8,
+        255,
+        registry::KEY_SOURCE_SEED,
+        None,
+    );
     let session_id = SessionIdentity([0x36; 32]);
     let attempt_nonce = 12;
+    let mut review_ws = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
+    let review_view = review::build_request(
+        ReviewKeys::None,
+        UrTypeTag::EthSignRequest,
+        &payload,
+        Network::EthereumMainnet,
+        None,
+        ReviewWorkspace {
+            arena: &mut [],
+            recs: &mut [],
+            typed_data: &mut review_ws,
+            sign_ws: &mut [],
+        },
+    )
+    .expect("direct capability review view builds");
+    let review_digest = review::review_digest(&review_view);
     let mut review = ReviewHandle::open(session_ref, &payload, &context, session_id, attempt_nonce)
         .expect("QR-session ETH review opens");
     assert_eq!(review.requirement(), 0, "ETH signing is deterministic");
@@ -716,11 +745,21 @@ fn qr_session_sign_matches_handle_chain_oracle() {
         "successful prepared sign consumes the attempt"
     );
 
-    // Independent oracle: direct business signing from the fixture mnemonic,
+    // Independent oracle: direct capability signing from the fixture mnemonic,
     // not the QR session pointer or any prepared-handle helper.
     let mnemonic = Mnemonic::from_entropy(&FIXTURE_ENTROPY).expect("fixture mnemonic");
-    let mut oracle = [0u8; 512];
-    let oracle_len = sign_with_entropy(
+    let mut oracle = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let options = capability_sign::SignOptions {
+        network: Network::EthereumMainnet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        key_source_id: registry::KEY_SOURCE_SEED,
+        session_id,
+        attempt_nonce,
+        review_digest,
+        account_id: None,
+    };
+    let direct_attempt = capability_sign::review_and_prepare(
         SignInput::Mnemonic {
             mnemonic,
             passphrase: b"",
@@ -728,9 +767,17 @@ fn qr_session_sign_matches_handle_chain_oracle() {
         UrTypeTag::EthSignRequest,
         &payload,
         &[],
-        &mut oracle,
+        options,
     )
-    .expect("direct business sign");
+    .expect("direct capability review and prepare");
+    assert_eq!(
+        direct_attempt.reviewed().attempt_id().0,
+        attempt_id,
+        "QR-glue handle-chain and direct capability attempt id must match byte for byte"
+    );
+    let oracle_len =
+        shlosilo::business::sign::sign_prepared(direct_attempt, &[], None, None, &mut oracle)
+            .expect("direct capability sign");
     assert_eq!(
         signed.len as usize, oracle_len,
         "signature lengths must match"
@@ -738,7 +785,7 @@ fn qr_session_sign_matches_handle_chain_oracle() {
     assert_eq!(
         &signed.bytes[..],
         &oracle[..oracle_len],
-        "QR-glue handle-chain sign must be byte-identical to the direct-business oracle"
+        "QR-glue handle-chain sign must be byte-identical to the direct-capability oracle"
     );
 
     assert_eq!(
