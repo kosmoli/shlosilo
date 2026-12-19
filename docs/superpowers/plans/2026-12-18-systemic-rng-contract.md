@@ -577,7 +577,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.4 — ABI version and production gates
 
-**Status:** In progress. Detailed plan: `docs/superpowers/plans/2026-12-19-rng-contract-task2-4.md`.
+**Status:** Complete in `f65753a2`. ABI `0.9.0` is frozen by the Rust/header ratchet; RNG test-support, surface, chain-subset, ForgeBox allocation, and linked-surface gates are wired into CI with clean-runner ordering. Targeted parent verification printed `FAILURES=0`; spec PASS and quality APPROVED. Detailed plan: `docs/superpowers/plans/2026-12-19-rng-contract-task2-4.md`.
 
 **Objective:** Freeze the new exported surface and prevent regression/leakage.
 
