@@ -71,12 +71,11 @@ The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_
 **Files:**
 - Create: `tests/common/capability_sign.rs`
 - Create: `tests/common/capability_pairing.rs`
-- Modify: `tests/common/mod.rs`
 - Create: `tests/capability_sign_parity.rs` (temporary migration gate)
 - Create: `tests/capability_pairing_contract.rs`
 
 **Steps:**
-1. Build a self-contained `capability_sign` helper that uses only public forms API. It must be includable from root tests, desktop/keysource tests, and examples via `#[path = "..."] mod capability_sign;` without depending on `tests/common/mod.rs` constants or private crates.
+1. Build a self-contained `capability_sign` helper that uses only public forms API. It must be includable from root tests, desktop/keysource tests, and examples via `#[path = "..."] mod capability_sign;` without depending on `tests/common/mod.rs` constants or private crates. Do not also register these self-contained helpers in `tests/common/mod.rs`; duplicate module registration breaks the standalone inclusion contract and triggers `clippy::duplicate_mod`.
 2. Provide:
    - `sign(input, tag, payload, entropy, out)` — same shape as the old common raw entry; allocates a caller workspace and a max-cap temporary output, then copies to `out`.
    - `sign_with_options(...)` — network, tail, KI records, key-source, session id, nonce, review digest, account id.
