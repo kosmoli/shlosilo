@@ -16,10 +16,10 @@
 - Clean committed-tree verification: `RNG_SURFACE_SELFTEST_OK`; real source gate intentionally RED with 15 violations / 14 unique raw names; compile probe positive control PASS, 15/30 negative controls PASS, 14 public raw names, 0 unexpected; capability tests 12 passed / 0 failed; targeted clippy `-D warnings` PASS.
 - Evidence: `~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-6/integration/`.
 - Task 3 pico2 production migration is complete in `74b6d35d`. Parent verification: direct-source harness 20/20, pico2 capacity 1/1, build/device/noalloc/flavor/oracle 16 steps with `FAILURES=0`, and all wipe/capacity mutations red→green. Initial dual review found two test-integration issues; both were fixed and the focused re-review returned spec PASS / quality APPROVED (`deleg_6c73194b`). Evidence: `phase2/task2-6/pico2/parent-verification.md`, `parent-review-disposition.md`, `parent-spec-rereview.md`, `parent-quality-rereview.md`.
-- Task 4 classification is complete (`deleg_47335ba6`): 118 actual raw call sites, 63 in the original approved groups / 41 files, 55 outside. Parent disposition adds `tests/key_session_ffi.rs` to G4, making Task 4 64 calls / 42 files; resolves `tx2_cake_real_unsigned.bin` as a stagenet reproduction of the mainnet tx2 shape; and removes/corrects the absent `tools/psbt-oracle/finalize_cmp.sh` documentation reference. G1–G4 briefs are ready in `phase2/task2-6/task4/`; G1 is ready to dispatch, and G2/G3/G4 wait for G1 acceptance.
+- Task 4 classification is complete (`deleg_47335ba6`): 118 actual raw call sites, 63 in the original approved groups / 41 files, 55 outside. Parent disposition adds `tests/key_session_ffi.rs` to G4, making Task 4 64 calls / 42 files; resolves `tx2_cake_real_unsigned.bin` as a stagenet reproduction of the mainnet tx2 shape; and removes/corrects the absent `tools/psbt-oracle/finalize_cmp.sh` documentation reference. G1–G4 briefs are ready in `phase2/task2-6/task4/`; G1 is complete, and G2/G3/G4 are ready to dispatch.
 - Task 5 classification is complete (`deleg_5f286410`): 166 forms-internal references / 31 test migrations. Parent disposition `83d04590` retires the legacy BTC mainnet-only `check_network`, requires the frozen §9.7 `sign_prepared` request/identity digest guard, and adds `forms/lib.rs` plus docs-only forms files to the allowed scope. The Task 5 brief is ready; implementation waits for Task 3/4.
-- The shared pairing helper now exposes `pair_with_workspace_traced` for G3 diagnostics. The new forwarding test was compile-RED then GREEN; the full `capability_pairing_contract` target is 6 passed / 0 failed and targeted clippy `-D warnings` PASS. Evidence: `phase2/task2-6/task4/helper-*.log`.
-- Next: dispatch G1, then G2/G3/G4 after G1 acceptance, then Task 5. The source gate remains intentionally RED until the raw public surface is removed.
+- Task 4 G1 is complete in `0c4cba87`. Parent verification: forms typed-envelope regression 1/1, 13 G1 targets 62 passed / 0 failed / 0 ignored, fmt and targeted clippy PASS. The authorized ETH classification fix and EIP-712 network identity hardening are included; spec PASS and quality APPROVED. Evidence: `phase2/task2-6/task4/g1/parent-verification.md`, `parent-spec-review.md`, `parent-quality-review.md`, `parent-spec-rereview.md`, `parent-quality-rereview.md`.
+- Next: dispatch G2/G3/G4, then Task 5. The source gate remains intentionally RED until the raw public surface is removed.
 
 ## Non-goals
 
@@ -144,6 +144,8 @@ The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_
 - 32-byte fixed-entropy A/B outputs remain byte-identical; production TRNG signatures are fresh and not golden-pinned to the old 64-byte raw path.
 
 ## Task 4 — Integration tests and examples migration
+
+**Status:** G1 complete in `0c4cba87` (spec PASS, quality APPROVED); G2/G3/G4 pending.
 
 **Source of truth:** the full hit list in `raw-api-inventory.md`. Split into disjoint file groups; no group may edit another group’s files or the shared helper.
 
