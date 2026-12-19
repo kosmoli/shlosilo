@@ -151,6 +151,7 @@ fn open_error_code(error: HandleError) -> c_int {
     match error {
         HandleError::Capacity => ERR_BUFFER_TOO_SMALL,
         HandleError::Alignment => ERR_NULL_POINTER,
+        HandleError::Reentry => ERR_HANDLE_REENTRY,
         _ => ERR_HANDLE_INVALID,
     }
 }

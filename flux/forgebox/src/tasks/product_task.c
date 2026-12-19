@@ -1537,6 +1537,29 @@ static void sign_workspaces_free(uint8_t **ws_raw, uint8_t *ws, unsigned ws_len)
     review_workspace_free();
 }
 
+/* Successful signing consumes the attempt; every nonzero outcome may still
+ * own a live handle. Close it when present, then drop the caller's slot. */
+static void sign_attempt_cleanup(int rc, ShlosiloPreparedAttempt **attempt)
+{
+    if (rc != 0 && attempt != NULL && *attempt != NULL) {
+        (void)shlosilo_attempt_close_ffi(attempt);
+    }
+    if (attempt != NULL) {
+        *attempt = NULL;
+    }
+}
+
+/* Pairing follows the same consumed-on-success / live-on-failure rule. */
+static void pairing_entropy_cleanup(int rc, ShlosiloRequestEntropy **entropy)
+{
+    if (rc != 0 && entropy != NULL && *entropy != NULL) {
+        (void)shlosilo_request_entropy_close_ffi(entropy);
+    }
+    if (entropy != NULL) {
+        *entropy = NULL;
+    }
+}
+
 /* Pre-prepare failures may still own input handles. Close any that remain
  * live here; this helper is not called after successful prepare and never
  * prepares or signs. */
@@ -1823,10 +1846,7 @@ static void sign_run(const char *type, const uint8_t *payload, unsigned plen)
                                     sign_ws, sign_len,
                                     bp_scratch, bp_scratch_len);
     dt = osKernelGetTickCount() - t0;
-    if ((rc == -20 || rc == -49) && attempt != NULL) {
-        (void)shlosilo_attempt_close_ffi(&attempt);
-    }
-    attempt = NULL;
+    sign_attempt_cleanup(rc, &attempt);
     g_sign_busy = 0;
     sign_workspaces_free(&ws_raw, ws, ws_len);
     ws = NULL;
@@ -2196,10 +2216,7 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
         g_key_session, payload, plen, g_session_id, 0u, attempt_id, entropy,
         g_sign_out, out_cap, &out_len, compute_ws, compute_len,
         g_pairing_ki_tmp, PAIRING_KI_MAX, &pair_n);
-    if (rc == -20 && entropy != NULL) {
-        (void)shlosilo_request_entropy_close_ffi(&entropy);
-    }
-    entropy = NULL;
+    pairing_entropy_cleanup(rc, &entropy);
     if (rc == 0) {
         /* Union-merge by (wallet fingerprint, wallet transfer index) — the
          * fix37 store policy lives in forms (business::ki_store: I1 wallet-

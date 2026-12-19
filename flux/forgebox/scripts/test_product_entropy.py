@@ -559,6 +559,7 @@ def check_sign(code: str, raw_src: str) -> None:
     source_closes = iter_calls(body, "shlosilo_entropy_source_close_ffi")
     prepares = iter_calls(body, "shlosilo_attempt_prepare_ffi")
     signs = iter_calls(body, "shlosilo_sign_prepared_ffi")
+    sign_cleanups = iter_calls(body, "sign_attempt_cleanup")
     attempt_closes = iter_calls(body, "shlosilo_attempt_close_ffi")
     entropy_closes = iter_calls(body, "shlosilo_request_entropy_close_ffi")
     review_closes = iter_calls(body, "shlosilo_review_close_ffi")
@@ -890,28 +891,42 @@ def check_sign(code: str, raw_src: str) -> None:
     )
 
     pin(
-        "sign_run: retryable sign failures close the prepared attempt",
+        "sign_run: every nonzero sign outcome uses attempt cleanup before busy/free",
         len(signs) == 1
-        and any(call.start > signs[0].end for call in attempt_closes),
-        f"close_calls={len(attempt_closes)}",
+        and len(sign_cleanups) == 1
+        and compact(sign_cleanups[0].args) == "rc,&attempt"
+        and signs[0].end < sign_cleanups[0].start
+        and any(
+            match.start() > sign_cleanups[0].end
+            for match in re.finditer(r"\bg_sign_busy\s*=\s*0\s*;", body)
+        )
+        and any(
+            call.start > sign_cleanups[0].end
+            for call in iter_calls(body, "sign_workspaces_free")
+        ),
+        f"cleanup_calls={len(sign_cleanups)}",
     )
-    sign_close = next(
-        (call for call in attempt_closes if signs and call.start > signs[0].end),
-        None,
-    )
-    sign_close_guard = (
-        compact(containing_if_condition(body, sign_close)) if sign_close else ""
+    sign_cleanup_helper = function_body(code, "sign_attempt_cleanup")
+    sign_helper_closes = iter_calls(sign_cleanup_helper, "shlosilo_attempt_close_ffi")
+    sign_helper_clear = re.search(r"\*\s*attempt\s*=\s*NULL\s*;", sign_cleanup_helper)
+    sign_helper_guard = (
+        compact(containing_if_condition(sign_cleanup_helper, sign_helper_closes[0]))
+        if sign_helper_closes
+        else ""
     )
     pin(
-        "sign_run: retryable close is guarded by both RCs and a live attempt",
-        sign_close_guard == "(rc==-20||rc==-49)&&attempt!=NULL",
-        sign_close_guard,
+        "sign_attempt_cleanup: all-nonzero live-handle guard closes before slot clear",
+        compact(function_signature(code, "sign_attempt_cleanup"))
+        == "staticvoidsign_attempt_cleanup(intrc,ShlosiloPreparedAttempt**attempt)"
+        and len(sign_helper_closes) == 1
+        and sign_helper_guard == "rc!=0&&attempt!=NULL&&*attempt!=NULL"
+        and sign_helper_clear is not None
+        and sign_helper_closes[0].end < sign_helper_clear.start(),
+        sign_helper_guard,
     )
     pin(
-        "sign_run: prepared attempt slot is cleared after sign_prepared",
-        len(signs) == 1
-        and re.search(r"\battempt\s*=\s*NULL\s*;", body[signs[0].end :])
-        is not None,
+        "sign_run: prepared attempt slot is cleared by post-sign cleanup",
+        len(signs) == 1 and len(sign_cleanups) == 1,
     )
     post_prepare_success = (
         body[prepare_failure.end :]
@@ -995,6 +1010,7 @@ def check_pairing(code: str, raw_src: str) -> None:
     acquires = iter_calls(body, "shlosilo_request_entropy_acquire_ffi")
     source_closes = iter_calls(body, "shlosilo_entropy_source_close_ffi")
     pairings = iter_calls(body, "shlosilo_xmr_pairing_prepared_ffi")
+    pairing_cleanups = iter_calls(body, "pairing_entropy_cleanup")
     entropy_closes = iter_calls(body, "shlosilo_request_entropy_close_ffi")
 
     pin(
@@ -1149,34 +1165,49 @@ def check_pairing(code: str, raw_src: str) -> None:
     )
     post_pairing = body[pairings[0].end :] if pairings else ""
     post_pairing_scope = expand_local_helpers(code, post_pairing)
+    post_pairing_ki = iter_calls(body, "shlosilo_ki_store_merge_ffi")
+    post_pairing_busy_clears = [
+        match
+        for match in re.finditer(r"\bg_sign_busy\s*=\s*0\s*;", body)
+        if pairings and match.start() > pairings[0].end
+    ]
     pin(
-        "pairing_run: retryable pairing failures close request entropy",
+        "pairing_run: every nonzero pairing outcome uses entropy cleanup before KI/busy",
         len(pairings) == 1
-        and has_call(post_pairing_scope, "shlosilo_request_entropy_close_ffi"),
-        f"close_calls={len(entropy_closes)}",
+        and len(pairing_cleanups) == 1
+        and compact(pairing_cleanups[0].args) == "rc,&entropy"
+        and pairings[0].end < pairing_cleanups[0].start
+        and len(post_pairing_ki) == 1
+        and pairing_cleanups[0].end < post_pairing_ki[0].start
+        and len(post_pairing_busy_clears) == 1
+        and post_pairing_ki[0].end < post_pairing_busy_clears[0].start(),
+        f"cleanup_calls={len(pairing_cleanups)}",
     )
-    pairing_entropy_close = next(
-        (
-            call
-            for call in entropy_closes
-            if pairings and call.start > pairings[0].end
-        ),
-        None,
+    pairing_cleanup_helper = function_body(code, "pairing_entropy_cleanup")
+    pairing_helper_closes = iter_calls(
+        pairing_cleanup_helper, "shlosilo_request_entropy_close_ffi"
     )
-    pairing_close_guard = (
-        compact(containing_if_condition(body, pairing_entropy_close))
-        if pairing_entropy_close
+    pairing_helper_clear = re.search(
+        r"\*\s*entropy\s*=\s*NULL\s*;", pairing_cleanup_helper
+    )
+    pairing_helper_guard = (
+        compact(containing_if_condition(pairing_cleanup_helper, pairing_helper_closes[0]))
+        if pairing_helper_closes
         else ""
     )
     pin(
-        "pairing_run: retryable entropy close is guarded by rc and a live handle",
-        pairing_close_guard == "rc==-20&&entropy!=NULL",
-        pairing_close_guard,
+        "pairing_entropy_cleanup: all-nonzero live-handle guard closes before slot clear",
+        compact(function_signature(code, "pairing_entropy_cleanup"))
+        == "staticvoidpairing_entropy_cleanup(intrc,ShlosiloRequestEntropy**entropy)"
+        and len(pairing_helper_closes) == 1
+        and pairing_helper_guard == "rc!=0&&entropy!=NULL&&*entropy!=NULL"
+        and pairing_helper_clear is not None
+        and pairing_helper_closes[0].end < pairing_helper_clear.start(),
+        pairing_helper_guard,
     )
     pin(
-        "pairing_run: request entropy slot is cleared after prepared pairing",
-        len(pairings) == 1
-        and re.search(r"\bentropy\s*=\s*NULL\s*;", post_pairing_scope) is not None,
+        "pairing_run: request entropy slot is cleared by post-pairing cleanup",
+        len(pairings) == 1 and len(pairing_cleanups) == 1,
     )
 
     acquire_failure = failure_span_for_call(body, acquires[0]) if acquires else None

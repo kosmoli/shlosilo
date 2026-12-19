@@ -333,6 +333,9 @@ impl<'a, T> HandleWorkspace<'a, T> {
             }
             match header.state {
                 state if state == HandleState::Occupied as u8 => {
+                    if header.reserved2 & BUSY_FLAG != 0 {
+                        return Err(HandleError::Reentry);
+                    }
                     return Err(HandleError::Occupied);
                 }
                 state if state == HandleState::Poisoned as u8 => {

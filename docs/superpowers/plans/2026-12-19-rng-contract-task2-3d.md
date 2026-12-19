@@ -1,8 +1,11 @@
 # Task 2.3d — Remove legacy production exports
 
-**Status:** In progress  
-**Branch:** `feat/rng-contract-126-phase2`  
-**Start HEAD:** `63e64007277e8834fc92c1351339c45c6eb9c487`  
+**Status:** Complete in `53beff23`; docs closeout in `f553a1c7`.
+
+**Branch:** `feat/rng-contract-126-phase2`
+
+**Start HEAD:** `63e64007277e8834fc92c1351339c45c6eb9c487`
+
 **Prerequisite fix:** `29c7db41` ports the A2-06 bound-profile tail-view guard to `review_open` before this task removes the legacy view entry.
 
 ## Goal

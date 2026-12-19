@@ -495,6 +495,108 @@ fn callback_reentry_returns_handle_reentry_and_preserves_source_payload() {
 }
 
 #[test]
+fn callback_source_reopen_returns_handle_reentry_and_preserves_payload() {
+    struct ReopenFillContext {
+        calls: Cell<c_uint>,
+        source_ws: *mut u8,
+        source_ws_len: c_uint,
+        reopen_rc: Cell<c_int>,
+        reopen_slot_cleared: Cell<bool>,
+        root: [u8; 32],
+    }
+
+    extern "C" fn reopen_fill(out: *mut u8, out_len: c_uint, ctx: *mut c_void) -> c_int {
+        // SAFETY: the test keeps ReopenFillContext live and uniquely borrowed.
+        let ctx = unsafe { &mut *(ctx.cast::<ReopenFillContext>()) };
+        ctx.calls.set(ctx.calls.get() + 1);
+        let mut reopened = ptr::dangling_mut::<ShlosiloEntropySource>();
+        let rc = unsafe {
+            shlosilo_entropy_source_open_ffi(
+                ctx.source_ws,
+                ctx.source_ws_len,
+                Some(reopen_fill),
+                (ctx as *mut ReopenFillContext).cast::<c_void>(),
+                &mut reopened,
+            )
+        };
+        ctx.reopen_rc.set(rc);
+        ctx.reopen_slot_cleared.set(reopened.is_null());
+        if out_len != 32 {
+            return ERR_ENTROPY_UNAVAILABLE;
+        }
+        // SAFETY: the callback contract supplies 32 writable bytes.
+        unsafe {
+            for (i, byte) in ctx.root.iter().enumerate() {
+                *out.add(i) = *byte;
+            }
+        }
+        0
+    }
+
+    let source_need = shlosilo_entropy_source_ws_len() as usize;
+    assert!(source_need > 0);
+    let mut source_storage = aligned_storage(source_need);
+    let source_ws = source_storage.as_mut_ptr().cast::<u8>();
+    let mut ctx = ReopenFillContext {
+        calls: Cell::new(0),
+        source_ws,
+        source_ws_len: source_need as c_uint,
+        reopen_rc: Cell::new(99),
+        reopen_slot_cleared: Cell::new(false),
+        root: [0x6a; 32],
+    };
+    let mut source = ptr::dangling_mut::<ShlosiloEntropySource>();
+    let rc = unsafe {
+        shlosilo_entropy_source_open_ffi(
+            source_ws,
+            source_need as c_uint,
+            Some(reopen_fill),
+            (&mut ctx as *mut ReopenFillContext).cast::<c_void>(),
+            &mut source,
+        )
+    };
+    assert_eq!(rc, 0, "source open must succeed");
+    assert!(!source.is_null());
+    // SAFETY: source_ws points to the live source workspace.
+    let before = unsafe { slice::from_raw_parts(source_ws, source_need) }.to_vec();
+
+    let need = shlosilo_request_entropy_ws_len() as usize;
+    let mut storage = aligned_storage(need);
+    let ws = storage.as_mut_ptr().cast::<u8>();
+    let attempt_id = [0x54u8; 32];
+    let mut entropy = ptr::dangling_mut::<ShlosiloRequestEntropy>();
+    let rc = unsafe {
+        shlosilo_request_entropy_acquire_ffi(
+            source,
+            attempt_id.as_ptr(),
+            ws,
+            need as c_uint,
+            &mut entropy,
+        )
+    };
+    assert_eq!(rc, 0, "outer acquire must succeed after rejected reopen");
+    assert_eq!(ctx.calls.get(), 1, "acquire must call fill exactly once");
+    assert_eq!(ctx.reopen_rc.get(), ERR_HANDLE_REENTRY);
+    assert!(
+        ctx.reopen_slot_cleared.get(),
+        "reopen must clear its out-slot"
+    );
+    // SAFETY: source_ws still points to the live source workspace.
+    let after = unsafe { slice::from_raw_parts(source_ws, source_need) };
+    assert_eq!(
+        after,
+        before.as_slice(),
+        "re-entry must not touch source payload"
+    );
+
+    assert_eq!(
+        unsafe { shlosilo_request_entropy_close_ffi(&mut entropy) },
+        0
+    );
+    assert_eq!(unsafe { shlosilo_entropy_source_close_ffi(&mut source) }, 0);
+}
+
+#[test]
 fn null_and_stale_handles_use_frozen_error_codes_and_clear_slots() {
     let mut source = ptr::dangling_mut::<ShlosiloEntropySource>();
     let rc = unsafe { shlosilo_entropy_source_close_ffi(&mut source) };

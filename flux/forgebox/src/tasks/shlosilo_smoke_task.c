@@ -551,6 +551,14 @@ static uint8_t *smoke_align_u8(uint8_t *ptr, size_t align)
     return (uint8_t *)value;
 }
 
+static void smoke_ws_free(uint8_t *ws_raw, size_t alloc_need)
+{
+    if (ws_raw != NULL) {
+        secure_wipe(ws_raw, alloc_need);
+        PsramFree(ws_raw);
+    }
+}
+
 /* The ETH fixture is deterministic: review -> prepare(NULL entropy) -> sign.
  * The request bytes and borrowed KeySession stay live through sign_prepared. */
 static int smoke_sign_eth_prepared(const struct KeySession *session,
@@ -925,7 +933,7 @@ static int run_checks(void)
     if (ws_raw == NULL || cursor > ws_raw + alloc_need) {
         log_line("sign ws: alloc fail (%u bytes)", ws_need);
         if (ws_raw != NULL) {
-            PsramFree(ws_raw);
+            smoke_ws_free(ws_raw, alloc_need);
         }
         return 1;
     }
@@ -1099,7 +1107,7 @@ static int run_checks(void)
             PsramFree(enc_ws);
             PsramFree(dec_ws);
             secure_wipe(payload_buf, payload_need);
-            PsramFree(ws_raw);
+            smoke_ws_free(ws_raw, alloc_need);
             return fail;
         }
         UrMultipartEncoder *enc = shlosilo_ur_encode_begin(
@@ -1393,8 +1401,7 @@ static int run_checks(void)
     /* The fixed KeySession backs both deterministic ETH and randomized XMR. */
     (void)shlosilo_keysource_qr_close_ffi(key_ws);
 
-    secure_wipe(payload_buf, payload_need);
-    PsramFree(ws_raw); /* v16: one PSRAM block — never newlib-free */
+    smoke_ws_free(ws_raw, alloc_need); /* v16: one PSRAM block — never newlib-free */
     return fail;
 }
 
