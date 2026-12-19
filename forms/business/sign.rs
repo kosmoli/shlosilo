@@ -1958,15 +1958,18 @@ fn sign_xmr_with_ws<'a>(
         #[cfg(feature = "tx-phase-timing-ffi")]
         let mut px13 = PhaseProbe::start(13);
         for (i, dest) in tx_data.splitted_dsts.iter().enumerate() {
-            let owned = crate::chain::xmr::subaddress::wallet_owns_destination(
-                &our_spend_pub,
-                &view_sec,
-                dest,
-            );
             // Wire-tail view (canonical enum; I1 — no profile import here):
             // Cake = wallet-owned only (I12), keystone = every new output.
+            // Keep the ownership proof inside the only arm that needs it;
+            // AllPlusRetained must not pay for a decision it ignores.
             let include = match tail.tx_key_images {
-                crate::canonical::TxKeyImagesView::Wallet2Owned => owned,
+                crate::canonical::TxKeyImagesView::Wallet2Owned => {
+                    crate::chain::xmr::subaddress::wallet_owns_destination(
+                        &our_spend_pub,
+                        &view_sec,
+                        dest,
+                    )
+                }
                 crate::canonical::TxKeyImagesView::AllPlusRetained => true,
             };
             if !include {
