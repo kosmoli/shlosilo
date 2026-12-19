@@ -11,11 +11,15 @@
 
 extern crate alloc;
 
-use shlosilo::business::sign::{sign, SignInput};
+use shlosilo::business::sign::SignInput;
 use shlosilo::chain::eth::eip1559;
 use shlosilo::types::SecretBytes;
 use shlosilo::ur::codec::eth_signature::parse_eth_signature;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 fn hex_decode(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -76,10 +80,11 @@ fn metamask_qr_keyring_1559_preimage_signs() {
 
     let payload = hex_decode(CBOR_HEX);
     let mut out = [0u8; 512];
-    let n = sign(
+    let n = capability_sign::sign(
         SignInput::Seed { seed: &seed },
         UrTypeTag::EthSignRequest,
         &payload,
+        &[],
         &mut out,
     )
     .expect("MetaMask's 9-field preimage must sign");

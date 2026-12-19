@@ -22,11 +22,15 @@
 #![cfg(feature = "chain-btc")]
 #![cfg(feature = "alloc-fallback")]
 
-use shlosilo::business::sign::{sign, SignInput};
+use shlosilo::business::sign::SignInput;
 use shlosilo::encoding::cbor;
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo::ur::ur_multipart::UrMultipartDecoder;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 /// A review workspace sized by the plain Rust `review_ws_len()` helper,
 /// handed to `review::build` as its typed-data tail. The page's own geometry stays inside
@@ -68,13 +72,14 @@ fn real_payload() -> Vec<u8> {
 
 fn sign_with(tag: UrTypeTag, payload: &[u8]) -> shlosilo::error::Result<usize> {
     let mut out = vec![0u8; payload.len() + 1024];
-    sign(
+    capability_sign::sign(
         SignInput::Mnemonic {
             mnemonic: test_mnemonic(),
             passphrase: b"",
         },
         tag,
         &cbor::encode_bytes(payload),
+        &[],
         &mut out,
     )
 }

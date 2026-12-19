@@ -6,10 +6,10 @@
 //! compiled out of the device face (`#[cfg(any(feature = "alloc-fallback",
 //! test))]` in `chain/btc/mod.rs`) and the unified signing entry only dispatched
 //! P2WPKH PSBTs. A Taproot wallet (the default in Sparrow and in most 2023+
-//! wallets) therefore could not be signed at all. This test drives the very
-//! entry the firmware uses (`business::sign::sign_with_entropy_ws`, with a real
-//! caller workspace) and is deliberately NOT gated on `alloc-fallback`, so the
-//! same file also runs on the `--no-default-features` face.
+//! wallets) therefore could not be signed at all. This test drives the public
+//! capability workspace helper with a real caller workspace and is deliberately
+//! NOT gated on `alloc-fallback`, so the same file also runs on the
+//! `--no-default-features` face.
 //!
 //! ## Oracle (independent of the implementation under test)
 //!
@@ -42,8 +42,12 @@
 #![cfg(feature = "chain-btc")]
 
 use sha2::{Digest, Sha256};
-use shlosilo::business::sign::{carve_sign_ws, sign_with_entropy_ws, SignInput};
+use shlosilo::business::sign::{carve_sign_ws, SignInput};
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 /// BIP-39 seed of the keystone test suite (the fixture's own seed).
 const SEED_HEX: &str = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
@@ -170,21 +174,21 @@ fn bip340_verify(pk_x: &[u8; 32], msg: &[u8; 32], sig: &[u8]) -> bool {
 // the device signing path
 // ---------------------------------------------------------------------------
 
-/// Drive `sign_with_entropy_ws` with a real caller workspace — the same entry,
-/// the same workspace carve, and the same `SignWs` the firmware uses.
+/// Drive the public capability workspace helper with a real caller workspace —
+/// the same entry, the same workspace carve, and the same `SignWs` the firmware uses.
 fn device_sign(psbt: &[u8]) -> Result<Vec<u8>, shlosilo::error::ShlosiloError> {
     let ws_need = shlosilo::business::sign::SignWsLayout::compute().total;
     let mut ws_bytes = vec![0u8; ws_need];
     let mut ws = carve_sign_ws(&mut ws_bytes).expect("workspace carve");
     let s = seed();
     let mut out = vec![0u8; psbt.len() + 1024];
-    match sign_with_entropy_ws(
+    match capability_sign::sign_with_workspace(
         SignInput::Seed { seed: &s },
         UrTypeTag::CryptoPsbt,
         psbt,
-        &[],
-        &[],
-        Some(&mut ws),
+        &[0u8; 32],
+        capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt),
+        &mut ws,
         None,
         &mut out,
     ) {
@@ -316,8 +320,8 @@ fn device_path_signs_p2tr_keypath() {
         bip340_verify(&spent_output_key(), &sighash, &sig),
         "the device's signature must verify against the spent output key"
     );
-    // Deterministic case: with no entropy the BIP-340 aux is all zeros, and
-    // rust-bitcoin signs the same way — so our signature must be BYTE-IDENTICAL
+    // Deterministic case: the explicit zero root makes the BIP-340 aux all zeros,
+    // and rust-bitcoin signs the same way — so our signature must be BYTE-IDENTICAL
     // to the reference implementation's. (A stronger pin than "verifies": it
     // means sighash, tweak, parity and nonce derivation all agree.)
     assert_eq!(
@@ -373,13 +377,13 @@ fn caller_entropy_becomes_the_schnorr_aux() {
     let s = seed();
     let mut out = vec![0u8; UNSIGNED.len() + 1024];
     let entropy = [0x5Au8; 32];
-    let n = sign_with_entropy_ws(
+    let n = capability_sign::sign_with_workspace(
         SignInput::Seed { seed: &s },
         UrTypeTag::CryptoPsbt,
         UNSIGNED,
-        &[],
         &entropy,
-        Some(&mut ws),
+        capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt),
+        &mut ws,
         None,
         &mut out,
     )
@@ -495,13 +499,13 @@ fn refusal_leaves_the_output_buffer_untouched() {
     let mut ws = carve_sign_ws(&mut ws_bytes).unwrap();
     let s = seed();
     let mut out = vec![0xA5u8; tampered.len() + 1024];
-    let rc = sign_with_entropy_ws(
+    let rc = capability_sign::sign_with_workspace(
         SignInput::Seed { seed: &s },
         UrTypeTag::CryptoPsbt,
         &tampered,
-        &[],
-        &[],
-        Some(&mut ws),
+        &[0u8; 32],
+        capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt),
+        &mut ws,
         None,
         &mut out,
     );

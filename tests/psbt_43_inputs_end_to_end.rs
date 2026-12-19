@@ -24,6 +24,10 @@
 //! `ChainKindUnsupported` at the sign face, which is the designed behaviour.
 #![cfg(all(feature = "alloc-fallback", feature = "chain-btc"))]
 
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
 const REAL_PSBT: &[u8] = include_bytes!("fixtures/psbt_43_inputs_signet.psbt");
 
 /// The Sparrow test wallet that produced the fixture (same entropy as
@@ -68,7 +72,7 @@ fn the_real_43_input_request_decodes_and_signs() {
         passphrase: b"",
     };
     let mut out = std::vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
-    let signed = shlosilo::business::sign::sign_with_entropy(
+    let signed = capability_sign::sign(
         input,
         shlosilo::ur::ur_encode::UrTypeTag::CryptoPsbt,
         &payload,

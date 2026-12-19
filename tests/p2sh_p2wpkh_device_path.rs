@@ -38,8 +38,12 @@
 #![cfg(feature = "chain-btc")]
 
 use sha2::{Digest, Sha256};
-use shlosilo::business::sign::{carve_sign_ws, sign_with_entropy_ws, SignInput};
+use shlosilo::business::sign::{carve_sign_ws, SignInput};
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 /// BIP-39 seed of the project test entropy (`f284fb6c…b22916`, empty passphrase).
 const SEED_HEX: &str = "d25e113e8f7be9936d67de81eb4d4bb94788b48b39f815f48f79dc029feddc918d07f5ac8ffbfb86514c4a0824ad187c5f6fc8b7c43b29356380aaeabc0267dc";
@@ -170,13 +174,13 @@ fn device_sign(psbt: &[u8]) -> Result<Vec<u8>, shlosilo::error::ShlosiloError> {
     let mut ws = carve_sign_ws(&mut ws_bytes).expect("workspace carve");
     let s = seed();
     let mut out = vec![0u8; psbt.len() + 1024];
-    match sign_with_entropy_ws(
+    match capability_sign::sign_with_workspace(
         SignInput::Seed { seed: &s },
         UrTypeTag::CryptoPsbt,
         psbt,
         &[],
-        &[],
-        Some(&mut ws),
+        capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt),
+        &mut ws,
         None,
         &mut out,
     ) {
@@ -410,13 +414,13 @@ fn refusal_leaves_the_output_buffer_untouched() {
     let mut ws = carve_sign_ws(&mut ws_bytes).unwrap();
     let s = seed();
     let mut out = vec![0xA5u8; tampered.len() + 1024];
-    let rc = sign_with_entropy_ws(
+    let rc = capability_sign::sign_with_workspace(
         SignInput::Seed { seed: &s },
         UrTypeTag::CryptoPsbt,
         &tampered,
         &[],
-        &[],
-        Some(&mut ws),
+        capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt),
+        &mut ws,
         None,
         &mut out,
     );

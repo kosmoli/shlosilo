@@ -24,6 +24,10 @@ extern crate alloc;
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -31,9 +35,7 @@ use alloc::vec::Vec;
 use common::eth_lab::{doc, permit, review_ws, typed_data_request, typed_data_request_with_chain};
 use common::USDC;
 use shlosilo::business::review;
-use shlosilo::business::sign::{
-    carve_sign_ws, sign_with_entropy_ws, sign_with_network, SignInput, SignWsLayout,
-};
+use shlosilo::business::sign::{carve_sign_ws, SignInput, SignWsLayout};
 use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
 use shlosilo::network::Network;
 use shlosilo::ur::codec::eth_signature::parse_eth_signature;
@@ -74,13 +76,13 @@ fn device_sign(payload: &[u8]) -> Result<Vec<u8>, ShlosiloError> {
     let mut ws_bytes = vec![0u8; need];
     let mut ws = carve_sign_ws(&mut ws_bytes).expect("workspace carve");
     let mut out = vec![0u8; 512];
-    let n = sign_with_entropy_ws(
+    let n = capability_sign::sign_with_workspace(
         SignInput::Seed { seed: &SEED },
         UrTypeTag::EthSignRequest,
         payload,
         &[],
-        &[],
-        Some(&mut ws),
+        capability_sign::SignOptions::for_tag(UrTypeTag::EthSignRequest),
+        &mut ws,
         None,
         &mut out,
     )?;
@@ -317,51 +319,55 @@ fn typed_data_v_is_27_or_28_and_recovers_to_the_device_key() {
 
 // ─── 3. the network gate ────────────────────────────────────────────────────
 
+/// Prepare a typed-data request while retaining the reviewed identity so the
+/// test can pin the effective network, not merely the `Ok` result.
+fn prepare_network_identity(
+    payload: &[u8],
+    network: Network,
+) -> Result<shlosilo::rng::request::PreparedAttempt<'_>, ShlosiloError> {
+    capability_sign::review_and_prepare(
+        SignInput::Seed { seed: &SEED },
+        UrTypeTag::EthSignRequest,
+        payload,
+        &[],
+        capability_sign::SignOptions {
+            network,
+            ..capability_sign::SignOptions::for_tag(UrTypeTag::EthSignRequest)
+        },
+    )
+}
+
 /// `check_network` reads `domain.chainId` for typed data, in the three shapes it can take:
-/// readable and matching (the gate passes), readable and wrong (`NetworkUnrecognized`), and
-/// unreadable (the gate is skipped).
+/// readable and matching, readable under a different same-chain fallback, and unreadable.
 ///
-/// The matching and unreadable cases land on `BufferTooSmall` — the alloc shell has no
-/// EIP-712 container (the C-ABI face always provisions one), which is exactly what the
-/// brief requires of a no-workspace sign. What this pin asserts is that the NETWORK gate let
-/// them through: a `NetworkUnrecognized` there would mean the pre-check misread the domain.
+/// These cases now exercise `review_and_prepare`: request facts select the effective
+/// network, so all three prepare successfully and the reviewed identity carries the
+/// expected network. The separate key-4 test below keeps the payload chain-id rejection
+/// covered. This avoids depending on the removed convenience wrapper's container failure.
 #[test]
 fn the_network_gate_reads_the_domain_chain_id() {
-    let sign_on = |json: &str, network: Network| -> ShlosiloErrorKind {
-        let payload = typed_data_request(json);
-        let mut out = vec![0u8; 512];
-        match sign_with_network(
-            SignInput::Seed { seed: &SEED },
-            UrTypeTag::EthSignRequest,
-            &payload,
-            network,
-            &mut out,
-        ) {
-            Ok(_) => panic!("the alloc shell has no typed-data container, it cannot sign"),
-            Err(e) => e.kind,
-        }
-    };
+    let permit_payload = typed_data_request(&permit());
+    for fallback in [Network::EthereumMainnet, Network::EthereumSepolia] {
+        let attempt = prepare_network_identity(&permit_payload, fallback)
+            .expect("chain 1 must prepare under either same-chain fallback");
+        assert_eq!(
+            attempt.reviewed().identity().network_id,
+            Network::EthereumMainnet as u8,
+            "the payload-derived mainnet identity must not be overridden by {fallback:?}"
+        );
+    }
 
-    // readable + matching: the gate passes (the container refusal is the next wall)
-    assert_eq!(
-        sign_on(&permit(), Network::EthereumMainnet),
-        ShlosiloErrorKind::BufferTooSmall,
-        "chain 1 on mainnet must pass the network gate"
-    );
-    // readable + mismatched: the gate refuses
-    assert_eq!(
-        sign_on(&permit(), Network::EthereumSepolia),
-        ShlosiloErrorKind::NetworkUnrecognized,
-        "a mainnet domain must not sign under a Sepolia selection"
-    );
-    // unreadable: the gate is skipped, not failed
+    // unreadable: the gate is skipped, so the fallback remains authoritative.
     let no_chain =
         r#"{"types":{"EIP712Domain":[{"name":"name","type":"string"}],"T":[{"name":"x","type":"uint256"}]},"primaryType":"T","domain":{"name":"USD Coin"},"message":{"x":1}}"#
             .to_string();
+    let no_chain_payload = typed_data_request(&no_chain);
+    let attempt = prepare_network_identity(&no_chain_payload, Network::EthereumSepolia)
+        .expect("a domain without a chain id must prepare");
     assert_eq!(
-        sign_on(&no_chain, Network::EthereumMainnet),
-        ShlosiloErrorKind::BufferTooSmall,
-        "a domain without a chain id has nothing to compare: the gate must skip it"
+        attempt.reviewed().identity().network_id,
+        Network::EthereumSepolia as u8,
+        "without a payload chain id the reviewed identity must retain the Sepolia fallback"
     );
 }
 
@@ -375,41 +381,43 @@ fn the_network_gate_reads_the_domain_chain_id() {
 /// is about.
 #[test]
 fn key_four_cannot_vouch_for_a_different_domain_chain() {
-    let gate = |json: &str, key_four: Option<u64>, network: Network| -> ShlosiloErrorKind {
-        let payload = typed_data_request_with_chain(json, key_four);
-        let mut out = vec![0u8; 512];
-        match sign_with_network(
-            SignInput::Seed { seed: &SEED },
-            UrTypeTag::EthSignRequest,
-            &payload,
-            network,
-            &mut out,
-        ) {
-            Ok(_) => panic!("the alloc shell has no typed-data container, it cannot sign"),
-            Err(e) => e.kind,
-        }
-    };
+    let prepare =
+        |json: &str, key_four: Option<u64>, network: Network| -> Result<(), ShlosiloErrorKind> {
+            let payload = typed_data_request_with_chain(json, key_four);
+            capability_sign::review_and_prepare(
+                SignInput::Seed { seed: &SEED },
+                UrTypeTag::EthSignRequest,
+                &payload,
+                &[],
+                capability_sign::SignOptions {
+                    network,
+                    ..capability_sign::SignOptions::for_tag(UrTypeTag::EthSignRequest)
+                },
+            )
+            .map(|_| ())
+            .map_err(|e| e.kind)
+        };
 
     // key 4 says mainnet, the domain says Sepolia: the domain comparison refuses.
     assert_eq!(
-        gate(
+        prepare(
             &domain_chain(&permit(), 11_155_111),
             Some(1),
             Network::EthereumMainnet
-        ),
+        )
+        .unwrap_err(),
         ShlosiloErrorKind::NetworkUnrecognized,
         "a mainnet key 4 must not carry a Sepolia domain"
     );
     // key 4 says Sepolia, the domain says mainnet: the key-4 comparison refuses.
     assert_eq!(
-        gate(&permit(), Some(11_155_111), Network::EthereumMainnet),
+        prepare(&permit(), Some(11_155_111), Network::EthereumMainnet).unwrap_err(),
         ShlosiloErrorKind::NetworkUnrecognized,
         "a Sepolia key 4 must not sign a mainnet domain"
     );
-    // Both on mainnet: the network gate passes (the container refusal is the next wall).
-    assert_eq!(
-        gate(&permit(), Some(1), Network::EthereumMainnet),
-        ShlosiloErrorKind::BufferTooSmall,
+    // Both on mainnet: preparation passes the network gate.
+    assert!(
+        prepare(&permit(), Some(1), Network::EthereumMainnet).is_ok(),
         "key 4 and the domain agreeing must pass the network gate"
     );
 }

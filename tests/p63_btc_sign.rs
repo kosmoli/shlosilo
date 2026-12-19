@@ -1,4 +1,4 @@
-//! P6.3 BTC end-to-end signing cross-check: a real Sparrow signet PSBT + a real mnemonic → shlosilo sign()
+//! P6.3 BTC end-to-end signing cross-check: a real Sparrow signet PSBT + a real mnemonic → the public signing capability
 //!
 //! Oracle (independent Python SLIP-10 derivation verification):
 //! - entropy f284fb6ca9f4d5835455be65e4b22916 → 12 words (empty passphrase)
@@ -11,10 +11,14 @@
 #![cfg(feature = "chain-btc")]
 #![cfg(feature = "alloc-fallback")]
 
-use shlosilo::business::sign::{sign, SignInput};
+use shlosilo::business::sign::SignInput;
 use shlosilo::chain::btc::psbt::parse_psbt;
 use shlosilo::encoding::cbor;
 use shlosilo::entropy::mnemonic::Mnemonic;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 const PSBT_BYTES: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
 
@@ -45,7 +49,7 @@ fn p63_sign_sparrow_psbt_end_to_end() {
     // signed PSBT ≈ original PSBT + PARTIAL_SIG (~72+34B); leave ample margin
     let mut out_buf = vec![0u8; PSBT_BYTES.len() + 512];
 
-    let n = sign(input, UrTypeTag::CryptoPsbt, &payload, &mut out_buf)
+    let n = capability_sign::sign(input, UrTypeTag::CryptoPsbt, &payload, &[], &mut out_buf)
         .expect("sign must succeed on real fixture");
     assert!(
         n > PSBT_BYTES.len(),
@@ -101,7 +105,7 @@ fn r4_tampered_bip32_derivation_rejected() {
     assert!(patched, "fixture pubkey must be found");
     let payload = cbor::encode_bytes(&psbt);
     let mut out_buf = vec![0u8; PSBT_BYTES.len() + 512];
-    let r = sign(input, UrTypeTag::CryptoPsbt, &payload, &mut out_buf);
+    let r = capability_sign::sign(input, UrTypeTag::CryptoPsbt, &payload, &[], &mut out_buf);
     let e = r.expect_err("tampered ownership must be rejected");
     assert_eq!(
         e.kind,
@@ -120,7 +124,8 @@ fn p63_dump_signed_psbt() {
     };
     let payload = ur_payload();
     let mut out_buf = vec![0u8; PSBT_BYTES.len() + 512];
-    let n = sign(input, UrTypeTag::CryptoPsbt, &payload, &mut out_buf).unwrap();
+    let n =
+        capability_sign::sign(input, UrTypeTag::CryptoPsbt, &payload, &[], &mut out_buf).unwrap();
     std::fs::write(
         "/tmp/signed_psbt.b64",
         out_buf[..n]

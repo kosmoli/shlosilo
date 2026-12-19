@@ -20,7 +20,7 @@
 #![cfg(feature = "chain-btc")]
 #![cfg(feature = "alloc-fallback")]
 
-use shlosilo::business::sign::{sign, SignInput};
+use shlosilo::business::sign::SignInput;
 use shlosilo::chain::btc::psbt::{self, KvRec};
 
 // BIP-174 input field numbers (the crate keeps its table pub(crate); these are
@@ -31,6 +31,10 @@ const PARTIAL_SIG: u8 = 0x02;
 use shlosilo::encoding::cbor;
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 const PSBT_V0: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
 // Our own seed: the Keystone taproot fixture belongs to another master key and
@@ -48,13 +52,20 @@ fn mnemonic() -> Mnemonic {
 fn signed(psbt_bytes: &[u8], type_tag: UrTypeTag) -> Vec<u8> {
     let payload = cbor::encode_bytes(psbt_bytes);
     let mut out = vec![0u8; psbt_bytes.len() + 4096];
-    let n = sign(
+    let zero_aux = [0u8; 32];
+    let entropy = if psbt_bytes == PSBT_P2TR {
+        &zero_aux[..]
+    } else {
+        &[][..]
+    };
+    let n = capability_sign::sign(
         SignInput::Mnemonic {
             mnemonic: mnemonic(),
             passphrase: b"",
         },
         type_tag,
         &payload,
+        entropy,
         &mut out,
     )
     .expect("sign must succeed");

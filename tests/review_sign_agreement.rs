@@ -41,6 +41,10 @@ use shlosilo::encoding::cbor;
 use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
 /// An `eth-sign-request` CBOR map with the four fields the dialect defines.
 fn request_map(sign_data: &[u8], data_type: u64, chain_id: u64) -> Vec<u8> {
     cbor::encode_map(&[
@@ -89,7 +93,7 @@ fn eip155_body() -> Vec<u8> {
 }
 
 /// Both faces through their PUBLIC entries, which is what a carrier actually calls:
-/// `review::build` (the review page) and `sign_with_entropy` (the signer).
+/// `review::build` (the review page) and the public capability signer.
 fn verdicts(payload: &[u8]) -> (Result<(), ShlosiloErrorKind>, Result<(), ShlosiloErrorKind>) {
     // Review: fresh pools, exactly the shape the C-ABI carve hands over.
     let mut arena = vec![0u8; shlosilo::limits::PSBT_ARENA_BYTES];
@@ -98,7 +102,7 @@ fn verdicts(payload: &[u8]) -> (Result<(), ShlosiloErrorKind>, Result<(), Shlosi
     let review_verdict = review::build(
         UrTypeTag::EthSignRequest,
         payload,
-        shlosilo::network::Network::BitcoinMainnet,
+        shlosilo::network::Network::EthereumMainnet,
         None,
         &mut arena,
         &mut recs,
@@ -110,7 +114,7 @@ fn verdicts(payload: &[u8]) -> (Result<(), ShlosiloErrorKind>, Result<(), Shlosi
     // Sign: a valid seed and output buffer, so any refusal comes from the request gates.
     let seed = [0x42u8; 64];
     let mut out = [0u8; 512];
-    let sign_verdict = shlosilo::business::sign::sign_with_entropy(
+    let sign_verdict = capability_sign::sign(
         SignInput::Seed { seed: &seed },
         UrTypeTag::EthSignRequest,
         payload,

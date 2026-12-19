@@ -27,13 +27,15 @@
 extern crate alloc;
 
 use shlosilo::business::review;
-use shlosilo::business::sign::{
-    carve_sign_ws, sign, sign_with_entropy_ws, SignInput, SignWsLayout,
-};
+use shlosilo::business::sign::{carve_sign_ws, SignInput, SignWsLayout};
 use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::ur::codec::eth_signature::parse_eth_signature;
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 enum Expect {
     /// Signs; the review renders these substrings, and `v` is checked per scheme.
@@ -202,26 +204,25 @@ fn payload(ur: &str) -> alloc::vec::Vec<u8> {
     decoded.as_ref().to_vec()
 }
 
-/// Sign through the workspace-provisioned entry — the face every C-ABI sign call uses, so
-/// a typed-data request has the container region it needs. `sign()` (no workspace) refuses
-/// typed data with `BufferTooSmall` by design; that is not what this matrix is about.
+/// Sign through the workspace-provisioned capability helper — the face every
+/// C-ABI sign call uses, so a typed-data request has the container region it
+/// needs. The convenience helper refuses typed data with `BufferTooSmall` by
+/// design; that is not what this matrix is about.
 fn device_sign(payload: &[u8], out: &mut [u8]) -> Result<usize, shlosilo::error::ShlosiloError> {
-    use shlosilo::error::ShlosiloError;
     let need = SignWsLayout::compute().total;
     let mut ws_bytes = alloc::vec![0u8; need];
     let mut ws = carve_sign_ws(&mut ws_bytes).expect("workspace carve");
     let seed = [7u8; 64];
-    sign_with_entropy_ws(
+    capability_sign::sign_with_workspace(
         SignInput::Seed { seed: &seed },
         UrTypeTag::EthSignRequest,
         payload,
         &[],
-        &[],
-        Some(&mut ws),
+        capability_sign::SignOptions::for_tag(UrTypeTag::EthSignRequest),
+        &mut ws,
         None,
         out,
     )
-    .map_err(|e: ShlosiloError| e)
 }
 
 fn review_text(view: &review::ReviewView) -> alloc::string::String {
@@ -376,10 +377,11 @@ fn approve_signatures_recover_to_the_device_address() {
         let sighash = eip1559::signing_hash(&tx).expect("sighash");
 
         let mut out = [0u8; 512];
-        let n = sign(
+        let n = capability_sign::sign(
             SignInput::Seed { seed: &seed },
             UrTypeTag::EthSignRequest,
             &payload,
+            &[],
             &mut out,
         )
         .expect("signs");
@@ -445,10 +447,11 @@ fn legacy_signature_recovers_to_the_device_address() {
     let sighash = eip155::signing_hash(&tx).expect("sighash");
 
     let mut out = [0u8; 512];
-    let n = sign(
+    let n = capability_sign::sign(
         SignInput::Seed { seed: &seed },
         UrTypeTag::EthSignRequest,
         &payload,
+        &[],
         &mut out,
     )
     .expect("legacy signs");

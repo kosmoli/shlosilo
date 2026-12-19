@@ -22,11 +22,15 @@
 #![cfg(feature = "chain-btc")]
 #![cfg(feature = "alloc-fallback")]
 
-use shlosilo::business::sign::{sign, SignInput};
+use shlosilo::business::sign::SignInput;
 use shlosilo::chain::btc::psbt::{parse_psbt, Psbt};
 use shlosilo::encoding::cbor;
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 const PSBT_1IN1OUT: &[u8] = include_bytes!("fixtures/core_regtest_p2pkh_1in1out.psbt");
 const PSBT_2IN1OUT: &[u8] = include_bytes!("fixtures/core_regtest_p2pkh_2in1out.psbt");
@@ -83,7 +87,7 @@ fn sign_fixture(fixture: &[u8]) -> Vec<u8> {
     };
     let payload = cbor::encode_bytes(fixture);
     let mut out = vec![0u8; fixture.len() + 512];
-    let n = sign(input, UrTypeTag::CryptoPsbt, &payload, &mut out)
+    let n = capability_sign::sign(input, UrTypeTag::CryptoPsbt, &payload, &[], &mut out)
         .expect("legacy P2PKH signing must succeed");
     out.truncate(n);
     out

@@ -15,6 +15,10 @@
 use shlosilo::chain::eth::eip712;
 use shlosilo::chain::eth::rlp;
 
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
 // ─── helpers ─────────────────────────────────────────────────────────
 
 fn hex_to_32(s: &str) -> [u8; 32] {
@@ -342,7 +346,7 @@ fn eth_eip1559_signing_preimage_structure() {
 /// path uses.
 #[test]
 fn eth_personal_sign_matches_keystone_signature_vector() {
-    use shlosilo::business::sign::{sign, SignInput};
+    use shlosilo::business::sign::SignInput;
     use shlosilo::chain::eth::personal_sign;
     use shlosilo::types::SecretBytes;
     use shlosilo::ur::codec::eth_signature::parse_eth_signature;
@@ -380,10 +384,11 @@ fn eth_personal_sign_matches_keystone_signature_vector() {
     // 2. through the real exit: data_type 3 → ur:eth-signature
     let payload = personal_sign_request(&msg);
     let mut out = [0u8; 512];
-    let n = sign(
+    let n = capability_sign::sign(
         SignInput::Seed { seed: &seed },
         UrTypeTag::EthSignRequest,
         &payload,
+        &[],
         &mut out,
     )
     .expect("sign via the eth exit");

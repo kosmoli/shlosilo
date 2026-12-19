@@ -22,7 +22,7 @@
 #![cfg(feature = "alloc-fallback")]
 
 use shlosilo::business::review;
-use shlosilo::business::sign::{sign, SignInput};
+use shlosilo::business::sign::SignInput;
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::encoding::cbor;
 use shlosilo::entropy::mnemonic::Mnemonic;
@@ -31,6 +31,10 @@ use shlosilo::network::Network;
 
 const RECS: usize = 128;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 /// A review workspace sized by the plain Rust `review_ws_len()` helper,
 /// handed to `review::build` as its typed-data tail. The page's own geometry stays inside
@@ -78,13 +82,14 @@ fn with_fingerprint(fp: [u8; 4]) -> Vec<u8> {
 fn sign_it(psbt: &[u8]) -> Result<usize, shlosilo::error::ShlosiloError> {
     let payload = cbor::encode_bytes(psbt);
     let mut out = vec![0u8; psbt.len() + 1024];
-    sign(
+    capability_sign::sign(
         SignInput::Mnemonic {
             mnemonic: mnemonic(),
             passphrase: b"",
         },
         UrTypeTag::CryptoPsbt,
         &payload,
+        &[],
         &mut out,
     )
 }

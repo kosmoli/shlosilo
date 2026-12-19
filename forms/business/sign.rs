@@ -414,6 +414,7 @@ struct RequestClassification {
 /// personal messages and typed data without a domain chain have no payload network.
 #[cfg(feature = "chain-eth")]
 fn eth_payload_network(payload: &[u8], fallback: Network) -> Result<Network> {
+    use crate::chain::eth::scheme::EthScheme;
     use crate::ur::codec::eth_sign_request::EthSignDataType;
 
     let req = crate::ur::codec::eth_sign_request::parse_eth_sign_request(payload)?;
@@ -421,9 +422,13 @@ fn eth_payload_network(payload: &[u8], fallback: Network) -> Result<Network> {
         EthSignDataType::Transaction => {
             crate::chain::eth::from_rlp::parse_eip155_signing_request(req.sign_data)?.chain_id
         }
-        EthSignDataType::TypedTransaction => {
-            crate::chain::eth::from_rlp::parse_eip1559_raw(req.sign_data)?.chain_id
-        }
+        EthSignDataType::TypedTransaction => match req.sign_data.first() {
+            Some(0x02) => crate::chain::eth::from_rlp::parse_eip1559_raw(req.sign_data)?.chain_id,
+            Some(byte) if EthScheme::is_known_unsignable_type_byte(*byte) => {
+                return Err(err(ShlosiloErrorKind::FeatureNotImplemented));
+            }
+            _ => return Err(err(ShlosiloErrorKind::EncodingInvalidFormat)),
+        },
         EthSignDataType::TypedData => {
             match crate::chain::eth::eip712_pool::domain_chain_id(req.sign_data)? {
                 Some(id) => id,
@@ -4119,6 +4124,68 @@ mod tests {
                 &mut output_buf,
             );
             assert_eq!(result.unwrap_err().kind, expected, "{why}");
+        }
+    }
+
+    /// Capability classification must preserve the same typed-transaction
+    /// discriminator as `sign_eth`: known unsupported envelopes are
+    /// `FeatureNotImplemented`, while unknown or empty type bytes remain
+    /// `EncodingInvalidFormat`.
+    #[cfg(feature = "chain-eth")]
+    #[test]
+    fn review_and_classify_preserves_typed_transaction_error_kinds() {
+        use crate::chain::eth::eip1559::Eip1559Transaction;
+
+        let tx = Eip1559Transaction {
+            chain_id: 1,
+            nonce: 0,
+            max_priority_fee_per_gas: 1_000_000_000,
+            max_fee_per_gas: 2_000_000_000,
+            gas_limit: 21_000,
+            destination: Some([0x11u8; 20]),
+            amount: 12345,
+            data: Vec::new().into(),
+        };
+        let typed = encode_unsigned_tx_for_test(&tx);
+        let retype = |byte: u8| {
+            let mut body = typed.clone();
+            body[0] = byte;
+            body
+        };
+        let cases: [(Vec<u8>, Option<ShlosiloErrorKind>); 6] = [
+            (retype(0x01), Some(ShlosiloErrorKind::FeatureNotImplemented)),
+            (retype(0x03), Some(ShlosiloErrorKind::FeatureNotImplemented)),
+            (retype(0x04), Some(ShlosiloErrorKind::FeatureNotImplemented)),
+            (retype(0x99), Some(ShlosiloErrorKind::EncodingInvalidFormat)),
+            (Vec::new(), Some(ShlosiloErrorKind::EncodingInvalidFormat)),
+            (typed, None),
+        ];
+        let seed = [7u8; 64];
+        for (sign_data, expected) in cases {
+            let payload = encode_eth_sign_request_for_test(&sign_data, 4, 1);
+            let context = SigningRequestContext {
+                type_tag: UrTypeTag::EthSignRequest,
+                type_tag_bytes: b"eth-sign-request",
+                network: Network::EthereumMainnet,
+                tail: TailView::CAKE,
+                key_source_id: registry::KEY_SOURCE_SEED,
+                account_id: None,
+            };
+            let result = review_and_classify(
+                &payload,
+                context,
+                SignInput::Seed { seed: &seed },
+                ReviewDigest::from_canonical_segments(core::iter::empty()),
+                SessionIdentity([0x53; 32]),
+                0,
+                crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN,
+                None,
+                None,
+            );
+            match expected {
+                Some(kind) => assert_eq!(result.unwrap_err().kind, kind, "type byte {sign_data:?}"),
+                None => assert!(result.is_ok(), "EIP-1559 must still classify"),
+            }
         }
     }
 
