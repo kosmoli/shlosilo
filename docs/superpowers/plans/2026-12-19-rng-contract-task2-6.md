@@ -107,6 +107,7 @@ The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_
 - Modify: `flux/pico2/src/console.rs`
 - Modify: `flux/pico2/src/sign_smoke.rs`
 - Modify: `flux/pico2/src/main.rs`
+- Modify: `flux/pico2/README.md`
 
 **Steps:**
 1. Add a no-alloc `sign_capability` module:
@@ -120,6 +121,7 @@ The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_
 5. Console BTC/ETH passes no entropy. If preflight classifies `Once` (Taproot), refuse without signing; do not add a new entropy job in this task. XMR continues through the existing deferred TRNG job.
 6. Bench boot smoke uses the public capability API with a heap max-cap temporary output and a scrub guard, then copies into the existing 512-byte report buffer. Bench-only allocation is acceptable; production remains no-alloc.
 7. Add regressions for root selection, nonce uniqueness, output copy/capacity, arena/scratch wipe, Taproot refusal without entropy, and the combined arena capacity check.
+8. Update the pico2 README entropy-assurance paragraph: the first 32 bytes of the two conditioned outputs is the forms root, the second 32 bytes remains carrier assurance data, and the bench `xmrseed` override accepts exactly 32 or 64 bytes.
 
 **Task 3 implementation contract (parent, 2026-12-19):**
 - `sign_capability` is no-alloc. It exposes seed-only `review_and_prepare(&[u8;64], ...)`, `sign_with_workspace(input: SignInput, ...)`, and `copy_output`; `sign_with_workspace` owns the one-time `Mnemonic` → `SecretBytes<64>` restore, requires `out.len() >= SIGN_OUTPUT_BUF_MAX_LEN`, and reuses one `SignWs` for `review_and_classify` → `sign_prepared`.
