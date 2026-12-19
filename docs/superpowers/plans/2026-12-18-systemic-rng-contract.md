@@ -599,7 +599,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.5 — Unsafe/FFI boundary audit
 
-**Status:** ✅ 只读规格审计完成（`8ccebcfa`）；规格审 **REQUEST_CHANGES**。F-02~F-05 已闭环（`35db4368`），F-01 待 Task 2.6。证据：`~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-5/SPEC_REVIEW.md`、`REMEDIATION.md`、`remediation/REPORT.md`；详细返工计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-5-remediation.md`。
+**Status:** ✅ 完成。F-02~F-05 已闭环（`35db4368`）；F-01 由 Task 2.6 闭环。最终代码 HEAD `d0141c123dc8faa126cdac53309afb1179b6cba7` 上，完整 Task 2.5 规格复审 **PASS**、质量复审 **APPROVED**，F-01–F-05 全部 **Closed**。最终干净树批次 23/23、`FAILURES=0`；root 151 suites / 1901 passed / 0 failed / 45 ignored；七链 matrix、pico2 19/19、SDK 47 checks、ForgeBox noalloc 均绿；最终 manifest 228 项，SHA-256 `83030756a25cf6b1f5a9189fc42dcf8f1e7376705f4445b894b432759e6d7b5b`。P-01–P-06 继续作为登记后续项。证据：`~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-5/re-review/`。
 
 **Objective:** Independently audit the final Phase 2 diff against interface §9.
 
@@ -633,7 +633,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.6 — Rust production API surface closure（approved as separate task）
 
-**Status:** Task 2.6 实现已完成：Task 1/2 `05e1d389`，Task 3 `74b6d35d`，Task 4 G1–G4 `0c4cba87`/`b834d950`/`bd2110a1`/`92c62c31`，Task 5 `db7888a7`（spec PASS / quality APPROVED；父级 20 步 `FAILURES=0`、root 1901/0/45、source gate/compile probe 30/30），stale raw API 文档 `3f781cce`。Task 6 最终验证进行中：首轮全矩阵暴露既有 `KeySession` 测试缺 `prim-scalar-reduce` gate，干净 pre-Task5 控制组 `84d2a6e5` 复现相同失败；test-only gate follow-ups `d57ca60615f80c4572f543174f469d879fcbb68c` 与 `5e6479dc4d898c763b273dc8f35c60f6397c18da`（BTC-only 627/0 + p102 5/0 + psbt_type_alias 4/0 + review_view 12/0；ETH-only review 4/0 + p102 5/0；all-on review 31/0 + p102 6/0 + psbt_type_alias 6/0 + review_view 15/0；两个 BTC unit oracle 1/0）。pico2 direct-source harness 已迁到 capability-only，19/19，dice golden 来自 pre-migration 控制组。下一步：最终干净 HEAD 全量验证 → Task 2.6 双审 → Task 2.5 完整双审。F-01 关闭前 Phase 2 不得 closeout。分支 HEAD 以 vault `todo/README.md` 为准。
+**Status:** ✅ 完成。Task 1/2 `05e1d389`，Task 3 `74b6d35d`，Task 4 G1–G4 `0c4cba87`/`b834d950`/`bd2110a1`/`92c62c31`，Task 5 `db7888a7`，stale raw API 文档 `3f781cce`，matrix test-only gate follow-ups `d57ca606`/`5e6479dc`，最终状态文档 `d0141c12`。最终干净 HEAD 批次 23/23、`FAILURES=0`；root 151 suites / 1901 passed / 0 failed / 45 ignored；七链 matrix BTC 1042/0/6、ETH 983/0/9、XMR 1264/0/42；pico2 harness 19/19；SDK 47 checks；ForgeBox noalloc `REACHABLE-CLEAN`。Task 2.6 规格审 **PASS**、质量审 **APPROVED**；随后完整 Task 2.5 规格复审 **PASS**、质量复审 **APPROVED**，F-01–F-05 全部关闭。最终 manifest 228 项，SHA-256 `83030756a25cf6b1f5a9189fc42dcf8f1e7376705f4445b894b432759e6d7b5b`。
 
 **Objective:** Remove the safe-Rust raw-entropy/unreviewed-request bypass and make the capability path the only production business API.
 
