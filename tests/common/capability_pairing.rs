@@ -17,6 +17,7 @@ use shlosilo::business::xmr_pairing::{
 use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
 use shlosilo::rng::identity::{AttemptId, SessionIdentity};
 use shlosilo::rng::request::RequestEntropy;
+use shlosilo::types::phase_trace::PhaseTrace;
 
 /// Derive the canonical pairing attempt identifier from public context.
 pub fn attempt_id(payload: &[u8], session_id: SessionIdentity, attempt_nonce: u64) -> AttemptId {
@@ -66,6 +67,36 @@ pub fn pair_with_workspace(
     ki_out: &mut [WalletKiRecord],
     ki_written: &mut usize,
 ) -> Result<OutputExportOutcome, PairingEntropyError> {
+    pair_with_workspace_traced(
+        view_sk,
+        spend_sk,
+        payload,
+        entropy,
+        session_id,
+        attempt_nonce,
+        ws,
+        out,
+        ki_out,
+        ki_written,
+        None,
+    )
+}
+
+/// Pair one output-export request while forwarding the production phase observer.
+#[allow(clippy::too_many_arguments)]
+pub fn pair_with_workspace_traced(
+    view_sk: &[u8; 32],
+    spend_sk: &[u8; 32],
+    payload: &[u8],
+    entropy: &[u8],
+    session_id: SessionIdentity,
+    attempt_nonce: u64,
+    ws: &mut PairingWs<'_>,
+    out: &mut [u8],
+    ki_out: &mut [WalletKiRecord],
+    ki_written: &mut usize,
+    trace: PhaseTrace,
+) -> Result<OutputExportOutcome, PairingEntropyError> {
     let expected = attempt_id(payload, session_id, attempt_nonce);
     let root = Scrub32::from_slice(entropy).map_err(PairingEntropyError::Business)?;
     let entropy = RequestEntropy::from_platform(root.0, expected);
@@ -81,7 +112,7 @@ pub fn pair_with_workspace(
         out,
         ki_out,
         ki_written,
-        None,
+        trace,
     )
 }
 

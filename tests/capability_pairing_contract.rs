@@ -9,7 +9,10 @@
 #[path = "common/capability_pairing.rs"]
 mod capability_pairing;
 
-use capability_pairing::{attempt_id, pair_business_with_workspace, pair_with_workspace};
+use capability_pairing::{
+    attempt_id, pair_business_with_workspace, pair_with_workspace, pair_with_workspace_traced,
+};
+use core::sync::atomic::{AtomicU32, Ordering};
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
 use rand_chacha::rand_core::SeedableRng;
@@ -32,6 +35,9 @@ use shlosilo::rng::identity::{AttemptId, SessionIdentity};
 use shlosilo::rng::request::RequestEntropy;
 use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
 use shlosilo::types::key_session::KeySession;
+use shlosilo::types::phase_trace::{
+    PHASE_CN_DONE, PHASE_DECRYPT_IN, PHASE_OWNERSHIP, PHASE_PARSED, PHASE_SIG_OK, PHASE_SIG_VERIFY,
+};
 use shlosilo::types::SliceVec;
 
 const ROOT: [u8; 32] = [0x5a; 32];
@@ -43,6 +49,12 @@ const TEST0830_VIEW_SK_HEX: &str =
     "c16b3a4be2a4d1206d715988401174d9fae7ac682e8312a3826d1876569d5b04";
 const WALLET2_OUTPUTS: &[u8] = include_bytes!("fixtures/test0830_outputs_all.bin");
 const WALLET2_CLI_KEY_IMAGES: &[u8] = include_bytes!("fixtures/test0830_cli_ki_all.bin");
+
+static TRACE_PHASES: AtomicU32 = AtomicU32::new(0);
+
+fn record_phase(phase: u8) {
+    TRACE_PHASES.fetch_or(1 << phase, Ordering::SeqCst);
+}
 
 fn hex32(value: &str) -> [u8; 32] {
     assert_eq!(value.len(), 64, "fixture key must be exactly 32 bytes");
@@ -333,6 +345,47 @@ fn capability_pairing_matches_wallet2_cli_golden_and_retention() {
     assert_eq!(
         independent_key_image(&view_sk, &spend_sk, &detail),
         golden[0].0
+    );
+}
+
+#[test]
+fn capability_pairing_forwards_phase_trace() {
+    let spend_sk = hex32(TEST0830_SPEND_SK_HEX);
+    let view_sk = hex32(TEST0830_VIEW_SK_HEX);
+    let mut backing = vec![0u8; pairing_ws_len()];
+    let mut ws = carve_pairing_ws(&mut backing).expect("carve pairing workspace");
+    let mut out = vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+    let mut retained = sentinel_records();
+    let mut retained_len = 0usize;
+    TRACE_PHASES.store(0, Ordering::SeqCst);
+
+    let outcome = pair_with_workspace_traced(
+        &view_sk,
+        &spend_sk,
+        WALLET2_OUTPUTS,
+        &ROOT,
+        SESSION_ID,
+        NONCE,
+        &mut ws,
+        &mut out,
+        &mut retained,
+        &mut retained_len,
+        Some(record_phase),
+    )
+    .expect("capability pairing with phase trace");
+
+    assert_eq!(outcome.output_count, 1);
+    assert_eq!(retained_len, 1);
+    let expected = (1 << PHASE_DECRYPT_IN)
+        | (1 << PHASE_SIG_VERIFY)
+        | (1 << PHASE_SIG_OK)
+        | (1 << PHASE_CN_DONE)
+        | (1 << PHASE_OWNERSHIP)
+        | (1 << PHASE_PARSED);
+    assert_eq!(
+        TRACE_PHASES.load(Ordering::SeqCst) & expected,
+        expected,
+        "helper must forward the production phase observer"
     );
 }
 

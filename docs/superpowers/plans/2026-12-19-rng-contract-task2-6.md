@@ -15,7 +15,11 @@
 - Task 1 (source-face RED gate + external compile probe) and Task 2 (shared capability helpers + parity/pairing contracts) are complete in `05e1d389`; the helper module-registration plan correction is `a319c7c4`.
 - Clean committed-tree verification: `RNG_SURFACE_SELFTEST_OK`; real source gate intentionally RED with 15 violations / 14 unique raw names; compile probe positive control PASS, 15/30 negative controls PASS, 14 public raw names, 0 unexpected; capability tests 12 passed / 0 failed; targeted clippy `-D warnings` PASS.
 - Evidence: `~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-6/integration/`.
-- Next: Task 3 pico2 production migration. The source gate remains intentionally RED until the raw public surface is removed.
+- Task 3 pico2 production migration is dispatched as `deleg_4cc54088` in `~/works/shlosilo-poc4-rng126-task26-pico2` at `82eeabac`; it is not yet integrated or reviewed.
+- Task 4 classification is complete (`deleg_47335ba6`): 118 actual raw call sites, 63 in the original approved groups / 41 files, 55 outside. Parent disposition adds `tests/key_session_ffi.rs` to G4, making Task 4 64 calls / 42 files; resolves `tx2_cake_real_unsigned.bin` as a stagenet reproduction of the mainnet tx2 shape; and removes/corrects the absent `tools/psbt-oracle/finalize_cmp.sh` documentation reference. G1–G4 briefs are ready in `phase2/task2-6/task4/`; implementation waits for Task 3 integration.
+- Task 5 classification is complete (`deleg_5f286410`): 166 forms-internal references / 31 test migrations. Parent disposition `83d04590` retires the legacy BTC mainnet-only `check_network`, requires the frozen §9.7 `sign_prepared` request/identity digest guard, and adds `forms/lib.rs` plus docs-only forms files to the allowed scope. The Task 5 brief is ready; implementation waits for Task 3/4.
+- The shared pairing helper now exposes `pair_with_workspace_traced` for G3 diagnostics. The new forwarding test was compile-RED then GREEN; the full `capability_pairing_contract` target is 6 passed / 0 failed and targeted clippy `-D warnings` PASS. Evidence: `phase2/task2-6/task4/helper-*.log`.
+- Next: integrate/review Task 3, run G1, then G2/G3/G4 after G1 acceptance, then Task 5. The source gate remains intentionally RED until the raw public surface is removed.
 
 ## Non-goals
 
@@ -145,13 +149,14 @@ The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_
 - BTC/ETH deterministic and review tests: `p63_btc_sign`, `btc_legacy_p2pkh_core_gold`, `cake_*`, `eth_keystone_cross_validation`, `eth_metamask_interop`, `eip712_review_page`, `review_sign_agreement`, `ur_inject_matrix`, `psbt_43_inputs_end_to_end`, `p2sh_p2wpkh_device_path`, `p2tr_device_path`.
 - XMR record/workspace/keyed tests: `p1_06_xmr_business`, `p64_xmr_multi_input`, `e_case_walker`, `golden_vin_order_1024`, `golden_wallet2_bytes`, `pin_import_key_images_pollution`, `pin_signed_key_images_wallet_indexed`, `tx2_whitebox_tools`, `tx_key_images_wallet2_view`, `xmr_leg3_keyed_sign`, `rng_preflight_contract`, `xmr_device_blob_verify`, `xmr_device_peak_fixture`, `xmr_subaddr_sign_roundtrip`, `pico2_smoke_parity`.
 - Pairing tests/examples: `pin_details_pool_over8`, `real_fixture`, `ur_layer_probe`, `pin_failure_text`, `wp0b_ki_sync_matrix`, `wp0c_malformed_inputs`, `epee_domain_probe`, `examples/probe_leg2_keyimages.rs`.
-- Cross-crate/oracle tests: `flux/desktop/tests/multipart.rs`, `flux/keysource/tests/qr_ffi.rs`, `flux/luckyfox/src/carrier.rs` test module, `examples/dump_sdk_artifacts.rs`, `examples/dump_signed_psbt.rs`.
+- Cross-crate/oracle tests: `flux/desktop/tests/multipart.rs`, `flux/keysource/tests/qr_ffi.rs`, `flux/luckyfox/src/carrier.rs` test module, `examples/dump_sdk_artifacts.rs`, `examples/dump_signed_psbt.rs`, `tests/key_session_ffi.rs`.
 
 **Rules:**
 - Use the shared public capability helpers; no raw forms calls remain in integration tests/examples.
 - Preserve test intent. Tests dedicated to removed wrappers are deleted or converted to capability contract tests, not kept alive by public shims.
 - Any signing entropy shorter than 32 bytes is migrated to an explicit 32-byte fixture. Every changed golden gets an entry in `GOLDEN_ACCOUNTING.md`: old/new hash, reason, and independent oracle.
 - Update stale example docs (for example, a referenced oracle script that is absent).
+- `tx2_cake_real_unsigned.bin` is a stagenet reproduction of the mainnet tx2 shape; use `Network::MoneroStagenet` and correct the fixture README. Remove/correct the absent `tools/psbt-oracle/finalize_cmp.sh` reference; do not restore it with fabricated output.
 - Keep ignored tests ignored, but ensure they compile.
 - Run each group’s targeted tests and archive RED/GREEN logs. Parent runs the complete root suite and external oracles after integration.
 
