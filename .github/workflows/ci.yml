@@ -51,6 +51,14 @@ jobs:
       # caller length (a `c_uint` claim exceeds isize::MAX on 32-bit targets).
       - name: FFI raw-slice length gate
         run: bash scripts/check_ffi_raw_len.sh
+      - name: RNG test-support isolation
+        run: |
+          python3 scripts/check_rng_test_support.py --self-test
+          python3 scripts/check_rng_test_support.py
+      - name: RNG handle-backed ABI surface
+        run: |
+          python3 scripts/check_rng_surface.py --self-test
+          python3 scripts/check_rng_surface.py
       # Budget report from the production layout functions: what this profile costs, and
       # whether it fits the heap it declares (exit 2 = over budget).
       - name: resource budget report (host profile)
@@ -395,6 +403,8 @@ jobs:
           # (dev machine only); CI asserts the PRE-SIGN image instead - the C
           # compile/link of the smoke/product callers is what this gate covers.
           ls -la flux/forgebox/build/mh1903_full.bin
+      - name: C chain-subset compile gate
+        run: bash scripts/check_c_chain_subset.sh
       # Design 密钥供给 §11: the SE key-supply module is one of two replaceable key sources, so a
       # plate-only carrier must be buildable without it. Builds the SHLOSILO_WITH_SE=0 flavor
       # (both halves: --no-default-features + the CMake source set) into its own dirs and asserts
@@ -421,6 +431,8 @@ jobs:
         run: |
           export SHLOSILO_LIMITS=pico2
           bash scripts/pico2_heapless_check.sh
+      - name: ForgeBox sign path allocation gate
+        run: bash scripts/forgebox_noalloc_check.sh
       - name: host-sim (POSIX) staticlib + keep gate + link + run
         run: |
           make host-sim
@@ -429,6 +441,8 @@ jobs:
           # two copies of the same grep (that is how this step went red while
           # the local batch stayed green).
           bash scripts/check_hostsim.sh
+      - name: RNG handle-backed ABI surface (linked artifacts)
+        run: python3 scripts/check_rng_surface.py --archive flux/forgebox/shlosilo/libshlosilo.a --archive-legacy-free target/release/libshlosilo.a
       - name: ForgeBox host regression dependencies
         run: python3 -m pip install --user --disable-pip-version-check zxing-cpp pillow
       - name: ForgeBox C-host regressions

@@ -706,8 +706,12 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  * `shlosilo_ur_type_review_needs_key_ffi`, `shlosilo_review_session_ws_len`, and
  * `shlosilo_review_session_ffi` — extend the exported function set. The old
  * `shlosilo_review_ffi` signature and behavior stay unchanged.
+ *
+ * 2026-12-19 (RNG contract Phase 2): 8 -> 9. The legacy signing/review/pairing
+ * exports are removed and replaced by the handle-backed source/review/prepared
+ * surface, so the exported function set changes and strict equality must move.
  */
-#define SHLOSILO_CABI_VERSION_MINOR 8
+#define SHLOSILO_CABI_VERSION_MINOR 9
 
 #define SHLOSILO_CABI_VERSION_PATCH 0
 

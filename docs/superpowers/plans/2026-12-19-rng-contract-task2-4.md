@@ -101,13 +101,13 @@
 1. Write a one-off PyYAML probe in the acceptance directory that asserts these exact step contracts:
    - `test` job: `RNG test-support isolation` runs `python3 scripts/check_rng_test_support.py --self-test` and `python3 scripts/check_rng_test_support.py`.
    - `test` job: `RNG handle-backed ABI surface` runs `python3 scripts/check_rng_surface.py --self-test` and `python3 scripts/check_rng_surface.py`.
-   - `appearance` job: `C chain-subset compile gate` runs `bash scripts/check_c_chain_subset.sh`.
-   - `appearance` job: `ForgeBox sign path allocation gate` runs `bash scripts/forgebox_noalloc_check.sh` after the pico2 artifacts exist.
-   - `appearance` job: `RNG handle-backed ABI surface (linked artifacts)` runs `python3 scripts/check_rng_surface.py --archive flux/forgebox/shlosilo/libshlosilo.a --archive-legacy-free target/release/libshlosilo.a` after host-sim.
+   - `appearances` job: `C chain-subset compile gate` runs `bash scripts/check_c_chain_subset.sh` immediately after `forgebox full image (MH1903 C host, smoke/product callers)`; the script reuses the configured `flags.make` and requires the ARM compiler on `PATH`.
+   - `appearances` job: `ForgeBox sign path allocation gate` runs `bash scripts/forgebox_noalloc_check.sh` after the pico2 artifacts exist.
+   - `appearances` job: `RNG handle-backed ABI surface (linked artifacts)` runs `python3 scripts/check_rng_surface.py --archive flux/forgebox/shlosilo/libshlosilo.a --archive-legacy-free target/release/libshlosilo.a` after host-sim.
 2. Run the probe before editing CI; capture RED listing the missing steps.
 3. Add the steps:
    - In `test`, place RNG test-support isolation and the source/header/keep surface check near the existing no-panic/FFI gates.
-   - In `appearance`, place the chain-subset step after `Header + keep table per combination`.
+   - In `appearances`, place the chain-subset step immediately after `forgebox full image (MH1903 C host, smoke/product callers)` so the configured `flags.make` exists and the ARM compiler is on `PATH`.
    - Place the ForgeBox allocation step after `pico2 heap-free flavor (no allocator)`.
    - Place the linked surface step immediately after `host-sim (POSIX) staticlib + keep gate + link + run`.
 4. Run the probe again; require 5/5 step contracts.

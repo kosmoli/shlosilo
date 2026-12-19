@@ -56,7 +56,11 @@ pub const SHLOSILO_CABI_VERSION_MAJOR: u16 = 0;
 /// `shlosilo_ur_type_review_needs_key_ffi`, `shlosilo_review_session_ws_len`, and
 /// `shlosilo_review_session_ffi` — extend the exported function set. The old
 /// `shlosilo_review_ffi` signature and behavior stay unchanged.
-pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 8;
+///
+/// 2026-12-19 (RNG contract Phase 2): 8 -> 9. The legacy signing/review/pairing
+/// exports are removed and replaced by the handle-backed source/review/prepared
+/// surface, so the exported function set changes and strict equality must move.
+pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 9;
 pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 
 /// C ABI version string (NUL-terminated)
@@ -82,7 +86,10 @@ pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 ///
 /// **Generic session review (2026-12-09)**: 0.7.0 → 0.8.0 — three additive review
 /// exports (`review_needs_key`, `review_session_ws_len`, `review_session_ffi`).
-pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.8.0\0";
+///
+/// **RNG contract Phase 2 (2026-12-19)**: 0.8.0 → 0.9.0 — legacy signing/review/pairing
+/// exports are replaced by the handle-backed source/review/prepared surface.
+pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.9.0\0";
 
 /// extern "C" returning the version string (C side strdups it before use)
 #[no_mangle]
@@ -136,10 +143,11 @@ mod tests {
         // Chain axis batch 2 (2026-11-27): 0.5.0 → 0.6.0 (build fingerprint + chain mask exports)
         // S11a binding (2026-11-28): 0.6.0 → 0.7.0 (review out_reviewed_digest + sign reviewed_digest)
         // Generic session review (2026-12-09): 0.7.0 → 0.8.0 (three additive review exports)
+        // RNG contract Phase 2 (2026-12-19): 0.8.0 → 0.9.0 (handle-backed surface replaces legacy exports)
         assert_eq!(SHLOSILO_CABI_VERSION_MAJOR, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 8);
+        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 9);
         assert_eq!(SHLOSILO_CABI_VERSION_PATCH, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.8.0\0");
+        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.9.0\0");
     }
 
     #[test]
