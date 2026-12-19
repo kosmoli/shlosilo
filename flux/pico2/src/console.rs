@@ -36,6 +36,7 @@ use embassy_usb_logger::ReceiverHandler;
 use shlosilo::business::sign::SignInput;
 use shlosilo::encoding::sha256;
 use shlosilo::entropy::mnemonic::{Mnemonic, WordCount};
+use shlosilo::network::Network;
 use shlosilo::types::SecretBytes;
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::UrTypeTag;
@@ -1558,13 +1559,13 @@ impl ConsoleState {
     fn cmd_xmrseed(&mut self, args: &[u8]) {
         let mut seed = SecretBytes::zeroed();
         match parse_hex(args, seed.expose_mut()) {
-            Some(n) => {
+            Some(n) if n == 32 || n == 64 => {
                 log::info!(
                     "[xmr] fixed entropy set ({n} B; next XMR job uses this instead of the TRNG - A/B mode)"
                 );
                 self.xmr_seed = Some((seed, n));
             }
-            None => log::info!("[err] xmrseed: expected hex, 1..=64 bytes"),
+            _ => log::info!("[err] xmrseed: expected hex encoding of exactly 32 or 64 bytes"),
         }
     }
 
@@ -2061,11 +2062,15 @@ impl ConsoleState {
             passphrase: b"",
         };
 
-        // BTC/ETH do not consume injected entropy (RFC-6979); empty slice per
-        // the §B.5 contract. (XMR takes TRNG entropy in its deferred job.)
+        // BTC/ETH do not consume injected entropy (RFC-6979); the capability
+        // helper ignores valid supplied entropy for deterministic requests.
+        let network = match tag {
+            UrTypeTag::EthSignRequest | UrTypeTag::EthSignature => Network::EthereumMainnet,
+            _ => Network::BitcoinMainnet,
+        };
         let mut out = [0u8; SIGN_OUT_CAP];
         let tname = tag.type_name();
-        match shlosilo::business::sign::sign_with_entropy(input, tag, payload, &[], &mut out) {
+        match crate::sign_pool::sign_stretch(input, tag, network, payload, None, &mut out) {
             Ok(n) => {
                 match sha256::hash(&out[..n]) {
                     Ok(digest) => log::info!(
@@ -3130,7 +3135,14 @@ impl XmrJobPlatform for Pico2Platform {
         };
         let t0 = Instant::now();
         // The whole measured stretch lives behind one non-inlined symbol (see `sign_stretch`).
-        let result = crate::sign_pool::sign_stretch(input, payload, entropy, out);
+        let result = crate::sign_pool::sign_stretch(
+            input,
+            UrTypeTag::XmrTxUnsigned,
+            Network::MoneroMainnet,
+            payload,
+            Some(entropy),
+            out,
+        );
         SignOutcome {
             result,
             elapsed_ms: t0.elapsed().as_millis(),

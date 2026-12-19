@@ -18,18 +18,37 @@
 //! path, which is trustworthy, and makes the console dependable for a reader
 //! that attaches at any time.
 
+#[cfg(feature = "bench")]
+extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "bench")]
 use core::cell::UnsafeCell;
+#[cfg(feature = "bench")]
 use core::fmt::Write as _;
+#[cfg(feature = "bench")]
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(feature = "bench")]
+use crate::sign_capability::{VolatileScrub, copy_output, sign_with_workspace};
+#[cfg(feature = "bench")]
 use shlosilo::business;
+#[cfg(feature = "bench")]
+use shlosilo::business::sign::{SignInput, SignWsLayout, carve_sign_ws};
+#[cfg(feature = "bench")]
 use shlosilo::derivation::path::DerivationPath;
+#[cfg(feature = "bench")]
 use shlosilo::entropy::mnemonic::{Mnemonic, WordCount};
+#[cfg(feature = "bench")]
 use shlosilo::error::ShlosiloError;
+#[cfg(feature = "bench")]
 use shlosilo::network::Network;
+#[cfg(feature = "bench")]
+use shlosilo::types::SecretBytes;
+#[cfg(feature = "bench")]
+use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+#[cfg(feature = "bench")]
 use shlosilo::ur::ur_decode;
 
 /// Fixed dice-roll fixture (matches flux/host-sim/sim_l3.c): 64 x d6,
@@ -64,6 +83,7 @@ pub(crate) fn fixture_mnemonic() -> Result<Mnemonic, ShlosiloError> {
     Mnemonic::from_indices(&indices, WordCount::Words12)
 }
 
+#[cfg(feature = "bench")]
 const REPORT_CAP: usize = 1024;
 
 /// The stored report: written exactly once at boot, then read by the
@@ -151,42 +171,6 @@ pub(crate) fn to_hex<'a>(bytes: &[u8], out: &'a mut [u8]) -> &'a str {
     core::str::from_utf8(&out[..bytes.len() * 2]).unwrap_or("<hex>")
 }
 
-/// A4-12: a 64-byte secret buffer that wipes on EVERY exit, including the `?`
-/// returns in the middle of the flow.
-///
-/// The flow used to call `seed.fill(0)` at the bottom, which every early return
-/// skipped - and even on the success path a plain `fill` is a dead store the
-/// optimizer is free to delete once the buffer is unreachable. The wipe here is a
-/// volatile walk in `Drop` (the same idiom the C side uses for its password and
-/// plate copies), so it runs on all exits and cannot be elided.
-#[cfg(feature = "bench")]
-struct SeedScrub([u8; 64]);
-
-#[cfg(feature = "bench")]
-impl SeedScrub {
-    fn zeroed() -> Self {
-        Self([0u8; 64])
-    }
-
-    fn fill_target(&mut self) -> &mut [u8; 64] {
-        &mut self.0
-    }
-
-    fn bytes(&self) -> &[u8; 64] {
-        &self.0
-    }
-}
-
-#[cfg(feature = "bench")]
-impl Drop for SeedScrub {
-    fn drop(&mut self) {
-        for b in self.0.iter_mut() {
-            // SAFETY: `b` is a live, aligned, exclusively borrowed u8.
-            unsafe { core::ptr::write_volatile(b, 0) };
-        }
-    }
-}
-
 /// Run the fixture flow once and store the report (three steps when ETH is
 /// enabled, two otherwise). `heap_probe` reports (used, free, peak) from the
 /// caller's allocator so the report can carry heap figures without this module
@@ -241,15 +225,15 @@ fn run_inner_with_chain_set(
     );
 
     // ── Step 2: export_readonly — mnemonic → crypto-hdkey UR ──
-    // A4-12: the seed lives in a buffer that wipes on every exit (including the
-    // `?` returns below), not in a plain array scrubbed only on success.
-    let mut seed = SeedScrub::zeroed();
-    business::restore_seed::restore_seed(&mnemonic, b"", seed.fill_target())?;
+    // A4-12: the seed lives in a zeroizing owner on every exit, including the
+    // `?` returns below, and is restored only once for export and signing.
+    let mut seed = SecretBytes::<64>::zeroed();
+    business::restore_seed::restore_seed(&mnemonic, b"", seed.expose_mut())?;
     let path = DerivationPath::from_flat([44u32 | 0x8000_0000, 0x8000_0000, 0x8000_0000, 0, 0])?;
     let mut export_out = [0u8; 2048];
     let export_len = business::export_readonly::export_readonly(
         business::export_readonly::ExportProtocol::CryptoHdKey,
-        seed.bytes(),
+        seed.expose(),
         Network::BitcoinMainnet,
         core::slice::from_ref(&path),
         &mut export_out,
@@ -263,35 +247,39 @@ fn run_inner_with_chain_set(
         const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
 
         let decoded = ur_decode::decode(ETH_SIGN_REQUEST_URI)?;
-        // Note: the C-side FFI entry additionally runs its network check
-        // (check_network) before signing - that check lives at the host boundary
-        // (the FFI layer owns the network parameter) and is a no-op for this ETH
-        // fixture under the host-sim's network argument; the direct Rust path
-        // goes straight to the business layer the same way.
-        let signing_mnemonic = Mnemonic::from_indices(&indices, WordCount::Words12)?;
-        let input = business::sign::SignInput::Mnemonic {
-            mnemonic: signing_mnemonic,
-            passphrase: b"",
-        };
+        // The capability path reviews and prepares this deterministic request
+        // in the same workspace used by `sign_prepared`.
         let mut sign_out = [0u8; 512];
-        // BTC/ETH do not consume injected entropy (RFC-6979); empty slice per the
-        // §B.5 contract.
-        let sign_len = business::sign::sign_with_entropy(
-            input,
-            decoded.type_tag(),
-            decoded.as_ref(),
-            &[],
-            &mut sign_out,
-        )?;
+        let sign_len = {
+            let mut workspace = alloc::vec![0u8; SignWsLayout::compute().total];
+            let mut staging = alloc::vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+            let mut workspace_scrub = VolatileScrub::new(workspace.as_mut_slice());
+            let mut staging_scrub = VolatileScrub::new(staging.as_mut_slice());
+            let mut ws = carve_sign_ws(workspace_scrub.as_mut()).ok_or_else(|| {
+                ShlosiloError::new(shlosilo::error::ShlosiloErrorKind::BufferTooSmall)
+            })?;
+            let written = sign_with_workspace(
+                SignInput::Seed {
+                    seed: seed.expose(),
+                },
+                decoded.type_tag(),
+                Network::EthereumMainnet,
+                decoded.as_ref(),
+                None,
+                &mut ws,
+                None,
+                staging_scrub.as_mut(),
+            )?;
+            copy_output(staging_scrub.as_ref(), written, &mut sign_out)?
+        };
         let mut hex_buf = [0u8; 1024];
         let hex = to_hex(&sign_out[..sign_len], &mut hex_buf);
         let _ = writeln!(w, "[smoke] sign ok: {sign_len} bytes");
         let _ = writeln!(w, "[smoke] signed: {hex}");
     }
 
-    // Sensitive stack material dies here: `seed` is a SeedScrub, whose Drop walks the
-    // buffer with volatile writes - the single wipe point for the success path AND
-    // every `?` return above.
+    // Sensitive stack material dies here: `seed` is a `SecretBytes<64>`, whose
+    // zeroizing drop covers the success path and every `?` return above.
     drop(seed);
 
     let (used_after, free_after, peak_after) = heap_probe();

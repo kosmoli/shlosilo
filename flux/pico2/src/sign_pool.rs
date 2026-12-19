@@ -15,11 +15,13 @@
 //!              | PSRAM heap (rest of 8 MiB)  |
 //! ```
 //!
-//! Sizing is not a guess: `SignWsLayout::compute().total` for this profile is 2,912,751 bytes
-//! (`bash scripts/limits_report.sh pico2`), and `check_capacity()` asserts at bring-up that the
-//! layout still fits the arena and that the pending slot covers the profile's inbound payload cap
-//! (`limits/*.toml` `ur_payload_max`). The capacity is the same one the FFI carve uses, so the
-//! console and forgebox cannot drift: one layout, two consumers.
+//! Sizing is not a guess: `SignWsLayout::compute().total` plus
+//! `SIGN_OUTPUT_BUF_MAX_LEN` is the combined sign requirement for this profile
+//! (`bash scripts/limits_report.sh pico2` reports the workspace measurement), and
+//! `note_capacity()` asserts at bring-up that the combined requirement still fits
+//! the arena and that the pending slot covers the profile's inbound payload cap
+//! (`limits/*.toml` `ur_payload_max`). The workspace carve is shared with the FFI
+//! path, so the console and forgebox cannot drift: one layout, two consumers.
 //!
 //! Ownership: `take_sign` / `take_pending` hand out `&'static mut` slices over the reserved
 //! region under an exclusive flag, and the guard clears the flag on drop. Aliasing is therefore
@@ -28,8 +30,11 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// The carve-based sign workspace arena. 3 MiB covers the measured 2,912,751-byte layout with
-/// ~12% slack; `check_capacity` fails loudly if the layout ever outgrows it.
+use crate::sign_capability::{VolatileScrub, copy_output, sign_with_workspace};
+
+/// The carve-based sign workspace arena. 3 MiB covers the measured workspace
+/// plus max-cap output staging for this profile; `note_capacity` fails loudly
+/// if the combined requirement ever outgrows it.
 pub const SIGN_ARENA_BYTES: usize = 3 * 1024 * 1024;
 
 /// Inbound UR payload staging (the XMR request is copied here when a multipart/single-frame
@@ -60,6 +65,7 @@ pub struct SignArena {
 
 impl Drop for SignArena {
     fn drop(&mut self) {
+        drop(VolatileScrub::new(&mut *self.buf));
         SIGN_TAKEN.store(false, Ordering::Release);
     }
 }
@@ -146,6 +152,7 @@ pub struct BpScratch {
 
 impl Drop for BpScratch {
     fn drop(&mut self) {
+        drop(VolatileScrub::new(&mut *self.buf));
         BP_SCRATCH_TAKEN.store(false, Ordering::Release);
     }
 }
@@ -264,21 +271,32 @@ pub fn has_pending() -> bool {
     PENDING_LEN.load(Ordering::Acquire) != 0
 }
 
-/// Bring-up check + latch: the profile's sign layout must fit the reserved arena and the region
-/// must be big enough for the whole pool. Called once from `psram_mark_rw_ok`; the latch is what
-/// `take_sign` consults, so a profile that outgrew the pool refuses the sign path instead of
-/// overflowing it. Returns the check result for the bring-up log line.
+/// Combined workspace-plus-staging requirement for this profile.
+fn combined_requirement() -> usize {
+    shlosilo::business::sign::SignWsLayout::compute()
+        .total
+        .saturating_add(shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN)
+}
+
+fn capacity_fits(arena_bytes: usize) -> bool {
+    combined_requirement() <= arena_bytes
+}
+
+/// Bring-up check + latch: the profile's combined sign requirement must fit the
+/// reserved arena and the region must be big enough for the whole pool. Called
+/// once from `psram_mark_rw_ok`; the latch is what `take_sign` consults, so a
+/// profile that outgrew the pool refuses the sign path instead of overflowing
+/// it. Returns the check result for the bring-up log line.
 pub fn note_capacity() -> bool {
-    let layout = shlosilo::business::sign::SignWsLayout::compute().total;
-    let ok = layout <= SIGN_ARENA_BYTES
+    let ok = capacity_fits(SIGN_ARENA_BYTES)
         && crate::psram_region().is_some_and(|(_, size)| size >= POOL_BYTES);
     CAPACITY_OK.store(ok, Ordering::Release);
     ok
 }
 
-/// Bytes the sign layout needs on this profile (for the console's `heap`/status line).
+/// Bytes the sign path needs on this profile (workspace plus output staging).
 pub fn layout_bytes() -> usize {
-    shlosilo::business::sign::SignWsLayout::compute().total
+    combined_requirement()
 }
 
 /// Where this lives: the pool module, NOT the console shell. The sign path must exist in every
@@ -297,34 +315,67 @@ pub fn layout_bytes() -> usize {
 #[inline(never)]
 pub(crate) fn sign_stretch(
     input: shlosilo::business::sign::SignInput<'_>,
+    tag: shlosilo::ur::ur_encode::UrTypeTag,
+    network: shlosilo::network::Network,
     payload: &[u8],
-    entropy: &[u8],
+    entropy: Option<&[u8]>,
     out: &mut [u8],
 ) -> Result<usize, shlosilo::error::ShlosiloError> {
     let err =
         || shlosilo::error::ShlosiloError::new(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);
-    // A4-04: ONE caller-owned arena, carved with the same layout the C-ABI face uses
-    // (`SignWsLayout`), instead of ~20 heap `Vec`s per sign. The arena is the reserved static
-    // pool at the front of PSRAM (sign_pool), sized once at bring-up; a profile whose layout
-    // outgrows it is refused at boot rather than overflowing here.
     let Some(mut arena) = take_sign() else {
         return Err(err());
     };
-    let Some(mut ws) = shlosilo::business::sign::carve_sign_ws(arena.as_mut()) else {
+    let arena_len = arena.as_mut().len();
+    if !capacity_fits(arena_len) {
+        return Err(err());
+    }
+    let workspace_len = shlosilo::business::sign::SignWsLayout::compute().total;
+    let (workspace_buf, staging_buf) = arena.as_mut().split_at_mut(workspace_len);
+    let staging = &mut staging_buf[..shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let Some(mut ws) = shlosilo::business::sign::carve_sign_ws(workspace_buf) else {
         return Err(err());
     };
     // The BP tables go to internal SRAM, not into the arena: same math, same
     // output, ~1.5x cheaper per term (see `BpScratchBuf`). Unavailable scratch
     // is not an error - the signer carves the same capacity out of the arena.
     let mut bp_scratch = take_bp_scratch();
-    shlosilo::business::sign::sign_with_entropy_ws(
+    let written = sign_with_workspace(
         input,
-        shlosilo::ur::ur_encode::UrTypeTag::XmrTxUnsigned,
+        tag,
+        network,
         payload,
-        &[], // wallet KI records: not yet retained on pico2 (dev console)
         entropy,
-        Some(&mut ws),
+        &mut ws,
         bp_scratch.as_mut().map(|s| s.as_mut()),
-        out,
-    )
+        staging,
+    )?;
+    copy_output(staging, written, out)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+
+    // PSRAM-backed arena/scratch wipe tests live in the direct-source harness,
+    // which supplies the static PSRAM stub required by take_sign/take_bp_scratch.
+
+    #[test]
+    fn combined_capacity_guard_includes_staging() {
+        let workspace = shlosilo::business::sign::SignWsLayout::compute().total;
+        let combined = workspace
+            .checked_add(shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN)
+            .expect("combined capacity");
+        assert!(capacity_fits(combined));
+        assert!(!capacity_fits(combined - 1));
+        assert_eq!(layout_bytes(), combined);
+        std::println!(
+            "CAPACITY workspace={workspace} staging={} combined={combined} arena={} slack={}",
+            shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN,
+            SIGN_ARENA_BYTES,
+            SIGN_ARENA_BYTES - combined
+        );
+    }
 }

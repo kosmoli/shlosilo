@@ -435,9 +435,11 @@ python3 flux/pico2/bench/trng_test.py --stress   # failure-prone config, expect 
 ```
 
 These are single-run sanity checks, not a certification — the hardware
-checks are the primary defense. The XMR signing path consumes
-`read_conditioned32` through the §B.5 entropy parameter; the bench-only
-`xmrseed` override replaces the TRNG read for byte-exact A/B. See
+checks are the primary defense. pico2 obtains two conditioned 32-byte outputs
+per XMR signing read: the first 32 bytes is the forms request root, and the
+second 32 bytes remains carrier assurance data. The XMR signing path consumes
+the root through the capability entropy parameter; the bench-only `xmrseed`
+override accepts exactly 32 or 64 bytes for byte-exact A/B. See
 `docs/entropy-assurance.md` for the assessed scope and deferred gaps.
 
 All TRNG access is serialized through a single owner (`trng::instance()`,

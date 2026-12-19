@@ -29,6 +29,7 @@ mod perf_timing;
 #[cfg(feature = "bench")]
 mod qr;
 mod sd;
+mod sign_capability;
 mod sign_pool;
 mod sign_smoke;
 mod touch;
@@ -864,8 +865,10 @@ async fn main(_spawner: Spawner) -> ! {
     #[used]
     static KEEP_SIGN_STRETCH: fn(
         shlosilo::business::sign::SignInput<'_>,
+        shlosilo::ur::ur_encode::UrTypeTag,
+        shlosilo::network::Network,
         &[u8],
-        &[u8],
+        Option<&[u8]>,
         &mut [u8],
     ) -> Result<usize, shlosilo::error::ShlosiloError> = crate::sign_pool::sign_stretch;
     let _ = &KEEP_SIGN_STRETCH;
