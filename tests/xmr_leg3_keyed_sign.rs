@@ -5,10 +5,9 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
-use shlosilo::business::review_binding::ReviewedDigest;
+use shlosilo::business::review;
 use shlosilo::business::sign::{
-    carve_sign_ws, sign_reviewed_ws_views, sign_with_entropy_ws_views, wallet_fingerprint,
-    SignInput, SignWsLayout, WalletKiRecord,
+    carve_sign_ws, wallet_fingerprint, SignInput, SignWsLayout, WalletKiRecord,
 };
 use shlosilo::canonical::{KeyImagesPositionalView, TailView, TxKeyImagesView};
 use shlosilo::chain::xmr::output_export::ExportedTransferDetail;
@@ -21,8 +20,14 @@ use shlosilo::chain::xmr::unsigned_txset::{
     UnsignedTxPools,
 };
 use shlosilo::error::ShlosiloErrorKind;
+use shlosilo::network::Network;
+use shlosilo::rng::identity::ReviewDigest;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 const NEVER_PAIRED: &[u8] = include_bytes!("fixtures/xmr_leg3_never_paired.bin");
 const AFTER_PAIRING: &[u8] = include_bytes!("fixtures/xmr_leg3_after_pairing.bin");
@@ -95,6 +100,20 @@ fn unsigned_fixture(encrypted: &[u8], view_sk: &[u8; 32]) -> (Vec<ExportedTransf
     (transfers, new_outputs)
 }
 
+fn sign_options<'a>(
+    tail: TailView,
+    ki_records: &'a [WalletKiRecord],
+) -> capability_sign::SignOptions<'a> {
+    capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        tail,
+        ki_records,
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    }
+}
+
 fn sign_fixture(
     encrypted: &[u8],
     tail: TailView,
@@ -108,16 +127,15 @@ fn sign_fixture(
         ws.tki = &mut [];
     }
     let mut output = vec![0u8; 65536];
-    let n = sign_with_entropy_ws_views(
-        tail,
+    let n = capability_sign::sign_with_workspace(
         SignInput::Seed {
             seed: lab.session.seed().expose(),
         },
         UrTypeTag::XmrTxUnsigned,
         encrypted,
-        records,
         &[0x22; 32],
-        Some(&mut ws),
+        sign_options(tail, records),
+        &mut ws,
         None,
         &mut output,
     )?;
@@ -130,16 +148,15 @@ fn assert_mixed_tail_refused(tail: TailView) {
     let mut backing = vec![0u8; SignWsLayout::compute().total];
     let mut ws = carve_sign_ws(&mut backing).expect("carve sign workspace");
     let mut output = vec![0xA5u8; 65536];
-    let result = sign_with_entropy_ws_views(
-        tail,
+    let result = capability_sign::sign_with_workspace(
         SignInput::Seed {
             seed: lab.session.seed().expose(),
         },
         UrTypeTag::XmrTxUnsigned,
         NEVER_PAIRED,
-        &[],
         &[0x22; 32],
-        Some(&mut ws),
+        sign_options(tail, &[]),
+        &mut ws,
         None,
         &mut output,
     );
@@ -274,21 +291,31 @@ fn keyed_never_paired_emits_every_transfer_pubkey_without_retention() {
 #[test]
 fn keyed_reviewed_never_paired_emits_sixteen_entries_without_retention() {
     let lab = Lab::new();
-    let reviewed = ReviewedDigest::of(NEVER_PAIRED).expect("digest never-paired fixture");
+    let mut review_backing = vec![0u8; SignWsLayout::compute().total];
+    let view = review::build_xmr_request(
+        lab.view_sk(),
+        NEVER_PAIRED,
+        Network::MoneroStagenet,
+        &mut review_backing,
+    )
+    .expect("build the canonical stagenet review");
+    let review_digest = ReviewDigest::from_canonical_segments(
+        view.lines().iter().map(|line| line.as_str().as_bytes()),
+    );
     let mut backing = vec![0u8; SignWsLayout::compute().total];
     let mut ws = carve_sign_ws(&mut backing).expect("carve sign workspace");
     let mut output = vec![0u8; 65536];
-    let n = sign_reviewed_ws_views(
-        TailView::KEYED,
+    let mut options = sign_options(TailView::KEYED, &[]);
+    options.review_digest = review_digest;
+    let n = capability_sign::sign_with_workspace(
         SignInput::Seed {
             seed: lab.session.seed().expose(),
         },
         UrTypeTag::XmrTxUnsigned,
         NEVER_PAIRED,
-        reviewed,
-        &[],
         &[0x22; 32],
-        Some(&mut ws),
+        options,
+        &mut ws,
         None,
         &mut output,
     )
@@ -300,6 +327,43 @@ fn keyed_reviewed_never_paired_emits_sixteen_entries_without_retention() {
         "reviewed keyed view keeps the positional array empty"
     );
     assert_eq!(map.len(), 16, "reviewed keyed map has all sixteen entries");
+}
+
+#[test]
+fn stagenet_network_selection_reaches_review_and_capability_identity() {
+    let lab = Lab::new();
+    let network = Network::MoneroStagenet;
+    let mut review_backing = vec![0u8; SignWsLayout::compute().total];
+    let review_result =
+        review::build_xmr_request(lab.view_sk(), NEVER_PAIRED, network, &mut review_backing);
+    assert!(
+        review_result.is_ok(),
+        "the explicitly selected stagenet network must accept the stagenet fixture"
+    );
+
+    let options = capability_sign::SignOptions {
+        network,
+        tail: TailView::KEYED,
+        ki_records: &[],
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let attempt = capability_sign::review_and_prepare(
+        SignInput::Seed {
+            seed: lab.session.seed().expose(),
+        },
+        UrTypeTag::XmrTxUnsigned,
+        NEVER_PAIRED,
+        &[0x22; 32],
+        options,
+    )
+    .expect("capability review with the selected network");
+    assert_eq!(
+        attempt.reviewed().identity().network_id,
+        network as u8,
+        "the explicit network selection must reach the capability identity"
+    );
 }
 
 #[test]

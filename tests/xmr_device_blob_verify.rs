@@ -21,11 +21,17 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
-use shlosilo::business::sign::{sign_with_entropy, SignInput};
+use shlosilo::business::sign::SignInput;
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::signed_txset::decrypt_signed_txset;
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::entropy::mnemonic::{Mnemonic, WordCount};
+use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 /// Kept in sync with xmr_device_peak_fixture.rs and the on-device smoke
 /// wallet (entropy 0x11x16).
@@ -127,7 +133,15 @@ fn device_blob_matches_host() {
     // Host recomputation through the same direct Rust path the board uses.
     let mnemonic = Mnemonic::from_indices(&SMOKE_IDX12, WordCount::Words12).expect("mnemonic");
     let mut out = vec![0u8; 16384];
-    let n = sign_with_entropy(
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroMainnet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let n = capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic,
             passphrase: b"",
@@ -135,6 +149,7 @@ fn device_blob_matches_host() {
         UrTypeTag::XmrTxUnsigned,
         &enc,
         &FIXED_ENTROPY,
+        options,
         &mut out,
     )
     .expect("host sign");

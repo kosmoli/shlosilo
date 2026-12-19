@@ -18,15 +18,19 @@
 #![cfg(feature = "alloc-fallback")]
 
 use rand_core::OsRng;
-use shlosilo::business::sign::{
-    sign_with_entropy_records, wallet_fingerprint, SignInput, WalletKiRecord,
-};
+use shlosilo::business::sign::{wallet_fingerprint, SignInput, WalletKiRecord};
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::signed_txset::{decrypt_signed_txset, encrypt_unsigned_txset};
 use shlosilo::chain::xmr::unsigned_txset::{
     deserialize_unsigned_tx, serialize_unsigned_tx, UnsignedTxPools,
 };
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 const CONSTRUCTION: &[u8] = include_bytes!("fixtures/xmr_construction_unsorted_1023.bin");
 const TEST2_ENTROPY: [u8; 32] = [
@@ -200,15 +204,23 @@ fn signed_plain(reverse: bool) -> zeroize::Zeroizing<Vec<u8>> {
 
     let m = Mnemonic::from_entropy(&TEST2_ENTROPY).expect("mnemonic");
     let mut out = vec![0u8; 16384];
-    let n = sign_with_entropy_records(
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroMainnet,
+        tail: TailView::CAKE,
+        ki_records: &records,
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let n = capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
         },
         UrTypeTag::XmrTxUnsigned,
         &enc,
-        &records,
         &FRESH_ENTROPY,
+        options,
         &mut out,
     )
     .expect("sign the 1023 construction");

@@ -16,6 +16,7 @@
 #![cfg(feature = "alloc-fallback")]
 
 use shlosilo::business;
+use shlosilo::canonical::TailView;
 use shlosilo::derivation::path::DerivationPath;
 #[cfg(feature = "chain-btc")]
 use shlosilo::encoding::cbor;
@@ -28,6 +29,10 @@ use shlosilo::ur::ur_encode::UrTypeTag;
 #[cfg(feature = "chain-btc")]
 use shlosilo::ur::ur_multipart::UrMultipartDecoder;
 use shlosilo::ur::ur_multipart::UrMultipartEncoder;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 /// Fixed dice-roll fixture (matches flux/host-sim/sim_l3.c and the pico2 smoke).
 fn fixture_rolls() -> [u8; 64] {
@@ -129,11 +134,20 @@ fn eth_signed_output() -> Vec<u8> {
         passphrase: b"",
     };
     let mut out = [0u8; 512];
-    let n = business::sign::sign_with_entropy(
+    let options = capability_sign::SignOptions {
+        network: Network::EthereumMainnet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(decoded.type_tag())
+    };
+    let n = capability_sign::sign_with_options(
         input,
         decoded.type_tag(),
         decoded.as_ref(),
         &[],
+        options,
         &mut out,
     )
     .expect("sign");
@@ -172,8 +186,23 @@ fn sparrow_signed_output(payload: &[u8]) -> Vec<u8> {
         passphrase: b"",
     };
     let mut out = [0u8; 16384 + 512];
-    let n = business::sign::sign_with_entropy(input, UrTypeTag::CryptoPsbt, payload, &[], &mut out)
-        .expect("sign");
+    let options = capability_sign::SignOptions {
+        network: Network::BitcoinTestnet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::CryptoPsbt)
+    };
+    let n = capability_sign::sign_with_options(
+        input,
+        UrTypeTag::CryptoPsbt,
+        payload,
+        &[],
+        options,
+        &mut out,
+    )
+    .expect("sign");
     out[..n].to_vec()
 }
 

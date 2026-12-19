@@ -6,7 +6,7 @@
 
 mod common;
 
-use shlosilo::business::sign::{preflight, sign_prepared, sign_with_entropy_ws_views, SignInput};
+use shlosilo::business::sign::{preflight, sign_prepared, SignInput};
 use shlosilo::canonical::{KeyImagesPositionalView, TailView, TxKeyImagesView};
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloErrorKind;
@@ -16,17 +16,35 @@ use shlosilo::rng::request::{
     EntropyRequirement, PreparedAttempt, RequestEntropy, ReviewError, ReviewedRequest,
 };
 use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
-use shlosilo::ur::ur_encode::UrTypeTag;
 
 const REVIEW_MODEL: &[u8] = b"rng-preflight-contract-review";
 const SESSION: SessionIdentity = SessionIdentity([0x31; 32]);
 const ATTEMPT_NONCE: u64 = 9;
 static ZERO_SEED: [u8; 64] = [0u8; 64];
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    shlosilo::encoding::sha256::hash(bytes)
+        .expect("sha256")
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 #[cfg(feature = "chain-btc")]
 use shlosilo::business::sign::{carve_sign_ws, SignWsLayout};
 #[cfg(feature = "chain-btc")]
 use shlosilo::chain::btc::psbt::KvRec;
+
+#[cfg(feature = "chain-btc")]
+const BTC_ECDSA_SIGNED_LEN: usize = 12_544;
+#[cfg(feature = "chain-btc")]
+const BTC_ECDSA_SIGNED_SHA256: &str =
+    "c38a970073dc6c26bc4f1d6eafe9f8a2c45e28cd04fa42b89dc73ac3238bc3cc";
+#[cfg(feature = "chain-btc")]
+const BTC_TAPROOT_SIGNED_LEN: usize = 355;
+#[cfg(feature = "chain-btc")]
+const BTC_TAPROOT_SIGNED_SHA256: &str =
+    "73a876f9880e7dfa05eb01095a3580276de1ba0fd2c856d654b4d6211b97bc0d";
 
 #[cfg(feature = "chain-btc")]
 const BTC_ECDSA: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
@@ -37,6 +55,10 @@ const BTC_TAPROOT_KEYSTONE: &[u8] = include_bytes!("fixtures/keystone_p2tr_keypa
 
 #[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
 const XMR_UNSIGNED: &[u8] = include_bytes!("fixtures/xmr_leg3_never_paired.bin");
+#[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
+const XMR_SIGNED_LEN: usize = 6_993;
+#[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
+const XMR_SIGNED_SHA256: &str = "4aed0af31aab82e4ee94a5a7fcc1100390a7ae23663b08ea4a7c6aa7a65351b5";
 
 fn identity<'a>(
     payload: &'a [u8],
@@ -150,7 +172,7 @@ fn review_xmr<'a>(
             payload,
             b"xmr-txunsigned",
             registry::CHAIN_ID_XMR,
-            shlosilo::network::Network::MoneroMainnet as u8,
+            shlosilo::network::Network::MoneroStagenet as u8,
             registry::ALGORITHM_ID_CLSAG,
             identity_tail,
         ),
@@ -711,7 +733,7 @@ fn xmr_tail_and_identity_must_match_exactly() {
 
 #[cfg(feature = "chain-btc")]
 #[test]
-fn deterministic_sign_prepared_matches_legacy_ecdsa_bytes() {
+fn deterministic_sign_prepared_matches_frozen_ecdsa_bytes() {
     let reviewed = review_btc(
         BTC_ECDSA,
         b"crypto-psbt",
@@ -737,36 +759,17 @@ fn deterministic_sign_prepared_matches_legacy_ecdsa_bytes() {
     )
     .expect("prepared deterministic BTC sign");
 
-    let mut legacy_backing = vec![0u8; SignWsLayout::compute().total];
-    let mut legacy_ws = carve_sign_ws(&mut legacy_backing).expect("legacy workspace");
-    let mut legacy_output = vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
-    let legacy_len = sign_with_entropy_ws_views(
-        TailView::CAKE,
-        SignInput::Mnemonic {
-            mnemonic: sparrow_mnemonic(),
-            passphrase: b"",
-        },
-        UrTypeTag::CryptoPsbt,
-        BTC_ECDSA,
-        &[],
-        &[],
-        Some(&mut legacy_ws),
-        None,
-        &mut legacy_output,
-    )
-    .expect("legacy deterministic BTC sign");
-
-    assert_eq!(prepared_len, legacy_len);
+    assert_eq!(prepared_len, BTC_ECDSA_SIGNED_LEN);
     assert_eq!(
-        &prepared_output[..prepared_len],
-        &legacy_output[..legacy_len],
-        "prepared deterministic signing must preserve legacy bytes"
+        sha256_hex(&prepared_output[..prepared_len]),
+        BTC_ECDSA_SIGNED_SHA256,
+        "prepared deterministic BTC output must match the frozen pre-migration golden"
     );
 }
 
 #[cfg(feature = "chain-btc")]
 #[test]
-fn randomized_taproot_sign_prepared_matches_legacy_bytes() {
+fn randomized_taproot_sign_prepared_matches_frozen_bytes() {
     let seed = keystone_seed();
     let reviewed = review_btc_with_algorithm(
         BTC_TAPROOT_KEYSTONE,
@@ -793,33 +796,20 @@ fn randomized_taproot_sign_prepared_matches_legacy_bytes() {
     )
     .expect("prepared randomized Taproot sign");
 
-    let mut legacy_backing = vec![0u8; SignWsLayout::compute().total];
-    let mut legacy_ws = carve_sign_ws(&mut legacy_backing).expect("legacy workspace");
-    let mut legacy_output = vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
-    let legacy_len = sign_with_entropy_ws_views(
-        TailView::CAKE,
-        SignInput::Seed { seed: &seed },
-        UrTypeTag::CryptoPsbt,
-        BTC_TAPROOT_KEYSTONE,
-        &[],
-        &[0x42; 32],
-        Some(&mut legacy_ws),
-        None,
-        &mut legacy_output,
-    )
-    .expect("legacy randomized Taproot sign");
-
-    assert_eq!(prepared_len, legacy_len);
+    assert_eq!(prepared_len, BTC_TAPROOT_SIGNED_LEN);
     assert_eq!(
-        &prepared_output[..prepared_len],
-        &legacy_output[..legacy_len],
-        "prepared Taproot signing must preserve legacy bytes"
+        sha256_hex(&prepared_output[..prepared_len]),
+        BTC_TAPROOT_SIGNED_SHA256,
+        "prepared Taproot output must match the frozen pre-migration golden"
     );
 }
 
+// Frozen capability golden for the stagenet fixture. This assertion is not a
+// legacy/raw parity comparison; the expected bytes were recaptured from the
+// actual capability-prepared path with the corrected stagenet identity.
 #[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
 #[test]
-fn randomized_sign_prepared_matches_legacy_xmr_bytes_and_decrypts() {
+fn randomized_sign_prepared_matches_frozen_stagenet_xmr_golden_and_decrypts() {
     use shlosilo::business::sign::{carve_sign_ws, SignWsLayout};
     use shlosilo::chain::xmr::signed_txset::{
         decrypt_signed_txset, deserialize_signed_plain, PendingTx, SignedTxSetPools,
@@ -854,29 +844,11 @@ fn randomized_sign_prepared_matches_legacy_xmr_bytes_and_decrypts() {
     )
     .expect("prepared randomized XMR sign");
 
-    let mut legacy_backing = vec![0u8; SignWsLayout::compute().total];
-    let mut legacy_ws = carve_sign_ws(&mut legacy_backing).expect("legacy workspace");
-    let mut legacy_output = vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
-    let legacy_len = sign_with_entropy_ws_views(
-        TailView::KEYED,
-        SignInput::Seed {
-            seed: session.seed().expose(),
-        },
-        UrTypeTag::XmrTxUnsigned,
-        XMR_UNSIGNED,
-        &[],
-        &[0x22; 32],
-        Some(&mut legacy_ws),
-        None,
-        &mut legacy_output,
-    )
-    .expect("legacy randomized XMR sign");
-
-    assert_eq!(prepared_len, legacy_len);
+    assert_eq!(prepared_len, XMR_SIGNED_LEN);
     assert_eq!(
-        &prepared_output[..prepared_len],
-        &legacy_output[..legacy_len],
-        "prepared randomized signing must preserve legacy bytes"
+        sha256_hex(&prepared_output[..prepared_len]),
+        XMR_SIGNED_SHA256,
+        "prepared randomized XMR output must match the frozen capability golden for the stagenet fixture"
     );
 
     let plain = decrypt_signed_txset(

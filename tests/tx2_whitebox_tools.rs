@@ -1,5 +1,6 @@
-//! tx2 white-box host tools (2026-10-17) — replicate the mainnet tx2 scan
-//! chain through monero_c's real construction path and pin what it does.
+//! tx2 white-box host tools (2026-10-17) — reproduce the mainnet tx2 scan
+//! incident shape through monero_c's real stagenet construction path and pin
+//! what it does.
 //!
 //! Tools (all `#[ignore]`, run with `-- --ignored --nocapture`):
 //!
@@ -15,12 +16,19 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+use shlosilo::canonical::TailView;
 use shlosilo::ffi::c_abi::r3::{
     shlosilo_ur_decode_complete, shlosilo_ur_decode_feed, shlosilo_ur_decode_free,
     shlosilo_ur_decode_new, shlosilo_ur_decode_payload, shlosilo_ur_decode_type,
 };
+use shlosilo::network::Network;
+use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo::ur::ur_multipart::ur_decode_ws_len;
 use shlosilo::ur::ur_shell::ur_message_content;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("set {name}"))
@@ -187,11 +195,13 @@ fn tx2_strip_src_addkeys() {
     );
 }
 
-// ─── Red pin: real Cake construction shape (mainnet tx2 family) ─────────────
+// ─── Red pin: real Cake construction shape (stagenet reproduction of the
+//     mainnet tx2 family) ───────────────────────────────────────────────────
 //
 // Fixture `fixtures/tx2_cake_real_unsigned.bin` is a REAL wallet2 product from
 // monero_c's Cake construction path (`MONERO_Wallet_createTransaction` +
-// `commitUR(120)`, watch-only stagenet wallet, 2026-10-17): the selected input
+// `commitUR(120)`, watch-only stagenet wallet, 2026-10-17). It reproduces the
+// mainnet tx2 incident shape: the selected input
 // is the change output of a 2-subaddress-dest funding tx — main-tx-key derived
 // P, but `real_out_additional_tx_keys` non-empty (3) and
 // `real_output_in_tx_index = 0`. `derive_input_from_source`
@@ -234,20 +244,27 @@ fn tx2_sign_container_records(
     enc: &[u8],
     ki_records: &[shlosilo::business::sign::WalletKiRecord],
 ) -> Result<usize, shlosilo::error::ShlosiloError> {
-    use shlosilo::business::sign::{sign_with_entropy_records, SignInput};
+    use shlosilo::business::sign::SignInput;
     use shlosilo::entropy::mnemonic::Mnemonic;
-    use shlosilo::ur::ur_encode::UrTypeTag;
     let m = Mnemonic::from_entropy(&[0x22u8; 32]).expect("mnemonic");
     let mut out = vec![0u8; 65536];
-    sign_with_entropy_records(
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        tail: TailView::CAKE,
+        ki_records,
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
         },
         UrTypeTag::XmrTxUnsigned,
         enc,
-        ki_records,
         &[0x77u8; 32],
+        options,
         &mut out,
     )
 }

@@ -1,6 +1,6 @@
 //! P1-06 wrap-up (§B.5 decision implemented): end-to-end tests for the business::sign XMR branch
 //!
-//! Chain: seed → Monero keypair derivation → **encrypted** unsigned_txset → sign_with_entropy →
+//! Chain: seed → Monero keypair derivation → **encrypted** unsigned_txset → capability signing →
 //! encrypted signed_txset → decrypt → deserialize → wire-structure assertions
 //!
 //! fixtures (standalone test wallet; [REDACTED] principle — the view key is injected from env):
@@ -17,11 +17,28 @@
 use rand_chacha::rand_core::RngCore;
 use std::vec;
 
-use shlosilo::business::sign::{sign_with_entropy, SignInput};
+use shlosilo::business::sign::SignInput;
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::signed_txset::{decrypt_signed_txset, SIGNED_TX_PREFIX};
 use shlosilo::chain::xmr::unsigned_txset::{decrypt_unsigned_txset, deserialize_unsigned_tx};
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
+use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::{encode, UrTypeTag};
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
+fn sign_options() -> capability_sign::SignOptions<'static> {
+    capability_sign::SignOptions {
+        network: Network::MoneroMainnet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    }
+}
 
 fn hex_to_32(s: &str) -> [u8; 32] {
     let v: Vec<u8> = (0..s.len())
@@ -35,7 +52,7 @@ fn hex_to_32(s: &str) -> [u8; 32] {
 ///
 /// This test also verifies:
 /// 1. The XMR branch no longer returns ChainKindUnsupported
-/// 2. The entropy misuse guard (<16B rejected)
+/// 2. The capability helper rejects signing entropy that is not exactly 32 bytes
 /// 3. Determinism: signing twice with the same entropy produces byte-identical output
 /// 4. Output = an SIGNED_TX_PREFIX-encrypted blob that our own decrypt can read back
 /// 5. The decrypted result = a valid SignedTxSet (version 0, tx wire version 2, tx_key=ONE)
@@ -89,46 +106,48 @@ fn sign_xmr_business_end_to_end() {
     let encrypted_for_self = encrypt_unsigned_with_self_view(&plain_txset, &view_sec, &mut enc_rng);
 
     let entropy_full = [0x77u8; 32];
-    let entropy_short = [0x77u8; 8];
+    let entropy_short = [0x77u8; 31];
 
-    // ---- (a) misuse guard: short entropy is rejected outright (before any decryption? no — the guard fires on
-    //      the first purpose_rng call, i.e. after decryption. The short-payload fixture decrypts successfully first,
-    //      then the guard triggers during signing-RNG derivation. Either way it reports EntropyInjectionInvalid or
-    //      a data error — never ChainKindUnsupported / panic) ----
+    // ---- (a) capability entropy contract: the shared helper requires exactly
+    //      32 bytes for randomized XMR signing. A 31-byte root is rejected
+    //      after review/classification, before signing or any output is
+    //      written. ----
     let _ur = encode(UrTypeTag::XmrTxUnsigned, &encrypted_for_self).unwrap();
     let mut out1 = vec![0u8; 16384];
 
-    let r = sign_with_entropy(
+    let r = capability_sign::sign_with_options(
         SignInput::Seed { seed: &test_seed },
         UrTypeTag::XmrTxUnsigned,
         &encrypted_for_self,
         &entropy_short,
+        sign_options(),
         &mut out1,
     );
     let k = r.unwrap_err().kind;
-    assert!(
-        k == shlosilo::error::ShlosiloErrorKind::EntropyInjectionInvalid
-            || k == shlosilo::error::ShlosiloErrorKind::EncodingInvalidFormat,
-        "short entropy: unexpected {:?}",
-        k
+    assert_eq!(
+        k,
+        shlosilo::error::ShlosiloErrorKind::EntropyInjectionInvalid,
+        "31-byte signing entropy must violate the capability helper's exact-32-byte contract"
     );
 
     // ---- (b) determinism: legal entropy, two runs reach the same failure point / same output ----
     // The fixture plaintext ring doesn't belong to the test wallet → derive_input_from_source validation fails →
     // EncodingInvalidFormat. Two identical failures suffice (failure determinism).
     let mut out2 = vec![0u8; 16384];
-    let r1 = sign_with_entropy(
+    let r1 = capability_sign::sign_with_options(
         SignInput::Seed { seed: &test_seed },
         UrTypeTag::XmrTxUnsigned,
         &encrypted_for_self,
         &entropy_full,
+        sign_options(),
         &mut out1,
     );
-    let r2 = sign_with_entropy(
+    let r2 = capability_sign::sign_with_options(
         SignInput::Seed { seed: &test_seed },
         UrTypeTag::XmrTxUnsigned,
         &encrypted_for_self,
         &entropy_full,
+        sign_options(),
         &mut out2,
     );
     match (r1, r2) {

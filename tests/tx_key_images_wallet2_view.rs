@@ -28,6 +28,7 @@
 
 use rand_chacha::rand_core::SeedableRng as _;
 use shlosilo::business::sign::WalletKiRecord;
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::signed_txset::{
     decrypt_signed_txset, deserialize_signed_plain, encrypt_unsigned_txset, PendingTx,
     SignedTxSetPools, TxKeyImageEntry,
@@ -37,6 +38,11 @@ use shlosilo::chain::xmr::transaction::TransactionPrefix;
 use shlosilo::chain::xmr::unsigned_txset::{
     decrypt_unsigned_txset, TxDestinationEntry, TxSourceEntry,
 };
+use shlosilo::network::Network;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 const TX2_LAB_VIEW_SK: [u8; 32] = [
     0xdb, 0x93, 0xce, 0x63, 0x2d, 0x8d, 0x31, 0xe3, 0x1b, 0xd0, 0xb4, 0xec, 0xbd, 0xbd, 0xb8, 0x33,
@@ -176,7 +182,7 @@ fn fixture_gap_records() -> Vec<WalletKiRecord> {
 /// Drive the real sign path over the add-keys-stripped tx2 fixture and return
 /// the signed plaintext.
 fn sign_fixture_plain() -> Vec<u8> {
-    use shlosilo::business::sign::{sign_with_entropy_records, SignInput};
+    use shlosilo::business::sign::SignInput;
     use shlosilo::entropy::mnemonic::Mnemonic;
     use shlosilo::ur::ur_encode::UrTypeTag;
 
@@ -191,15 +197,23 @@ fn sign_fixture_plain() -> Vec<u8> {
             .expect("re-encrypt");
     let m = Mnemonic::from_entropy(&[0x22u8; 32]).expect("mnemonic");
     let mut out = vec![0u8; 65536];
-    let n = sign_with_entropy_records(
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        tail: TailView::CAKE,
+        ki_records: &fixture_gap_records(),
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let n = capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
         },
         UrTypeTag::XmrTxUnsigned,
         &patched,
-        &fixture_gap_records(),
         &[0x77u8; 32],
+        options,
         &mut out,
     )
     .expect("sign fixture");
@@ -209,8 +223,8 @@ fn sign_fixture_plain() -> Vec<u8> {
 
 /// The same fixture drive with an explicit wire-tail view (WP3): the canonical
 /// enum maps onto the dialect tails — Cake view by default.
-fn sign_fixture_plain_with_tail(tail: shlosilo::canonical::TailView) -> Vec<u8> {
-    use shlosilo::business::sign::{sign_with_entropy_ws_views, SignInput};
+fn sign_fixture_plain_with_tail(tail: TailView) -> Vec<u8> {
+    use shlosilo::business::sign::{carve_sign_ws, SignInput, SignWsLayout};
     use shlosilo::entropy::mnemonic::Mnemonic;
     use shlosilo::ur::ur_encode::UrTypeTag;
 
@@ -225,17 +239,27 @@ fn sign_fixture_plain_with_tail(tail: shlosilo::canonical::TailView) -> Vec<u8> 
             .expect("re-encrypt");
     let m = Mnemonic::from_entropy(&[0x22u8; 32]).expect("mnemonic");
     let mut out = vec![0u8; 65536];
-    let n = sign_with_entropy_ws_views(
+    let records = fixture_gap_records();
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
         tail,
+        ki_records: &records,
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let mut backing = vec![0u8; SignWsLayout::compute().total];
+    let mut ws = carve_sign_ws(&mut backing).expect("carve sign workspace");
+    let n = capability_sign::sign_with_workspace(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
         },
         UrTypeTag::XmrTxUnsigned,
         &patched,
-        &fixture_gap_records(),
         &[0x77u8; 32],
-        None,
+        options,
+        &mut ws,
         None,
         &mut out,
     )

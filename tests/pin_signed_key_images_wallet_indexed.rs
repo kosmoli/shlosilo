@@ -33,8 +33,14 @@
 
 use rand_chacha::rand_core::SeedableRng as _;
 use shlosilo::business::sign::WalletKiRecord;
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::signed_txset::{decrypt_signed_txset, encrypt_unsigned_txset};
 use shlosilo::chain::xmr::unsigned_txset::decrypt_unsigned_txset;
+use shlosilo::network::Network;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 const TX2_LAB_VIEW_SK: [u8; 32] = [
     0xdb, 0x93, 0xce, 0x63, 0x2d, 0x8d, 0x31, 0xe3, 0x1b, 0xd0, 0xb4, 0xec, 0xbd, 0xbd, 0xb8, 0x33,
@@ -153,7 +159,6 @@ fn ptx_key_image_from_str_field(plain: &[u8]) -> [u8; 32] {
 fn sign_stripped_fixture(
     ki_records: &[WalletKiRecord],
 ) -> Result<(Vec<u8>, Vec<[u8; 32]>), shlosilo::error::ShlosiloError> {
-    use shlosilo::business::sign::sign_with_entropy_records;
     use shlosilo::entropy::mnemonic::Mnemonic;
     use shlosilo::ur::ur_encode::UrTypeTag;
 
@@ -167,15 +172,23 @@ fn sign_stripped_fixture(
             .expect("re-encrypt");
     let m = Mnemonic::from_entropy(&[0x22u8; 32]).expect("mnemonic");
     let mut out = vec![0u8; 65536];
-    let n = sign_with_entropy_records(
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        tail: TailView::CAKE,
+        ki_records,
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let n = capability_sign::sign_with_options(
         shlosilo::business::sign::SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
         },
         UrTypeTag::XmrTxUnsigned,
         &patched,
-        ki_records,
         &[0x77u8; 32],
+        options,
         &mut out,
     )?;
     let plain = decrypt_signed_txset(&out[..n], &TX2_LAB_VIEW_SK).expect("decrypt signed");
@@ -333,7 +346,7 @@ fn gap_without_records_refuses() {
 /// import a shifted key image into the phone wallet.
 #[test]
 fn refuse_on_record_source_mismatch() {
-    use shlosilo::business::sign::{sign_with_entropy_records, SignInput};
+    use shlosilo::business::sign::SignInput;
     use shlosilo::entropy::mnemonic::Mnemonic;
     use shlosilo::ur::ur_encode::UrTypeTag;
 
@@ -355,15 +368,23 @@ fn refuse_on_record_source_mismatch() {
             .expect("re-encrypt");
     let m = Mnemonic::from_entropy(&[0x22u8; 32]).expect("mnemonic");
     let mut out = vec![0u8; 65536];
-    let err = sign_with_entropy_records(
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        tail: TailView::CAKE,
+        ki_records: &records,
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let err = capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
         },
         UrTypeTag::XmrTxUnsigned,
         &patched,
-        &records,
         &[0x77u8; 32],
+        options,
         &mut out,
     )
     .expect_err("mismatched record at the selected index must refuse");

@@ -14,7 +14,8 @@
 #![cfg(feature = "alloc-fallback")]
 
 use rand_chacha::rand_core::SeedableRng;
-use shlosilo::business::sign::{sign_with_entropy, SignInput};
+use shlosilo::business::sign::SignInput;
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::signed_txset::encrypt_unsigned_txset;
 use shlosilo::chain::xmr::transaction::bytes_to_monerod_scalar;
 use shlosilo::chain::xmr::unsigned_txset::{
@@ -23,8 +24,24 @@ use shlosilo::chain::xmr::unsigned_txset::{
 };
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::entropy::mnemonic::{Mnemonic, WordCount};
+use shlosilo::network::Network;
 use shlosilo::types::SecretBytes;
 use shlosilo::ur::ur_encode::{encode, UrTypeTag, UR_PAYLOAD_MAX_LEN};
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
+fn sign_options() -> capability_sign::SignOptions<'static> {
+    capability_sign::SignOptions {
+        network: Network::MoneroMainnet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    }
+}
 
 /// kept in sync with the forgebox-helloworld smoke `idx12` (entropy 0x11×16, a valid 12-word mnemonic).
 const SMOKE_IDX12: [u16; 12] = [
@@ -217,11 +234,12 @@ fn idx12_xmr_ur_signs_and_fits_single_fragment() {
 
     let entropy = [0x77u8; 32];
     let mut out = vec![0u8; 16384];
-    let n = sign_with_entropy(
+    let n = capability_sign::sign_with_options(
         SignInput::Seed { seed: &seed },
         UrTypeTag::XmrTxUnsigned,
         &encrypted,
         &entropy,
+        sign_options(),
         &mut out,
     )
     .expect("sign idx12 xmr");
@@ -252,11 +270,12 @@ fn dice_xmr_ur_for_production_path() {
     // Sanity: the dice wallet must be able to sign its own fixture.
     let entropy = [0x77u8; 32];
     let mut out = vec![0u8; 16384];
-    let n = sign_with_entropy(
+    let n = capability_sign::sign_with_options(
         SignInput::Seed { seed: &seed },
         UrTypeTag::XmrTxUnsigned,
         &encrypted,
         &entropy,
+        sign_options(),
         &mut out,
     )
     .expect("sign dice xmr");
@@ -333,11 +352,12 @@ fn xmr_sign_does_not_leak_generator_tables() {
     let mut out = vec![0u8; 16384];
 
     let mut sign_once = || -> usize {
-        sign_with_entropy(
+        capability_sign::sign_with_options(
             SignInput::Seed { seed: &seed },
             UrTypeTag::XmrTxUnsigned,
             &encrypted,
             &entropy,
+            sign_options(),
             &mut out,
         )
         .expect("sign")

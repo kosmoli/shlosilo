@@ -11,10 +11,16 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::unsigned_txset::{
     decrypt_unsigned_txset, deserialize_unsigned_tx, UnsignedTxPools,
 };
+use shlosilo::network::Network;
 use shlosilo::ur::ur_multipart::UrMultipartDecoder;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 const TEST2_VIEW_SK: [u8; 32] = [
     0x8d, 0xea, 0xed, 0xf1, 0x13, 0x7e, 0x24, 0xb9, 0xed, 0x25, 0x38, 0xae, 0x99, 0x53, 0x2f, 0x0f,
@@ -148,9 +154,7 @@ const FRESH_ENTROPY: [u8; 32] = [
 #[test]
 #[ignore]
 fn sign_e_case_request() {
-    use shlosilo::business::sign::{
-        sign_with_entropy_records, wallet_fingerprint, SignInput, WalletKiRecord,
-    };
+    use shlosilo::business::sign::{wallet_fingerprint, SignInput, WalletKiRecord};
     use shlosilo::entropy::mnemonic::Mnemonic;
     use shlosilo::ur::ur_encode::UrTypeTag;
 
@@ -253,15 +257,25 @@ fn sign_e_case_request() {
 
     let m = Mnemonic::from_entropy(&TEST2_ENTROPY).expect("mnemonic");
     let mut sbuf = vec![0u8; 32768];
-    match sign_with_entropy_records(
+    // The captured E-case uses the public TEST2 mainnet wallet; keep that
+    // provenance explicit because XMR payloads do not encode a network.
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroMainnet,
+        tail: TailView::CAKE,
+        ki_records: &records,
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    match capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
         },
         UrTypeTag::XmrTxUnsigned,
         &container,
-        &records,
         &FRESH_ENTROPY,
+        options,
         &mut sbuf,
     ) {
         Ok(nn) => {

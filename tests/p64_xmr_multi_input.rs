@@ -26,10 +26,27 @@
 
 use shlosilo::address::xmr::encode;
 use shlosilo::business::restore_seed::restore_seed;
+use shlosilo::canonical::TailView;
 use shlosilo::curve_primitive::ed25519::{point_to_compressed, scalar_to_bytes};
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::network::Network;
+use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
+fn sign_options() -> capability_sign::SignOptions<'static> {
+    capability_sign::SignOptions {
+        network: Network::MoneroMainnet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    }
+}
 
 /// Fixture generated from the real wallet (2-input unsigned txset).
 const FIXTURE: &[u8] = include_bytes!("fixtures/unsigned_txset_2in.bin");
@@ -256,8 +273,7 @@ fn encode_ur_frames() {
 #[test]
 #[ignore = "host A/B reference (task 4 device comparison)"]
 fn sign_with_fixed_entropy_for_ab() {
-    use shlosilo::business::sign::{sign_with_entropy, SignInput};
-    use shlosilo::ur::ur_encode::UrTypeTag;
+    use shlosilo::business::sign::SignInput;
 
     let entropy_hex =
         std::env::var("P64_ENTROPY_HEX").expect("set P64_ENTROPY_HEX (32 bytes = 24 words)");
@@ -272,7 +288,7 @@ fn sign_with_fixed_entropy_for_ab() {
 
     let enc = fixture_bytes();
     let mut out = vec![0u8; 16384];
-    let n = sign_with_entropy(
+    let n = capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
@@ -280,6 +296,7 @@ fn sign_with_fixed_entropy_for_ab() {
         UrTypeTag::XmrTxUnsigned,
         &enc,
         &fixed_entropy,
+        sign_options(),
         &mut out,
     )
     .expect("sign with fixed entropy");

@@ -26,12 +26,19 @@ use curve25519_dalek::scalar::Scalar;
 use monero_ed25519::Commitment as MonCommitment;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::chain::xmr::tx_signer::sign_tx_from_construction_with_rngs;
 use shlosilo::chain::xmr::unsigned_txset::{
     MultisigKLRki, OutputEntry, RctConfig, TxConstructionData, TxDestinationEntry, TxSourceEntry,
 };
+use shlosilo::network::Network;
 use shlosilo::types::{SecretBytes, SliceVec};
+use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 fn point(sk: &[u8; 32]) -> [u8; 32] {
     (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*sk))
@@ -494,7 +501,7 @@ fn dump_signed_container_plain() {
 /// Sign a REAL wallet2 `unsigned_monero_tx` fixture on the host and dump both
 /// the raw tx (for monerod send_raw_transaction) and the encrypted signed
 /// container (for wallet-cli submit_transfer), byte-identical to the device
-/// output path (business::sign::sign_with_entropy).
+/// output path (the public capability signing helper).
 ///
 /// Run:
 ///   P64_FIXTURE_PATH=<unsigned_monero_tx> \
@@ -505,10 +512,9 @@ fn dump_signed_container_plain() {
 #[test]
 #[ignore = "host tool: real fixture → raw tx + signed container for the wallet2 gold compare"]
 fn sign_real_fixture_for_wallet2_compare() {
-    use shlosilo::business::sign::{sign_with_entropy, SignInput};
+    use shlosilo::business::sign::SignInput;
     use shlosilo::chain::xmr::unsigned_txset::{decrypt_unsigned_txset, deserialize_unsigned_tx};
     use shlosilo::entropy::mnemonic::Mnemonic;
-    use shlosilo::ur::ur_encode::UrTypeTag;
 
     fn env_hex(name: &str) -> Option<[u8; 32]> {
         let s = std::env::var(name).ok()?;
@@ -623,7 +629,15 @@ fn sign_real_fixture_for_wallet2_compare() {
         );
     }
     let mut out = vec![0u8; 65536];
-    let n = sign_with_entropy(
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        tail: TailView::CAKE,
+        ki_records: &[],
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let n = capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
@@ -631,6 +645,7 @@ fn sign_real_fixture_for_wallet2_compare() {
         UrTypeTag::XmrTxUnsigned,
         &enc,
         &[0x77u8; 32],
+        options,
         &mut out,
     )
     .expect("business sign");

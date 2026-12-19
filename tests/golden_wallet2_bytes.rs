@@ -59,6 +59,7 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::key_image_export::{
     decrypt_export_payload, generate_key_image_export, KEY_IMAGE_EXPORT_MAGIC, OUTPUT_EXPORT_MAGIC,
 };
@@ -71,6 +72,12 @@ use shlosilo::chain::xmr::unsigned_txset::{
     decrypt_unsigned_txset, deserialize_unsigned_tx, serialize_unsigned_tx, TxConstructionData,
     TxDestinationEntry, TxSourceEntry, UnsignedTxPools,
 };
+use shlosilo::network::Network;
+use shlosilo::ur::ur_encode::UrTypeTag;
+
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
 
 // ---------------------------------------------------------------------------
 // Fixture keys (all previously public in this repo's test sources; the
@@ -649,7 +656,7 @@ fn golden_key_image_wire_parse_reserialize_identity() {
 // ---------------------------------------------------------------------------
 
 /// Sign an unsigned container through the product path
-/// (`business::sign::sign_with_entropy`, device-identical) with the wallet
+/// (`capability_sign::sign_with_options`, device-identical) with the wallet
 /// seed from 32B BIP-39 entropy and the fixed signer entropy that produced
 /// every archived A/B golden (device `xmrseed` = 0x77x32). Fully
 /// deterministic: the A/B runs (device vs host byte-identical,
@@ -676,21 +683,29 @@ fn sign_with_fixed_entropy_records(
     container: &[u8],
     wallet_entropy: &[u8; 32],
     ki_records: &[shlosilo::business::sign::WalletKiRecord],
+    network: Network,
 ) -> Vec<u8> {
-    use shlosilo::business::sign::{sign_with_entropy_records, SignInput};
+    use shlosilo::business::sign::SignInput;
     use shlosilo::entropy::mnemonic::Mnemonic;
-    use shlosilo::ur::ur_encode::UrTypeTag;
     let m = Mnemonic::from_entropy(wallet_entropy).expect("mnemonic from wallet entropy");
     let mut out = vec![0u8; 65536];
-    let n = sign_with_entropy_records(
+    let options = capability_sign::SignOptions {
+        network,
+        tail: TailView::CAKE,
+        ki_records,
+        session_id: capability_sign::DEFAULT_SESSION_ID,
+        attempt_nonce: 0,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let n = capability_sign::sign_with_options(
         SignInput::Mnemonic {
             mnemonic: m,
             passphrase: b"",
         },
         UrTypeTag::XmrTxUnsigned,
         container,
-        ki_records,
         &FIXED_SIGN_ENTROPY,
+        options,
         &mut out,
     )
     .expect("sign with records must succeed");
@@ -761,7 +776,8 @@ fn golden_resign_dev_1in_fresh_matches_signed_gold() {
             out_pub: [i as u8; 32],
         })
         .collect();
-    let out = sign_with_fixed_entropy_records(enc, &DEV_WALLET_ENTROPY, &records);
+    let out =
+        sign_with_fixed_entropy_records(enc, &DEV_WALLET_ENTROPY, &records, Network::MoneroMainnet);
     let ours_plain = decrypt_signed_txset(&out, &DEV_VIEW_SK).expect("decrypt our re-sign");
     assert_eq!(
         &ours_plain[..78],
@@ -803,7 +819,8 @@ fn dump_ours_signed_dev_1in_fresh_rngctx_gold() {
             out_pub: [i as u8; 32],
         })
         .collect();
-    let out = sign_with_fixed_entropy_records(enc, &DEV_WALLET_ENTROPY, &records);
+    let out =
+        sign_with_fixed_entropy_records(enc, &DEV_WALLET_ENTROPY, &records, Network::MoneroMainnet);
     std::fs::write("tests/fixtures/ours_signed_dev_1in_fresh_rngctx.bin", &out)
         .expect("write current DEV gold");
     println!(
@@ -845,7 +862,12 @@ fn golden_resign_fa_matches_archived_our_container() {
             out_pub: [i as u8; 32],
         })
         .collect();
-    let out = sign_with_fixed_entropy_records(enc, &LAB_WALLET_ENTROPY, &records);
+    let out = sign_with_fixed_entropy_records(
+        enc,
+        &LAB_WALLET_ENTROPY,
+        &records,
+        Network::MoneroStagenet,
+    );
     assert_eq!(
         &out[..],
         gold,
@@ -874,7 +896,12 @@ fn dump_ours_signed_fa_gold() {
             out_pub: [i as u8; 32],
         })
         .collect();
-    let out = sign_with_fixed_entropy_records(enc, &LAB_WALLET_ENTROPY, &records);
+    let out = sign_with_fixed_entropy_records(
+        enc,
+        &LAB_WALLET_ENTROPY,
+        &records,
+        Network::MoneroStagenet,
+    );
     std::fs::write("tests/fixtures/ours_signed_fa.bin", &out).expect("write gold");
     println!(
         "regenerated tests/fixtures/ours_signed_fa.bin ({} bytes)",
@@ -889,7 +916,7 @@ fn dump_ours_signed_fa_gold() {
 /// where wallet2's output echoes one (the historical "ours: no payment id"
 /// divergence vs wallet2). Pin: parse the unsigned
 /// fixture with the product parser, sign through the product path
-/// (`business::sign::sign_with_entropy`, device-identical) under the fixed
+/// (`capability_sign::sign_with_options`, device-identical) under the fixed
 /// entropy, and require the parsed `extra` payload to appear verbatim in the
 /// signed plaintext — exactly once, since our signer's own tx extra embeds a
 /// different tx pub key / payment-id echo and cannot collide with the
@@ -950,7 +977,12 @@ fn golden_sign_path_embeds_construction_data_extra() {
             out_pub: [i as u8; 32],
         })
         .collect();
-    let out = sign_with_fixed_entropy_records(enc, &LAB_WALLET_ENTROPY, &records);
+    let out = sign_with_fixed_entropy_records(
+        enc,
+        &LAB_WALLET_ENTROPY,
+        &records,
+        Network::MoneroStagenet,
+    );
     let signed_plain = decrypt_signed_txset(&out, &LAB_VIEW_SK).expect("decrypt our signed output");
     let (extra, out_keys) = signed_plain_extra_and_outputs(&signed_plain);
 

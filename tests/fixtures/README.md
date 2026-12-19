@@ -139,7 +139,7 @@
 
 - **来源**: 真实 Cake Wallet 构造的 unsigned 容器（tx2 案：add-keys funding tx 的 change
   input；2026-10-17 归档，d0cd00c 取证探针同批）
-- **网络**: Monero mainnet
+- **网络**: Monero stagenet (reproduction of the mainnet tx2 shape)
 - **大小**: 2,068 bytes
 - **SHA-256**: `5a20f5288bd024d0150518dc30ea94b416b4a252b0d9f1731da517e1c212aa1a`
 - **用途**: `tests/tx2_whitebox_tools.rs` 两个 CI pin 的唯一输入——
@@ -231,7 +231,7 @@
 
 - **来源**: `signed_rt/fa/ours_signed.bin` 一脉的我方产出，当前由
   `golden_wallet2_bytes::dump_ours_signed_fa_gold` 同产品签名径生成
-  （`business::sign::sign_with_entropy_records`，wallet 熵 `[0x22;32]`、签名固定熵
+  （`capability_sign::sign_with_options`，wallet 熵 `[0x22;32]`、签名固定熵
   `0x77×32`、0..8 gap records）。**2026-12-17 重生成**：#125 RNG-context 安全修复让
   TxKey/BP+/CLSAG 流绑定完整 canonical construction digest，signed bytes 有意改变，
   旧 full-byte gold 对当前确定性已失效。归档前工作树实际旧件为 4,078 B、sha256
