@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Enforce the Phase 2 handle-backed RNG C-ABI surface.
+"""Enforce the Phase 2 handle-backed RNG Rust/C-ABI surface.
 
 The production signing/review/pairing surface must be handle-backed. This gate
 checks real Rust exports, C declarations, keep-table references, and linked
-artifacts; comments and historical prose are not surface evidence.
+artifacts; comments and historical prose are not surface evidence. The optional
+external compile probe checks the same Rust contract from a downstream crate.
 """
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -54,6 +60,82 @@ REQUIRED_BASE = {
     "shlosilo_pairing_attempt_id_ffi",
 }
 REQUIRED = REQUIRED_BASE | XMR_ONLY
+
+# Safe-Rust production surface frozen by Task 2.6. These names may remain only
+# behind private/crate-internal visibility or an exact test-only cfg(test).
+RAW_RUST_NAMES = frozenset(
+    {
+        "sign",
+        "sign_reviewed",
+        "sign_reviewed_ws_views",
+        "sign_reviewed_ws",
+        "sign_with_entropy",
+        "sign_with_entropy_records",
+        "sign_with_entropy_ws",
+        "sign_with_entropy_ws_views",
+        "sign_with_network",
+        "check_network",
+        "process_output_export",
+        "process_output_export_with_records",
+        "process_output_export_session",
+        "purpose_rng",
+        "RngPurpose",
+    }
+)
+ALLOWED_PUBLIC_RUST_NAMES = frozenset(
+    {
+        "sign_prepared",
+        "review_and_classify",
+        "preflight",
+        "SigningRequestContext",
+        "SignInput",
+        "WalletKiRecord",
+        "SignWs",
+        "SignWsLayout",
+        "carve_sign_ws",
+        "process_output_export_with_entropy",
+        "process_output_export_with_entropy_keys",
+        "PairingWs",
+        "pairing_ws_len",
+        "carve_pairing_ws",
+        "OutputExportOutcome",
+        "PairingEntropyError",
+        "REQUEST_MAGIC",
+        "export_encrypt_rng",
+        "ENTROPY_MIN_LEN",
+        "wallet_fingerprint",
+        "wallet_fingerprint_from_seed",
+        "verify_reviewed",
+    }
+)
+RUST_SURFACE_FILES = (
+    "forms/business/sign.rs",
+    "forms/business/xmr_pairing.rs",
+    "forms/chain/xmr/signing_rng.rs",
+    "forms/business/mod.rs",
+    "forms/lib.rs",
+)
+RAW_RUST_PROBE_PATHS = {
+    "sign": "shlosilo::business::sign::sign",
+    "sign_reviewed": "shlosilo::business::sign::sign_reviewed",
+    "sign_reviewed_ws_views": "shlosilo::business::sign::sign_reviewed_ws_views",
+    "sign_reviewed_ws": "shlosilo::business::sign::sign_reviewed_ws",
+    "sign_with_entropy": "shlosilo::business::sign::sign_with_entropy",
+    "sign_with_entropy_records": "shlosilo::business::sign::sign_with_entropy_records",
+    "sign_with_entropy_ws": "shlosilo::business::sign::sign_with_entropy_ws",
+    "sign_with_entropy_ws_views": "shlosilo::business::sign::sign_with_entropy_ws_views",
+    "sign_with_network": "shlosilo::business::sign::sign_with_network",
+    "check_network": "shlosilo::business::sign::check_network",
+    "process_output_export": "shlosilo::business::xmr_pairing::process_output_export",
+    "process_output_export_with_records": (
+        "shlosilo::business::xmr_pairing::process_output_export_with_records"
+    ),
+    "process_output_export_session": (
+        "shlosilo::business::xmr_pairing::process_output_export_session"
+    ),
+    "purpose_rng": "shlosilo::chain::xmr::signing_rng::purpose_rng",
+    "RngPurpose": "shlosilo::chain::xmr::signing_rng::RngPurpose",
+}
 
 EXPECTED_CABI_VERSION = (0, 9, 0)
 EXPECTED_CABI_VERSION_STRING = "v0.9.0\\0"
@@ -253,9 +335,342 @@ def check_cabi_version(
     return errors
 
 
+class _UseTreeParser:
+    """Small Rust use-tree parser for public re-export leaves and globs."""
+
+    TOKEN_RE = re.compile(
+        r"::|r#[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*|[{}*,]"
+    )
+
+    def __init__(self, text: str):
+        self.tokens = self.TOKEN_RE.findall(text)
+        self.index = 0
+
+    def parse(self) -> list[tuple[str, tuple[str, ...], str | None]]:
+        items = self._tree(())
+        if self.index != len(self.tokens):
+            raise ValueError(f"unparsed use-tree tokens: {self.tokens[self.index:]}")
+        return items
+
+    def _peek(self) -> str | None:
+        if self.index >= len(self.tokens):
+            return None
+        return self.tokens[self.index]
+
+    def _take(self) -> str:
+        token = self._peek()
+        if token is None:
+            raise ValueError("unexpected end of use tree")
+        self.index += 1
+        return token
+
+    @staticmethod
+    def _segment(token: str) -> str:
+        return token[2:] if token.startswith("r#") else token
+
+    def _tree(
+        self, prefix: tuple[str, ...]
+    ) -> list[tuple[str, tuple[str, ...], str | None]]:
+        if self._peek() == "{":
+            return self._list(prefix)
+
+        path = list(prefix)
+        if self._peek() == "::":
+            self._take()
+        while self._peek() is not None:
+            token = self._take()
+            path.append(self._segment(token))
+            if self._peek() == "::":
+                self._take()
+                if self._peek() == "{":
+                    return self._list(tuple(path))
+                if self._peek() == "*":
+                    self._take()
+                    return [("glob", tuple(path), None)]
+                continue
+            break
+
+        if self._peek() == "as":
+            self._take()
+            alias = self._segment(self._take())
+            return [("leaf", tuple(path), alias)]
+        if self._peek() == "*":
+            self._take()
+            return [("glob", tuple(path), None)]
+        return [("leaf", tuple(path), None)]
+
+    def _list(
+        self, prefix: tuple[str, ...]
+    ) -> list[tuple[str, tuple[str, ...], str | None]]:
+        if self._take() != "{":
+            raise ValueError("expected use-tree '{'")
+        items: list[tuple[str, tuple[str, ...], str | None]] = []
+        while self._peek() not in (None, "}"):
+            items.extend(self._tree(prefix))
+            if self._peek() == ",":
+                self._take()
+                continue
+            if self._peek() != "}":
+                raise ValueError("expected ',' or '}' in use tree")
+        if self._take() != "}":
+            raise ValueError("unterminated use tree")
+        return items
+
+
+def _attributes_before(code: str, item_start: int) -> list[str]:
+    """Return contiguous outer attributes immediately before an item."""
+    attributes: list[str] = []
+    cursor = item_start
+    while True:
+        while cursor > 0 and code[cursor - 1].isspace():
+            cursor -= 1
+        if cursor == 0 or code[cursor - 1] != "]":
+            break
+        depth = 1
+        start = cursor - 2
+        while start >= 0 and depth:
+            if code[start] == "]":
+                depth += 1
+            elif code[start] == "[":
+                depth -= 1
+            start -= 1
+        if depth:
+            break
+        attributes.append(code[start:cursor])
+        cursor = start
+    attributes.reverse()
+    return attributes
+
+
+def _exact_test_only(attributes: list[str]) -> bool:
+    cfg_attributes = [
+        attribute
+        for attribute in attributes
+        if re.match(r"^#\[\s*cfg\s*\(", attribute)
+    ]
+    return len(cfg_attributes) == 1 and re.sub(
+        r"\s+", "", cfg_attributes[0]
+    ) == "#[cfg(test)]"
+
+
+def _display_use_path(path: tuple[str, ...]) -> str:
+    parts = [part for part in path if part not in {"", "crate", "self", "super"}]
+    return "::".join(parts)
+
+
+@dataclass(frozen=True)
+class RustSurfaceViolation:
+    path: str
+    line: int
+    kind: str
+    name: str
+
+
+def scan_rust_public_surface(
+    text: str, path: str = "<fixture>"
+) -> list[RustSurfaceViolation]:
+    """Find public raw Rust definitions/re-exports after full-file masking."""
+    code = gen_ffi_keep.mask_comments_and_strings(
+        text, mask_strings=True, rust=True
+    )
+    raw_names = "|".join(re.escape(name) for name in sorted(RAW_RUST_NAMES))
+    definition_patterns = (
+        (
+            "public fn",
+            re.compile(
+                rf"(?<![A-Za-z0-9_])pub\s+"
+                rf"(?:(?:unsafe|const|async|extern)\s+)*fn\s+"
+                rf"(?:r#)?({raw_names})\b"
+            ),
+        ),
+        (
+            "public enum",
+            re.compile(
+                rf"(?<![A-Za-z0-9_])pub\s+enum\s+"
+                rf"(?:r#)?({raw_names})\b"
+            ),
+        ),
+    )
+    found: list[tuple[int, str, str]] = []
+    for kind, pattern in definition_patterns:
+        for match in pattern.finditer(code):
+            if _exact_test_only(_attributes_before(code, match.start())):
+                continue
+            line = code.count("\n", 0, match.start()) + 1
+            found.append((line, kind, match.group(1)))
+
+    public_use = re.compile(r"(?<![A-Za-z0-9_])pub\s+use\b")
+    raw_glob_modules = (
+        "business::sign",
+        "business::xmr_pairing",
+        "chain::xmr::signing_rng",
+    )
+    for match in public_use.finditer(code):
+        if _exact_test_only(_attributes_before(code, match.start())):
+            continue
+        end = code.find(";", match.end())
+        if end < 0:
+            raise ValueError(f"{path}: unterminated public use statement")
+        try:
+            items = _UseTreeParser(code[match.end() : end]).parse()
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
+        line = code.count("\n", 0, match.start()) + 1
+        for item_kind, use_path, alias in items:
+            if item_kind == "glob":
+                display = _display_use_path(use_path)
+                if any(
+                    display == module or display.endswith("::" + module)
+                    for module in raw_glob_modules
+                ):
+                    found.append((line, "public glob re-export", display))
+                continue
+            imported = use_path[-1] if use_path else ""
+            exported = alias or imported
+            for name in sorted({imported, exported} & RAW_RUST_NAMES):
+                found.append((line, "public re-export", name))
+
+    return [
+        RustSurfaceViolation(path=path, line=line, kind=kind, name=name)
+        for line, kind, name in sorted(found, key=lambda item: (item[0], item[1], item[2]))
+    ]
+
+
+def rust_surface_errors(repo: Path = REPO) -> list[str]:
+    errors: list[str] = []
+    for relative in RUST_SURFACE_FILES:
+        path = repo / relative
+        for item in scan_rust_public_surface(read_text(path), relative):
+            errors.append(
+                f"rust-production-surface:{item.path}:{item.line}: "
+                f"{item.kind}: {item.name}"
+            )
+    return errors
+
+
+def _rust_surface_self_test() -> None:
+    """Exercise the production Rust surface parser with spoof and cfg controls."""
+    assert RAW_RUST_NAMES.isdisjoint(ALLOWED_PUBLIC_RUST_NAMES)
+
+    def hits(source: str) -> list[tuple[str, str]]:
+        return [
+            (item.kind, item.name)
+            for item in scan_rust_public_surface(source, "fixture.rs")
+        ]
+
+    clean = "\n".join(
+        [
+            "fn sign() {}",
+            "pub(super) fn sign_reviewed() {}",
+            "pub(in crate::business) fn sign_reviewed_ws() {}",
+            "pub(crate) fn check_network() {}",
+            "pub(crate) enum RngPurpose { TxKey }",
+        ]
+    )
+    assert hits(clean) == [], hits(clean)
+
+    assert hits("pub fn sign() {}") == [("public fn", "sign")]
+    assert hits("pub unsafe extern \"C\" fn sign_with_entropy() {}") == [
+        ("public fn", "sign_with_entropy")
+    ]
+    assert hits("pub enum RngPurpose { TxKey }") == [("public enum", "RngPurpose")]
+
+    reexport = "\n".join(
+        [
+            "pub use crate::business::sign::{sign, sign_reviewed as reviewed};",
+            "pub use crate::business::xmr_pairing::process_output_export_session;",
+            "pub use crate::chain::xmr::signing_rng::RngPurpose as Purpose;",
+        ]
+    )
+    assert hits(reexport) == [
+        ("public re-export", "sign"),
+        ("public re-export", "sign_reviewed"),
+        ("public re-export", "process_output_export_session"),
+        ("public re-export", "RngPurpose"),
+    ], hits(reexport)
+    assert hits("pub use crate::business::sign::*;") == [
+        ("public glob re-export", "business::sign")
+    ]
+
+    comment_spoof = "\n".join(
+        [
+            "// pub fn sign() {}",
+            "/* outer /* inner */ pub enum RngPurpose { TxKey } */",
+            "fn sign_reviewed() {}",
+        ]
+    )
+    assert hits(comment_spoof) == [], hits(comment_spoof)
+
+    string_spoof = "\n".join(
+        [
+            'const NORMAL: &str = "pub fn sign() {}";',
+            'const RAW: &str = r#"',
+            "pub use crate::business::sign::sign;",
+            'pub enum RngPurpose { TxKey }',
+            '"#;',
+            "pub fn sign_reviewed() {}",
+        ]
+    )
+    assert hits(string_spoof) == [("public fn", "sign_reviewed")], hits(string_spoof)
+
+    feature_gated = "\n".join(
+        [
+            '#[cfg(feature = "chain-xmr")]',
+            "pub fn sign_with_entropy_ws_views() {}",
+        ]
+    )
+    assert hits(feature_gated) == [
+        ("public fn", "sign_with_entropy_ws_views")
+    ], hits(feature_gated)
+
+    test_only = "\n".join(
+        [
+            "#[cfg(test)]",
+            "pub fn sign() {}",
+            "#[allow(dead_code)]",
+            "#[cfg(test)]",
+            "pub enum RngPurpose { TxKey }",
+        ]
+    )
+    assert hits(test_only) == [], hits(test_only)
+    assert hits('#[cfg(any(test, feature = "chain-xmr"))]\npub fn sign() {}') == [
+        ("public fn", "sign")
+    ]
+
+    sanctioned = "\n".join(
+        [
+            "pub use crate::types::sign_input::SignInput;",
+            "pub fn sign_prepared() {}",
+            "pub fn review_and_classify() {}",
+            "pub fn preflight() {}",
+            "pub struct SigningRequestContext;",
+            "pub enum SignInput { Seed }",
+            "pub struct WalletKiRecord;",
+            "pub struct SignWs;",
+            "pub struct SignWsLayout;",
+            "pub fn carve_sign_ws() {}",
+            "pub fn process_output_export_with_entropy() {}",
+            "pub fn process_output_export_with_entropy_keys() {}",
+            "pub struct PairingWs;",
+            "pub fn pairing_ws_len() {}",
+            "pub fn carve_pairing_ws() {}",
+            "pub enum OutputExportOutcome { Done }",
+            "pub enum PairingEntropyError { Failed }",
+            "pub const REQUEST_MAGIC: &[u8] = &[];",
+            "pub fn export_encrypt_rng() {}",
+            "pub const ENTROPY_MIN_LEN: usize = 16;",
+            "pub fn wallet_fingerprint() {}",
+            "pub fn wallet_fingerprint_from_seed() {}",
+            "pub fn verify_reviewed() {}",
+        ]
+    )
+    assert hits(sanctioned) == [], hits(sanctioned)
+
+
 def self_test() -> int:
     """Prove each extractor and both rejection directions before trusting it."""
     try:
+        _rust_surface_self_test()
         with tempfile.TemporaryDirectory(prefix="rng-surface-selftest-") as tmp:
             root = Path(tmp)
             (root / "lib.rs").write_text(
@@ -491,6 +906,242 @@ def self_test() -> int:
     return 0
 
 
+CAPABILITY_PROBE_IMPORTS = """#![allow(unused_imports)]
+use shlosilo::SignInput as RootSignInput;
+use shlosilo::business::review_binding::verify_reviewed;
+use shlosilo::business::sign::{
+    carve_sign_ws, preflight, review_and_classify, sign_prepared, SigningRequestContext,
+    SignInput, SignWs, SignWsLayout, WalletKiRecord, wallet_fingerprint,
+    wallet_fingerprint_from_seed,
+};
+use shlosilo::business::xmr_pairing::{
+    carve_pairing_ws, pairing_ws_len, OutputExportOutcome, PairingEntropyError, PairingWs,
+    process_output_export_with_entropy, process_output_export_with_entropy_keys, REQUEST_MAGIC,
+};
+use shlosilo::chain::xmr::signing_rng::{export_encrypt_rng, ENTROPY_MIN_LEN};
+"""
+
+
+def _probe_manifest(repo: Path) -> str:
+    root_manifest = tomllib.loads(read_text(repo / "Cargo.toml"))
+    patches = root_manifest.get("patch", {}).get("crates-io", {})
+    lines = [
+        "[package]",
+        'name = "shlosilo-rng-surface-probe"',
+        'version = "0.0.0"',
+        'edition = "2021"',
+        "",
+        "[workspace]",
+        "",
+        "[dependencies]",
+        f"shlosilo = {{ path = {json.dumps(str(repo.resolve()))} }}",
+        "",
+        "[patch.crates-io]",
+    ]
+    for name, specification in sorted(patches.items()):
+        path = specification.get("path")
+        if path is None:
+            raise RuntimeError(f"probe cannot mirror non-path patch {name}")
+        lines.append(
+            f"{json.dumps(name)} = {{ path = {json.dumps(str((repo / path).resolve()))} }}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _write_probe_command_log(
+    path: Path, command: list[str], cwd: Path, result: subprocess.CompletedProcess[str]
+) -> None:
+    path.write_text(
+        "\n".join(
+            [
+                f"cwd={cwd}",
+                f"command={' '.join(command)}",
+                f"rc={result.returncode}",
+                "--- stdout ---",
+                result.stdout,
+                "--- stderr ---",
+                result.stderr,
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+def run_compile_probe(probe_dir: Path) -> bool:
+    """Compile capability imports and require every raw import to fail."""
+    repo = REPO.resolve()
+    probe_dir = probe_dir.resolve()
+    if probe_dir == repo or repo in probe_dir.parents:
+        raise ValueError("--probe-dir must be outside the repository")
+    if probe_dir.exists() and any(probe_dir.iterdir()):
+        raise ValueError(f"--probe-dir must be empty: {probe_dir}")
+
+    crate = probe_dir / "crate"
+    (crate / "src" / "bin").mkdir(parents=True, exist_ok=True)
+    (crate / "Cargo.toml").write_text(_probe_manifest(repo), encoding="utf-8")
+    (crate / "src" / "lib.rs").write_text(
+        CAPABILITY_PROBE_IMPORTS, encoding="utf-8"
+    )
+    root_lock = repo / "Cargo.lock"
+    if root_lock.is_file():
+        shutil.copy2(root_lock, crate / "Cargo.lock")
+
+    controls: list[tuple[str, str, str, str]] = []
+    for index, name in enumerate(sorted(RAW_RUST_NAMES)):
+        for scope, import_path in (
+            ("module", RAW_RUST_PROBE_PATHS[name]),
+            ("root", f"shlosilo::{name}"),
+        ):
+            bin_name = f"raw_{index:02d}_{name}_{scope}"
+            source = (
+                "#![allow(unused_imports)]\n"
+                f"use {import_path};\n"
+                "fn main() {}\n"
+            )
+            (crate / "src" / "bin" / f"{bin_name}.rs").write_text(
+                source, encoding="utf-8"
+            )
+            controls.append((name, scope, import_path, bin_name))
+
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    (probe_dir / "repo-head.txt").write_text(head.stdout, encoding="utf-8")
+
+    env = os.environ.copy()
+    env.pop("SHLOSILO_LIMITS", None)
+    env.pop("CARGO_TARGET_DIR", None)
+    env["CARGO_TARGET_DIR"] = str(repo / "target")
+    env["CARGO_TERM_COLOR"] = "never"
+    (probe_dir / "probe-env.txt").write_text(
+        "SHLOSILO_LIMITS=<unset>\n"
+        f"CARGO_TARGET_DIR={env['CARGO_TARGET_DIR']}\n"
+        "CARGO_TERM_COLOR=never\n",
+        encoding="utf-8",
+    )
+
+    positive_command = ["cargo", "check", "--offline", "--lib"]
+    positive = subprocess.run(
+        positive_command,
+        cwd=crate,
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    _write_probe_command_log(
+        probe_dir / "positive-capability.log", positive_command, crate, positive
+    )
+    if positive.returncode != 0:
+        summary = {
+            "repo": str(repo),
+            "head": head.stdout.strip(),
+            "positive": {"rc": positive.returncode, "verdict": "FAIL"},
+            "negative": [],
+            "public_raw_names": [],
+            "ok": False,
+        }
+        (probe_dir / "results.json").write_text(
+            json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+        )
+        print("COMPILE_PROBE_POSITIVE=FAIL", file=sys.stderr)
+        print(
+            "FAIL: compile-probe: capability API control did not compile; "
+            "negative controls were not run",
+            file=sys.stderr,
+        )
+        return False
+    print("COMPILE_PROBE_POSITIVE=PASS", flush=True)
+
+    expected_import_error = re.compile(r"error\[E(?:0432|0433|0603)\]")
+    results: list[dict[str, object]] = []
+    public_raw: set[str] = set()
+    unexpected_failures: list[str] = []
+    for name, scope, import_path, bin_name in controls:
+        command = [
+            "cargo",
+            "check",
+            "--offline",
+            "--locked",
+            "--bin",
+            bin_name,
+        ]
+        result = subprocess.run(
+            command,
+            cwd=crate,
+            check=False,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        log_path = probe_dir / f"negative-{bin_name}.log"
+        _write_probe_command_log(log_path, command, crate, result)
+        diagnostic = result.stdout + result.stderr
+        if result.returncode == 0:
+            verdict = "PUBLIC"
+            public_raw.add(name)
+        elif expected_import_error.search(diagnostic) and name in diagnostic:
+            verdict = "PASS"
+        else:
+            verdict = "UNEXPECTED_FAILURE"
+            unexpected_failures.append(f"{name}:{scope}")
+        results.append(
+            {
+                "name": name,
+                "scope": scope,
+                "path": import_path,
+                "rc": result.returncode,
+                "verdict": verdict,
+                "log": log_path.name,
+            }
+        )
+
+    passed = sum(item["verdict"] == "PASS" for item in results)
+    ok = not public_raw and not unexpected_failures
+    summary = {
+        "repo": str(repo),
+        "head": head.stdout.strip(),
+        "positive": {"rc": positive.returncode, "verdict": "PASS"},
+        "negative": results,
+        "public_raw_names": sorted(public_raw),
+        "unexpected_failures": unexpected_failures,
+        "ok": ok,
+    }
+    (probe_dir / "results.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    )
+    summary_lines = [
+        "COMPILE_PROBE_POSITIVE=PASS",
+        f"COMPILE_PROBE_NEGATIVE_PASS={passed}",
+        f"COMPILE_PROBE_NEGATIVE_TOTAL={len(results)}",
+        f"COMPILE_PROBE_PUBLIC_RAW={','.join(sorted(public_raw)) or '-'}",
+        f"COMPILE_PROBE_UNEXPECTED={','.join(unexpected_failures) or '-'}",
+        f"COMPILE_PROBE_{'OK' if ok else 'FAIL'}",
+    ]
+    (probe_dir / "compile-probe-summary.log").write_text(
+        "\n".join(summary_lines) + "\n", encoding="utf-8"
+    )
+    for line in summary_lines:
+        print(line, file=sys.stderr if not ok else sys.stdout)
+    if public_raw:
+        print(
+            "FAIL: compile-probe: raw names remain publicly importable: "
+            + ", ".join(sorted(public_raw)),
+            file=sys.stderr,
+        )
+    if unexpected_failures:
+        print(
+            "FAIL: compile-probe: negative controls failed for an unexpected reason: "
+            + ", ".join(unexpected_failures),
+            file=sys.stderr,
+        )
+    return ok
+
+
 def parse_chains(value: str) -> set[str]:
     chains = {item.strip() for item in value.split(",") if item.strip()}
     unknown = chains - {"btc", "eth", "xmr"}
@@ -509,6 +1160,7 @@ def run(args: argparse.Namespace) -> int:
     errors: list[str] = []
 
     try:
+        errors.extend(rust_surface_errors())
         source_text = read_text(REPO / "forms/ffi/version.rs")
         tracked_header_text = read_text(REPO / "shlosilo.h")
         errors.extend(check_cabi_version(source_text, tracked_header_text))
@@ -584,17 +1236,38 @@ def run(args: argparse.Namespace) -> int:
     except (RuntimeError, ValueError) as error:
         errors.append(str(error))
 
+    probe_ok = True
+    if args.compile_probe:
+        try:
+            probe_ok = run_compile_probe(args.probe_dir)
+        except (OSError, RuntimeError, ValueError) as error:
+            errors.append(f"compile-probe: {error}")
+            probe_ok = False
+
     if errors:
         for error in errors:
             print(f"FAIL: {error}", file=sys.stderr)
+    if errors or not probe_ok:
         return 1
     print("RNG_SURFACE_OK")
+    if args.compile_probe:
+        print("RNG_SURFACE_COMPILE_PROBE_OK")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="run extractor/mutation self-tests")
+    parser.add_argument(
+        "--compile-probe",
+        action="store_true",
+        help="also compile an external downstream crate (opt-in; uses cargo)",
+    )
+    parser.add_argument(
+        "--probe-dir",
+        type=Path,
+        help="empty directory outside the repo for generated probe source/lock/logs",
+    )
     parser.add_argument("--header", type=Path, help="check a supplied header instead of the tracked one")
     parser.add_argument(
         "--keep",
@@ -616,6 +1289,12 @@ def main() -> int:
     )
     parser.add_argument("--chains", default="btc,eth,xmr", help="comma list: btc,eth,xmr")
     args = parser.parse_args()
+    if args.compile_probe and args.probe_dir is None:
+        parser.error("--compile-probe requires --probe-dir")
+    if args.probe_dir is not None and not args.compile_probe:
+        parser.error("--probe-dir requires --compile-probe")
+    if args.self_test and (args.compile_probe or args.probe_dir is not None):
+        parser.error("--self-test cannot be combined with --compile-probe/--probe-dir")
     if args.self_test:
         return self_test()
     return run(args)

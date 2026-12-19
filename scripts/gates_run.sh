@@ -124,10 +124,13 @@ bash scripts/check_hostsim.sh > /tmp/g_sim.log 2>&1; echo "HOSTSIM_RUN=$?"
 # carousel FFI, QR renderer, and wrap parity live in the batch.
 PYTHON="${PYTHON:-python3}" bash scripts/check_forgebox_host_scripts.sh > /tmp/g_forgeboxscripts.log 2>&1; echo "FORGEBOXSCRIPTS=$?"
 bash flux/forgebox/build.sh > /tmp/g_forgebox.log 2>&1; echo "FORGEBOX=$?"
-# Phase 2 RNG surface: legacy signing/review/pairing exports must stay absent
-# from source/header/keep/linked artifacts, and the handle-backed surface must
-# stay present. The host-sim archive is a test harness, so only its legacy
-# absence is asserted here; its required subset is pinned by HOSTSIM_BUILD/RUN.
+# Phase 2 RNG surface: the safe-Rust production surface must not expose raw or
+# unreviewed signing/pairing helpers, legacy C exports must stay absent from
+# source/header/keep/linked artifacts, and the handle-backed surface must stay
+# present. The host-sim archive is a test harness, so only its legacy absence
+# is asserted here; its required subset is pinned by HOSTSIM_BUILD/RUN. The
+# external cargo compile probe is opt-in for final local verification, not this
+# fast source/ABI step.
 ( python3 scripts/check_rng_surface.py --self-test \
   && python3 scripts/check_rng_surface.py \
        --archive flux/forgebox/shlosilo/libshlosilo.a \

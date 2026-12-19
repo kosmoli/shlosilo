@@ -55,7 +55,7 @@ jobs:
         run: |
           python3 scripts/check_rng_test_support.py --self-test
           python3 scripts/check_rng_test_support.py
-      - name: RNG handle-backed ABI surface
+      - name: RNG handle-backed Rust production + ABI surface
         run: |
           python3 scripts/check_rng_surface.py --self-test
           python3 scripts/check_rng_surface.py
@@ -441,7 +441,7 @@ jobs:
           # two copies of the same grep (that is how this step went red while
           # the local batch stayed green).
           bash scripts/check_hostsim.sh
-      - name: RNG handle-backed ABI surface (linked artifacts)
+      - name: RNG handle-backed Rust production + ABI surface (linked artifacts)
         run: python3 scripts/check_rng_surface.py --archive flux/forgebox/shlosilo/libshlosilo.a --archive-legacy-free target/release/libshlosilo.a
       - name: ForgeBox host regression dependencies
         run: python3 -m pip install --user --disable-pip-version-check zxing-cpp pillow
