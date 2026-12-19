@@ -101,3 +101,15 @@
 ## Final implementer report
 
 Report exact files changed, every command with real output and passed count, RED/GREEN evidence paths, mutations applied and observed failure text, deviations, remaining items, and `git status --short`. Do not commit or push.
+
+## Completion
+
+- Implementation commit: `35db4368bbd42d0fd702f2f829e66cd4e5e85a80`.
+- Focused spec review: PASS (`deleg_79bf212b`).
+- Focused quality review: APPROVED (`deleg_80496fcd`), with one non-blocking test-hardening note.
+- Test-only close-slot hardening: `deleg_bf672014`; narrow spec re-review PASS (`deleg_9b937efd`), narrow quality re-review APPROVED (`deleg_e740c040`).
+- Final clean committed-tree batch: 12/12 rc=0, `FAILURES=0`; worktree clean before and after.
+- Counts: handle cleanup 36 cases / 82 checks; smoke 3 cases / 12 checks; product entropy 132 ok / 0 fail; source contract 12/0; handle contract 55/0; ForgeBox host scripts PASS; C chain subset OK.
+- Clean ForgeBox artifact SHA-256: `b01f2b0c85eadd291fe262bbe6267e6f25c9b9b7de41cd5ec448e67b347343b3`.
+- Full report and raw evidence: `~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-5/remediation/REPORT.md`.
+- Remaining: F-01 is Task 2.6 and still blocks Phase 2 closeout; P-02 was not included in this round.

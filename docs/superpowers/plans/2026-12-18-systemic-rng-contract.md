@@ -599,7 +599,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.5 — Unsafe/FFI boundary audit
 
-**Status:** ✅ 只读规格审计完成（`8ccebcfa`）；规格审 **REQUEST_CHANGES**。Kosmo 已于 2026-12-19 确认：先修 F-02~F-05，F-01 单独立 Task 2.6。证据：`~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-5/SPEC_REVIEW.md`、`REMEDIATION.md`；详细返工计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-5-remediation.md`。
+**Status:** ✅ 只读规格审计完成（`8ccebcfa`）；规格审 **REQUEST_CHANGES**。F-02~F-05 已闭环（`35db4368`），F-01 待 Task 2.6。证据：`~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-5/SPEC_REVIEW.md`、`REMEDIATION.md`、`remediation/REPORT.md`；详细返工计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-5-remediation.md`。
 
 **Objective:** Independently audit the final Phase 2 diff against interface §9.
 
@@ -622,6 +622,8 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 | F-05 | Minor | base-to-HEAD `git diff --check` 因 Task 2.3d 计划行尾空格为红，且状态仍写 `In progress`。 | 当前聚焦返工轮修复。 |
 
 **Approved order (Kosmo, 2026-12-19):** 先修 F-02/F-03/F-04/F-05，并做 focused spec + quality 复审；再执行 F-01 的 Task 2.6；最后重跑完整 Task 2.5 双审。双审通过前不启动 Phase 2 全量门禁、CI 或真机验收。
+
+**Focused remediation complete:** F-02~F-05 已提交 `35db4368`；spec PASS、quality APPROVED（含 close-slot 测试加固后双复审）；干净提交树最终批 12/12 rc=0、`FAILURES=0`，ForgeBox 干净件 SHA-256 `b01f2b0c85eadd291fe262bbe6267e6f25c9b9b7de41cd5ec448e67b347343b3`。F-01 仍是 Task 2.6 阻塞项。
 
 **Verification:**
 - Read-only spec review followed by quality review; both must PASS/APPROVE before full gates.
