@@ -6,38 +6,47 @@
 
 #![cfg(feature = "chain-xmr")]
 
+#[allow(dead_code)]
 #[path = "common/capability_pairing.rs"]
 mod capability_pairing;
 
-use capability_pairing::{
-    attempt_id, pair_business_with_workspace, pair_with_workspace, pair_with_workspace_traced,
-};
+#[cfg(feature = "alloc-fallback")]
+use capability_pairing::pair_business_with_workspace;
+use capability_pairing::{attempt_id, pair_with_workspace, pair_with_workspace_traced};
 use core::sync::atomic::{AtomicU32, Ordering};
+#[cfg(feature = "alloc-fallback")]
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
+#[cfg(feature = "alloc-fallback")]
 use curve25519_dalek::scalar::Scalar;
+#[cfg(feature = "alloc-fallback")]
 use rand_chacha::rand_core::SeedableRng;
 use sha3::{Digest, Keccak256};
 use shlosilo::business::sign::WalletKiRecord;
 use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, process_output_export_with_entropy_keys, PairingEntropyError,
 };
+#[cfg(feature = "alloc-fallback")]
 use shlosilo::chain::xmr::key_image_export::{
     decrypt_export_payload, encrypt_export_payload_into, KEY_IMAGE_EXPORT_MAGIC,
     OUTPUT_EXPORT_MAGIC,
 };
+#[cfg(feature = "alloc-fallback")]
 use shlosilo::chain::xmr::output_export::{
     deserialize_key_images_into, serialize_output_export_into, ExportedTransferDetail,
     ExportedTransferDetails, KEY_IMAGE_RECORD_LEN,
 };
+#[cfg(feature = "alloc-fallback")]
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::rng::identity::{AttemptId, SessionIdentity};
 use shlosilo::rng::request::RequestEntropy;
 use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+#[cfg(feature = "alloc-fallback")]
 use shlosilo::types::key_session::KeySession;
 use shlosilo::types::phase_trace::{
     PHASE_CN_DONE, PHASE_DECRYPT_IN, PHASE_OWNERSHIP, PHASE_PARSED, PHASE_SIG_OK, PHASE_SIG_VERIFY,
 };
+#[cfg(feature = "alloc-fallback")]
 use shlosilo::types::SliceVec;
 
 const ROOT: [u8; 32] = [0x5a; 32];
@@ -48,6 +57,7 @@ const TEST0830_SPEND_SK_HEX: &str =
 const TEST0830_VIEW_SK_HEX: &str =
     "c16b3a4be2a4d1206d715988401174d9fae7ac682e8312a3826d1876569d5b04";
 const WALLET2_OUTPUTS: &[u8] = include_bytes!("fixtures/test0830_outputs_all.bin");
+#[cfg(feature = "alloc-fallback")]
 const WALLET2_CLI_KEY_IMAGES: &[u8] = include_bytes!("fixtures/test0830_cli_ki_all.bin");
 
 static TRACE_PHASES: AtomicU32 = AtomicU32::new(0);
@@ -80,6 +90,7 @@ fn independent_attempt_id(
     AttemptId(hash.finalize().into())
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn independent_wallet_fingerprint(spend_pub: &[u8; 32], view_pub: &[u8; 32]) -> [u8; 8] {
     let mut hash = Keccak256::new();
     hash.update(spend_pub);
@@ -90,17 +101,20 @@ fn independent_wallet_fingerprint(spend_pub: &[u8; 32], view_pub: &[u8; 32]) -> 
     out
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn point(secret: &[u8; 32]) -> [u8; 32] {
     (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*secret))
         .compress()
         .to_bytes()
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn hash_to_scalar(bytes: &[u8]) -> [u8; 32] {
     Scalar::from_bytes_mod_order(Keccak256::digest(bytes).into()).to_bytes()
 }
 
 /// Independent Monero Schnorr check for the export container envelope.
+#[cfg(feature = "alloc-fallback")]
 fn verify_container_signature(container: &[u8], magic: &[u8], view_sk: &[u8; 32]) -> bool {
     if container.len() < magic.len() + 8 + 64 {
         return false;
@@ -125,6 +139,7 @@ fn verify_container_signature(container: &[u8], magic: &[u8], view_sk: &[u8; 32]
 }
 
 /// Independent ring-one check for one `[image || signature]` record.
+#[cfg(feature = "alloc-fallback")]
 fn verify_key_image_signature(image: &[u8; 32], signature: &[u8; 64], out_pub: &[u8; 32]) -> bool {
     let c = Scalar::from_bytes_mod_order(signature[..32].try_into().expect("c"));
     let r = Scalar::from_bytes_mod_order(signature[32..].try_into().expect("r"));
@@ -148,6 +163,7 @@ fn verify_key_image_signature(image: &[u8; 32], signature: &[u8; 64], out_pub: &
     hash_to_scalar(&transcript) == c.to_bytes()
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn independent_key_image(
     view_sk: &[u8; 32],
     spend_sk: &[u8; 32],
@@ -186,6 +202,7 @@ fn assert_sentinel_records(records: &[WalletKiRecord; 4]) {
     }));
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn decrypt_records(container: &[u8], view_sk: &[u8; 32]) -> Vec<([u8; 32], [u8; 64])> {
     let (_pk1, _pk2, plain) = decrypt_export_payload(container, KEY_IMAGE_EXPORT_MAGIC, view_sk)
         .expect("decrypt key-image export");
@@ -194,6 +211,7 @@ fn decrypt_records(container: &[u8], view_sk: &[u8; 32]) -> Vec<([u8; 32], [u8; 
     records[..count].to_vec()
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn request_detail(payload: &[u8], view_sk: &[u8; 32]) -> ExportedTransferDetail {
     let (_pk1, _pk2, plain) = decrypt_export_payload(payload, OUTPUT_EXPORT_MAGIC, view_sk)
         .expect("decrypt output export");
@@ -205,6 +223,7 @@ fn request_detail(payload: &[u8], view_sk: &[u8; 32]) -> ExportedTransferDetail 
     details.details[0].clone()
 }
 
+#[cfg(feature = "alloc-fallback")]
 fn synthetic_two_output_request() -> (Vec<u8>, KeySession, Vec<ExportedTransferDetail>) {
     let session = KeySession::from_entropy(&[0x11u8; 16], b"").expect("synthetic pairing session");
     let keys = session.monero();
@@ -276,6 +295,7 @@ fn pairing_attempt_id_matches_independent_keccak_oracle() {
     assert_eq!(attempt_id(payload, session_id, nonce), expected);
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn capability_pairing_matches_wallet2_cli_golden_and_retention() {
     let spend_sk = hex32(TEST0830_SPEND_SK_HEX);
@@ -436,6 +456,7 @@ fn pairing_attempt_mismatch_has_no_output_or_retention_side_effects() {
     }
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn business_wrapper_retains_multiple_wallet_indexed_records() {
     let (payload, session, details) = synthetic_two_output_request();

@@ -12,9 +12,10 @@ use curve25519_dalek::scalar::Scalar;
 use rand_chacha::rand_core::SeedableRng;
 use shlosilo::business::sign::WalletKiRecord;
 use shlosilo::business::xmr_pairing::pairing_ws_len;
+#[cfg(feature = "alloc-fallback")]
+use shlosilo::chain::xmr::key_image_export::decrypt_export_payload;
 use shlosilo::chain::xmr::key_image_export::{
-    decrypt_export_payload, encrypt_export_payload_into, KEY_IMAGE_EXPORT_MAGIC,
-    OUTPUT_EXPORT_MAGIC,
+    encrypt_export_payload_into, KEY_IMAGE_EXPORT_MAGIC, OUTPUT_EXPORT_MAGIC,
 };
 use shlosilo::chain::xmr::output_export::KEY_IMAGE_RECORD_LEN;
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
@@ -825,6 +826,7 @@ fn successful_pairing_output_has_the_wire_record_shape() {
     assert_eq!(records_len, 1);
 }
 
+#[cfg(feature = "alloc-fallback")]
 #[test]
 fn ffi_xmr_pairing_prepared_e2e_matches_independent_key_image_and_retention() {
     use monero_ed25519::Point;

@@ -821,6 +821,20 @@ pub struct SignWs<'a> {
     _no_chain: core::marker::PhantomData<&'a ()>,
 }
 
+impl SignWs<'_> {
+    /// Borrow the BTC preflight pools when this build includes BTC.
+    #[cfg(feature = "chain-btc")]
+    pub fn preflight_pools(&mut self) -> (Option<&mut [u8]>, Option<PreflightRecs<'_>>) {
+        (Some(&mut *self.psbt_arena), Some(&mut *self.psbt_recs))
+    }
+
+    /// Non-BTC builds have no PSBT preflight pools.
+    #[cfg(not(feature = "chain-btc"))]
+    pub fn preflight_pools(&mut self) -> (Option<&mut [u8]>, Option<PreflightRecs<'_>>) {
+        (None, None)
+    }
+}
+
 /// T-04 follow-up (2026-09-30): phase-exclusive handle over the shared
 /// straus/wip/CN overlay region. `enter_cn` and `enter_bp` both re-borrow
 /// `&mut self`, so the borrow checker FORBIDS holding both phases at once —

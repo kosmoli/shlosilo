@@ -67,10 +67,7 @@ pub(crate) fn review_and_prepare<'a>(
         account_id: None,
     };
     let review_digest = ReviewDigest::from_canonical_segments(core::iter::empty());
-    #[cfg(feature = "chain-btc")]
-    let (psbt_arena, psbt_recs) = (Some(&mut *ws.psbt_arena), Some(&mut *ws.psbt_recs));
-    #[cfg(not(feature = "chain-btc"))]
-    let (psbt_arena, psbt_recs) = (None, None);
+    let (psbt_arena, psbt_recs) = ws.preflight_pools();
 
     let (reviewed, requirement) = review_and_classify(
         payload,
