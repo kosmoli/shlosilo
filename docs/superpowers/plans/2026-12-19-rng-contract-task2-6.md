@@ -10,6 +10,13 @@
 
 **Confirmed decision (Kosmo, 2026-12-19):** raw helpers use minimum visibility — private, `pub(super)`, `pub(in …)`, then `pub(crate)` only for real cross-module production use. Test-only helpers use `#[cfg(test)]`. Unused compatibility wrappers are deleted. Low-level unit tests stay; integration tests and examples migrate to the public capability API. Production call chains must not bypass `PreparedAttempt`.
 
+## Execution status
+
+- Task 1 (source-face RED gate + external compile probe) and Task 2 (shared capability helpers + parity/pairing contracts) are complete in `05e1d389`; the helper module-registration plan correction is `a319c7c4`.
+- Clean committed-tree verification: `RNG_SURFACE_SELFTEST_OK`; real source gate intentionally RED with 15 violations / 14 unique raw names; compile probe positive control PASS, 15/30 negative controls PASS, 14 public raw names, 0 unexpected; capability tests 12 passed / 0 failed; targeted clippy `-D warnings` PASS.
+- Evidence: `~/works/shlosilo-acceptance/rng-contract-126-20261217/phase2/task2-6/integration/`.
+- Next: Task 3 pico2 production migration. The source gate remains intentionally RED until the raw public surface is removed.
+
 ## Non-goals
 
 - No C-ABI signature/header/version change. `shlosilo.h` must remain byte-identical.

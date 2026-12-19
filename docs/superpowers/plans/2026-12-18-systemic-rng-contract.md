@@ -633,7 +633,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.6 — Rust production API surface closure（approved as separate task）
 
-**Status:** Kosmo 已于 2026-12-19 批准单独立项并拍板最小可见性；详细计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-6.md`。F-01 关闭前 Phase 2 不得 closeout。
+**Status:** Kosmo 已于 2026-12-19 批准单独立项并拍板最小可见性；详细计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-6.md`。Task 1 source-face RED gate/compile probe 与 Task 2 shared capability helpers/parity 已完成并提交 `05e1d389`（helper 模块注册计划修正 `a319c7c4`）；干净提交树基线自测通过，真实 gate/compile probe 按预期 RED（15 public violations / 14 unique raw names），capability tests 12/12、targeted clippy `-D warnings` 通过。下一步执行 pico2 生产迁移。F-01 关闭前 Phase 2 不得 closeout。
 
 **Objective:** Remove the safe-Rust raw-entropy/unreviewed-request bypass and make the capability path the only production business API.
 
