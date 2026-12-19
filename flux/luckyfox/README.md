@@ -203,7 +203,7 @@ is not a claim of real-wallet acceptance, radio/camera behaviour, or on-device t
                                    (10 body rows, carrier row_cost; Legacy: old six-line spans)
   carrier: layout::compose    ->  repeated 2x title + wrapped body rows + two footer rows
    draw (panel) or --dump-pages (stdout)      K2 = next, K1 = prev, both = confirm, K1 held = cancel
-   confirm -> forms sign_reviewed_ws -> carrier emit: receipt line
+   confirm -> forms sign_prepared -> carrier emit: receipt line
                                     -> carousel: product density tier or legacy 1 px QR
 ```
 

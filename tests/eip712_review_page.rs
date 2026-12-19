@@ -337,7 +337,7 @@ fn prepare_network_identity(
     )
 }
 
-/// `check_network` reads `domain.chainId` for typed data, in the three shapes it can take:
+/// Capability classification reads `domain.chainId` for typed data, in the three shapes it can take:
 /// readable and matching, readable under a different same-chain fallback, and unreadable.
 ///
 /// These cases now exercise `review_and_prepare`: request facts select the effective
@@ -372,7 +372,7 @@ fn the_network_gate_reads_the_domain_chain_id() {
 }
 
 /// Key 4 (the request's own `chain_id`) cannot vouch for a chain the signed digest does not
-/// name: `check_network` compares BOTH with the selected network, so a request cannot state one
+/// name: capability classification compares BOTH with the request-derived network, so a request cannot state one
 /// chain in key 4 and sign another in `domain.chainId`.
 ///
 /// Both directions are pinned because they fail at different places: a wrong key 4 is refused
@@ -425,12 +425,8 @@ fn key_four_cannot_vouch_for_a_different_domain_chain() {
 /// The envelope's key 4 and the document's `domain.chainId` must agree — on the face that
 /// actually signs on a device.
 ///
-/// `check_network` compares each of them against the network the CALLER declared, and a
-/// carrier without a network selection never reaches it (the product firmware passes a
-/// placeholder, and the session-view entry has no such parameter). The rule that has to
-/// hold on every carrier therefore lives with the payload
-/// (`review::typed_data_request_chain_gate`), and this pin goes through the
-/// workspace-provisioned entry, which takes no network at all.
+/// This payload-internal rule lives in `review::typed_data_request_chain_gate` and is
+/// exercised by the workspace-provisioned entry, which takes no caller-declared network.
 #[test]
 fn the_envelope_chain_must_match_the_document_chain() {
     // key 4 says mainnet, the document signs for Sepolia.

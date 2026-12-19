@@ -7163,7 +7163,7 @@ mod tests {
     /// `shlosilo_ki_store_merge_ffi`), not a rule this layer may invent.
     #[test]
     fn a_pairing_retains_one_record_per_key_image_and_a_second_pairing_starts_over() {
-        // `xmr_pairing::process_output_export_with_records`'s container shape: magic ‖ nonce(8)
+        // `xmr_pairing::process_output_export_with_entropy_keys` container shape: magic ‖ nonce(8)
         // ‖ ChaCha(u32le tag ‖ pk1 ‖ pk2 ‖ count×96B records) ‖ sig(64).
         let overhead =
             shlosilo::chain::xmr::key_image_export::KEY_IMAGE_EXPORT_MAGIC.len() + 8 + 4 + 64 + 64;
