@@ -28,20 +28,28 @@
 // no-default-features).
 #![cfg(feature = "alloc-fallback")]
 
+#[allow(dead_code)]
+#[path = "common/capability_pairing.rs"]
+mod capability_pairing;
+
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
 use monero_ed25519::Point;
 use rand_chacha::rand_core::SeedableRng as _;
 use shlosilo::business::sign::WalletKiRecord;
-use shlosilo::business::xmr_pairing::{
-    carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
-};
+use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len};
 use shlosilo::chain::xmr::key_image_export::{
     decrypt_export_payload, encrypt_export_payload_into, KEY_IMAGE_EXPORT_MAGIC,
     OUTPUT_EXPORT_MAGIC,
 };
 use shlosilo::chain::xmr::output_export::{deserialize_key_images_into, KEY_IMAGE_RECORD_LEN};
 use shlosilo::chain::xmr::subaddress::{calc_output_key_offset, hash_to_scalar};
+use shlosilo::rng::identity::SessionIdentity;
+
+const SESSION_ID: SessionIdentity = SessionIdentity([0x47; 32]);
+const ATTEMPT_NONCE: u64 = 0;
+const REQUEST_ROOT: [u8; 32] = [0x33; 32];
+type KiShape = (u32, [u8; 32], [u8; 8], [u8; 32]);
 
 const VIEW_SK: [u8; 32] = [0x31; 32];
 const SPEND_SK: [u8; 32] = [0x27; 32];
@@ -138,12 +146,12 @@ fn verify_ki_sig(image: &[u8; 32], pubkey: &[u8; 32], input_sk: &Scalar, sig: &[
     matches!(hash_to_scalar(&vbuf), Ok(h) if h == c.to_bytes())
 }
 
-/// Run the device's pairing receive leg over `plain` with a rng seeded by
-/// `seed`. Returns (response container bytes, retained records).
-fn run_leg(plain: &[u8], seed: u64) -> (Vec<u8>, Vec<WalletKiRecord>) {
+/// Run the device's pairing receive leg over `plain` with the supplied
+/// 32-byte root. Returns (response container bytes, retained records).
+fn run_leg(plain: &[u8], root: [u8; 32]) -> (Vec<u8>, Vec<WalletKiRecord>) {
     let spend_pub = point(&SPEND_SK);
     let view_pub = point(&VIEW_SK);
-    let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(seed);
+    let mut rng = rand_chacha::ChaCha20Rng::from_seed(REQUEST_ROOT);
     let mut req_buf = vec![0u8; 16384];
     let mut cn = vec![0u8; shlosilo::types::caps::SIGN_WS_CN_SCRATCH];
     let req_n = encrypt_export_payload_into(
@@ -168,16 +176,17 @@ fn run_leg(plain: &[u8], seed: u64) -> (Vec<u8>, Vec<WalletKiRecord>) {
         out_pub: [0xFF; 32],
     }; 8];
     let mut ki_written = 0usize;
-    let outcome = process_output_export_with_records(
+    let outcome = capability_pairing::pair_with_workspace(
         &VIEW_SK,
         &SPEND_SK,
         &req_buf[..req_n],
+        &root,
+        SESSION_ID,
+        ATTEMPT_NONCE,
         &mut ws,
         &mut out,
-        &mut rng,
         &mut ki_out,
         &mut ki_written,
-        None,
     )
     .expect("pairing receive leg");
     (
@@ -222,7 +231,7 @@ fn response_records(resp: &[u8]) -> Vec<([u8; 32], [u8; 64])> {
 #[test]
 fn ki_sync_matrix_first_sync_full_coverage_and_offset() {
     let (plain, outs) = build_plain(3, 2, 5, &VIEW_SK, &SPEND_SK);
-    let (resp, ki) = run_leg(&plain, 0xB10C_0001);
+    let (resp, ki) = run_leg(&plain, [0xb1; 32]);
     assert_eq!(
         response_offset(&resp),
         2,
@@ -230,6 +239,11 @@ fn ki_sync_matrix_first_sync_full_coverage_and_offset() {
     );
     assert_eq!(ki.len(), 3, "one retained record per requested record");
     let recs = response_records(&resp);
+    assert_eq!(
+        recs.len(),
+        outs.len(),
+        "wire record count must match requested outputs"
+    );
     for (i, out) in outs.iter().enumerate() {
         assert_eq!(
             ki[i].transfer_idx,
@@ -249,42 +263,61 @@ fn ki_sync_matrix_first_sync_full_coverage_and_offset() {
 // Cell: repeat (idempotent re-export) — replay determinism
 // ---------------------------------------------------------------------------
 
-/// Re-exporting for the same request is replay-stable: with the same rng
-/// seed the response container is byte-identical, and across seeds everything
-/// except the envelope nonce is identical (the importer's "skip known" is
-/// safe because a repeat carries the same self-identifying records).
+/// Re-exporting the same payload with the same session, nonce, and 32-byte
+/// root is byte-deterministic. A different root randomizes the response
+/// envelope/signatures but must preserve key images and signature validity.
 #[test]
 fn ki_sync_matrix_repeat_replay_determinism() {
-    let (plain, _outs) = build_plain(3, 2, 5, &VIEW_SK, &SPEND_SK);
-    let (resp_a, ki_a) = run_leg(&plain, 0xB10C_0002);
-    let (resp_b, ki_b) = run_leg(&plain, 0xB10C_0002);
-    let shape = |ki: &[WalletKiRecord]| -> Vec<(u32, [u8; 32], [u8; 8])> {
+    let (plain, outs) = build_plain(3, 2, 5, &VIEW_SK, &SPEND_SK);
+    let (resp_a, ki_a) = run_leg(&plain, [0xc1; 32]);
+    let (resp_b, ki_b) = run_leg(&plain, [0xc1; 32]);
+    let shape = |ki: &[WalletKiRecord]| -> Vec<KiShape> {
         ki.iter()
-            .map(|r| (r.transfer_idx, r.key_image, r.wallet_fp))
+            .map(|r| (r.transfer_idx, r.key_image, r.wallet_fp, r.out_pub))
             .collect()
     };
-    assert_eq!(resp_a, resp_b, "same seed: byte-identical response");
+    assert_eq!(
+        resp_a, resp_b,
+        "same payload/session/nonce/root: byte-identical response"
+    );
     assert_eq!(
         shape(&ki_a),
         shape(&ki_b),
-        "same seed: identical retained records"
+        "same payload/session/nonce/root: identical retained records"
     );
 
-    let (resp_c, ki_c) = run_leg(&plain, 0xB10C_0003);
+    let (resp_c, ki_c) = run_leg(&plain, [0xc2; 32]);
     assert_eq!(
         shape(&ki_a),
         shape(&ki_c),
-        "across seeds: identical records (KI + identity)"
+        "different roots: identical records (KI + identity + out_pub)"
     );
-    // The accompanying signature is RANDOMIZED (its nonce draws from the
-    // rng): a repeat export carries fresh signatures. The importer's "skip
-    // known" idempotence keys on VERIFICATION, not byte equality, so the
-    // contract across repeats is: same key image, every signature valid
-    // (validity is pinned in the partially-known cell below).
+    // The root-bound export RNG randomizes the envelope and accompanying
+    // signatures. Across roots the importer's "skip known" idempotence still
+    // keys on verification: every record keeps its key image and carries an
+    // independently valid signature for that same output.
     let recs_a = response_records(&resp_a);
     let recs_c = response_records(&resp_c);
+    assert_eq!(
+        recs_a.len(),
+        outs.len(),
+        "first-root wire record count must match requested outputs"
+    );
+    assert_eq!(
+        recs_c.len(),
+        outs.len(),
+        "second-root wire record count must match requested outputs"
+    );
     for (i, (ra, rc)) in recs_a.iter().zip(recs_c.iter()).enumerate() {
-        assert_eq!(ra.0, rc.0, "record {i}: same key image across seeds");
+        assert_eq!(ra.0, rc.0, "record {i}: same key image across roots");
+        assert!(
+            verify_ki_sig(&ra.0, &outs[i].out_pub, &outs[i].input_sk, &ra.1),
+            "record {i}: first-root signature verifies against its output"
+        );
+        assert!(
+            verify_ki_sig(&rc.0, &outs[i].out_pub, &outs[i].input_sk, &rc.1),
+            "record {i}: second-root signature verifies against its output"
+        );
     }
 }
 
@@ -300,8 +333,18 @@ fn ki_sync_matrix_repeat_replay_determinism() {
 #[test]
 fn ki_sync_matrix_partially_known_records_self_identify() {
     let (plain, outs) = build_plain(3, 0, 3, &VIEW_SK, &SPEND_SK);
-    let (resp, ki) = run_leg(&plain, 0xB10C_0004);
+    let (resp, ki) = run_leg(&plain, [0xc3; 32]);
     let recs = response_records(&resp);
+    assert_eq!(
+        recs.len(),
+        outs.len(),
+        "wire record count must match requested outputs"
+    );
+    assert_eq!(
+        ki.len(),
+        outs.len(),
+        "retained record count must match requested outputs"
+    );
     for (i, out) in outs.iter().enumerate() {
         let image = derive_key_image(out);
         assert_eq!(recs[i].0, image, "record {i} image matches its output");

@@ -15,18 +15,24 @@
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "common/capability_pairing.rs"]
+mod capability_pairing;
+
 use common::rng_ffi::*;
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
 use rand_chacha::rand_core::SeedableRng as _;
-use shlosilo::business::xmr_pairing::{
-    carve_pairing_ws, pairing_ws_len, process_output_export_session,
-};
+use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len};
 use shlosilo::chain::xmr::key_image_export::{encrypt_export_payload_into, OUTPUT_EXPORT_MAGIC};
 use shlosilo::chain::xmr::output_export::{ExportedTransferDetail, ExportedTransferDetails};
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::types::key_session::KeySession;
+
+const SESSION_ID: SessionIdentity = SessionIdentity([0x45; 32]);
+const ROOT: [u8; 32] = [7; 32];
+const ATTEMPT_NONCE: u64 = 0;
 
 fn point(sk: &[u8; 32]) -> [u8; 32] {
     (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*sk))
@@ -241,7 +247,7 @@ fn run_variant(
     plain: &[u8],
     session: &KeySession,
     view_sk: &[u8; 32],
-    _spend_sk: &[u8; 32],
+    spend_sk: &[u8; 32],
     spend_pub: &[u8; 32],
     view_pub: &[u8; 32],
     use_business_face: bool,
@@ -268,15 +274,17 @@ fn run_variant(
     let mut actual: core::ffi::c_uint = 0;
     let rc = if use_business_face {
         let mut w = carve_pairing_ws(&mut ws).unwrap();
-        match process_output_export_session(
-            session,
+        match capability_pairing::pair_business_with_workspace(
+            view_sk,
+            spend_sk,
             req,
+            &ROOT,
+            SESSION_ID,
+            ATTEMPT_NONCE,
             &mut w,
             &mut out,
-            &mut rng,
             &mut [],
             &mut 0,
-            None,
         ) {
             Ok(o) => {
                 actual = o.written as core::ffi::c_uint;

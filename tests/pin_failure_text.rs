@@ -19,10 +19,12 @@
 // API it uses does not exist.
 #![cfg(feature = "chain-xmr")]
 
+#[allow(dead_code)]
+#[path = "common/capability_pairing.rs"]
+mod capability_pairing;
+
 use shlosilo::business::sign::{wallet_fingerprint, WalletKiRecord};
-use shlosilo::business::xmr_pairing::{
-    carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
-};
+use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len};
 use shlosilo::chain::xmr::key_image_export::{encrypt_export_payload_into, OUTPUT_EXPORT_MAGIC};
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
@@ -33,10 +35,15 @@ use shlosilo::failure_text::{
     seed_scan_unreadable, seed_scan_wrong_plate, seed_scan_wrong_qr, seed_scan_wrong_unsigned,
     sign_failure_text,
 };
+use shlosilo::rng::identity::SessionIdentity;
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
 use rand_chacha::rand_core::SeedableRng as _;
+
+const SESSION_ID: SessionIdentity = SessionIdentity([0x47; 32]);
+const ROOT: [u8; 32] = [0x16; 32];
+const ATTEMPT_NONCE: u64 = 0;
 
 // ---------------------------------------------------------------------------
 // 1. Sign-page failure text: full fixed templates, byte-exact
@@ -423,16 +430,17 @@ fn pairing_records_are_wallet_fp_stamped() {
     }; COUNT];
     let mut ki_written = 0usize;
 
-    let outcome = process_output_export_with_records(
+    let outcome = capability_pairing::pair_with_workspace(
         &view_sk,
         &spend_sk,
         &req_buf[..req_n],
+        &ROOT,
+        SESSION_ID,
+        ATTEMPT_NONCE,
         &mut ws,
         &mut out,
-        &mut rng,
         &mut ki_out,
         &mut ki_written,
-        None,
     )
     .expect("pairing receive leg must succeed");
 

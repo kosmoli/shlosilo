@@ -21,13 +21,20 @@
 // #46 lesson), so this whole face rides that feature.
 #![cfg(feature = "alloc-fallback")]
 
+#[allow(dead_code)]
+#[path = "common/capability_pairing.rs"]
+mod capability_pairing;
+
 use rand_chacha::rand_core::SeedableRng as _;
-use shlosilo::business::xmr_pairing::{
-    carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
-};
+use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len};
 use shlosilo::chain::xmr::key_image_export::{encrypt_export_payload_into, OUTPUT_EXPORT_MAGIC};
 use shlosilo::chain::xmr::signed_txset::{decrypt_signed_txset, encrypt_unsigned_txset};
 use shlosilo::chain::xmr::unsigned_txset::decrypt_unsigned_txset;
+use shlosilo::rng::identity::SessionIdentity;
+
+const SESSION_ID: SessionIdentity = SessionIdentity([0x47; 32]);
+const ROOT: [u8; 32] = [0x77; 32];
+const ATTEMPT_NONCE: u64 = 0;
 
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
@@ -237,16 +244,17 @@ fn pairing_accepts(plain: &[u8], view_sk: &[u8; 32], spend_sk: &[u8; 32]) -> boo
         out_pub: [0xFF; 32],
     }; 2];
     let mut ki_written = 0usize;
-    process_output_export_with_records(
+    capability_pairing::pair_with_workspace(
         view_sk,
         spend_sk,
         &req_buf[..req_n],
+        &ROOT,
+        SESSION_ID,
+        ATTEMPT_NONCE,
         &mut ws,
         &mut out,
-        &mut rng,
         &mut ki_out,
         &mut ki_written,
-        None,
     )
     .is_ok()
 }

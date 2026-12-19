@@ -13,10 +13,19 @@
 #![cfg(feature = "chain-xmr")]
 #![cfg(feature = "alloc-fallback")]
 
+#[allow(dead_code)]
+#[path = "common/capability_pairing.rs"]
+mod capability_pairing;
+
 use shlosilo::chain::xmr::key_image_export::{
     decrypt_export_payload, generate_key_image_export, KEY_IMAGE_EXPORT_MAGIC, OUTPUT_EXPORT_MAGIC,
 };
 use shlosilo::chain::xmr::output_export::{ExportedTransferDetails, KEY_IMAGE_RECORD_LEN};
+use shlosilo::rng::identity::SessionIdentity;
+
+const SESSION_ID: SessionIdentity = SessionIdentity([0x47; 32]);
+const ROOT: [u8; 32] = [7; 32];
+const ATTEMPT_NONCE: u64 = 0;
 
 fn hex_to_32(s: &str) -> [u8; 32] {
     let mut a = [0u8; 32];
@@ -184,7 +193,7 @@ fn real_wallet_output_export_e2e() {
     );
 }
 
-/// T3 golden: the business receive leg (`process_output_export`) over the same
+/// T3 golden: the business receive leg (public capability pairing helper) over the same
 /// real-wallet fixture must produce a key image byte-identical to the CLI's
 /// self-computed `export_key_images` reference. The accompanying signature
 /// carries randomness, so it is verified with the self-implemented ring=1
@@ -211,13 +220,20 @@ fn real_wallet_business_process_output_export() {
 
     let mut ws_raw = vec![0u8; shlosilo::business::xmr_pairing::pairing_ws_len()];
     let mut ws = shlosilo::business::xmr_pairing::carve_pairing_ws(&mut ws_raw).expect("carve ws");
-    use rand_chacha::rand_core::SeedableRng as _;
-    let mut rng = rand_chacha::ChaCha20Rng::from_seed([7u8; 32]);
     let mut out = vec![0u8; 8192];
-    let outcome = shlosilo::business::xmr_pairing::process_output_export(
-        &view_sk, &spend_sk, &payload, &mut ws, &mut out, &mut rng,
+    let outcome = capability_pairing::pair_with_workspace(
+        &view_sk,
+        &spend_sk,
+        &payload,
+        &ROOT,
+        SESSION_ID,
+        ATTEMPT_NONCE,
+        &mut ws,
+        &mut out,
+        &mut [],
+        &mut 0,
     )
-    .expect("process_output_export failed");
+    .expect("capability pairing failed");
     assert_eq!(outcome.output_count, 1, "expected exactly 1 output");
     assert!(outcome.written > 0);
 

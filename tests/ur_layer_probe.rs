@@ -13,7 +13,7 @@
 //!   -> (a) single-frame ur:xmr-output/<bytewords>  via shlosilo_ur_decode_uri_ffi
 //!   -> (b) multipart 2-fragment animation frames   via shlosilo_ur_decode_feed/payload
 //!   -> byte-compare every payload against the raw container
-//!   -> pairing (business::xmr_pairing::process_output_export + the product
+//!   -> pairing (the public capability pairing helper + the product
 //!      FFI face shlosilo_xmr_pairing_prepared_ffi) on each payload
 //!   -> failure-mode bisect probes (multipart-into-single-frame exit,
 //!      CBOR byte-string wrapping, oversize single-frame) to see which layer
@@ -25,13 +25,18 @@
 
 mod common;
 
+#[allow(dead_code)]
+#[path = "common/capability_pairing.rs"]
+mod capability_pairing;
+
 use common::rng_ffi::*;
-use rand_chacha::rand_core::SeedableRng as _;
-use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len, process_output_export};
+use core::sync::atomic::{AtomicU32, Ordering};
+use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len, PairingEntropyError};
 use shlosilo::chain::xmr::key_image_export::{
     decrypt_export_payload, KEY_IMAGE_EXPORT_MAGIC, OUTPUT_EXPORT_MAGIC,
 };
 use shlosilo::encoding::bytewords;
+use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
 use shlosilo::ffi::c_abi::r3::{
     shlosilo_ur_decode_complete, shlosilo_ur_decode_feed, shlosilo_ur_decode_free,
     shlosilo_ur_decode_new, shlosilo_ur_decode_payload, shlosilo_ur_decode_type,
@@ -39,7 +44,25 @@ use shlosilo::ffi::c_abi::r3::{
 };
 use shlosilo::ffi::error_code::to_ffi_code;
 use shlosilo::rng::identity::SessionIdentity;
+use shlosilo::types::phase_trace::{
+    PHASE_CN_DONE, PHASE_DECRYPT_IN, PHASE_OWNERSHIP, PHASE_PARSED, PHASE_SIG_OK, PHASE_SIG_VERIFY,
+};
 use shlosilo::ur::ur_multipart::UrMultipartEncoder;
+
+const SESSION_ID: SessionIdentity = SessionIdentity([0x44; 32]);
+const ROOT: [u8; 32] = [7; 32];
+const ATTEMPT_NONCE: u64 = 0;
+const EXPECTED_TRACE: u32 = (1 << PHASE_DECRYPT_IN)
+    | (1 << PHASE_SIG_VERIFY)
+    | (1 << PHASE_SIG_OK)
+    | (1 << PHASE_CN_DONE)
+    | (1 << PHASE_OWNERSHIP)
+    | (1 << PHASE_PARSED);
+static TRACE_PHASES: AtomicU32 = AtomicU32::new(0);
+
+fn record_phase(phase: u8) {
+    TRACE_PHASES.fetch_or(1 << phase, Ordering::SeqCst);
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
@@ -155,17 +178,35 @@ fn pairing_with_real_keys(
 ) -> bool {
     let mut ws_raw = vec![0u8; pairing_ws_len()];
     let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
-    let mut rng = rand_chacha::ChaCha20Rng::from_seed([7u8; 32]);
     let mut out = vec![0u8; 8192];
-    match process_output_export(view_sk, spend_sk, payload, &mut ws, &mut out, &mut rng) {
+    TRACE_PHASES.store(0, Ordering::SeqCst);
+    match capability_pairing::pair_with_workspace_traced(
+        view_sk,
+        spend_sk,
+        payload,
+        &ROOT,
+        SESSION_ID,
+        ATTEMPT_NONCE,
+        &mut ws,
+        &mut out,
+        &mut [],
+        &mut 0,
+        Some(record_phase),
+    ) {
         Ok(o) => {
             let wire = &out[..o.written];
             // readback: the response container must decrypt under view_sk
             match decrypt_export_payload(wire, KEY_IMAGE_EXPORT_MAGIC, view_sk) {
                 Ok((_, _, plain)) => {
+                    let phases = TRACE_PHASES.load(Ordering::SeqCst);
                     println!(
-                        "    pairing[{label}]: rc=0 written={} outputs={} readback OK",
+                        "    pairing[{label}]: rc=0 written={} outputs={} readback OK trace={phases:#010x}",
                         o.written, o.output_count
+                    );
+                    assert_eq!(
+                        phases & EXPECTED_TRACE,
+                        EXPECTED_TRACE,
+                        "pairing[{label}]: production phase trace must reach the observer"
                     );
                     head32("keyimage wire", wire);
                     head32("keyimage plain", &plain);
@@ -180,12 +221,16 @@ fn pairing_with_real_keys(
                 }
             }
         }
-        Err(e) => {
+        Err(error) => {
+            let code = match &error {
+                PairingEntropyError::Business(error) => to_ffi_code(error),
+                PairingEntropyError::AttemptMismatch { .. } => {
+                    to_ffi_code(&ShlosiloError::new(ShlosiloErrorKind::InvariantViolation))
+                }
+            };
             println!(
                 "    pairing[{label}]: ERR {:?} -> ffi {} <-- the device would show rc {}",
-                e,
-                to_ffi_code(&e),
-                to_ffi_code(&e)
+                error, code, code
             );
             false
         }

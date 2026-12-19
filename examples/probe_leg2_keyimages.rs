@@ -11,11 +11,18 @@
 //!       <output_export.bin> <spend_sk_hex> <view_sk_hex> <out_keyimages.bin>
 #![cfg(feature = "alloc-fallback")]
 
+#[allow(dead_code)]
+#[path = "../tests/common/capability_pairing.rs"]
+mod capability_pairing;
+
+use rand_core::RngCore as _;
 use shlosilo::business::sign::WalletKiRecord;
-use shlosilo::business::xmr_pairing::{
-    carve_pairing_ws, pairing_ws_len, process_output_export_with_records,
-};
+use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len};
 use shlosilo::chain::xmr::output_export::ExportedTransferDetail;
+use shlosilo::rng::identity::SessionIdentity;
+
+const SESSION_ID: SessionIdentity = SessionIdentity([0x47; 32]);
+const ATTEMPT_NONCE: u64 = 0;
 
 fn hex32(s: &str) -> [u8; 32] {
     let v: Vec<u8> = (0..s.len())
@@ -48,17 +55,19 @@ fn main() {
     let mut ki_written = 0usize;
     let mut out = vec![0u8; payload.len() + 4096];
 
-    let mut rng = rand_core::OsRng;
-    let outcome = process_output_export_with_records(
+    let mut root = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut root);
+    let outcome = capability_pairing::pair_with_workspace(
         &view,
         &spend,
         &payload,
+        &root,
+        SESSION_ID,
+        ATTEMPT_NONCE,
         &mut ws,
         &mut out,
-        &mut rng,
         &mut ki_records,
         &mut ki_written,
-        shlosilo::types::phase_trace::PhaseTrace::default(),
     )
     .expect("pairing core");
 

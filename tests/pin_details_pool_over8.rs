@@ -9,7 +9,7 @@
 //! Pin: build a valid signed+encrypted 9-output `Monero output export\x04`
 //! request (main-address outputs, keys derived exactly like a wallet would)
 //! and drive it through the deployment receive leg
-//! (`business::xmr_pairing::process_output_export`), asserting all nine
+//! (`capability_pairing::pair_business_with_workspace`), asserting all nine
 //! outputs are answered (parsed and given key images) — or at least that the
 //! request is not rejected solely by the pool cap.
 //!
@@ -25,12 +25,21 @@
 // API it uses does not exist.
 #![cfg(feature = "chain-xmr")]
 
+#[allow(dead_code)]
+#[path = "common/capability_pairing.rs"]
+mod capability_pairing;
+
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::scalar::Scalar;
 use rand_chacha::rand_core::SeedableRng as _;
-use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len, process_output_export};
+use shlosilo::business::xmr_pairing::{carve_pairing_ws, pairing_ws_len};
 use shlosilo::chain::xmr::key_image_export::{encrypt_export_payload_into, OUTPUT_EXPORT_MAGIC};
 use shlosilo::chain::xmr::subaddress::calc_output_key_offset;
+use shlosilo::rng::identity::SessionIdentity;
+
+const SESSION_ID: SessionIdentity = SessionIdentity([0x47; 32]);
+const ROOT: [u8; 32] = [0x0b; 32];
+const ATTEMPT_NONCE: u64 = 0;
 
 /// The pinned export size: one output above the deployment details pool cap
 /// (PAIRING_DETAILS_MAX = 8).
@@ -116,13 +125,17 @@ fn run_count(count: usize) -> Result<usize, i32> {
     let mut ws_raw = vec![0u8; pairing_ws_len()];
     let mut ws = carve_pairing_ws(&mut ws_raw).expect("carve pairing ws");
 
-    match process_output_export(
+    match capability_pairing::pair_business_with_workspace(
         &view_sk,
         &spend_sk,
         &req_buf[..req_n],
+        &ROOT,
+        SESSION_ID,
+        ATTEMPT_NONCE,
         &mut ws,
         &mut out,
-        &mut rng,
+        &mut [],
+        &mut 0,
     ) {
         Ok(o) => Ok(o.output_count),
         Err(e) => Err(shlosilo::error::ShlosiloErrorCode::from_shlosilo_error(e)),
