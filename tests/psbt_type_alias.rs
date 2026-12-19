@@ -28,12 +28,17 @@
 
 mod common;
 
+#[cfg(feature = "prim-scalar-reduce")]
 use common::rng_ffi::*;
+#[cfg(feature = "prim-scalar-reduce")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::network::Network;
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::tx::tx_normalize;
 use shlosilo::types::chain_kind::ChainKind;
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_encode::{self, UrTypeTag};
 
@@ -45,11 +50,14 @@ const PSBT: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
 /// what lets the string-level decode pin below build a real `ur:psbt/...` URI.
 const SMALL_PSBT: &[u8] = include_bytes!("fixtures/keystone_p2tr_keypath_288b.psbt");
 
+#[cfg(feature = "prim-scalar-reduce")]
 const SEED_HEX: &str = "d25e113e8f7be9936d67de81eb4d4bb94788b48b39f815f48f79dc029feddc918d07f5ac8ffbfb86514c4a0824ad187c5f6fc8b7c43b29356380aaeabc0267dc";
+#[cfg(feature = "prim-scalar-reduce")]
 const ENTROPY_HEX: &str = "f284fb6ca9f4d5835455be65e4b22916";
 
 const PRODUCT_TASK_C: &str = include_str!("../flux/forgebox/src/tasks/product_task.c");
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn hex_decode(s: &str) -> Vec<u8> {
     let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     clean
@@ -62,6 +70,7 @@ fn hex_decode(s: &str) -> Vec<u8> {
         .collect()
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn seed() -> [u8; 64] {
     let v = hex_decode(SEED_HEX);
     let mut out = [0u8; 64];
@@ -69,6 +78,7 @@ fn seed() -> [u8; 64] {
     out
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn entropy() -> [u8; 16] {
     let v = hex_decode(ENTROPY_HEX);
     let mut out = [0u8; 16];
@@ -76,6 +86,7 @@ fn entropy() -> [u8; 16] {
     out
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn session() -> KeySession {
     let session = KeySession::from_entropy(&entropy(), b"").expect("project KeySession");
     assert_eq!(
@@ -87,6 +98,7 @@ fn session() -> KeySession {
 }
 
 /// Sign `payload` through review → prepare → sign with the fixture KeySession.
+#[cfg(feature = "prim-scalar-reduce")]
 fn device_sign(tag: UrTypeTag, payload: &[u8]) -> Vec<u8> {
     let session = session();
     let context = ReviewContext::new(tag.type_name(), Network::BitcoinTestnet as u8, 255, 1, None);
@@ -156,6 +168,7 @@ fn psbt_named_ur_decodes() {
 /// review/sign path, so the name has to survive that path too. The review entry
 /// rejects unknown type names before anything else, so the discriminating fact
 /// is that `psbt` follows exactly the same path as `crypto-psbt`.
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn typed_sign_entry_treats_both_names_alike() {
     fn call(tag: &str) -> i32 {
@@ -213,6 +226,7 @@ fn both_names_normalize_to_btc() {
 /// What must still hold: the same request signed under either name produces the
 /// same signature, the same unsigned transaction, and outputs that differ only
 /// by the final records.
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn both_names_sign_the_same_request_in_two_dialects() {
     let a = device_sign(UrTypeTag::CryptoPsbt, PSBT);

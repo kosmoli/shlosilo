@@ -13,6 +13,7 @@
 
 mod common;
 
+#[cfg(feature = "prim-scalar-reduce")]
 use common::rng_ffi::*;
 use shlosilo::ur::ur_multipart::{UrMultipartDecoder, MULTIPART_PAYLOAD_MAX_LEN};
 
@@ -61,6 +62,7 @@ fn p102_encoder_over_budget_rejected() {
 }
 
 /// FFI review-open payload budget (the FFI exit of the same decoder-side budget)
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn p102_typed_sign_over_budget_rejected() {
     use shlosilo::ffi::c_abi::REVIEW_LINES_BUF;

@@ -341,6 +341,7 @@ fn unsupported_types_are_rejected() {
 /// `chain-eth`-gated: the fixture is the EVM request (the view with label/value pairs
 /// to glue); a build without that switch has no EVM review surface to page.
 #[cfg(feature = "chain-eth")]
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn review_ffi_reports_a_glue_mask_and_pages_with_it() {
     use common::rng_ffi::{ReviewContext, ReviewHandle};
@@ -395,6 +396,7 @@ fn review_ffi_reports_a_glue_mask_and_pages_with_it() {
     assert_eq!(review.close(), 0, "review handle closes");
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn review_ffi_packs_lines_and_meta() {
     use common::rng_ffi::{AlignedWorkspace, ReviewContext, ReviewHandle};
