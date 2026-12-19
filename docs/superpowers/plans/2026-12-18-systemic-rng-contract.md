@@ -633,7 +633,7 @@ Detailed implementation plan: `docs/superpowers/plans/2026-12-18-rng-contract-ta
 
 ### Task 2.6 — Rust production API surface closure（approved as separate task）
 
-**Status:** Kosmo 已于 2026-12-19 批准单独立项并拍板最小可见性；详细计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-6.md`。Task 1 source-face RED gate/compile probe 与 Task 2 shared capability helpers/parity 已完成并提交 `05e1d389`（helper 模块注册计划修正 `a319c7c4`，基线文档 `fae72e1a`）；干净提交树基线自测通过，真实 gate/compile probe 按预期 RED（15 public violations / 14 unique raw names），capability tests 12/12、targeted clippy `-D warnings` 通过。Task 3 pico2 生产迁移已派单（`deleg_4cc54088`），隔离工作树 `~/works/shlosilo-poc4-rng126-task26-pico2` @ `82eeabac`；seed-only review API、32/64B 熵归一化、AtomicU32 nonce、max-cap staging、wipe mutation 与直接源码 harness 契约已冻结。F-01 关闭前 Phase 2 不得 closeout。
+**Status:** Kosmo 已于 2026-12-19 批准单独立项并拍板最小可见性；详细计划：`docs/superpowers/plans/2026-12-19-rng-contract-task2-6.md`。Task 1 source-face RED gate/compile probe 与 Task 2 shared capability helpers/parity 已完成并提交 `05e1d389`（helper 模块注册计划修正 `a319c7c4`，基线文档 `fae72e1a`）；干净提交树基线自测通过，真实 gate/compile probe 按预期 RED（15 public violations / 14 unique raw names），capability tests 12/12、targeted clippy `-D warnings` 通过。Task 3 pico2 生产迁移已派单（`deleg_4cc54088`），隔离工作树 `~/works/shlosilo-poc4-rng126-task26-pico2` @ `82eeabac`；seed-only review API、32/64B 熵归一化、AtomicU32 nonce、max-cap staging、wipe mutation 与直接源码 harness 契约已冻结。Task 5 forms-internal 分类已完成（`deleg_5f286410`）：退役 legacy BTC mainnet-only `check_network` 策略、按冻结 §9.7 补 `sign_prepared` request/identity digest guard、`forms/lib.rs` 纳入范围。F-01 关闭前 Phase 2 不得 closeout。
 
 **Objective:** Remove the safe-Rust raw-entropy/unreviewed-request bypass and make the capability path the only production business API.
 

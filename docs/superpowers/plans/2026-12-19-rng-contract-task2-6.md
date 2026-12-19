@@ -48,7 +48,7 @@
 | `purpose_rng`, `RngPurpose` | `pub(crate)` | Explicit §8 reconciliation requirement; removes the general-purpose raw RNG surface. |
 | `sign_with_entropy_ws_views` | private | Crate-internal raw signer behind `sign_prepared`. |
 | `process_output_export_with_records` | private | Crate-internal raw pairing signer behind the capability consumer. |
-| `sign`, `sign_reviewed`, `sign_reviewed_ws_views`, `sign_reviewed_ws`, `sign_with_entropy`, `sign_with_entropy_records`, `sign_with_entropy_ws`, `sign_with_network`, `check_network` | delete | No production callers after migration; old compatibility wrappers. |
+| `sign`, `sign_reviewed`, `sign_reviewed_ws_views`, `sign_reviewed_ws`, `sign_with_entropy`, `sign_with_entropy_records`, `sign_with_entropy_ws`, `sign_with_network`, `check_network` | delete | Legacy compatibility wrappers. The `sign_with_network`/`check_network` caller-declared BTC mainnet-only / ETH fallback policy is retired; frozen capability classification makes the request-derived network authoritative. |
 | `process_output_export`, `process_output_export_session` | delete | No production callers after migration; old raw-RNG wrappers. |
 
 The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_LEN`, `wallet_fingerprint*`, and `verify_reviewed` are allowed; the deleted/private raw names are not allowed to be public or publicly re-exported.
@@ -163,15 +163,27 @@ The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_
 - Modify: `forms/business/review_binding.rs`
 - Modify: `forms/ffi/c_abi.rs`
 - Modify: `forms/chain/xmr/signing_rng.rs`
+- Modify: `forms/lib.rs`
+- Modify (docs/comments only): `forms/business/review.rs`
+- Modify (docs/comments only): `forms/chain/eth/eip712_pool.rs`
+- Modify (docs/comments only): `forms/tx/tx_normalize.rs`
+- Modify (docs/comments only): `forms/types/caps.rs`
 
 **Steps:**
 1. Make `sign_with_entropy_ws_views` and `process_output_export_with_records` private.
 2. Delete the wrappers listed in the visibility table. Rewrite internal unit tests to call the private raw signer or the public capability API; add narrow `#[cfg(test)]` helpers only where they preserve genuine low-level coverage.
-3. Rewrite `review_binding.rs`’s old `sign_reviewed*` tests to prove capability construction/revalidation using the established immutable-input mirror pattern. Keep pure `verify_reviewed` tests.
+3. Add the frozen §9.7 final-boundary guard to `sign_prepared`: after unpacking the attempt and checking entropy binding, re-check `request == identity.payload` and recompute `identity.request_digest() == reviewed.request_digest()` before workspace/preflight/output work. Return `ReviewedPayloadMismatch` for byte/digest mismatch (identity errors → `InvariantViolation`); the by-value attempt is consumed and output remains untouched. Rewrite `review_binding.rs`’s old `sign_reviewed*` tests as immutable-mirror constructor tests plus a `sign_prepared` revalidation test; keep pure `verify_reviewed` tests; add a guard-removal mutation.
 4. Migrate the `c_abi.rs` direct-sign oracle to the public capability API.
 5. Make `RngPurpose` and `purpose_rng` `pub(crate)`; keep `export_encrypt_rng` public as the sanctioned exception.
 6. Update docs/comments: `sign_prepared` is the only production signing entry; remove stale “legacy entry” wording.
 7. Run fmt, root tests, clippy, no-panic, source-face gate, and compile probe. `shlosilo.h` must not change.
+
+**Task 5 parent dispositions (2026-12-19, from `deleg_5f286410`):**
+- B1 resolved: retire the legacy BTC mainnet-only `check_network` policy. Frozen §1.1 makes the request-derived network authoritative; convert `sign_with_network_btc_rejects_testnet` into a capability inference test using a real testnet/signet PSBT. Do not add a mainnet guard.
+- B2 resolved: add the §9.7 `sign_prepared` request/identity digest guard specified in step 3. This closes an existing safe-Rust final-boundary gap; it does not change legitimate request bytes.
+- B3 sequencing: Task 3 and Task 4 must land first; delete temporary `tests/capability_sign_parity.rs` before Task 5.
+- B4 scope: `forms/lib.rs` and the four docs/comments-only forms files are now allowed.
+- Evidence: `phase2/task2-6/task5-classification/REPORT.md`, `inventory.*`, `test-migration-map.*`, and `abi-surface.json`; manifest verification passed.
 
 ## Task 6 — Integration, full matrix, and reviews
 
