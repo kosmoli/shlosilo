@@ -121,6 +121,14 @@ The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_
 6. Bench boot smoke uses the public capability API with a heap max-cap temporary output and a scrub guard, then copies into the existing 512-byte report buffer. Bench-only allocation is acceptable; production remains no-alloc.
 7. Add regressions for root selection, nonce uniqueness, output copy/capacity, arena/scratch wipe, Taproot refusal without entropy, and the combined arena capacity check.
 
+**Task 3 implementation contract (parent, 2026-12-19):**
+- `sign_capability` is no-alloc. It exposes `review_and_prepare`, `sign_with_workspace`, and `copy_output`; `sign_with_workspace` requires `out.len() >= SIGN_OUTPUT_BUF_MAX_LEN` and reuses one `SignWs` for `review_and_classify` → `sign_prepared`.
+- Keep `sign_pool::sign_stretch` named and `#[inline(never)]` with signature `(input: SignInput<'_>, tag: UrTypeTag, network: Network, payload: &[u8], entropy: Option<&[u8]>, out: &mut [u8])`. It carves `SignWsLayout.total + SIGN_OUTPUT_BUF_MAX_LEN` from the static arena, signs into the max-cap tail, then copies into the caller's smaller buffer.
+- Entropy normalization accepts exactly 32 or 64 bytes and uses only the first 32 bytes; other lengths return `EntropyInjectionInvalid` before review/sign. Deterministic requests ignore supplied entropy; `Once` without entropy returns `EntropyInjectionInvalid` before any caller-output write.
+- Use a fixed non-secret `SessionIdentity` and a fresh target-supported atomic nonce (`AtomicU32`/`AtomicUsize`; `thumbv8m.main-none-eabihf` has no `AtomicU64`). Never derive session/nonce material from signing entropy.
+- The package-level host test is baseline-blocked by the `critical-section` feature conflict. Reproduce that blocker on the clean worktree, then use a direct-source host harness that includes the real production files and mirrors the root `[patch.crates-io]`; do not change dependencies. Real device-target builds remain mandatory.
+- Wipe-on-drop covers normal and error returns; document the abort/hard-fault limitation. Require removal mutations for the arena wipe, scratch wipe, and combined-capacity guard, with restoration by `cp` plus SHA-256 verification.
+
 **Acceptance:**
 - Production, bench, and perf pico2 flavors build.
 - `scripts/pico2_sign_noalloc_check.sh` passes; archive its `/tmp` logs and restore the tracked report with SHA-256 verification.
