@@ -24,6 +24,8 @@ use crate::derivation::monero_reduce_scalar::MoneroPath;
 use crate::entropy::bip39_passphrase::mnemonic_to_seed;
 use crate::entropy::mnemonic::Mnemonic;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
+#[cfg(feature = "chain-xmr")]
+use crate::types::MoneroSubaddressCache;
 use crate::types::SecretBytes;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -40,6 +42,9 @@ pub struct KeySession {
     /// WP1 I5/C3: the bound protocol profile as ONE byte (0 = unbound,
     /// 1 = CakeCupcake, 2 = Keystone). Set only via `crate::profile::profile_bind`.
     profile_id: u8,
+    /// Exact subaddress ownership index, built once during key import/unlock.
+    #[cfg(feature = "chain-xmr")]
+    subaddr_cache: Option<MoneroSubaddressCache>,
 }
 
 /// Borrowed view of the Monero keys inside a [`KeySession`] (no copies leave the session).
@@ -121,6 +126,8 @@ impl KeySession {
                 view_sk: SecretBytes::take(&mut view_bytes),
                 path: MoneroPath::mainnet(0),
                 profile_id: 0,
+                #[cfg(feature = "chain-xmr")]
+                subaddr_cache: None,
             })
         }
     }
@@ -149,6 +156,18 @@ impl KeySession {
     /// Borrow the BIP-39 seed (audit point: `expose()` enumerates plaintext access).
     pub fn seed(&self) -> &SecretBytes<64> {
         &self.seed
+    }
+
+    /// Borrow the exact subaddress ownership index when this session has one.
+    #[cfg(feature = "chain-xmr")]
+    pub(crate) fn subaddress_cache(&self) -> Option<&MoneroSubaddressCache> {
+        self.subaddr_cache.as_ref()
+    }
+
+    /// Install the exact subaddress ownership index during key import/unlock.
+    #[cfg(feature = "chain-xmr")]
+    pub(crate) fn set_subaddress_cache(&mut self, cache: MoneroSubaddressCache) {
+        self.subaddr_cache = Some(cache);
     }
 }
 
@@ -209,5 +228,28 @@ mod tests {
         fn assert_zod<T: zeroize::ZeroizeOnDrop>() {}
         assert_zod::<KeySession>();
         static_assertions::assert_not_impl_any!(KeySession: Clone, Copy);
+    }
+
+    #[cfg(feature = "chain-xmr")]
+    #[test]
+    fn session_carries_bounded_subaddress_cache() {
+        use crate::types::MoneroSubaddressCache;
+
+        assert_eq!(core::mem::size_of::<MoneroSubaddressCache>(), 10_856);
+        assert!(core::mem::size_of::<KeySession>() < 12_000);
+        fn assert_zeroize<T: zeroize::Zeroize>() {}
+        assert_zeroize::<MoneroSubaddressCache>();
+
+        let mut session = KeySession::from_entropy(&[0x11u8; 16], b"").expect("session");
+        assert!(session.subaddress_cache().is_none());
+        let cache = MoneroSubaddressCache {
+            hashes: [0x1234_5678; 1809],
+            indices: [0u16; 1809],
+        };
+        session.set_subaddress_cache(cache);
+        assert_eq!(
+            session.subaddress_cache().expect("cache").hashes[0],
+            0x1234_5678
+        );
     }
 }

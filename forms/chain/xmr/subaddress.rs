@@ -39,6 +39,8 @@ use tiny_keccak::{Hasher, Keccak};
 
 use crate::chain::xmr::reduce_scalar::{reduce_scalar, reduce_scalar_to_dalek};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
+use crate::types::key_session::KeySession;
+use crate::types::subaddress_cache::{MoneroSubaddressCache, SUBADDRESS_CACHE_ENTRIES};
 
 /// Monero curve order L (Ed25519 group order)
 /// L = 2^252 + 27742317777372353535851937790883648493
@@ -186,6 +188,118 @@ pub fn derive_subaddress(
 pub const SUB_LOOKAHEAD_MAJOR: u32 = 8;
 pub const SUB_LOOKAHEAD_MINOR: u32 = 200;
 
+const _: () = assert!(
+    SUBADDRESS_CACHE_ENTRIES
+        == (SUB_LOOKAHEAD_MAJOR as usize + 1) * (SUB_LOOKAHEAD_MINOR as usize + 1)
+);
+
+fn cache_hash(spend_pub: &[u8; 32]) -> u32 {
+    let hash = crate::encoding::keccak256::hash(spend_pub).unwrap_or([0u8; 32]);
+    u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]])
+}
+
+/// Build the exact session-owned subaddress ownership index.
+///
+/// Expensive by design: call once during key import/unlock, never in the signing
+/// window. The table covers the same 9 x 201 window as the legacy scan.
+pub fn build_subaddress_cache(session: &mut KeySession) -> Result<()> {
+    if session.subaddress_cache().is_some() {
+        return Ok(());
+    }
+    let main_spend_pub =
+        crate::types::secret_scalar::SecretScalar::from_slice(session.monero().spend_sk.expose())
+            .mul_basepoint();
+    let view_sec = *session.monero().view_sk.expose();
+    let mut cache = MoneroSubaddressCache {
+        hashes: [0u32; SUBADDRESS_CACHE_ENTRIES],
+        indices: [0u16; SUBADDRESS_CACHE_ENTRIES],
+    };
+    for major in 0..=SUB_LOOKAHEAD_MAJOR {
+        for minor in 0..=SUB_LOOKAHEAD_MINOR {
+            if major == 0 && minor == 0 {
+                continue;
+            }
+            let index = major as usize * (SUB_LOOKAHEAD_MINOR as usize + 1) + minor as usize;
+            let spend_pub = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, major, minor)?;
+            cache.hashes[index] = cache_hash(&spend_pub);
+            cache.indices[index] = index as u16;
+        }
+    }
+    // Fixed-capacity insertion sort; no heap and no second table.
+    for i in 1..SUBADDRESS_CACHE_ENTRIES {
+        let mut j = i;
+        while j > 0 && cache.hashes[j] < cache.hashes[j - 1] {
+            cache.hashes.swap(j, j - 1);
+            cache.indices.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+    session.set_subaddress_cache(cache);
+    Ok(())
+}
+
+/// Return the exact `(major, minor)` for a wallet-owned destination.
+///
+/// Main address is `(0,0)`. A present cache miss is final and never falls back to
+/// the scan. With no cache, the legacy exact scan preserves direct-seed callers.
+pub(crate) fn destination_subaddress_index(
+    cache: Option<&MoneroSubaddressCache>,
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+) -> Option<(u32, u32)> {
+    if dest.spend_public_key == *main_spend_pub {
+        return Some((0, 0));
+    }
+    if !dest.is_subaddress {
+        return None;
+    }
+    if let Some(cache) = cache {
+        let wanted = cache_hash(&dest.spend_public_key);
+        let mut lo = 0usize;
+        let mut hi = cache.hashes.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if cache.hashes[mid] < wanted {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        while lo < cache.hashes.len() && cache.hashes[lo] == wanted {
+            let index = cache.indices[lo] as usize;
+            if index < SUBADDRESS_CACHE_ENTRIES {
+                let major = (index / (SUB_LOOKAHEAD_MINOR as usize + 1)) as u32;
+                let minor = (index % (SUB_LOOKAHEAD_MINOR as usize + 1)) as u32;
+                if let Ok(spend_pub) =
+                    derive_subaddress_spend_pub(main_spend_pub, main_view_sec, major, minor)
+                {
+                    if spend_pub == dest.spend_public_key {
+                        return Some((major, minor));
+                    }
+                }
+            }
+            lo += 1;
+        }
+        return None;
+    }
+    for major in 0..=SUB_LOOKAHEAD_MAJOR {
+        for minor in 0..=SUB_LOOKAHEAD_MINOR {
+            if major == 0 && minor == 0 {
+                continue;
+            }
+            if let Ok(spend_pub) =
+                derive_subaddress_spend_pub(main_spend_pub, main_view_sec, major, minor)
+            {
+                if spend_pub == dest.spend_public_key {
+                    return Some((major, minor));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// True iff the destination address belongs to THIS wallet — the wallet2
 /// `m_subaddresses` map test at construction time (cryptonote_format_utils.cpp
 /// `is_out_to_acc_precomp` reduces the output to a subaddress spend pubkey and
@@ -197,31 +311,7 @@ pub fn wallet_owns_destination(
     main_view_sec: &[u8; 32],
     dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
 ) -> bool {
-    if dest.spend_public_key == *main_spend_pub {
-        return true; // map entry (0,0): the main address
-    }
-    // A destination that is NOT a subaddress can only ever be our main address: the lookahead
-    // below cannot make it match, so its 9 x 201 = 1809 derivations (each a basepoint scalar
-    // multiplication) are pure waste on that answer. Measured on pico2 (2026-11-22): this function
-    // was 39.98 s of a 71.5 s XMR sign - 1809 mults for one foreign payment output - while the four
-    // crypto operations it guards took 46 ms.
-    if !dest.is_subaddress {
-        return false;
-    }
-    for major in 0..=SUB_LOOKAHEAD_MAJOR {
-        for minor in 0..=SUB_LOOKAHEAD_MINOR {
-            if major == 0 && minor == 0 {
-                continue; // (0,0) is the main address, handled above
-            }
-            if let Ok(sp) = derive_subaddress_spend_pub(main_spend_pub, main_view_sec, major, minor)
-            {
-                if sp == dest.spend_public_key {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    destination_subaddress_index(None, main_spend_pub, main_view_sec, dest).is_some()
 }
 
 #[cfg(test)]
@@ -725,5 +815,148 @@ mod tests2 {
         let wrong_pub = [0x99u8; 32];
         let offset = [0u8; 32];
         assert!(derive_key_image_with_offset(&spend_sec, &offset, &wrong_pub).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::chain::xmr::unsigned_txset::TxDestinationEntry;
+    use crate::types::key_session::KeySession;
+
+    fn session_and_main_pub() -> (KeySession, [u8; 32]) {
+        let session = KeySession::from_entropy(&[0x31u8; 32], b"").expect("session");
+        let main_spend_pub = crate::types::secret_scalar::SecretScalar::from_slice(
+            session.monero().spend_sk.expose(),
+        )
+        .mul_basepoint();
+        (session, main_spend_pub)
+    }
+
+    fn dest(spend_pub: [u8; 32], is_sub: bool) -> TxDestinationEntry {
+        TxDestinationEntry {
+            spend_public_key: spend_pub,
+            is_subaddress: is_sub,
+            ..TxDestinationEntry::default()
+        }
+    }
+
+    fn fingerprint(spend_pub: &[u8; 32]) -> u32 {
+        let hash = crate::encoding::keccak256::hash(spend_pub).expect("keccak");
+        u32::from_le_bytes([hash[0], hash[1], hash[2], hash[3]])
+    }
+
+    #[test]
+    fn cache_kats_cover_exact_window_and_main_address() {
+        let (mut session, main_spend_pub) = session_and_main_pub();
+        build_subaddress_cache(&mut session).expect("build cache");
+        let cache = session.subaddress_cache().expect("cache");
+        let view_sec = *session.monero().view_sk.expose();
+
+        assert_eq!(
+            destination_subaddress_index(
+                Some(cache),
+                &main_spend_pub,
+                &view_sec,
+                &dest(main_spend_pub, false)
+            ),
+            Some((0, 0))
+        );
+        for (major, minor) in [(0u32, 1u32), (0, 200), (3, 17), (8, 200)] {
+            let spend_pub = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, major, minor)
+                .expect("sub spend pub");
+            assert_eq!(
+                destination_subaddress_index(
+                    Some(cache),
+                    &main_spend_pub,
+                    &view_sec,
+                    &dest(spend_pub, true)
+                ),
+                Some((major, minor))
+            );
+        }
+        let outside = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, 0, 201)
+            .expect("outside spend pub");
+        assert_eq!(
+            destination_subaddress_index(
+                Some(cache),
+                &main_spend_pub,
+                &view_sec,
+                &dest(outside, true)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn cache_collision_requires_full_spend_pub_match() {
+        let (session, main_spend_pub) = session_and_main_pub();
+        let view_sec = *session.monero().view_sk.expose();
+        let external = derive_subaddress_spend_pub(&main_spend_pub, &[0x99u8; 32], 0, 7)
+            .expect("external spend pub");
+        let mut cache = crate::types::MoneroSubaddressCache {
+            hashes: [0u32; crate::types::subaddress_cache::SUBADDRESS_CACHE_ENTRIES],
+            indices: [0u16; crate::types::subaddress_cache::SUBADDRESS_CACHE_ENTRIES],
+        };
+        cache.hashes[100] = fingerprint(&external);
+        cache.indices[100] = 1; // candidate (0,1), deliberately different full key
+        assert_eq!(
+            destination_subaddress_index(
+                Some(&cache),
+                &main_spend_pub,
+                &view_sec,
+                &dest(external, true)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn present_cache_miss_does_not_fall_back_to_scan() {
+        let (session, main_spend_pub) = session_and_main_pub();
+        let view_sec = *session.monero().view_sk.expose();
+        let owned =
+            derive_subaddress_spend_pub(&main_spend_pub, &view_sec, 0, 1).expect("owned spend pub");
+        let empty_cache = crate::types::MoneroSubaddressCache {
+            hashes: [0u32; crate::types::subaddress_cache::SUBADDRESS_CACHE_ENTRIES],
+            indices: [0u16; crate::types::subaddress_cache::SUBADDRESS_CACHE_ENTRIES],
+        };
+        assert_eq!(
+            destination_subaddress_index(
+                Some(&empty_cache),
+                &main_spend_pub,
+                &view_sec,
+                &dest(owned, true)
+            ),
+            None
+        );
+        assert_eq!(
+            destination_subaddress_index(None, &main_spend_pub, &view_sec, &dest(owned, true)),
+            Some((0, 1))
+        );
+    }
+
+    #[test]
+    fn no_cache_lookup_matches_legacy_ownership_scan() {
+        let (session, main_spend_pub) = session_and_main_pub();
+        let view_sec = *session.monero().view_sk.expose();
+        for (major, minor) in [(0u32, 1u32), (3, 17), (8, 200)] {
+            let spend_pub = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, major, minor)
+                .expect("owned spend pub");
+            let d = dest(spend_pub, true);
+            assert!(wallet_owns_destination(&main_spend_pub, &view_sec, &d));
+            assert_eq!(
+                destination_subaddress_index(None, &main_spend_pub, &view_sec, &d),
+                Some((major, minor))
+            );
+        }
+        let external = derive_subaddress_spend_pub(&main_spend_pub, &[0x99u8; 32], 0, 7)
+            .expect("external spend pub");
+        let d = dest(external, true);
+        assert!(!wallet_owns_destination(&main_spend_pub, &view_sec, &d));
+        assert_eq!(
+            destination_subaddress_index(None, &main_spend_pub, &view_sec, &d),
+            None
+        );
     }
 }
