@@ -1,7 +1,7 @@
 # Retained exact subaddress indices replace the full-window cache
 
 **Date:** 2026-12-20
-**Status:** Implemented through `641625d3`; final integrated spec/quality reviews approved. Full gate batch green; clean delivery builds and operator-gated hardware A/B pending.
+**Status:** Implemented through `641625d3`; final integrated spec/quality reviews approved. Full gate batch and clean delivery builds green; operator-gated hardware A/B pending.
 **Supersedes:** `2026-12-20-xmr-subaddress-cache-design.md` and its full-window cache production wiring. The true-key-image, exact ownership, zero-change and secret-owner fixes remain in force.
 
 ## Decision

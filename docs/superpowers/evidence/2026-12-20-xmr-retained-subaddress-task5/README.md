@@ -18,6 +18,10 @@ The gate worktree is disposable and contains build outputs/generated reports. Th
 
 ## Remaining
 
-- Final integrated spec and quality reviews.
-- Clean delivery builds with committed identities.
 - Operator-gated same-request firmware A/B and real Cake/Feather acceptance.
+
+## Clean delivery builds
+
+- ForgeBox: `bash flux/forgebox/build.sh no_sign`, RC 0.
+- LuckyFox: armv7 musl release with `RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes"`, `SHLOSILO_LIMITS=luckyfox`, `SHLOSILO_QR_PROFILE=cake-d2d3`, RC 0.
+- Build identities and SHA-256 receipts are recorded outside the repo at `~/works/shlosilo-acceptance/retained-indices-20261221/CLEAN_BUILDS.md` so committing the receipt cannot invalidate the built identity.
