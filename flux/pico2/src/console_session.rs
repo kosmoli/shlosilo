@@ -1,9 +1,8 @@
 //! Chain-neutral pico2 console session storage.
 //!
-//! XMR builds keep a cache-bearing `KeySession`; other chain subsets keep
-//! mnemonic indices so they do not depend on Monero scalar primitives.
+//! XMR builds keep a `KeySession`; other chain subsets keep mnemonic indices
+//! so they do not depend on Monero scalar primitives.
 
-use shlosilo::business::sign::prepare_session_signing_cache;
 use shlosilo::entropy::mnemonic::{Mnemonic, WordCount};
 use shlosilo::types::key_session::KeySession;
 
@@ -79,9 +78,9 @@ struct MnemonicSession {
 impl ConsoleSession {
     pub fn from_mnemonic(
         mnemonic: Mnemonic,
-        with_cache: bool,
+        derive_key_session: bool,
     ) -> Result<Self, shlosilo::error::ShlosiloError> {
-        if !with_cache {
+        if !derive_key_session {
             let indices = mnemonic.indices();
             let mut store = shlosilo::types::Zeroizing::new([0u16; 24]);
             store[..indices.len()].copy_from_slice(indices);
@@ -94,9 +93,8 @@ impl ConsoleSession {
             });
         }
 
-        let mut session = KeySession::from_mnemonic(&mnemonic, b"")?;
+        let session = KeySession::from_mnemonic(&mnemonic, b"")?;
         drop(mnemonic);
-        prepare_session_signing_cache(&mut session)?;
         Ok(Self {
             key: Some(session),
             mnemonic: None,
@@ -137,17 +135,22 @@ mod tests {
     }
 
     #[test]
-    fn cached_session_builds_the_subaddress_cache() {
+    fn xmr_session_derives_key_session_and_drops_mnemonic() {
         if !shlosilo::limits::CHAIN_XMR {
             return;
         }
         let mnemonic = Mnemonic::from_entropy(&[0x22; 16]).expect("mnemonic");
-        let session = ConsoleSession::from_mnemonic(mnemonic, true).expect("cached session");
-        assert!(
-            session
-                .key_session()
-                .expect("key session")
-                .has_subaddress_cache()
+        let expected = KeySession::from_mnemonic(&mnemonic, b"").expect("expected session");
+        let session = ConsoleSession::from_mnemonic(mnemonic, true).expect("key session");
+        let key = session.key_session().expect("key session");
+        assert_eq!(key.seed().expose(), expected.seed().expose());
+        assert_eq!(
+            key.monero().spend_sk.expose(),
+            expected.monero().spend_sk.expose()
+        );
+        assert_eq!(
+            key.monero().view_sk.expose(),
+            expected.monero().view_sk.expose()
         );
         for len in [20usize, 24, 28] {
             let mnemonic = Mnemonic::from_entropy(&[0x33; 32][..len]).expect("mnemonic");
@@ -189,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_path_drops_mnemonic_before_cache_build() {
+    fn key_session_path_drops_mnemonic_before_publication() {
         let source = include_str!("console_session.rs");
         let start = source
             .find("pub fn from_mnemonic")
@@ -201,9 +204,10 @@ mod tests {
         let body = &rest[..end];
         let derive = body.find("KeySession::from_mnemonic").expect("derivation");
         let drop = body.find("drop(mnemonic)").expect("mnemonic drop");
-        let cache = body
-            .find("prepare_session_signing_cache")
-            .expect("cache build");
-        assert!(derive < drop && drop < cache);
+        let publish = body[drop..]
+            .find("Ok(Self")
+            .map(|offset| drop + offset)
+            .expect("session publication");
+        assert!(derive < drop && drop < publish);
     }
 }

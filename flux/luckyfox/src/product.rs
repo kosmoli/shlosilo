@@ -408,7 +408,7 @@ fn import_plate(
     session: &mut Option<KeySession>,
     state: &mut ProductUiState,
 ) -> TextAction {
-    let mut next = match opened {
+    let next = match opened {
         Ok(next) => next,
         Err(_) => {
             state.clear_notice();
@@ -426,11 +426,6 @@ fn import_plate(
         }
         return TextAction::ConsumedWith(state.notice.unwrap_or_else(|| state.key_loaded()));
     }
-    if shlosilo::business::sign::prepare_session_signing_cache(&mut next).is_err() {
-        state.clear_notice();
-        return TextAction::ConsumedWith(state.rejected());
-    }
-
     let replaced = session.is_some();
     drop(session.replace(next));
     state.plate_imported();

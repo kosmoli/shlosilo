@@ -13,17 +13,6 @@ pub enum SignInput<'a> {
     },
     /// Alternative: a seed read from an SE chip / HSM
     Seed { seed: &'a [u8; 64] },
-    /// Persistent/imported key session; borrows its seed and session-owned signing cache.
+    /// Persistent/imported key session; borrows its seed for this signing operation.
     Session(&'a KeySession),
-}
-
-impl SignInput<'_> {
-    /// Borrow the exact subaddress ownership index attached to a key session.
-    #[cfg(feature = "chain-xmr")]
-    pub(crate) fn subaddress_cache(&self) -> Option<&crate::types::MoneroSubaddressCache> {
-        match self {
-            SignInput::Session(session) => session.subaddress_cache(),
-            SignInput::Seed { .. } | SignInput::Mnemonic { .. } => None,
-        }
-    }
 }

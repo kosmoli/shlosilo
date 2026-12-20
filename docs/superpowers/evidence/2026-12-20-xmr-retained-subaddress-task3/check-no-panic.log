@@ -1,0 +1,10 @@
+NOPANIC_SELFTEST: PASS
+scanned 163 files under forms/ (production items only, line numbers preserved)
+  input      chars=3177302 lines=79100
+  production chars=3177302 lines=79100 non_ws_chars=803227
+  ratchet unimplemented!     0 / 0
+  ratchet unwrap()          35 / 35
+  ratchet expect(           27 / 28
+  info    debug_assert*    21 (compiled out of release; not enforced)
+NOPANIC=0
+RC=0

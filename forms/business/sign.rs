@@ -83,24 +83,6 @@ impl SeedMaterial<'_> {
     }
 }
 
-/// Build the session-owned signing cache during key import/unlock.
-///
-/// Carriers call this before publishing a live session. The chain-specific
-/// implementation stays inside forms so carrier builds need no chain cfg.
-pub fn prepare_session_signing_cache(
-    session: &mut crate::types::key_session::KeySession,
-) -> Result<()> {
-    #[cfg(feature = "chain-xmr")]
-    {
-        crate::chain::xmr::subaddress::build_subaddress_cache(session)
-    }
-    #[cfg(not(feature = "chain-xmr"))]
-    {
-        let _ = session;
-        Ok(())
-    }
-}
-
 fn resolve_seed<'a>(sign_input: &'a SignInput<'_>) -> Result<SeedMaterial<'a>> {
     let mut restored = [0u8; 64];
     match sign_input {
@@ -653,8 +635,6 @@ fn sign_with_entropy_ws_views(
     let t_total = crate::device_timing::Mark::start(crate::device_timing::STAGE_PBKDF2);
     let seed = resolve_seed(&sign_input)?;
     t_total.end();
-    #[cfg(feature = "chain-xmr")]
-    let subaddress_cache = sign_input.subaddress_cache();
     // STAGE_PBKDF2 slot doubles as the resolve_seed (validate + PBKDF2) measurement.
 
     let template = tx_normalize::to_template(type_tag, ur_payload)?;
@@ -710,7 +690,6 @@ fn sign_with_entropy_ws_views(
                     tail,
                     ws,
                     seed.expose(),
-                    subaddress_cache,
                     payload,
                     ki_records,
                     entropy,
@@ -724,7 +703,6 @@ fn sign_with_entropy_ws_views(
                 let n = sign_xmr(
                     tail,
                     seed.expose(),
-                    subaddress_cache,
                     payload,
                     ki_records,
                     entropy,
@@ -1511,10 +1489,9 @@ fn push_tki_dedup(
 
 /// Resolve destination ownership from retained exact indices when available.
 /// A matching-fingerprint record set is authoritative: a miss is final. Only
-/// callers without such records use the legacy cache/exact-scan lookup.
+/// callers without such records use the legacy exact-scan lookup.
 #[cfg(feature = "chain-xmr")]
 fn destination_ownership_index(
-    cache: Option<&crate::types::MoneroSubaddressCache>,
     records: &[WalletKiRecord],
     session_fp: [u8; 8],
     main_spend_pub: &[u8; 32],
@@ -1525,7 +1502,6 @@ fn destination_ownership_index(
 
     if !records.iter().any(|record| record.wallet_fp == session_fp) {
         return crate::chain::xmr::subaddress::destination_subaddress_index(
-            cache,
             main_spend_pub,
             main_view_sec,
             dest,
@@ -1717,7 +1693,6 @@ fn sign_xmr_with_ws<'a>(
     tail: crate::canonical::TailView,
     ws: &mut SignWs<'a>,
     seed: &[u8],
-    subaddress_cache: Option<&crate::types::MoneroSubaddressCache>,
     encrypted_unsigned: &[u8],
     ki_records: &[WalletKiRecord],
     entropy: &[u8],
@@ -2045,7 +2020,6 @@ fn sign_xmr_with_ws<'a>(
         let change_owned = if tx_data.change_dts.amount > 0 {
             match tail.tx_key_images {
                 crate::canonical::TxKeyImagesView::Wallet2Owned => destination_ownership_index(
-                    subaddress_cache,
                     ki_records,
                     session_fp,
                     &our_spend_pub,
@@ -2054,7 +2028,6 @@ fn sign_xmr_with_ws<'a>(
                 ),
                 crate::canonical::TxKeyImagesView::AllPlusRetained => {
                     crate::chain::xmr::subaddress::destination_subaddress_index(
-                        subaddress_cache,
                         &our_spend_pub,
                         &view_sec,
                         &tx_data.change_dts,
@@ -2215,7 +2188,6 @@ fn sign_xmr_with_ws<'a>(
             let owned_index = match tail.tx_key_images {
                 crate::canonical::TxKeyImagesView::Wallet2Owned if is_change => change_owned,
                 crate::canonical::TxKeyImagesView::Wallet2Owned => destination_ownership_index(
-                    subaddress_cache,
                     ki_records,
                     session_fp,
                     &our_spend_pub,
@@ -2397,7 +2369,6 @@ fn sign_xmr_with_ws<'a>(
 fn sign_xmr(
     tail: crate::canonical::TailView,
     seed: &[u8],
-    subaddress_cache: Option<&crate::types::MoneroSubaddressCache>,
     encrypted_unsigned: &[u8],
     ki_records: &[WalletKiRecord],
     entropy: &[u8],
@@ -2418,7 +2389,6 @@ fn sign_xmr(
         tail,
         &mut ws,
         seed,
-        subaddress_cache,
         encrypted_unsigned,
         ki_records,
         entropy,
@@ -3092,14 +3062,22 @@ mod tests {
 
     #[cfg(feature = "chain-xmr")]
     #[test]
-    fn session_sign_input_borrows_seed_and_cache() {
-        let mut session = crate::types::key_session::KeySession::from_entropy(&[0x11u8; 16], b"")
+    fn session_sign_input_borrows_seed() {
+        let session = crate::types::key_session::KeySession::from_entropy(&[0x11u8; 16], b"")
             .expect("session");
-        crate::chain::xmr::subaddress::build_subaddress_cache(&mut session).expect("cache");
         let input = SignInput::Session(&session);
         let seed = resolve_seed(&input).expect("seed");
         assert_eq!(seed.expose(), session.seed().expose());
-        assert!(input.subaddress_cache().is_some());
+        match seed {
+            SeedMaterial::Borrowed(borrowed) => {
+                assert!(
+                    core::ptr::eq(borrowed, session.seed().expose()),
+                    "Session signing must borrow the live seed, not copy it"
+                );
+            }
+            SeedMaterial::Owned(_) => panic!("Session signing must not manufacture a seed owner"),
+        }
+        assert!(matches!(input, SignInput::Session(_)));
     }
 
     #[cfg(feature = "chain-xmr")]
@@ -5153,7 +5131,7 @@ mod t04_overlay_pins {
 }
 
 #[cfg(all(test, feature = "chain-xmr", feature = "alloc-fallback"))]
-mod cache_consumption_tests {
+mod retained_ownership_tests {
     extern crate alloc;
     extern crate self as shlosilo;
 
@@ -5320,32 +5298,18 @@ mod cache_consumption_tests {
         foreign_fp[0] ^= 1;
         for records in [Vec::new(), retained_records(foreign_fp, &[(0, 0)])] {
             assert_eq!(
-                destination_ownership_index(
-                    None,
-                    &records,
-                    fingerprint,
-                    &main_spend_pub,
-                    &view,
-                    &dest,
-                ),
+                destination_ownership_index(&records, fingerprint, &main_spend_pub, &view, &dest,),
                 Some((1, 0))
             );
         }
         let wrong = retained_records(fingerprint, &[(0, 0)]);
         assert_eq!(
-            destination_ownership_index(None, &wrong, fingerprint, &main_spend_pub, &view, &dest,),
+            destination_ownership_index(&wrong, fingerprint, &main_spend_pub, &view, &dest,),
             None
         );
         let wrong_sub = retained_records(fingerprint, &[(1, 1)]);
         assert_eq!(
-            destination_ownership_index(
-                None,
-                &wrong_sub,
-                fingerprint,
-                &main_spend_pub,
-                &view,
-                &dest,
-            ),
+            destination_ownership_index(&wrong_sub, fingerprint, &main_spend_pub, &view, &dest,),
             None,
             "a different retained subaddress index must not establish ownership"
         );
@@ -5354,14 +5318,7 @@ mod cache_consumption_tests {
         let mut bad_view = dest;
         bad_view.view_public_key[0] ^= 1;
         assert_eq!(
-            destination_ownership_index(
-                None,
-                &correct,
-                fingerprint,
-                &main_spend_pub,
-                &view,
-                &bad_view,
-            ),
+            destination_ownership_index(&correct, fingerprint, &main_spend_pub, &view, &bad_view,),
             None,
             "production resolver must reject a mismatched view key before deriving ownership"
         );

@@ -84,13 +84,11 @@ impl<'s> KeySource<'s> for QrKeySource<'s> {
         // `auth` is semantically empty on the QR path (frozen contract: material
         // is already in RAM; a non-empty auth is accepted and IGNORED, never an
         // error and never a passphrase) — the passphrase is always empty here.
-        let mut session = KeySession::from_entropy(entropy.expose(), b"")
+        let session = KeySession::from_entropy(entropy.expose(), b"")
             .map_err(|_| KeySourceError::new(KeySourceErrorKind::DecodeRejected))?;
-        // Staged plaintext dies before the long cache build; only the
+        // Staged plaintext dies before the session is published; only the
         // KeySession's ZeroizeOnDrop fields survive.
         drop(entropy);
-        shlosilo::business::sign::prepare_session_signing_cache(&mut session)
-            .map_err(|_| KeySourceError::new(KeySourceErrorKind::DecodeRejected))?;
         // In-place into the CALLER's slot (MaybeUninit-backed, never Boxed).
         // `open` is the sole handle source (serial is slot-owned) and
         // refuses while occupied — never overwrites a live session.
@@ -136,13 +134,6 @@ mod tests {
     /// re-open (re-fed material).
     #[test]
     fn full_cycle_keys_match_from_entropy_and_slot_reopens() {
-        if shlosilo::limits::CHAIN_XMR {
-            let workspace = crate::keysource::ffi::shlosilo_keysource_qr_ws_len();
-            assert!(
-                (10_854..=12_288).contains(&workspace),
-                "keysource workspace must hold the cache and fit ForgeBox KEY_WS_MAX; got {workspace}"
-            );
-        }
         let slot = KeySessionSlot::empty();
         let mut src = QrKeySource::new(&slot, entropy16());
         let h = src.open_session("").expect("open");
@@ -152,12 +143,6 @@ mod tests {
             &spend
         );
         assert_eq!(h.session().expect("live").monero().view_sk.expose(), &view);
-        if shlosilo::limits::CHAIN_XMR {
-            assert!(
-                h.session().expect("live").has_subaddress_cache(),
-                "QR open must build the signing cache before publishing the session"
-            );
-        }
         src.close_session(h);
         // The slot is free again: a FREE slot answers NoSession (an occupied
         // one answers Capacity) on an empty open.

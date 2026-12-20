@@ -315,9 +315,6 @@ pub fn layout_bytes() -> usize {
 #[cfg(test)]
 pub(crate) static LAST_SIGN_INPUT_SESSION: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
-#[cfg(test)]
-pub(crate) static LAST_SIGN_INPUT_CACHE: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
 
 #[inline(never)]
 pub(crate) fn sign_stretch(
@@ -331,12 +328,7 @@ pub(crate) fn sign_stretch(
     #[cfg(test)]
     {
         let is_session = matches!(&input, shlosilo::business::sign::SignInput::Session(_));
-        let has_cache = match &input {
-            shlosilo::business::sign::SignInput::Session(session) => session.has_subaddress_cache(),
-            _ => false,
-        };
         LAST_SIGN_INPUT_SESSION.store(is_session, core::sync::atomic::Ordering::Release);
-        LAST_SIGN_INPUT_CACHE.store(has_cache, core::sync::atomic::Ordering::Release);
     }
     let err =
         || shlosilo::error::ShlosiloError::new(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);

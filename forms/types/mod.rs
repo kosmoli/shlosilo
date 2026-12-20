@@ -18,12 +18,8 @@ pub mod secret_scalar;
 pub mod sign_input;
 pub mod sign_protocol;
 pub mod slice_vec;
-#[cfg(feature = "chain-xmr")]
-pub(crate) mod subaddress_cache;
 
 pub use secret_bytes::SecretBytes;
 pub use slice_vec::SliceVec;
-#[cfg(feature = "chain-xmr")]
-pub(crate) use subaddress_cache::MoneroSubaddressCache;
 pub use zeroize::Zeroizing;
 pub mod wire_bytes;

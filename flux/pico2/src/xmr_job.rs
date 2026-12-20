@@ -159,8 +159,8 @@ pub async fn run_sign_xmr_job<P: XmrJobPlatform>(platform: &mut P) -> XmrJobExit
     exit
 }
 
-/// Production XMR signing seam: the console adapter passes its cache-bearing
-/// `KeySession` here, so the real job cannot silently downgrade to Mnemonic.
+/// Production XMR signing seam: the console adapter passes its `KeySession`
+/// here, so the real job cannot silently downgrade to Mnemonic.
 pub(crate) fn sign_with_session(
     session: &KeySession,
     payload: &[u8],
@@ -407,21 +407,15 @@ mod tests {
     }
 
     #[test]
-    fn production_session_seam_uses_cache_bearing_session() {
+    fn production_session_seam_uses_session_input() {
         if !shlosilo::limits::CHAIN_XMR {
             return;
         }
-        let mut session = KeySession::from_entropy(&[0x31; 32], b"").expect("session");
-        shlosilo::business::sign::prepare_session_signing_cache(&mut session)
-            .expect("session cache");
-        assert!(session.has_subaddress_cache());
+        let session = KeySession::from_entropy(&[0x31; 32], b"").expect("session");
         let mut out = [0u8; 64];
         let _ = sign_with_session(&session, &[0xff], &[0x77; 32], &mut out);
         assert!(
             crate::sign_pool::LAST_SIGN_INPUT_SESSION.load(core::sync::atomic::Ordering::Acquire)
-        );
-        assert!(
-            crate::sign_pool::LAST_SIGN_INPUT_CACHE.load(core::sync::atomic::Ordering::Acquire)
         );
     }
 

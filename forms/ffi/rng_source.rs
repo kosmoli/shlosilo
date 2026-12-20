@@ -2547,11 +2547,10 @@ mod tests {
 
     #[cfg(feature = "chain-xmr")]
     #[test]
-    fn rebind_preserves_session_cache() {
+    fn rebind_preserves_session_input() {
         let request = b"request";
         let type_tag = b"crypto-psbt";
-        let mut session = KeySession::from_entropy(&[0x55u8; 16], b"").expect("session");
-        crate::chain::xmr::subaddress::build_subaddress_cache(&mut session).expect("cache");
+        let session = KeySession::from_entropy(&[0x55u8; 16], b"").expect("session");
         let identity = RequestIdentity {
             chain_id: 0,
             network_id: 1,
@@ -2578,9 +2577,10 @@ mod tests {
         match reviewed.into_sign_input() {
             SignInput::Session(rebound) => {
                 assert!(
-                    rebound.has_subaddress_cache(),
-                    "rebind must preserve the session cache"
+                    core::ptr::eq(rebound, &session),
+                    "rebind replaced the live session"
                 );
+                assert_eq!(rebound.seed().expose(), session.seed().expose());
             }
             _ => panic!("rebind downgraded the session input to Seed"),
         }

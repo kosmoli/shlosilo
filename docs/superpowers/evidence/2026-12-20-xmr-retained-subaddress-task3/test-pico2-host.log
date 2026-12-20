@@ -1,0 +1,45 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling critical-section v1.2.0
+   Compiling defmt v1.1.1
+   Compiling log v0.4.34
+   Compiling nb v1.1.0
+   Compiling thiserror v2.0.20
+   Compiling libc v0.2.189
+   Compiling hash32 v0.3.1
+   Compiling portable-atomic v1.13.1
+   Compiling serde_core v1.0.229
+   Compiling embedded-hal v1.0.0
+   Compiling parking_lot_core v0.9.12
+   Compiling cortex-m v0.7.9
+   Compiling memchr v2.8.3
+   Compiling zerocopy v0.8.56
+   Compiling semver-parser v0.7.0
+   Compiling smallvec v1.16.1
+   Compiling defmt-macros v1.1.1
+   Compiling scopeguard v1.2.0
+   Compiling void v1.0.2
+   Compiling regex-syntax v0.8.11
+   Compiling serde v1.0.229
+   Compiling heapless v0.9.3
+   Compiling siphasher v1.0.3
+error[E0428]: the name `RawRestoreStateInner` is defined multiple times
+  --> /home/komo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/critical-section-1.2.0/src/lib.rs:90:1
+   |
+87 | type RawRestoreStateInner = bool;
+   | --------------------------------- previous definition of the type `RawRestoreStateInner` here
+...
+90 | type RawRestoreStateInner = u8;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `RawRestoreStateInner` redefined here
+   |
+   = note: `RawRestoreStateInner` must be defined only once in the type namespace of this module
+
+error: You must set at most one of these Cargo features: restore-state-none, restore-state-bool, restore-state-u8, restore-state-u16, restore-state-u32, restore-state-u64, restore-state-usize
+  --> /home/komo/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/critical-section-1.2.0/src/lib.rs:74:1
+   |
+74 | compile_error!("You must set at most one of these Cargo features: restore-state-none, restore-state-bool, restore-state-u8, restore-state-u16, restore-state-u32, restore-state-u64, restore-state-usize");
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For more information about this error, try `rustc --explain E0428`.
+error: could not compile `critical-section` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+RC=101

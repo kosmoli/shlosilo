@@ -100,7 +100,7 @@ struct ConsoleState {
     last_byte_ms: u64,
     /// A line arrived that did not fit; drop it and report once.
     line_overflow: bool,
-    /// Cache-bearing XMR session, or mnemonic indices on non-XMR builds.
+    /// XMR `KeySession`, or mnemonic indices on non-XMR builds.
     /// `None` in production means no key has been imported; bench builds
     /// materialize the fixed dice fixture lazily.
     session: Option<ConsoleSession>,
@@ -2131,7 +2131,7 @@ impl ConsoleState {
         None
     }
 
-    /// Ensure a cache-bearing session exists. Bench builds materialize the
+    /// Ensure a signing session exists. Bench builds materialize the
     /// fixed dice fixture lazily; production never fabricates a key.
     fn ensure_session(&mut self) -> bool {
         if self.session.is_none() {
@@ -2167,7 +2167,7 @@ static UR_PAYLOAD_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::Ato
 const UR_FRAME_MS: u64 = 450;
 
 /// Restores the console state after command processing without holding the
-/// raw critical-section mutex across signing or cache construction.
+/// raw critical-section mutex across key derivation or signing.
 struct ConsoleStateRestore(Option<ConsoleState>);
 
 impl Drop for ConsoleStateRestore {

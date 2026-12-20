@@ -338,7 +338,7 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  * (key = subaddress spend pubkey, (0,0) = the main address); the device
  * signer has no map and derives this window instead. A destination outside
  * the window is treated as foreign (wallet2 with a smaller map would do the
- * same). A cached map is the LuckyFox-layer upgrade.
+ * same).
  */
 #define SUB_LOOKAHEAD_MAJOR 8
 #endif

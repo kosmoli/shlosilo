@@ -222,15 +222,12 @@ pub unsafe extern "C" fn shlosilo_keysource_qr_open_ffi(
         Ok(e) => e,
         Err(e) => return to_ffi_code(&e),
     };
-    let mut session = match KeySession::from_entropy(entropy.expose(), b"") {
+    let session = match KeySession::from_entropy(entropy.expose(), b"") {
         Ok(s) => s,
         Err(e) => return to_ffi_code(&e),
     };
-    // Staged plaintext dies before the long cache build.
+    // Staged plaintext dies before the session is published.
     drop(entropy);
-    if let Err(error) = shlosilo::business::sign::prepare_session_signing_cache(&mut session) {
-        return to_ffi_code(&error);
-    }
     // SAFETY: `ws` is non-null with `ws_len >= ws_len()` (checked above) — the
     // documented caller-workspace contract; exclusive single-context use.
     // `live == 0` (checked above) means no handle and no borrowed session can

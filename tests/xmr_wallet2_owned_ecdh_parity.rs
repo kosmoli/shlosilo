@@ -18,9 +18,7 @@ use shlosilo::canonical::TailView;
 use shlosilo::chain::xmr::signed_txset::{
     decrypt_signed_txset, deserialize_signed_plain, PendingTx, SignedTxSetPools, TxKeyImageEntry,
 };
-use shlosilo::chain::xmr::subaddress::{
-    build_subaddress_cache, calc_output_key_offset, derive_key_image_with_offset,
-};
+use shlosilo::chain::xmr::subaddress::{calc_output_key_offset, derive_key_image_with_offset};
 use shlosilo::chain::xmr::transaction::TransactionPrefix;
 use shlosilo::chain::xmr::unsigned_txset::{same_address, TxDestinationEntry};
 use shlosilo::error::ShlosiloErrorKind;
@@ -281,9 +279,7 @@ fn wallet2_owned_rejects_change_with_mismatched_view_key() {
 
 #[test]
 fn wallet2_owned_rejects_foreign_change_spend_with_matching_view() {
-    let (mut session, _, view, _) = lab();
-    shlosilo::business::sign::prepare_session_signing_cache(&mut session)
-        .expect("build session cache");
+    let (session, _, view, _) = lab();
     let encrypted = foreign_spend_matching_view_change(&view, ENCRYPTED_FIXTURE);
     for use_session in [false, true] {
         let options = capability_sign::SignOptions {
@@ -323,9 +319,7 @@ fn wallet2_owned_rejects_foreign_change_spend_with_matching_view() {
 
 #[test]
 fn wallet2_owned_accepts_stock_no_change_sweep() {
-    let (mut session, _, view, fingerprint) = lab();
-    shlosilo::business::sign::prepare_session_signing_cache(&mut session)
-        .expect("build session cache");
+    let (session, _, view, fingerprint) = lab();
     let encrypted = no_change_fixture(&view, ENCRYPTED_FIXTURE);
     let records = records(fingerprint);
     for use_session in [false, true] {
@@ -368,9 +362,7 @@ fn wallet2_owned_accepts_stock_no_change_sweep() {
 
 #[test]
 fn zero_change_alias_is_signed_as_recipient() {
-    let (mut session, _, view, fingerprint) = lab();
-    shlosilo::business::sign::prepare_session_signing_cache(&mut session)
-        .expect("build session cache");
+    let (session, _, view, fingerprint) = lab();
     let encrypted = zero_change_alias_fixture(&view, ENCRYPTED_FIXTURE, false);
     let records = records(fingerprint);
     let secrets = [DestinationSecrets {
@@ -413,9 +405,7 @@ fn zero_change_alias_is_signed_as_recipient() {
 
 #[test]
 fn zero_change_owned_alias_is_signed_as_recipient() {
-    let (mut session, spend, view, fingerprint) = lab();
-    shlosilo::business::sign::prepare_session_signing_cache(&mut session)
-        .expect("build session cache");
+    let (session, spend, view, fingerprint) = lab();
     let encrypted = zero_change_alias_fixture(&view, ENCRYPTED_FIXTURE, true);
     let records = records(fingerprint);
     let secrets = [DestinationSecrets {
@@ -465,9 +455,7 @@ fn zero_change_owned_alias_is_signed_as_recipient() {
 
 #[test]
 fn zero_change_mixed_alias_uses_recipient_ecdh_and_true_ki() {
-    let (mut session, spend, view, fingerprint) = lab();
-    shlosilo::business::sign::prepare_session_signing_cache(&mut session)
-        .expect("build session cache");
+    let (session, spend, view, fingerprint) = lab();
     let encrypted = zero_change_mixed_alias_fixture(&view, ENCRYPTED_FIXTURE);
     let records = records(fingerprint);
     let secrets = [
@@ -788,7 +776,7 @@ fn allplus_additional_subaddress_map_matches_signed_outputs() {
 
 #[test]
 fn seed_and_session_sign_byte_identical_wallet2_owned_outputs() {
-    let (mut session, _, view, fingerprint) = lab();
+    let (session, _, view, fingerprint) = lab();
     let encrypted = patched_fixture(&view, true, true, false, false);
     let records = records(fingerprint);
     let options = capability_sign::SignOptions {
@@ -812,7 +800,6 @@ fn seed_and_session_sign_byte_identical_wallet2_owned_outputs() {
     )
     .expect("seed sign");
 
-    build_subaddress_cache(&mut session).expect("session cache");
     let mut session_output = vec![0u8; 65536];
     let session_written = capability_sign::sign_with_options(
         SignInput::Session(&session),

@@ -244,10 +244,8 @@ impl<'s> SeKeySource<'s> {
         // session goes live — only the KeySession's ZeroizeOnDrop fields
         // persist (SecretBytes hygiene).
         secret.wipe();
-        let mut session =
+        let session =
             session.map_err(|_| KeySourceError::new(KeySourceErrorKind::DecodeRejected))?;
-        shlosilo::business::sign::prepare_session_signing_cache(&mut session)
-            .map_err(|_| KeySourceError::new(KeySourceErrorKind::DecodeRejected))?;
         // In-place into the CALLER's slot (MaybeUninit-backed, never Boxed).
         // `open` is the sole handle source (serial is slot-owned) and
         // refuses while occupied — never overwrites a live session.

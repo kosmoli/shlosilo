@@ -737,15 +737,6 @@ mod tests {
                 .expose(),
             expected.seed().expose()
         );
-        if shlosilo::limits::CHAIN_XMR {
-            assert!(
-                source
-                    .session
-                    .expect("imported session")
-                    .has_subaddress_cache(),
-                "LuckyFox plate import must build the signing cache before publishing"
-            );
-        }
     }
 
     #[test]

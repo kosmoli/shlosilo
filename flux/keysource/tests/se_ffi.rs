@@ -37,7 +37,7 @@ use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_keysource::keysource::ffi::{
     shlosilo_keysource_qr_close_ffi, shlosilo_keysource_qr_open_ffi,
 };
-use shlosilo_flux_keysource::keysource::se::{AccountEntropy, SeKeySource, PASSWORD_MAX_LEN};
+use shlosilo_flux_keysource::keysource::se::{SeKeySource, PASSWORD_MAX_LEN};
 use shlosilo_flux_keysource::keysource::se_ffi::{
     shlosilo_keysource_se_close_ffi, shlosilo_keysource_se_open_ffi, shlosilo_keysource_se_ws_len,
 };
@@ -240,11 +240,6 @@ fn unlock_16_session_keys_match_from_entropy_direct_feed() {
         let sess = unsafe { &*out };
         assert_eq!(sess.monero().spend_sk.expose(), &want_spend);
         assert_eq!(sess.monero().view_sk.expose(), &want_view);
-        #[cfg(feature = "chain-xmr")]
-        assert!(
-            sess.has_subaddress_cache(),
-            "SE open must build the signing cache before publishing the session"
-        );
     }
     assert_eq!(
         unsafe { shlosilo_keysource_se_close_ffi(ws.as_mut_ptr()) },

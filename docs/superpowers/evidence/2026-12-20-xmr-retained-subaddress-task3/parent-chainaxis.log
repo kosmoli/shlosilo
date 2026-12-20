@@ -1,0 +1,15 @@
+== registered second axis: flux/forgebox/staticlib/src/lib.rs (4 chain cfg hit(s))
+   inside the keep-table block only; 4 cfg(s) == 4 generated gated entr(ies)
+   forwarding features + default chain set verified in flux/forgebox/staticlib/src/../Cargo.toml
+== chain-axis conditionals found in shipping sources (test/example faces excluded)
+   forms/business -> 3 file(s)
+   forms/chain -> 1 file(s)
+   forms/error.rs -> 1 file(s)
+   forms/ffi -> 5 file(s)
+   forms/lib.rs -> 1 file(s)
+   forms/limits_report.rs -> 1 file(s)
+   forms/profile.rs -> 1 file(s)
+   forms/types -> 4 file(s)
+   forms/ total: 517 conditional(s) (min 100); outside forms/: none except the registered keep-table in flux/forgebox/staticlib/src/lib.rs
+CHAINAXIS_SCOPE: OK (semantic chain axis lives in forms/ only; the shim carries table
+                  gating inside its generated keep-table block, with forwarding features pinned)
