@@ -3107,8 +3107,8 @@ async fn run_psram_test() {
 }
 
 /// Production adapter for the hardware-independent XMR job state machine.
-/// The session is moved out of the console lock for the whole job, so cache
-/// construction and signing never run inside a critical section.
+/// The session is moved out of the console lock for the whole job, so key
+/// derivation and signing never run inside a critical section.
 struct Pico2Platform {
     session: Option<ConsoleSession>,
 }

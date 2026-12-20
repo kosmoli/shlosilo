@@ -91,13 +91,14 @@ The only accepted combinations are `(WalletIndexedFull, Wallet2Owned)` and
 `(Empty, AllPlusRetained)`. Both mixed pairs are rejected with
 `ShlosiloErrorKind::BufferKindMismatch` before seed derivation or workspace work.
 
-For `Wallet2Owned`, output ownership is exact: production sessions build the
-9 × 201 subaddress index at key import/unlock and signing performs an O(log n)
-fingerprint lookup followed by a full spend-public-key comparison. A present-cache
-miss is final. Direct `Seed`/`Mnemonic` callers retain the legacy exact scan.
-Ownership is derived spend-public-key map membership; `is_subaddress` is only a
-classification hint and cannot suppress an exact match. `AllPlusRetained` does
-not consult ownership because its contract includes every output.
+For `Wallet2Owned`, output ownership is exact: production sessions resolve the
+retained `(major, minor)` indices captured during pairing, derive only those
+candidates, and compare the full spend public key plus the wallet view-key
+relation. A matching-record miss is final. Callers without matching records use
+the legacy exact scan; no key-open subaddress cache is built. Ownership is
+derived spend-public-key equality; `is_subaddress` is only a classification
+hint and cannot suppress an exact match. `AllPlusRetained` does not consult
+ownership because its contract includes every output.
 
 ### D6 — capacity widening lands after structure
 
@@ -146,9 +147,9 @@ owned by `Zeroizing`/`SecretBytes`/`SecretScalar` from creation. `Ed25519Scalar:
 - Existing indexed/keyed golden tests remain byte-identical except for the
   approved `Wallet2Owned` true-KI correction; unchanged container regions are
   proven identical and the superseded fixtures are archived.
-- Cache corner/collision/miss/fallback tests, production QR FFI/rebind/Session
-  routing, Seed-vs-Session byte parity, and the zero-KI, omit-`m`, and
-  remove-`x·G == P` mutation red proofs are retained.
+- Retained-index propagation/resolver tests, cache-retirement source guard,
+  production QR FFI/rebind/Session routing, Seed-vs-Session byte parity, and the
+  zero-KI, omit-`m`, and remove-`x·G == P` mutation red proofs are retained.
 - Mixed additional-key standard self-pay matches the independent receiver
   oracle; main/subaddress view-key mismatch regressions fail closed; owned
   `8Ra` fields expose live-object Drop zeroization. Reverting the per-output

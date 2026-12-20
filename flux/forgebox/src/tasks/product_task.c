@@ -1082,7 +1082,7 @@ int ProductKeySeUnlock(const char *password)
                ws_need, (unsigned)KEY_WS_MAX);
         return KEY_ERR_BUFFER_TOO_SMALL;
     }
-    /* Cache construction is a long CPU-bound key-open phase; feed the 2 s WDT. */
+    /* Key derivation is a long CPU-bound key-open phase; feed the 2 s WDT. */
     g_sign_busy = 1;
     rc = shlosilo_keysource_se_open_ffi(g_key_ws, (unsigned)sizeof(g_key_ws),
                                         (const uint8_t *)password,
@@ -1174,7 +1174,7 @@ int ProductKeyNew(const char *arg)
     /* Round-trip import: the generated plate goes through the same validated
      * open a scanned plate takes (the -23 recovery cannot trigger here - the
      * close above guarantees a free workspace). */
-    /* Cache construction is a long CPU-bound key-open phase; feed the 2 s WDT. */
+    /* Key derivation is a long CPU-bound key-open phase; feed the 2 s WDT. */
     g_sign_busy = 1;
     rc = shlosilo_keysource_qr_open_ffi(g_key_ws, (unsigned)sizeof(g_key_ws),
                                         plate, plate_len, &g_key_session);
@@ -1333,7 +1333,7 @@ static void seed_confirm_step(void)
         UiGotoPage(UI_PAGE_SCAN);
         return;
     }
-    /* Cache construction is a long CPU-bound key-open phase; feed the 2 s WDT. */
+    /* Key derivation is a long CPU-bound key-open phase; feed the 2 s WDT. */
     g_sign_busy = 1;
     rc = shlosilo_keysource_qr_open_ffi(g_key_ws, (unsigned)sizeof(g_key_ws),
                                         g_seed_plate, g_seed_plate_len,

@@ -224,7 +224,7 @@ impl<'a> ReviewedRequest<'a> {
     }
 
     /// Rebind the canonical type-tag storage while preserving the signing-input
-    /// variant. Session reviews must keep their ownership cache; Mnemonic input
+    /// variant. Session reviews must keep the same live session; Mnemonic input
     /// cannot be duplicated through a borrowed rebind and is rejected.
     pub(crate) fn rebind_type_tag(
         &self,

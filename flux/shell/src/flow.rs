@@ -170,7 +170,7 @@ pub struct ReviewLayout {
 pub struct ShellConfig<'a> {
     /// Key source for this run, borrowed. The seed-backed flow reads it through
     /// [`ShellKeys::seed`]; a live session is passed to forms as
-    /// `SignInput::Session` so session-owned signing caches stay on the same path.
+    /// `SignInput::Session` so key borrowing and entropy lifetime stay on the same path.
     ///
     /// The pairing leg derives the wallet's Monero spend/view keys from these same bytes
     /// (forms' own derivation, `business::sign`'s path), so a pairing reply and a signature
