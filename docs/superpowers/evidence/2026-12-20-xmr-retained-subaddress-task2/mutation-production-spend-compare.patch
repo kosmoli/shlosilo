@@ -1,0 +1,8 @@
+--- docs/superpowers/evidence/2026-12-20-xmr-retained-subaddress-task2/subaddress.rs.pre-mutation	2026-12-21 02:08:55.840888940 +0800
++++ /home/komo/.hermes/cache/scratch/subaddress.mutant.rs	2026-12-21 02:10:04.337123879 +0800
+@@ -285,3 +285,2 @@
+-    derive_subaddress_spend_pub(main_spend_pub, main_view_sec, major, minor)
+-        .map(|spend_pub| spend_pub == dest.spend_public_key)
+-        .unwrap_or(false)
++    let _ = (major, minor, main_view_sec);
++    true

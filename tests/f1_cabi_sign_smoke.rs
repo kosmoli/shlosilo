@@ -96,9 +96,14 @@ fn hex32(h: &str) -> [u8; 32] {
     v.try_into().unwrap()
 }
 
-fn test2_records() -> Vec<WalletKiRecord> {
+fn test2_records() -> (Vec<WalletKiRecord>, usize) {
     use shlosilo::business::sign::wallet_fingerprint;
-    use shlosilo::chain::xmr::subaddress::derive_input_from_source;
+    use shlosilo::chain::xmr::key_image_export::{decrypt_export_payload, OUTPUT_EXPORT_MAGIC};
+    use shlosilo::chain::xmr::output_export::{ExportedTransferDetail, ExportedTransferDetails};
+    use shlosilo::chain::xmr::subaddress::{
+        calc_output_key_offset_owned, derive_input_from_source, derive_key_image_with_offset,
+        derive_subaddress_spend_pub, wallet_owns_destination,
+    };
     use shlosilo::chain::xmr::unsigned_txset::{
         deserialize_unsigned_tx, TxConstructionData, TxDestinationEntry, TxSourceEntry,
         UnsignedTxPools,
@@ -150,21 +155,147 @@ fn test2_records() -> Vec<WalletKiRecord> {
         .to_bytes();
     let fp = wallet_fingerprint(&spend_pub, &view_pub);
 
-    // The FULL wallet table (like the device's pairing store after a
-    // keyimages sync) — selected positions get re-derived authoritative, the
-    // other holes come from these retention records.
-    let records: Vec<WalletKiRecord> = KI_HEX
-        .iter()
-        .enumerate()
-        .map(|(i, h)| WalletKiRecord {
+    // Real wallet2 output-export table for TEST2. Transfer order is the
+    // export order; each record's out_pub and exact index come from the same
+    // detail, never from unsigned-destination order or a default index.
+    let mut export_details = core::array::from_fn::<ExportedTransferDetail, 128, _>(|_| {
+        ExportedTransferDetail::default()
+    });
+    let export_bytes = include_bytes!("fixtures/test2_outputs_all.bin");
+    let (_, _, export_plain) = decrypt_export_payload(export_bytes, OUTPUT_EXPORT_MAGIC, &view_sec)
+        .expect("decrypt export");
+    let export = ExportedTransferDetails::from_bytes(&export_plain, &mut export_details)
+        .expect("parse real TEST2 output export");
+    assert!(export.details.len() >= KI_HEX.len());
+
+    // Retain the historical anchored slots plus real export details that
+    // match a destination in this construction. Selection is by exact derived
+    // spend public key, never by destination/export position.
+    // Match wallet2's bounded candidate order: main tx key first, then the
+    // indexed additional key (or the sole additional key). This is the same
+    // selection rule as the production pairing path.
+    fn exported_key_image(
+        spend_sec: &[u8; 32],
+        view_sec: &[u8; 32],
+        detail: &ExportedTransferDetail,
+        slot: usize,
+    ) -> [u8; 32] {
+        let mut keys = vec![&detail.tx_pubkey];
+        let idx = usize::try_from(detail.internal_output_index).ok();
+        let additional = if detail.additional_tx_keys.len() == 1 {
+            Some(&detail.additional_tx_keys[0])
+        } else {
+            idx.and_then(|i| detail.additional_tx_keys.get(i))
+        };
+        if let Some(key) = additional {
+            keys.push(key);
+        }
+        for key in keys {
+            if let Ok(offset) = calc_output_key_offset_owned(
+                view_sec,
+                key,
+                detail.internal_output_index,
+                detail.major,
+                detail.minor,
+            ) {
+                if let Ok(image) =
+                    derive_key_image_with_offset(spend_sec, offset.expose(), &detail.pubkey)
+                {
+                    return image;
+                }
+            }
+        }
+        panic!("selected export key image at slot {slot}: no wallet2 candidate matched");
+    }
+
+    let mut records = Vec::new();
+    for (i, detail) in export.details.iter().enumerate() {
+        let spend_pub = if (detail.major, detail.minor) == (0, 0) {
+            spend_pub
+        } else {
+            derive_subaddress_spend_pub(&spend_pub, &view_sec, detail.major, detail.minor)
+                .unwrap_or_else(|error| panic!("export spend pub at slot {i}: {error:?}"))
+        };
+        let matches_destination = tx
+            .splitted_dsts
+            .iter()
+            .any(|dest| dest.spend_public_key == spend_pub);
+        if i >= KI_HEX.len() && !matches_destination {
+            continue;
+        }
+        let key_image = exported_key_image(&spend_sec, &view_sec, detail, i);
+        if let Some(expected) = KI_HEX.get(i) {
+            assert_eq!(
+                key_image,
+                hex32(expected),
+                "historical KI anchor at slot {i}"
+            );
+        }
+        records.push(WalletKiRecord {
             transfer_idx: i as u32,
             wallet_fp: fp,
-            key_image: hex32(h),
-            out_pub: [i as u8; 32],
-            subaddress_major: 0,
-            subaddress_minor: 0,
+            key_image,
+            out_pub: detail.pubkey,
+            subaddress_major: detail.major,
+            subaddress_minor: detail.minor,
+        });
+    }
+    let mut covered_owned = 0usize;
+    for dest in tx.splitted_dsts.iter() {
+        if !wallet_owns_destination(&spend_pub, &view_sec, dest) {
+            continue;
+        }
+        let exact_index = if dest.spend_public_key == spend_pub {
+            Some((0, 0))
+        } else {
+            let mut found = None;
+            'scan: for major in 0..=8 {
+                for minor in 0..=200 {
+                    if let Ok(candidate) =
+                        derive_subaddress_spend_pub(&spend_pub, &view_sec, major, minor)
+                    {
+                        if candidate == dest.spend_public_key {
+                            found = Some((major, minor));
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+            found
+        }
+        .expect("owned destination must have an exact legacy index");
+        assert!(
+            records
+                .iter()
+                .any(|record| (record.subaddress_major, record.subaddress_minor) == exact_index),
+            "real export must cover every owned destination"
+        );
+        covered_owned += 1;
+    }
+    assert!(covered_owned > 0, "fixture must contain owned destinations");
+    let selected_transfers: Vec<usize> = tx.selected_transfers.iter().copied().take(n_in).collect();
+    let selected_indices: Vec<(u32, u32)> = selected_transfers
+        .iter()
+        .map(|&index| {
+            let record = &records[index];
+            (record.subaddress_major, record.subaddress_minor)
         })
         .collect();
+    let isolation_slot = records
+        .iter()
+        .enumerate()
+        .find(|(_, record)| {
+            let index = (record.subaddress_major, record.subaddress_minor);
+            record.transfer_idx as usize >= KI_HEX.len()
+                && !selected_indices.contains(&index)
+                && records
+                    .iter()
+                    .filter(|other| (other.subaddress_major, other.subaddress_minor) == index)
+                    .count()
+                    == 1
+        })
+        .map(|(slot, _)| slot)
+        .expect("a unique unselected real export index must match a destination");
     // Sanity: the retention table must agree with the fresh derivation on the
     // actually-selected positions (the pairing beat stores derived KIs).
     for (i, src) in tx.sources.iter().flatten().enumerate() {
@@ -183,7 +314,7 @@ fn test2_records() -> Vec<WalletKiRecord> {
         );
     }
 
-    records
+    (records, isolation_slot)
 }
 
 // Fresh tx-key entropy: fixed value keeps the smoke deterministic-ish.
@@ -207,11 +338,11 @@ fn unbound_wp4_source_uses_handle_chain_not_legacy_raw_entropy() {
         "unbound WP4 must not pass raw entropy to a legacy signer"
     );
     assert!(
-        region.contains("sign_with_tail_view(0)"),
+        region.contains("sign_with_tail_view(0, &records)"),
         "unbound WP4 must sign Indexed through the handle-chain helper"
     );
     assert!(
-        region.contains("sign_with_tail_view(1)"),
+        region.contains("sign_with_tail_view(1, &records)"),
         "unbound WP4 must sign Keyed through the handle-chain helper"
     );
     assert!(
@@ -599,7 +730,7 @@ fn bound_profile_accepts_own_tail_view() {
     assert_eq!(source.close(), 0, "entropy source closes after acquire");
     let mut attempt = AttemptHandle::prepare(&mut review, Some(&mut entropy))
         .expect("bound own-view attempt prepares");
-    let signed = sign_prepared(&mut attempt, &test2_records());
+    let signed = sign_prepared(&mut attempt, &test2_records().0);
     assert_eq!(signed.rc, OK, "bound own-view prepared sign must return OK");
     assert!(signed.len > 1000, "bound own-view control signs real bytes");
     // A2_06_ACCEPT_END
@@ -607,7 +738,10 @@ fn bound_profile_accepts_own_tail_view() {
 
 #[test]
 fn f1_handle_chain_real_fixture_ok() {
-    let records = test2_records();
+    let (records, isolation_slot) = test2_records();
+    let mut incomplete_records = records.clone();
+    incomplete_records[isolation_slot].subaddress_major = u32::MAX;
+    incomplete_records[isolation_slot].subaddress_minor = u32::MAX;
 
     // 2. Real KeySession plus the handle-backed RNG chain. The review binds
     //    the exact TEST2 request/session/network/tail context and publishes the
@@ -620,8 +754,8 @@ fn f1_handle_chain_real_fixture_ok() {
     // Indexed (0) is pinned to the fixed handle-chain golden; Keyed (1) must
     // differ and parse to an EMPTY positional key_images array; an out-of-range
     // view must fail in review_open before entropy or signing.
-    let (indexed, keyed) = {
-        let sign_with_tail_view = |tail_view: u8| -> SignOutput {
+    let (indexed, keyed, incomplete) = {
+        let sign_with_tail_view = |tail_view: u8, records: &[WalletKiRecord]| -> SignOutput {
             let context =
                 ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, tail_view, 1, None);
             let session_id = SessionIdentity([0x36; 32]);
@@ -656,7 +790,7 @@ fn f1_handle_chain_real_fixture_ok() {
                 "prepare consumes request entropy"
             );
 
-            let signed = sign_prepared(&mut attempt, &records);
+            let signed = sign_prepared(&mut attempt, records);
             assert_eq!(
                 signed.rc, OK,
                 "prepared sign of the real 4-input fixture must return OK"
@@ -674,12 +808,14 @@ fn f1_handle_chain_real_fixture_ok() {
             signed
         };
 
-        let indexed = sign_with_tail_view(0);
-        let keyed = sign_with_tail_view(1);
-        (indexed, keyed)
+        let indexed = sign_with_tail_view(0, &records);
+        let incomplete = sign_with_tail_view(0, &incomplete_records);
+        let keyed = sign_with_tail_view(1, &records);
+        (indexed, keyed, incomplete)
     };
     assert_eq!(indexed.rc, OK, "Indexed view=0 must sign");
     assert_eq!(keyed.rc, OK, "Keyed view=1 must sign");
+    assert_eq!(incomplete.rc, OK, "one-record-missing control must sign");
 
     let bad_context = ReviewContext::new("xmr-txunsigned", MONERO_MAINNET as u8, 7, 1, None);
     let bad_rc = match ReviewHandle::open(
@@ -703,6 +839,9 @@ fn f1_handle_chain_real_fixture_ok() {
     // entry is not a byte oracle for this path. Pin the deterministic handle-chain
     // Indexed container; Keyed/tail semantics are asserted independently below.
     use sha2::{Digest, Sha256};
+    // The real export covers every owned destination, so retained-only signing
+    // reproduces the prior full-coverage golden. The one-record-missing control
+    // below isolates the retained-miss delta without changing any other input.
     const INDEXED_GOLDEN_LEN: u32 = 12120;
     // Approved Wallet2Owned true-KI correction. The former hs-only digest
     // (3e0462c347008a83929175d5eaa8565624a381e37ae3708fe38b22094a3ab862)
@@ -726,10 +865,10 @@ fn f1_handle_chain_real_fixture_ok() {
         "Keyed view=1 must materialize a different tail"
     );
     // Parse both: Indexed keeps the wallet-indexed array; Keyed empties it.
-    fn tail_ki_len(enc_out: &[u8]) -> usize {
+    use shlosilo::chain::xmr::signed_txset::TxKeyImageEntry;
+    fn tail_ki_data(enc_out: &[u8]) -> (Vec<TxKeyImageEntry>, Vec<Vec<u8>>, usize) {
         use shlosilo::chain::xmr::signed_txset::{
             decrypt_signed_txset, deserialize_signed_plain, PendingTx, SignedTxSetPools,
-            TxKeyImageEntry,
         };
         use shlosilo::chain::xmr::unsigned_txset::{TxDestinationEntry, TxSourceEntry};
         let plain = decrypt_signed_txset(enc_out, &TEST2_VIEW_SK)
@@ -773,17 +912,76 @@ fn f1_handle_chain_real_fixture_ok() {
             !set.tx_key_images.is_empty(),
             "keyed map must carry the two-fill union"
         );
-        set.key_images.len()
+        (
+            set.tx_key_images.iter().copied().collect(),
+            set.ptx
+                .iter()
+                .flatten()
+                .map(|tx| tx.tx_bytes.to_vec())
+                .collect(),
+            set.key_images.len(),
+        )
     }
-    let ki_i = tail_ki_len(&indexed.bytes);
-    let ki_k = tail_ki_len(&keyed.bytes);
+    let (indexed_entries, indexed_txs, indexed_positional) = tail_ki_data(&indexed.bytes);
+    let (incomplete_entries, incomplete_txs, _) = tail_ki_data(&incomplete.bytes);
+    let (keyed_entries, _, keyed_positional) = tail_ki_data(&keyed.bytes);
     assert!(
-        ki_i > 0,
-        "Indexed tail keeps the positional array (got {ki_i})"
+        indexed_positional > 0,
+        "Indexed tail keeps the positional array"
     );
     assert_eq!(
-        ki_k, 0,
-        "Keyed tail must ship an EMPTY positional array (got {ki_k})"
+        keyed_positional, 0,
+        "Keyed tail empties the positional array"
+    );
+    assert_eq!(
+        indexed_txs, incomplete_txs,
+        "retained ownership must not change signed transaction bytes"
+    );
+    assert_eq!(
+        indexed_entries.len(),
+        incomplete_entries.len() + 1,
+        "removing one retained index must omit exactly one TKI entry"
+    );
+    let mut matched = 0usize;
+    let mut omitted = None;
+    for entry in &indexed_entries {
+        if incomplete_entries.get(matched).is_some_and(|candidate| {
+            candidate.output_pubkey == entry.output_pubkey && candidate.key_image == entry.key_image
+        }) {
+            matched += 1;
+        } else if omitted.replace(*entry).is_some() {
+            panic!("one-record-missing control must differ by exactly one TKI entry");
+        }
+    }
+    assert_eq!(
+        matched,
+        incomplete_entries.len(),
+        "all incomplete-control entries must survive unchanged"
+    );
+    let omitted = omitted.expect("one omitted TKI entry");
+    println!(
+        "RETAINED_DELTA full_entries={} incomplete_entries={} omitted_pub={:02x?} omitted_ki={:02x?}",
+        indexed_entries.len(),
+        incomplete_entries.len(),
+        omitted.output_pubkey,
+        omitted.key_image
+    );
+    assert_eq!(
+        incomplete.len, 12055,
+        "one-record-missing control must be exactly one 65-byte entry shorter"
+    );
+    let incomplete_digest = Sha256::digest(&incomplete.bytes);
+    assert_eq!(
+        &incomplete_digest[..],
+        &[
+            68, 187, 73, 155, 33, 39, 121, 231, 118, 240, 200, 184, 94, 176, 237, 234, 107, 23, 32,
+            254, 167, 113, 175, 249, 219, 88, 223, 108, 202, 0, 219, 199
+        ],
+        "one-record-missing control must reproduce the isolated omission digest"
+    );
+    assert!(
+        !keyed_entries.is_empty(),
+        "Keyed tail must keep the AllPlusRetained TKI map"
     );
 }
 

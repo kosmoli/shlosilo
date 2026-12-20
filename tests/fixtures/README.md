@@ -168,6 +168,15 @@
   派生规范地址；审阅门必须复现同一语义，不得拒签或显示 `ADDRESS UNAVAILABLE`。
 - **隐私**: 加密于公开测试钱包 TEST2 的 view key；seed 已内嵌测试文件，无真实资金。
 
+## test2_outputs_all.bin
+
+- **来源**: 2026-12-21 从 TEST2 主网 watch-only 钱包的只读快照经 Cake `libmonero_wallet2_api_c` 执行 `exportOutputs(all=true)` 导出；快照源为 `~/works/shlosilo-acceptance/luckyfox-xmr-double-spend-2f918288-20261207/wallet-snapshot-current/`，导出脚本与日志在 `~/works/shlosilo-acceptance/retained-indices-20261221/test2-export/`
+- **网络 / 钱包**: Monero mainnet / TEST2（公开测试钱包）
+- **大小**: 8,836 bytes
+- **SHA-256**: `5296d23347f167085ae7ffd9377bb6bf495a4482e1c563608c034a6c77a58b08`
+- **用途**: `tests/f1_cabi_sign_smoke.rs` 的真实 output-export 表；每条 retention record 的 `out_pub` 与 `(major,minor)` 来自同一条 detail，前 13 条 key image 与历史 `KI_HEX` 金标对拍。key image 按 wallet2 候选顺序派生（main tx key，随后 indexed/sole additional key）；真实 export 覆盖全部 owned destination，完整候选保持 12120 B / `fc16c3c8…` 旧金标。单索引变异对照只隔离一个 TKI omission，见 `golden-isolation-ab.log`。
+- **隐私**: 加密于公开 TEST2 view key；不含 spend secret。`.gitignore` 的 `*.bin` 规则要求 `git add -f` 入库。
+
 ## test0830_outputs_all.bin / test0830_cli_ki_all.bin
 
 - **来源**: monero-wallet-cli（test0830 主网测试钱包，曾收 0.001 XMR 实验金）：

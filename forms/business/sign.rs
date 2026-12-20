@@ -1509,6 +1509,51 @@ fn push_tki_dedup(
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))
 }
 
+/// Resolve destination ownership from retained exact indices when available.
+/// A matching-fingerprint record set is authoritative: a miss is final. Only
+/// callers without such records use the legacy cache/exact-scan lookup.
+#[cfg(feature = "chain-xmr")]
+fn destination_ownership_index(
+    cache: Option<&crate::types::MoneroSubaddressCache>,
+    records: &[WalletKiRecord],
+    session_fp: [u8; 8],
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+) -> Option<(u32, u32)> {
+    use crate::chain::xmr::subaddress::{destination_view_matches, subaddress_spend_matches_index};
+
+    if !records.iter().any(|record| record.wallet_fp == session_fp) {
+        return crate::chain::xmr::subaddress::destination_subaddress_index(
+            cache,
+            main_spend_pub,
+            main_view_sec,
+            dest,
+        );
+    }
+    if !destination_view_matches(main_spend_pub, main_view_sec, dest) {
+        return None;
+    }
+    if dest.spend_public_key == *main_spend_pub {
+        return Some((0, 0));
+    }
+    for record in records {
+        if record.wallet_fp != session_fp {
+            continue;
+        }
+        if subaddress_spend_matches_index(
+            main_spend_pub,
+            main_view_sec,
+            dest,
+            record.subaddress_major,
+            record.subaddress_minor,
+        ) {
+            return Some((record.subaddress_major, record.subaddress_minor));
+        }
+    }
+    None
+}
+
 /// Derive the CLSAG stream for one transaction from its complete construction-data digest.
 #[cfg(feature = "chain-xmr")]
 fn clsag_rng_for_tx(
@@ -1997,15 +2042,29 @@ fn sign_xmr_with_ws<'a>(
                 ))
             }
         };
-        if tx_data.change_dts.amount > 0
-            && crate::chain::xmr::subaddress::destination_subaddress_index(
-                subaddress_cache,
-                &our_spend_pub,
-                &view_sec,
-                &tx_data.change_dts,
-            )
-            .is_none()
-        {
+        let change_owned = if tx_data.change_dts.amount > 0 {
+            match tail.tx_key_images {
+                crate::canonical::TxKeyImagesView::Wallet2Owned => destination_ownership_index(
+                    subaddress_cache,
+                    ki_records,
+                    session_fp,
+                    &our_spend_pub,
+                    &view_sec,
+                    &tx_data.change_dts,
+                ),
+                crate::canonical::TxKeyImagesView::AllPlusRetained => {
+                    crate::chain::xmr::subaddress::destination_subaddress_index(
+                        subaddress_cache,
+                        &our_spend_pub,
+                        &view_sec,
+                        &tx_data.change_dts,
+                    )
+                }
+            }
+        } else {
+            None
+        };
+        if tx_data.change_dts.amount > 0 && change_owned.is_none() {
             return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
         }
         let tx_bytes_len = crate::chain::xmr::tx_signer::sign_tx_from_construction_with_rngs_into(
@@ -2148,18 +2207,21 @@ fn sign_xmr_with_ws<'a>(
             &tx_data, &view_sec, &r_bytes,
         )?);
         for (i, dest) in tx_data.splitted_dsts.iter().enumerate() {
+            let is_change = tx_data.change_dts.amount > 0
+                && crate::chain::xmr::unsigned_txset::same_address(dest, &tx_data.change_dts);
             // Cake = wallet-owned only (I12); keystone = every new output.
             // Keep the ownership proof inside the only arm that needs it;
             // AllPlusRetained must not pay for an ownership decision it ignores.
             let owned_index = match tail.tx_key_images {
-                crate::canonical::TxKeyImagesView::Wallet2Owned => {
-                    crate::chain::xmr::subaddress::destination_subaddress_index(
-                        subaddress_cache,
-                        &our_spend_pub,
-                        &view_sec,
-                        dest,
-                    )
-                }
+                crate::canonical::TxKeyImagesView::Wallet2Owned if is_change => change_owned,
+                crate::canonical::TxKeyImagesView::Wallet2Owned => destination_ownership_index(
+                    subaddress_cache,
+                    ki_records,
+                    session_fp,
+                    &our_spend_pub,
+                    &view_sec,
+                    dest,
+                ),
                 crate::canonical::TxKeyImagesView::AllPlusRetained => None,
             };
             if tail.tx_key_images == crate::canonical::TxKeyImagesView::Wallet2Owned
@@ -2176,8 +2238,7 @@ fn sign_xmr_with_ws<'a>(
                 &r_bytes,
                 dest,
                 i as u64,
-                tx_data.change_dts.amount > 0
-                    && crate::chain::xmr::unsigned_txset::same_address(dest, &tx_data.change_dts),
+                is_change,
                 output_plan.as_ref(),
                 owned_index,
                 expected_stealth.as_ref(),
@@ -5107,12 +5168,12 @@ mod cache_consumption_tests {
 
     const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/tx2_cake_real_unsigned.bin");
 
-    fn signed_map_len(
+    fn try_signed_map_len(
         input: SignInput<'_>,
         encrypted: &[u8],
         view: &[u8; 32],
         records: &[WalletKiRecord],
-    ) -> usize {
+    ) -> Result<usize> {
         let mut output = vec![0u8; 65_536];
         let written = sign_with_entropy_ws_views(
             TailView::CAKE,
@@ -5124,51 +5185,97 @@ mod cache_consumption_tests {
             None,
             None,
             &mut output,
-        )
-        .expect("production sign entry");
+        )?;
         let plain = crate::chain::xmr::signed_txset::decrypt_signed_txset(&output[..written], view)
             .expect("decrypt signed fixture");
-        signed_tx_key_images(&plain).len()
+        Ok(signed_tx_key_images(&plain).len())
+    }
+
+    fn signed_map_len(
+        input: SignInput<'_>,
+        encrypted: &[u8],
+        view: &[u8; 32],
+        records: &[WalletKiRecord],
+    ) -> usize {
+        try_signed_map_len(input, encrypted, view, records).expect("production sign entry")
+    }
+
+    fn retained_records(fingerprint: [u8; 8], indices: &[(u32, u32)]) -> Vec<WalletKiRecord> {
+        (0..5usize)
+            .map(|transfer_idx| {
+                let (subaddress_major, subaddress_minor) =
+                    indices.get(transfer_idx).copied().unwrap_or((0, 0));
+                WalletKiRecord {
+                    transfer_idx: transfer_idx as u32,
+                    wallet_fp: fingerprint,
+                    key_image: [0x10 + transfer_idx as u8; 32],
+                    out_pub: [0xa0 + transfer_idx as u8; 32],
+                    subaddress_major,
+                    subaddress_minor,
+                }
+            })
+            .collect()
     }
 
     #[test]
-    fn production_sign_entry_consumes_session_cache() {
-        let (mut session, _, view, fingerprint) = lab();
+    fn production_sign_entry_uses_retained_indices_for_seed_and_session() {
+        let (session, _, view, fingerprint) = lab();
         let encrypted = patched_fixture(&view, FIXTURE, false, true, false, false);
-        let records: Vec<WalletKiRecord> = (0..5u32)
-            .map(|index| WalletKiRecord {
-                transfer_idx: index,
-                wallet_fp: fingerprint,
-                key_image: [0x10 + index as u8; 32],
-                out_pub: [0xa0 + index as u8; 32],
-                subaddress_major: 0,
-                subaddress_minor: 0,
-            })
-            .collect();
-
-        let seed_len = signed_map_len(
+        let records = retained_records(fingerprint, &[(0, 0), (1, 0)]);
+        for input in [
             SignInput::Seed {
                 seed: session.seed().expose(),
             },
-            &encrypted,
-            &view,
-            &records,
-        );
-        assert_eq!(
-            seed_len, 1,
-            "Seed exact scan finds the owned subaddress change"
-        );
+            SignInput::Session(&session),
+        ] {
+            assert_eq!(signed_map_len(input, &encrypted, &view, &records), 1);
+        }
+    }
 
-        crate::chain::xmr::subaddress::build_subaddress_cache(&mut session)
-            .expect("build session cache");
-        session.set_subaddress_cache(crate::types::MoneroSubaddressCache {
-            hashes: [0u32; crate::types::subaddress_cache::SUBADDRESS_CACHE_ENTRIES],
-            indices: [0u16; crate::types::subaddress_cache::SUBADDRESS_CACHE_ENTRIES],
-        });
+    #[test]
+    fn production_sign_entry_retained_miss_is_final_and_emits_nothing() {
+        let (session, _, view, fingerprint) = lab();
+        let encrypted = patched_fixture(&view, FIXTURE, false, true, false, false);
+        let records = retained_records(fingerprint, &[(0, 0)]);
+        for input in [
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
+            SignInput::Session(&session),
+        ] {
+            let mut output = vec![0u8; 65_536];
+            let result = sign_with_entropy_ws_views(
+                TailView::CAKE,
+                input,
+                UrTypeTag::XmrTxUnsigned,
+                &encrypted,
+                &records,
+                &[0x77; 32],
+                None,
+                None,
+                &mut output,
+            );
+            assert_eq!(
+                result.expect_err("retained miss must be final").kind,
+                ShlosiloErrorKind::InvariantViolation
+            );
+            assert!(output.iter().all(|byte| *byte == 0));
+        }
+    }
+
+    #[test]
+    fn production_sign_entry_foreign_records_do_not_satisfy_positional_coverage() {
+        let (session, _, view, fingerprint) = lab();
+        let encrypted = patched_fixture(&view, FIXTURE, false, true, false, false);
+        let mut foreign_fp = fingerprint;
+        foreign_fp[0] ^= 1;
+        let records = retained_records(foreign_fp, &[(1, 0)]);
         let mut output = vec![0u8; 65_536];
         let result = sign_with_entropy_ws_views(
             TailView::CAKE,
-            SignInput::Session(&session),
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
             UrTypeTag::XmrTxUnsigned,
             &encrypted,
             &records,
@@ -5178,12 +5285,85 @@ mod cache_consumption_tests {
             &mut output,
         );
         assert_eq!(
-            result.expect_err("present-cache miss must be final").kind,
-            ShlosiloErrorKind::InvariantViolation
+            result
+                .expect_err("foreign records cannot fill wallet positions")
+                .kind,
+            ShlosiloErrorKind::KeyImageRecordMissing
         );
-        assert!(
-            output.iter().all(|byte| *byte == 0),
-            "a rejected change must emit no signed artifact"
+        assert!(output.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn retained_resolver_falls_back_only_without_matching_fingerprint() {
+        let (session, _, view, fingerprint) = lab();
+        let main_spend_pub = crate::types::secret_scalar::SecretScalar::from_slice(
+            session.monero().spend_sk.expose(),
+        )
+        .mul_basepoint();
+        let sub = crate::chain::xmr::subaddress::derive_subaddress_spend_pub(
+            &main_spend_pub,
+            &view,
+            1,
+            0,
+        )
+        .expect("owned subaddress");
+        let view_pub = crate::types::secret_scalar::SecretScalar::from_slice(&view)
+            .mul_point(&sub)
+            .expect("subaddress view pub");
+        let dest = crate::chain::xmr::unsigned_txset::TxDestinationEntry {
+            spend_public_key: sub,
+            view_public_key: view_pub,
+            is_subaddress: true,
+            ..Default::default()
+        };
+        let mut foreign_fp = fingerprint;
+        foreign_fp[0] ^= 1;
+        for records in [Vec::new(), retained_records(foreign_fp, &[(0, 0)])] {
+            assert_eq!(
+                destination_ownership_index(
+                    None,
+                    &records,
+                    fingerprint,
+                    &main_spend_pub,
+                    &view,
+                    &dest,
+                ),
+                Some((1, 0))
+            );
+        }
+        let wrong = retained_records(fingerprint, &[(0, 0)]);
+        assert_eq!(
+            destination_ownership_index(None, &wrong, fingerprint, &main_spend_pub, &view, &dest,),
+            None
+        );
+        let wrong_sub = retained_records(fingerprint, &[(1, 1)]);
+        assert_eq!(
+            destination_ownership_index(
+                None,
+                &wrong_sub,
+                fingerprint,
+                &main_spend_pub,
+                &view,
+                &dest,
+            ),
+            None,
+            "a different retained subaddress index must not establish ownership"
+        );
+
+        let correct = retained_records(fingerprint, &[(1, 0)]);
+        let mut bad_view = dest;
+        bad_view.view_public_key[0] ^= 1;
+        assert_eq!(
+            destination_ownership_index(
+                None,
+                &correct,
+                fingerprint,
+                &main_spend_pub,
+                &view,
+                &bad_view,
+            ),
+            None,
+            "production resolver must reject a mismatched view key before deriving ownership"
         );
     }
 }

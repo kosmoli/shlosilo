@@ -61,13 +61,19 @@ const ENCRYPTED_FIXTURE: &[u8] = include_bytes!("fixtures/tx2_cake_real_unsigned
 
 fn records(fingerprint: [u8; 8]) -> Vec<WalletKiRecord> {
     (0..5u32)
-        .map(|index| WalletKiRecord {
-            wallet_fp: fingerprint,
-            transfer_idx: index,
-            key_image: [index as u8 + 1; 32],
-            out_pub: [0u8; 32],
-            subaddress_major: 0,
-            subaddress_minor: 0,
+        .map(|index| {
+            let (subaddress_major, subaddress_minor) = match index {
+                1 => (1, 0),
+                _ => (0, 0),
+            };
+            WalletKiRecord {
+                wallet_fp: fingerprint,
+                transfer_idx: index,
+                key_image: [index as u8 + 1; 32],
+                out_pub: [0u8; 32],
+                subaddress_major,
+                subaddress_minor,
+            }
         })
         .collect()
 }
@@ -189,6 +195,43 @@ fn assert_owned_key_images(additional: bool, own_sub_change: bool, own_standard_
     }
     let expected_owned = if own_standard_self_pay { 2 } else { 1 };
     assert_eq!(checked, expected_owned, "all owned outputs are checked");
+}
+
+#[test]
+fn capability_retained_miss_omits_owned_output_but_complete_records_include_it() {
+    let (session, _, view, fingerprint) = lab();
+    let encrypted = zero_change_alias_fixture(&view, ENCRYPTED_FIXTURE, true);
+    let complete = records(fingerprint);
+    let mut incomplete = complete.clone();
+    for record in &mut incomplete {
+        record.subaddress_major = 0;
+        record.subaddress_minor = 0;
+    }
+    for (records, expected_map_len) in [(&incomplete, 0), (&complete, 1)] {
+        let options = capability_sign::SignOptions {
+            network: Network::MoneroStagenet,
+            tail: TailView::CAKE,
+            ki_records: records,
+            session_id: capability_sign::DEFAULT_SESSION_ID,
+            attempt_nonce: 0,
+            ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+        };
+        let mut output = vec![0u8; 65536];
+        let written = capability_sign::sign_with_options(
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
+            UrTypeTag::XmrTxUnsigned,
+            &encrypted,
+            &[0x77; 32],
+            options,
+            &mut output,
+        )
+        .expect("zero-change recipient must reach the new-output ownership branch");
+        let plain =
+            decrypt_signed_txset(&output[..written], &view).expect("decrypt signed fixture");
+        assert_eq!(signed_tx_key_images(&plain).len(), expected_map_len);
+    }
 }
 
 #[test]
@@ -687,6 +730,50 @@ fn assert_allplus_map_matches_signed_outputs(additional: bool, own_sub_change: b
             "AllPlusRetained must keep hs-only key images at output {index}"
         );
     }
+}
+
+#[test]
+fn allplus_change_guard_ignores_retained_index_completeness() {
+    let (session, _, view, fingerprint) = lab();
+    let encrypted = patched_fixture(&view, true, true, false, false);
+    let mut complete = records(fingerprint);
+    complete.truncate(1);
+    complete[0].out_pub = [0x5a; 32];
+    complete[0].subaddress_major = 1;
+    complete[0].subaddress_minor = 0;
+    let mut incomplete = complete.clone();
+    for record in &mut incomplete {
+        record.subaddress_major = 0;
+        record.subaddress_minor = 0;
+    }
+    let mut artifacts = Vec::new();
+    for records in [&incomplete, &complete] {
+        let options = capability_sign::SignOptions {
+            network: Network::MoneroStagenet,
+            tail: TailView::KEYED,
+            ki_records: records,
+            session_id: capability_sign::DEFAULT_SESSION_ID,
+            attempt_nonce: 0,
+            ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+        };
+        let mut output = vec![0u8; 65536];
+        let written = capability_sign::sign_with_options(
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
+            UrTypeTag::XmrTxUnsigned,
+            &encrypted,
+            &[0x77; 32],
+            options,
+            &mut output,
+        )
+        .expect("AllPlus must not consult retained ownership indices");
+        artifacts.push(output[..written].to_vec());
+    }
+    assert_eq!(
+        artifacts[0], artifacts[1],
+        "retained index completeness must not change AllPlus output"
+    );
 }
 
 #[test]

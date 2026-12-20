@@ -269,6 +269,41 @@ pub(crate) fn destination_view_matches(
         .unwrap_or(false)
 }
 
+/// Compare a destination spend public key with one explicit retained index.
+/// View-key validation is deliberately separate so a caller can validate the
+/// destination once before iterating a record set.
+pub(crate) fn subaddress_spend_matches_index(
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+    major: u32,
+    minor: u32,
+) -> bool {
+    if major == 0 && minor == 0 {
+        return dest.spend_public_key == *main_spend_pub;
+    }
+    derive_subaddress_spend_pub(main_spend_pub, main_view_sec, major, minor)
+        .map(|spend_pub| spend_pub == dest.spend_public_key)
+        .unwrap_or(false)
+}
+
+/// Validate one explicit retained subaddress candidate against the complete
+/// destination key pair. The index is only a candidate: both the derived spend
+/// public key and the wallet view-key relation must match.
+#[cfg(test)]
+pub(crate) fn destination_matches_subaddress_index(
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+    major: u32,
+    minor: u32,
+) -> bool {
+    if !destination_view_matches(main_spend_pub, main_view_sec, dest) {
+        return false;
+    }
+    subaddress_spend_matches_index(main_spend_pub, main_view_sec, dest, major, minor)
+}
+
 /// Return the exact `(major, minor)` for a wallet-owned destination.
 ///
 /// Main address is `(0,0)`. A present cache miss is final and never falls back to
@@ -1021,6 +1056,47 @@ mod cache_tests {
             is_subaddress: is_sub,
             ..TxDestinationEntry::default()
         }
+    }
+
+    #[test]
+    fn retained_index_predicate_requires_exact_key_pair() {
+        let (session, main_spend_pub) = session_and_main_pub();
+        let view_sec = *session.monero().view_sk.expose();
+        let sub = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, 0x1_0002, 0x2_0003)
+            .expect("retained subaddress spend pub");
+        let valid = dest(sub, main_spend_pub, &view_sec, true);
+
+        assert!(destination_matches_subaddress_index(
+            &main_spend_pub,
+            &view_sec,
+            &valid,
+            0x1_0002,
+            0x2_0003,
+        ));
+        assert!(!destination_matches_subaddress_index(
+            &main_spend_pub,
+            &view_sec,
+            &valid,
+            0x1_0002,
+            0x2_0004,
+        ));
+        assert!(destination_matches_subaddress_index(
+            &main_spend_pub,
+            &view_sec,
+            &dest(main_spend_pub, main_spend_pub, &view_sec, false),
+            0,
+            0,
+        ));
+
+        let mut bad_view = valid;
+        bad_view.view_public_key[0] ^= 1;
+        assert!(!destination_matches_subaddress_index(
+            &main_spend_pub,
+            &view_sec,
+            &bad_view,
+            0x1_0002,
+            0x2_0003,
+        ));
     }
 
     fn fingerprint(spend_pub: &[u8; 32]) -> u32 {
