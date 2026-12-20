@@ -702,9 +702,12 @@ fn f1_handle_chain_real_fixture_ok() {
     // Indexed container; Keyed/tail semantics are asserted independently below.
     use sha2::{Digest, Sha256};
     const INDEXED_GOLDEN_LEN: u32 = 12120;
+    // Approved Wallet2Owned true-KI correction. The former hs-only digest
+    // (3e0462c347008a83929175d5eaa8565624a381e37ae3708fe38b22094a3ab862)
+    // is retired; the real-fixture delta is recorded in true-ki-golden-delta-3.log.
     const INDEXED_GOLDEN_SHA256: [u8; 32] = [
-        62, 4, 98, 195, 113, 0, 138, 131, 146, 145, 117, 213, 234, 168, 86, 86, 36, 163, 129, 227,
-        122, 227, 112, 143, 227, 139, 34, 9, 74, 58, 184, 98,
+        252, 22, 195, 200, 224, 164, 103, 29, 253, 111, 114, 41, 252, 163, 100, 70, 22, 164, 134,
+        23, 193, 89, 115, 59, 207, 186, 190, 163, 96, 92, 54, 106,
     ];
     assert_eq!(
         indexed.len, INDEXED_GOLDEN_LEN,

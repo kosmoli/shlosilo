@@ -25,4 +25,5 @@ pub use secret_bytes::SecretBytes;
 pub use slice_vec::SliceVec;
 #[cfg(feature = "chain-xmr")]
 pub(crate) use subaddress_cache::MoneroSubaddressCache;
+pub use zeroize::Zeroizing;
 pub mod wire_bytes;

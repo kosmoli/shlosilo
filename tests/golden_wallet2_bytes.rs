@@ -752,7 +752,9 @@ fn fixture_entropies_reproduce_public_fixture_keys() {
 /// RNG-context security fix binds TxKey, BP+ and CLSAG streams to the
 /// complete canonical construction digest, intentionally changing signed
 /// bytes; the September full-byte expectation is superseded for current
-/// determinism.
+/// determinism. The 2026-12-20 true-KI repair changes the `Wallet2Owned`
+/// cold-map values to `(spend + m + hs)·Hp(P)`; the golden was regenerated
+/// through the production signer with unchanged length and vin region.
 #[test]
 fn golden_resign_dev_1in_fresh_matches_signed_gold() {
     let enc: &[u8] = include_bytes!("fixtures/unsigned_txset_1in_fresh.bin");
@@ -798,8 +800,9 @@ fn golden_resign_dev_1in_fresh_matches_signed_gold() {
     );
 }
 
-/// Regen tool (2026-12-17): regenerate the current DEV 1-input container gold
-/// from the real signer under the same fixed entropy and gap-record shape as
+/// Regen tool (2026-12-20 true-KI repair): regenerate the current DEV 1-input
+/// container gold from the real signer under the same fixed entropy and
+/// gap-record shape as
 /// `golden_resign_dev_1in_fresh_matches_signed_gold`. Run:
 ///   SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test golden_wallet2_bytes dump_ours_signed_dev_1in_fresh_rngctx_gold -- --ignored --nocapture
 #[test]
@@ -837,12 +840,11 @@ fn dump_ours_signed_dev_1in_fresh_rngctx_gold() {
 /// data (incl. the `extra` field) and the key_images tail — reproduces the
 /// gold byte-for-byte.
 ///
-/// Gold regenerated 2026-12-17 on the host with the SAME fixed entropy and
-/// gap-record shape after the RNG-context security fix: TxKey, BP+ and CLSAG
-/// streams now bind to the complete canonical construction digest, so signed
-/// bytes intentionally changed. The previous full-byte gold is superseded
-/// for current determinism; external wallet2 golds remain protocol and
-/// vin/key-image oracles.
+/// Gold regenerated 2026-12-20 on the host with the SAME fixed entropy and
+/// gap-record shape after the true-KI repair: `Wallet2Owned` map values now
+/// carry `(spend + m + hs)·Hp(P)` instead of `hs·Hp(P)`. The previous
+/// full-byte gold is superseded for current determinism; external wallet2
+/// golds remain protocol and vin/key-image oracles.
 #[test]
 fn golden_resign_fa_matches_archived_our_container() {
     let enc: &[u8] = include_bytes!("fixtures/unsigned_fa_subaddr.bin");
@@ -876,7 +878,7 @@ fn golden_resign_fa_matches_archived_our_container() {
     );
 }
 
-/// Regen tool (2026-12-17 RNG-context fix): regenerate
+/// Regen tool (2026-12-20 true-KI repair): regenerate
 /// tests/fixtures/ours_signed_fa.bin from the CURRENT signer under the same
 /// fixed entropy and the same gap-record input shape. Run:
 ///   SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test golden_wallet2_bytes dump_ours_signed_fa_gold -- --ignored --nocapture

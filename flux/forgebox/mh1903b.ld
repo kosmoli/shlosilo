@@ -119,7 +119,7 @@ SECTIONS
  * refuses to open the camera, which is a device-side failure discovered by
  * hand. Fail the link instead - a carrier whose statics outgrow the window has
  * to re-place the pool or shrink the static, not boot into a dead scanner. */
-ASSERT(_ebss <= 0x20084000, ".bss overlaps the QR decode pool window (QR_POOL_SRAM_ADDR = 0x20084000)")
+ASSERT(_ebss <= 0x20086000, ".bss overlaps the QR decode pool window (QR_POOL_SRAM_ADDR = 0x20086000)")
 }
 
 end = .;

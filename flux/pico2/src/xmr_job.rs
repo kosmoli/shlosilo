@@ -4,10 +4,13 @@
 //! supply a scripted platform so every exit can be exercised without claiming
 //! that hardware signing succeeded.
 
+use shlosilo::business::sign::SignInput;
 use shlosilo::encoding::sha256;
-use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::ShlosiloError;
+use shlosilo::network::Network;
 use shlosilo::types::SecretBytes;
+use shlosilo::types::key_session::KeySession;
+use shlosilo::ur::ur_encode::UrTypeTag;
 
 /// Two conditioned 32-byte TRNG outputs.
 pub const XMR_ENTROPY_LEN: usize = 64;
@@ -40,7 +43,7 @@ pub struct SignOutcome {
 pub trait XmrJobPlatform {
     type Payload: AsRef<[u8]>;
 
-    fn session_mnemonic(&self) -> Option<Mnemonic>;
+    fn has_session(&self) -> bool;
     fn has_pending(&self) -> bool;
     fn take_pending(&mut self) -> Option<Self::Payload>;
     fn psram_ready(&self) -> bool;
@@ -49,13 +52,7 @@ pub trait XmrJobPlatform {
     async fn yield_now(&mut self) {}
     async fn fill_entropy(&mut self, entropy: &mut SecretBytes<XMR_ENTROPY_LEN>) -> Option<usize>;
     fn before_sign(&self) {}
-    async fn sign(
-        &mut self,
-        mnemonic: Mnemonic,
-        payload: &[u8],
-        entropy: &[u8],
-        out: &mut [u8],
-    ) -> SignOutcome;
+    async fn sign(&mut self, payload: &[u8], entropy: &[u8], out: &mut [u8]) -> SignOutcome;
     fn after_sign(&self) {}
     fn store_output(&mut self, out: &[u8]);
 
@@ -96,15 +93,14 @@ impl<P: XmrJobPlatform> Drop for SignJobGuard<P> {
 pub async fn run_sign_xmr_job<P: XmrJobPlatform>(platform: &mut P) -> XmrJobExit {
     let mut entropy_buf = SecretBytes::zeroed();
 
-    let mnemonic = platform.session_mnemonic();
     if !platform.has_pending() {
         log::info!("[err] xmr: no pending request");
         return XmrJobExit::NoPending;
     }
-    let Some(mnemonic) = mnemonic else {
+    if !platform.has_session() {
         log::info!("[err] xmr: no session");
         return XmrJobExit::NoSession;
-    };
+    }
     let Some(payload_slot) = platform.take_pending() else {
         log::info!("[err] xmr: payload slot busy or PSRAM unavailable; request dropped");
         return XmrJobExit::PayloadUnavailable;
@@ -134,7 +130,7 @@ pub async fn run_sign_xmr_job<P: XmrJobPlatform>(platform: &mut P) -> XmrJobExit
 
     platform.before_sign();
     let mut out = [0u8; XMR_OUT_CAP];
-    let signed = platform.sign(mnemonic, payload, entropy, &mut out).await;
+    let signed = platform.sign(payload, entropy, &mut out).await;
 
     let exit = match signed.result {
         Ok(n) => {
@@ -161,6 +157,24 @@ pub async fn run_sign_xmr_job<P: XmrJobPlatform>(platform: &mut P) -> XmrJobExit
     };
     platform.after_sign();
     exit
+}
+
+/// Production XMR signing seam: the console adapter passes its cache-bearing
+/// `KeySession` here, so the real job cannot silently downgrade to Mnemonic.
+pub(crate) fn sign_with_session(
+    session: &KeySession,
+    payload: &[u8],
+    entropy: &[u8],
+    out: &mut [u8],
+) -> Result<usize, ShlosiloError> {
+    crate::sign_pool::sign_stretch(
+        SignInput::Session(session),
+        UrTypeTag::XmrTxUnsigned,
+        Network::MoneroMainnet,
+        payload,
+        Some(entropy),
+        out,
+    )
 }
 
 /// Format a digest without allocating. Kept here so the job module has no
@@ -277,10 +291,8 @@ mod tests {
     impl XmrJobPlatform for SimPlatform<'_> {
         type Payload = Vec<u8>;
 
-        fn session_mnemonic(&self) -> Option<Mnemonic> {
-            self.case
-                .has_session
-                .then(|| Mnemonic::from_entropy(&[0x42; 16]).expect("valid test mnemonic"))
+        fn has_session(&self) -> bool {
+            self.case.has_session
         }
 
         fn has_pending(&self) -> bool {
@@ -327,13 +339,7 @@ mod tests {
             self.state.events.borrow_mut().push("before_sign");
         }
 
-        async fn sign(
-            &mut self,
-            _mnemonic: Mnemonic,
-            _payload: &[u8],
-            entropy: &[u8],
-            out: &mut [u8],
-        ) -> SignOutcome {
+        async fn sign(&mut self, _payload: &[u8], entropy: &[u8], out: &mut [u8]) -> SignOutcome {
             self.state.events.borrow_mut().push("sign");
             self.state.sign_calls += 1;
             self.state.entropy_len = entropy.len();
@@ -398,6 +404,25 @@ mod tests {
             });
             run_sign_xmr_job(guard.platform_mut()).await
         })
+    }
+
+    #[test]
+    fn production_session_seam_uses_cache_bearing_session() {
+        if !shlosilo::limits::CHAIN_XMR {
+            return;
+        }
+        let mut session = KeySession::from_entropy(&[0x31; 32], b"").expect("session");
+        shlosilo::business::sign::prepare_session_signing_cache(&mut session)
+            .expect("session cache");
+        assert!(session.has_subaddress_cache());
+        let mut out = [0u8; 64];
+        let _ = sign_with_session(&session, &[0xff], &[0x77; 32], &mut out);
+        assert!(
+            crate::sign_pool::LAST_SIGN_INPUT_SESSION.load(core::sync::atomic::Ordering::Acquire)
+        );
+        assert!(
+            crate::sign_pool::LAST_SIGN_INPUT_CACHE.load(core::sync::atomic::Ordering::Acquire)
+        );
     }
 
     #[test]
@@ -630,11 +655,145 @@ mod tests {
         let first_statement = body.lines().nth(1).unwrap_or_default().trim();
         assert_eq!(
             first_statement,
-            "let mut cleanup = SignJobGuard::new(Pico2Platform);"
+            "let mut cleanup = SignJobGuard::new(Pico2Platform::take_session());"
         );
-        assert_eq!(body.matches("SignJobGuard::new(Pico2Platform)").count(), 1);
+        assert_eq!(
+            body.matches("SignJobGuard::new(Pico2Platform::take_session())")
+                .count(),
+            1
+        );
         assert!(!body.contains("sign_pending = false"));
         assert!(!body.contains("release_ur_session"));
+    }
+
+    #[test]
+    fn production_console_rejects_session_replacement_during_sign() {
+        let source = console_source();
+        let start = source.find("fn cmd_entropy").expect("cmd_entropy exists");
+        let body = &source[start..];
+        let guard = body
+            .find("if self.sign_pending")
+            .expect("sign_pending guard");
+        let guard_rest = &body[guard..];
+        let guard_end = guard_rest
+            .find("\n        }")
+            .map(|offset| guard + offset)
+            .expect("sign_pending guard end");
+        let guard_body = &body[guard..guard_end];
+        let guard_lines: Vec<_> = guard_body.lines().map(|line| line.trim()).collect();
+        assert_eq!(
+            guard_lines,
+            [
+                "if self.sign_pending {",
+                "log::info!(\"[err] entropy: sign in progress\");",
+                "return;",
+            ]
+        );
+        assert!(guard_body.contains("return;"));
+        assert!(guard_body.contains("[err] entropy: sign in progress"));
+        let assign = body
+            .find("self.session = Some(session)")
+            .expect("session assignment");
+        assert!(
+            guard_end < assign,
+            "session mutation must be guarded before assignment"
+        );
+    }
+
+    #[test]
+    fn production_signing_does_not_hold_the_console_critical_section() {
+        let source = console_source();
+        let platform = source
+            .find("impl XmrJobPlatform for Pico2Platform")
+            .expect("production platform");
+        let body = &source[platform..];
+        let sign_start = body.find("async fn sign(").expect("platform sign");
+        let sign_rest = &body[sign_start..];
+        let sign_end = sign_rest.find("\n    fn after_sign").expect("sign end");
+        let sign_body = &sign_rest[..sign_end];
+        assert!(
+            !sign_body.contains("CONSOLE.lock"),
+            "long signer must not hold the console lock"
+        );
+        assert!(!source.contains("CONSOLE.lock(|cell| cell.borrow_mut().feed(data))"));
+    }
+
+    #[test]
+    fn production_console_redacts_secret_command_logs() {
+        let source = console_source();
+        let start = source.find("fn process(").expect("process exists");
+        let rest = &source[start..];
+        let end = rest.find("\n    }\n").expect("process end");
+        let body = &rest[..end + 6];
+        assert!(body.contains("let secret_command = matches!(cmd, b\"entropy\" | b\"xmrseed\");"));
+        let condition = body
+            .find("if secret_command {")
+            .expect("redaction condition");
+        let else_branch = body[condition..]
+            .find("} else {")
+            .map(|offset| condition + offset)
+            .expect("normal echo else branch");
+        let redacted = body
+            .find("[redacted secret command]")
+            .expect("redacted branch");
+        let echo = body
+            .find("log::info!(\"[rx] {}B {:?}\"")
+            .expect("normal echo branch");
+        assert!(condition < redacted && redacted < else_branch && else_branch < echo);
+    }
+
+    #[test]
+    fn production_console_zeroizes_command_and_entropy_buffers() {
+        let source = console_source();
+        let body = |name: &str| {
+            let start = source.find(name).expect("console function exists");
+            let rest = &source[start..];
+            let end = rest.find("\n    }\n").expect("console function end");
+            &rest[..end + 6]
+        };
+        let feed = body("fn feed(");
+        assert!(feed.contains("Zeroizing::new([0u8; LINE_CAP])"));
+        assert!(feed.contains("// Discard the stale partial (see `last_byte_ms`).\n                self.line.wipe();\n                self.line_len = 0;"));
+        assert!(feed.contains("if self.line_overflow {\n                        self.line.wipe();\n                        self.line_overflow = false;"));
+        assert!(feed.contains("buf[..n].copy_from_slice(&self.line[..n]);\n                        self.line.wipe();\n                        self.line_len = 0;"));
+        assert!(feed.contains(".append_byte(b, &mut self.line_len, &mut self.line_overflow)"));
+        let session_source = console_session_source();
+        assert!(session_source.contains("pub struct ConsoleLine([u8; CONSOLE_LINE_CAP]);"));
+        assert!(session_source.contains("write_volatile(byte, 0)"));
+        assert!(session_source.contains("pub const fn new() -> Self"));
+        assert!(
+            session_source
+                .contains("*overflow = true;\n            *len = 0;\n            self.wipe();")
+        );
+        let entropy = body("fn cmd_entropy(");
+        assert!(entropy.contains("Zeroizing::new([0u8; 32])"));
+    }
+
+    #[test]
+    fn production_finish_wipes_workspace_outside_the_console_lock() {
+        let source = console_source();
+        let start = source.find("fn finish(&mut self)").expect("finish exists");
+        let rest = &source[start..];
+        let end = rest.find("\n    }\n").expect("finish end");
+        let body = &rest[..end + 6];
+        let lock_start = body.find("CONSOLE.lock").expect("short lock");
+        let lock_end = body[lock_start..]
+            .find(");")
+            .map(|offset| lock_start + offset)
+            .expect("lock end");
+        let lock_body = &body[lock_start..lock_end];
+        assert!(!lock_body.contains("release_ur_session"));
+        assert!(!lock_body.contains("fill(0)"));
+        let drop_decoder = body.find("drop(decoder)").expect("decoder drop");
+        let wipe = body.find("ws.as_mut().fill(0)").expect("workspace wipe");
+        assert!(lock_end < drop_decoder && drop_decoder < wipe);
+    }
+
+    fn console_session_source() -> String {
+        let fallback = concat!(env!("CARGO_MANIFEST_DIR"), "/src/console.rs");
+        let console = option_env!("PICO2_CONSOLE_SRC").unwrap_or(fallback);
+        let path = std::path::Path::new(console).with_file_name("console_session.rs");
+        std::fs::read_to_string(path).expect("read production console_session.rs")
     }
 
     fn console_source() -> String {

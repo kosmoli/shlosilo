@@ -115,6 +115,19 @@ fn first_key_image(tx: &[u8]) -> [u8; 32] {
 
 /// Build the full construction data around one synthetic source. Ring = 2
 /// members (real at slot 0), amount 1000, one destination of 900 (fee 100).
+fn main_dest(amount: u64, spend_sk: &[u8; 32], view_sk: &[u8; 32]) -> TxDestinationEntry {
+    TxDestinationEntry {
+        original: heapless::Vec::new(),
+        amount,
+        spend_public_key: shlosilo::types::secret_scalar::SecretScalar::from_slice(spend_sk)
+            .mul_basepoint(),
+        view_public_key: shlosilo::types::secret_scalar::SecretScalar::from_slice(view_sk)
+            .mul_basepoint(),
+        is_subaddress: false,
+        is_integrated: false,
+    }
+}
+
 fn sign_shape(
     spend_sk: &[u8; 32],
     view_sk: &[u8; 32],
@@ -122,15 +135,9 @@ fn sign_shape(
     subaddr_account: u32,
     subaddr_indices: &[u32],
 ) -> Result<Vec<u8>, shlosilo::error::ShlosiloError> {
-    // destination: any decompressible point pair (external main address)
-    let dest = TxDestinationEntry {
-        original: heapless::Vec::new(),
-        amount: 900,
-        spend_public_key: point(&[0x77u8; 32]),
-        view_public_key: point(&[0x78u8; 32]),
-        is_subaddress: false,
-        is_integrated: false,
-    };
+    // Destination doubles as change, so it must carry this wallet's valid
+    // main-address key pair.
+    let dest = main_dest(900, spend_sk, view_sk);
     let mut t_src = [None; 1];
     let mut t_src_f = SliceVec::new(&mut t_src);
     t_src_f.push(Some(source)).unwrap();
@@ -325,7 +332,8 @@ fn sign_three_outputs_bp_scratch_in_bounds() {
         source: TxSourceEntry,
         n: usize,
     ) -> Result<Vec<u8>, shlosilo::error::ShlosiloError> {
-        let dests: Vec<TxDestinationEntry> = (0..n).map(|i| dest(200, i as u8)).collect();
+        let mut dests: Vec<TxDestinationEntry> = (0..n).map(|i| dest(200, i as u8)).collect();
+        dests[0] = main_dest(200, &spend_sk, &view_sk);
         let mut t_src = [None; 1];
         let mut t_src_f = SliceVec::new(&mut t_src);
         t_src_f.push(Some(source)).unwrap();

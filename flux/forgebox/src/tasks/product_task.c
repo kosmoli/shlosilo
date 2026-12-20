@@ -917,7 +917,7 @@ static void seed_plate_wipe(void)
  * before first use (contract 3: the query is the single layout source).
  * Shared by the QR plate flow and the SE unlock flow: one live session per
  * workspace (an open on a busy workspace answers -23). */
-#define KEY_WS_MAX             4096
+#define KEY_WS_MAX             12288
 static uint8_t g_key_ws[KEY_WS_MAX];
 
 /* ---- Phase 4 acceptance ②: wallet staging ('key new' / 'key plate') ----
@@ -1082,10 +1082,13 @@ int ProductKeySeUnlock(const char *password)
                ws_need, (unsigned)KEY_WS_MAX);
         return KEY_ERR_BUFFER_TOO_SMALL;
     }
+    /* Cache construction is a long CPU-bound key-open phase; feed the 2 s WDT. */
+    g_sign_busy = 1;
     rc = shlosilo_keysource_se_open_ffi(g_key_ws, (unsigned)sizeof(g_key_ws),
                                         (const uint8_t *)password,
                                         (unsigned)strlen(password),
                                         &g_key_session);
+    g_sign_busy = 0;
     if (rc != 0 || g_key_session == NULL) {
         /* Wrong password is a plain refusal (rc=-24, one shot - the glue
          * never retries): report and leave no session behind. */
@@ -1171,8 +1174,11 @@ int ProductKeyNew(const char *arg)
     /* Round-trip import: the generated plate goes through the same validated
      * open a scanned plate takes (the -23 recovery cannot trigger here - the
      * close above guarantees a free workspace). */
+    /* Cache construction is a long CPU-bound key-open phase; feed the 2 s WDT. */
+    g_sign_busy = 1;
     rc = shlosilo_keysource_qr_open_ffi(g_key_ws, (unsigned)sizeof(g_key_ws),
                                         plate, plate_len, &g_key_session);
+    g_sign_busy = 0;
     {
         /* Transient plate copy dies here (volatile walk). */
         volatile uint8_t *p = plate;
@@ -1327,9 +1333,12 @@ static void seed_confirm_step(void)
         UiGotoPage(UI_PAGE_SCAN);
         return;
     }
+    /* Cache construction is a long CPU-bound key-open phase; feed the 2 s WDT. */
+    g_sign_busy = 1;
     rc = shlosilo_keysource_qr_open_ffi(g_key_ws, (unsigned)sizeof(g_key_ws),
                                         g_seed_plate, g_seed_plate_len,
                                         &g_key_session);
+    g_sign_busy = 0;
     if (rc == KEY_ERR_SLOT_OCCUPIED) {
         /* Re-entry with a live session (confirm-continue on a second plate):
          * close the old session (zeroize) and reopen from the new scan
@@ -1337,9 +1346,11 @@ static void seed_confirm_step(void)
          * slot_occupied_recovery_close_then_reopen_yields_new_scan_keys. */
         printf("seed: slot occupied (-23) -> close old + reopen\r\n");
         key_session_close();
+        g_sign_busy = 1;
         rc = shlosilo_keysource_qr_open_ffi(g_key_ws, (unsigned)sizeof(g_key_ws),
                                             g_seed_plate, g_seed_plate_len,
                                             &g_key_session);
+        g_sign_busy = 0;
     }
     if (rc != 0 || g_key_session == NULL) {
         snprintf(msg, sizeof(msg), "seed open FAIL rc=%d", rc);
@@ -3195,7 +3206,7 @@ static void scan_ur_hit(const char *text)
  *
  * Set to 0 to fall back to the PSRAM pool (A/B switch). */
 #define QR_POOL_IN_SRAM     1
-#define QR_POOL_SRAM_ADDR   0x20084000u   /* after .bss, ends 0x200EA800 < data_parser */
+#define QR_POOL_SRAM_ADDR   0x20086000u   /* after .bss, ends 0x200EC800 < data_parser */
 
 static void scan_enter(void)
 {

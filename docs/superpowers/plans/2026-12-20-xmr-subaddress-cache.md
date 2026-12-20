@@ -54,7 +54,7 @@
 2. Add `SignInput::Session(&KeySession)` and update exhaustive matches.
 3. Pass `Option<&MoneroSubaddressCache>` through private XMR sign wrappers; public C ABI signatures stay unchanged.
 4. Switch production shell/FFI session callers to `SignInput::Session`; leave seed/mnemonic test callers unchanged.
-5. Fix legacy indexed tail classification to use positional policy rather than equality with `TailView::CAKE`; add three-legal-combination tests.
+5. Fix legacy indexed tail classification to use positional policy rather than equality with `TailView::CAKE`; add tests for the two legal combinations and both mixed refusals.
 6. Run targeted sign/review/FFI tests and strict clippy for touched targets.
 
 ### Task 4: True key-image recomputation
@@ -77,17 +77,18 @@
 **Files:**
 - Modify: `flux/keysource/src/keysource/qr.rs`
 - Modify: `flux/keysource/src/keysource/se.rs`
-- Modify: `flux/luckyfox/src/main.rs` and/or product import module
+- Modify: `flux/luckyfox/src/product.rs`
 - Modify: `flux/forgebox/src/tasks/product_task.c`
 - Tests: keysource, LuckyFox product import, ForgeBox host script guards
 
 **Steps:**
 1. Add failing tests proving QR/SE open and LuckyFox import populate the cache before publishing the session.
-2. Call `build_subaddress_cache` in those production import paths under `chain-xmr`.
-3. Raise ForgeBox `KEY_WS_MAX` to 16384; keep the runtime query guard.
-4. Set/clear `g_sign_busy` around key-open cache builds on every exit path; add source/runtime guard tests.
-5. Measure `KeySession`/keysource workspace size and LuckyFox stack impact; record actual numbers.
-6. Run keysource tests, LuckyFox product tests, ForgeBox host-script tests, and thumbv7em checks.
+2. Call `prepare_session_signing_cache` in those production import paths; forms owns the `chain-xmr` dispatch, so carrier production code stays chain-neutral. Cover the direct QR FFI entry as well as the trait path.
+3. Raise ForgeBox `KEY_WS_MAX` to 12,288 and move the fixed QR pool to `0x20086000`; keep the runtime query guard and linker assert. The measured keysource workspace is 11,047 bytes and the linked `_ebss` is `0x200850d4`.
+4. Set/clear `g_sign_busy` around key-open cache builds on every exit path; add source/runtime guard tests. The smoke flavor is excluded because `helloworld_task.c` has an independent always-on WDT feeder.
+5. Drop staged entropy immediately after session derivation and before cache construction. LuckyFox passes an already-derived session into the import helper; identical live seeds skip the rebuild.
+6. Measure `KeySession`/keysource workspace size and LuckyFox stack impact; record actual numbers. Measured QR keysource workspace: 11,047 B; the pre-review LuckyFox armv7 `import_plate` frame candidate is archived as 22,800 B (36 + 22,764) versus the 34,000 B clean `f2fb903d` control, but R8 changed the function and requires a fresh final-candidate measurement.
+7. Run keysource tests, LuckyFox product tests, ForgeBox host-script tests, and thumbv7em checks.
 
 ### Task 6: Documentation, goldens, full verification, A/B
 
@@ -103,13 +104,29 @@
 4. Run same-firmware import/sign A/B: record cache-build time, sign time, output hash, artifact SHA, and txid. Keep historical ~20 s attribution unproven unless supported.
 5. Dispatch final protocol and quality reviews against the final patch/evidence identity.
 
+### Task 7: Independent-review remediation and final evidence
+
+**Files:** review disposition, forms/carrier/tests listed under R1–R14 in `docs/superpowers/reviews/2026-12-20-xmr-subaddress-cache-review.md`.
+
+**Steps:**
+1. Unify signer and cold-map ECDH derivation in one `OutputDerivationPlan`; prove both real-fixture shapes against the independent receiver oracle.
+2. Build the cache in the direct QR FFI before publication; preserve `SignInput::Session` through capability rebind; add pico2 Session routing and derive `KEY_SOURCE_SESSION` from the Session variant.
+3. Zeroize secret intermediates, sort the collision fixture, add Seed-vs-Session byte parity, and move LuckyFox entropy drop before cache construction.
+4. Decide ownership by derived identity, not `is_subaddress`; retain the red/green regression for a misflagged owned subaddress.
+5. Retain mutation red proofs for zero KI, omitted `m`, removed `x·G == P`, and removed full-key cache comparison.
+6. Fix the zeroizing `SigningKey` rebuild that allocated on drop, right-size the ForgeBox key workspace and QR pool placement, and retain the noalloc/link evidence.
+7. Close R12–R14: share the exact per-output-key predicate, validate main/subaddress view-key formulas before ownership/signing, and keep ECDH `shared`/`8Ra` plus decompressed shared points in `SecretBytes`/`Zeroizing` owners. Retain the R12/R13 mutation red proofs and R14 owner-pin/Drop tests.
+8. Re-run final device-face checks, full gates, dual review, clean firmware build, and same-firmware A/B. R1–R14, final dual-review remediation, and the final post-remediation 55/55 gate batch are complete; clean firmware build and same-firmware A/B remain pending.
+
 ## Acceptance invariants
 
 1. Cache lookup never returns ownership without a full 32-byte spend-public-key match.
 2. A present cache miss does not fall back to the 1,809-derivation scan.
-3. No-cache behavior is byte-equivalent to the previous exact scan.
+3. For valid address key pairs, no-cache behavior is byte-equivalent to the previous exact scan; malformed view keys are rejected by R13 on every path.
 4. Indexed signatures still emit only wallet-owned outputs.
-5. Every emitted map KI satisfies the receiver oracle and `x·G == P`.
+5. Every `Wallet2Owned` map KI satisfies the receiver oracle and `x·G == P`; `AllPlusRetained` keeps its existing all-output contract.
 6. Production session signing does not perform the ownership scan.
 7. No heap/global state is added; device faces compile and memory budgets are recorded.
 8. All legal tail combinations classify correctly; mixed tuples still refuse before signing.
+9. The shared per-output-key predicate matches wallet2 for standard and subaddress destinations under additional keys; main/subaddress view-key mismatches fail closed before ownership or signing.
+10. ECDH shared bytes/points and `8Ra` remain owned from creation; owner-field and live-object Drop regressions stay green.

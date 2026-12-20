@@ -32,6 +32,8 @@
 #[cfg(test)]
 #[cfg(any(feature = "alloc-fallback", test))]
 extern crate alloc;
+#[cfg(test)]
+extern crate self as shlosilo;
 
 pub mod address;
 pub mod business;

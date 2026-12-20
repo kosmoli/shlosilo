@@ -240,6 +240,11 @@ fn unlock_16_session_keys_match_from_entropy_direct_feed() {
         let sess = unsafe { &*out };
         assert_eq!(sess.monero().spend_sk.expose(), &want_spend);
         assert_eq!(sess.monero().view_sk.expose(), &want_view);
+        #[cfg(feature = "chain-xmr")]
+        assert!(
+            sess.has_subaddress_cache(),
+            "SE open must build the signing cache before publishing the session"
+        );
     }
     assert_eq!(
         unsafe { shlosilo_keysource_se_close_ffi(ws.as_mut_ptr()) },

@@ -116,8 +116,8 @@ pub fn decrypt_export_payload_into(
     let raw_data = &data[magic.len()..data.len() - SIG_LEN];
 
     // 1. Monero Schnorr verification (view_pub over keccak256(nonce||cipher))
-    let v_scalar = Scalar::from_bytes_mod_order(*view_sk);
-    let view_pub = (ED25519_BASEPOINT_TABLE * &v_scalar).compress().to_bytes();
+    let v_scalar = crate::types::secret_scalar::SecretScalar::from_slice(view_sk);
+    let view_pub = v_scalar.mul_basepoint();
     let msg_hash = keccak256::hash(raw_data)?;
     crate::types::phase_trace::mark(trace, crate::types::phase_trace::PHASE_SIG_VERIFY);
     if !check_monero_signature(&msg_hash, &view_pub, sig)? {
@@ -232,7 +232,9 @@ pub fn encrypt_export_payload_into<R: RngCore + CryptoRng>(
         chacha20::ChaCha20Legacy::new_from_slices(key.as_slice(), &nonce_num).map_err(|_| err())?;
 
     // Signature: Monero Schnorr over keccak256(nonce || ciphertext), key = view_sk
-    let v_scalar = Scalar::from_bytes_mod_order(*view_sk);
+    let v_scalar = zeroize::Zeroizing::new(
+        crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(view_sk),
+    );
 
     // stage 1: magic ‖ nonce ‖ ciphertext — sections stream through the keystream
     let ct_end = {
@@ -420,8 +422,8 @@ pub fn generate_key_image_export_into<R: RngCore + CryptoRng>(
     let spend_pub = (ED25519_BASEPOINT_TABLE * &*spend_sk_scalar)
         .compress()
         .to_bytes();
-    let v_scalar = Scalar::from_bytes_mod_order(*view_sk);
-    let view_pub = (ED25519_BASEPOINT_TABLE * &v_scalar).compress().to_bytes();
+    let v_scalar = crate::types::secret_scalar::SecretScalar::from_slice(view_sk);
+    let view_pub = v_scalar.mul_basepoint();
 
     crate::types::phase_trace::mark(trace, crate::types::phase_trace::PHASE_OWNERSHIP);
     // Ownership validation (keystone panics — we return an error code; a signer must not panic)
@@ -498,8 +500,9 @@ fn derive_input_sk(
     fn input_key_matches(sk: &Scalar, want: &[u8; 32]) -> bool {
         (ED25519_BASEPOINT_TABLE * sk).compress().to_bytes() == *want
     }
+    let spend_owner = zeroize::Zeroizing::new(*spend_sk);
     let derive_candidate = |key: &[u8; 32]| -> Option<Zeroizing<Scalar>> {
-        let offset = crate::chain::xmr::subaddress::calc_output_key_offset(
+        let offset = crate::chain::xmr::subaddress::calc_output_key_offset_owned(
             view_sk,
             key,
             detail.internal_output_index,
@@ -507,9 +510,8 @@ fn derive_input_sk(
             detail.minor,
         )
         .ok()?;
-        Some(Zeroizing::new(
-            *spend_sk + Scalar::from_bytes_mod_order(offset),
-        ))
+        let offset_scalar = zeroize::Zeroizing::new(Scalar::from_bytes_mod_order(*offset.expose()));
+        Some(Zeroizing::new(*spend_owner + *offset_scalar))
     };
     // Candidate set is wallet2-faithful (bounded, not exhaustive): the main
     // tx key (branch 1: change-to-own-subaddress) plus the INDEXED additional

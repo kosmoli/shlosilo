@@ -22,8 +22,6 @@
 //! Responses are `log` records on the same port.
 
 use core::cell::RefCell;
-#[cfg(feature = "bench")]
-use core::fmt::Write as _;
 
 extern crate alloc;
 
@@ -35,16 +33,15 @@ use embassy_usb_logger::ReceiverHandler;
 
 use shlosilo::business::sign::SignInput;
 use shlosilo::encoding::sha256;
-use shlosilo::entropy::mnemonic::{Mnemonic, WordCount};
+use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::network::Network;
 use shlosilo::types::SecretBytes;
 use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo::ur::ur_multipart::{UrMultipartDecoder, UrMultipartEncoder};
 
+use crate::console_session::{ConsoleLine, ConsoleSession};
 use crate::sign_smoke;
-#[cfg(feature = "bench")]
-use crate::sign_smoke::BufWriter;
 #[cfg(feature = "bench")]
 use crate::trng::TrngError;
 use crate::trng::{self, TrngStats};
@@ -55,7 +52,7 @@ use crate::xmr_job::{
 /// Longest accepted input line: covers a single-frame UR (UR_URI_MAX_LEN =
 /// 8192) and every multipart fragment (MULTIPART_FRAME_MAX_LEN is larger,
 /// but practical fragments - a few hundred bytes of bytewords - fit here).
-const LINE_CAP: usize = 8192;
+const LINE_CAP: usize = crate::console_session::CONSOLE_LINE_CAP;
 
 /// Signing output buffer: the FFI ceiling (multipart payload + overhead).
 const SIGN_OUT_CAP: usize = 16384 + 512;
@@ -77,9 +74,21 @@ pub(crate) const BUILD_FLAVOR: &str = if cfg!(feature = "bench") {
     "production"
 };
 
+fn default_console_session() -> Option<ConsoleSession> {
+    #[cfg(feature = "bench")]
+    {
+        let mnemonic = sign_smoke::fixture_mnemonic().ok()?;
+        ConsoleSession::from_mnemonic(mnemonic, shlosilo::limits::CHAIN_XMR).ok()
+    }
+    #[cfg(not(feature = "bench"))]
+    {
+        None
+    }
+}
+
 /// Session state for the command channel.
 struct ConsoleState {
-    line: [u8; LINE_CAP],
+    line: ConsoleLine,
     line_len: usize,
     /// Timestamp (ms, monotonic) of the last received byte. A partial line
     /// older than STALE_LINE_MS is discarded before new data is appended:
@@ -91,9 +100,10 @@ struct ConsoleState {
     last_byte_ms: u64,
     /// A line arrived that did not fit; drop it and report once.
     line_overflow: bool,
-    /// Session mnemonic override (indices + word count) set by `entropy`.
-    /// `None` = the built-in dice fixture (the same wallet as the boot smoke).
-    session: Option<([u16; 24], u8)>,
+    /// Cache-bearing XMR session, or mnemonic indices on non-XMR builds.
+    /// `None` in production means no key has been imported; bench builds
+    /// materialize the fixed dice fixture lazily.
+    session: Option<ConsoleSession>,
     /// In-flight multipart UR session (Z2.4c: the decoder borrows its caller
     /// pools; the `new()` staging constructor leak-serves `'static`, same
     /// transitional policy as the FFI handles — flux migrates to `with_ws`
@@ -129,10 +139,16 @@ struct ConsoleState {
 /// threshold cannot cut a legitimate command apart.
 const STALE_LINE_MS: u64 = 1_000;
 
+impl Default for ConsoleState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ConsoleState {
     const fn new() -> Self {
         Self {
-            line: [0u8; LINE_CAP],
+            line: ConsoleLine::new(),
             line_len: 0,
             last_byte_ms: 0,
             line_overflow: false,
@@ -157,6 +173,7 @@ impl ConsoleState {
             let now = Instant::now().as_millis();
             if self.line_len > 0 && now.saturating_sub(self.last_byte_ms) > STALE_LINE_MS {
                 // Discard the stale partial (see `last_byte_ms`).
+                self.line.wipe();
                 self.line_len = 0;
                 self.line_overflow = false;
             }
@@ -167,14 +184,16 @@ impl ConsoleState {
             match b {
                 b'\n' | b'\r' => {
                     if self.line_overflow {
+                        self.line.wipe();
                         self.line_overflow = false;
                         self.line_len = 0;
                         log::info!("[err] input line too long (>{LINE_CAP} bytes); dropped");
                     } else if self.line_len > 0 {
                         // Copy out of `self` so `process` can take &mut self.
-                        let mut buf = [0u8; LINE_CAP];
+                        let mut buf = shlosilo::types::Zeroizing::new([0u8; LINE_CAP]);
                         let n = self.line_len;
                         buf[..n].copy_from_slice(&self.line[..n]);
+                        self.line.wipe();
                         self.line_len = 0;
                         if let Some(j) = self.process(&buf[..n]) {
                             job = Some(j);
@@ -182,12 +201,8 @@ impl ConsoleState {
                     }
                 }
                 _ => {
-                    if self.line_len < LINE_CAP {
-                        self.line[self.line_len] = b;
-                        self.line_len += 1;
-                    } else {
-                        self.line_overflow = true;
-                    }
+                    self.line
+                        .append_byte(b, &mut self.line_len, &mut self.line_overflow);
                 }
             }
         }
@@ -200,10 +215,14 @@ impl ConsoleState {
             return None;
         }
 
-        // Bench instrumentation: echo what reached the command parser, so a
-        // silently-dropped input is attributable (never arrived vs. arrived
-        // but produced nothing).
-        {
+        let (cmd, args) = split_first_word(line);
+        let secret_command = matches!(cmd, b"entropy" | b"xmrseed");
+
+        // Bench instrumentation: echo what reached the command parser, but never
+        // echo key-material commands; the payload is the mnemonic entropy itself.
+        if secret_command {
+            log::info!("[rx] {}B [redacted secret command]", line.len());
+        } else {
             let n = line.len().min(56);
             let s = core::str::from_utf8(&line[..n]).unwrap_or("<bin>");
             log::info!("[rx] {}B {:?}", line.len(), s);
@@ -213,7 +232,6 @@ impl ConsoleState {
             return self.handle_ur(line);
         }
 
-        let (cmd, args) = split_first_word(line);
         match cmd {
             b"help" => self.cmd_help(),
             b"version" => self.cmd_version(),
@@ -327,9 +345,13 @@ impl ConsoleState {
         #[cfg(feature = "bench")]
         log::info!("[help]   entropy <hex>   set session mnemonic from test-vector entropy");
         #[cfg(feature = "bench")]
-        log::info!(
-            "[help]                   (16/20/24/28/32 bytes; default = built-in dice fixture)"
-        );
+        if shlosilo::limits::CHAIN_XMR {
+            log::info!("[help]                   (16/32 bytes; default = built-in dice fixture)");
+        } else {
+            log::info!(
+                "[help]                   (16/20/24/28/32 bytes; default = built-in dice fixture)"
+            );
+        }
         log::info!(
             "[help]   ur:<type>/...   feed a UR (single frame, or multipart fragments in any"
         );
@@ -1834,30 +1856,40 @@ impl ConsoleState {
 
     #[cfg(feature = "bench")]
     fn cmd_entropy(&mut self, args: &[u8]) {
-        let mut bytes = [0u8; 32];
-        let n = match parse_hex(args, &mut bytes) {
+        if self.sign_pending {
+            log::info!("[err] entropy: sign in progress");
+            return;
+        }
+        let mut bytes = shlosilo::types::Zeroizing::new([0u8; 32]);
+        let n = match parse_hex(args, &mut bytes[..]) {
             Some(n) => n,
             None => {
-                log::info!("[err] entropy: expected 16/20/24/28/32 bytes as hex");
+                if shlosilo::limits::CHAIN_XMR {
+                    log::info!("[err] entropy: expected 16/32 bytes as hex");
+                } else {
+                    log::info!("[err] entropy: expected 16/20/24/28/32 bytes as hex");
+                }
                 return;
             }
         };
+        if shlosilo::limits::CHAIN_XMR && !matches!(n, 16 | 32) {
+            log::info!("[err] entropy: expected 16/32 bytes as hex");
+            bytes.fill(0);
+            return;
+        }
         let result = Mnemonic::from_entropy(&bytes[..n]);
         bytes.fill(0);
         match result {
             Ok(m) => {
-                let idx = m.indices();
-                let mut store = [0u16; 24];
-                store[..idx.len()].copy_from_slice(idx);
-                self.session = Some((store, idx.len() as u8));
-
-                let mut buf = [0u8; 160];
-                let mut w = BufWriter::new(&mut buf);
-                let _ = write!(w, "[entropy] session key set (bench channel); idx =");
-                for i in idx {
-                    let _ = write!(w, " {i}");
-                }
-                log::info!("{}", w.as_str());
+                let session = match ConsoleSession::from_mnemonic(m, shlosilo::limits::CHAIN_XMR) {
+                    Ok(session) => session,
+                    Err(error) => {
+                        log::info!("[err] entropy: {:?}", error.kind);
+                        return;
+                    }
+                };
+                self.session = Some(session);
+                log::info!("[entropy] session key set (bench channel)");
             }
             Err(e) => log::info!("[err] entropy: {:?}", e.kind),
         }
@@ -2050,16 +2082,21 @@ impl ConsoleState {
             _ => {}
         }
 
-        let Some(mnemonic) = self.session_mnemonic() else {
-            // Production face: signing requires a session the user created. The word is a
-            // canary (see scripts/check_pico2_flavors.sh) so the refusal provably exists in
-            // the production image and provably does not in the bench one.
+        if !self.ensure_session() {
             log::info!("[err] sign: no session");
             return None;
-        };
-        let input = SignInput::Mnemonic {
-            mnemonic,
-            passphrase: b"",
+        }
+        let session = self.session.as_ref();
+        let input = if let Some(session) = session.and_then(ConsoleSession::key_session) {
+            SignInput::Session(session)
+        } else if let Some(mnemonic) = session.and_then(ConsoleSession::mnemonic) {
+            SignInput::Mnemonic {
+                mnemonic,
+                passphrase: b"",
+            }
+        } else {
+            log::info!("[err] sign: no session");
+            return None;
         };
 
         // BTC/ETH do not consume injected entropy (RFC-6979); the capability
@@ -2094,34 +2131,13 @@ impl ConsoleState {
         None
     }
 
-    /// The mnemonic the `sign` command signs with.
-    ///
-    /// A4-01 (external audit 2026-11-19): with no session this used to fall back to the
-    /// dice-fixture demo mnemonic **unconditionally**, so the same binary offered a signing
-    /// path that never involved a user-created session. The fallback is a bench convenience
-    /// (it is what makes pico2's output diffable against `flux/host-sim`), so it now exists
-    /// only in the `bench` flavor; a production build answers "no session" instead.
-    ///
-    /// The fixture key is derived from public fixed dice rolls, so nothing secret was ever
-    /// exposed — the defect is the missing compile-time boundary, not a key leak.
-    fn session_mnemonic(&self) -> Option<Mnemonic> {
-        match &self.session {
-            Some((indices, count)) => {
-                let count = *count as usize;
-                let wc = WordCount::try_from_count(count)?;
-                Mnemonic::from_indices(&indices[..count], wc).ok()
-            }
-            None => {
-                #[cfg(feature = "bench")]
-                {
-                    sign_smoke::fixture_mnemonic().ok()
-                }
-                #[cfg(not(feature = "bench"))]
-                {
-                    None
-                }
-            }
+    /// Ensure a cache-bearing session exists. Bench builds materialize the
+    /// fixed dice fixture lazily; production never fabricates a key.
+    fn ensure_session(&mut self) -> bool {
+        if self.session.is_none() {
+            self.session = default_console_session();
         }
+        self.session.is_some()
     }
 }
 
@@ -2150,6 +2166,18 @@ static UR_PAYLOAD_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::Ato
 /// leaves comfortable scanning dwell time per frame.
 const UR_FRAME_MS: u64 = 450;
 
+/// Restores the console state after command processing without holding the
+/// raw critical-section mutex across signing or cache construction.
+struct ConsoleStateRestore(Option<ConsoleState>);
+
+impl Drop for ConsoleStateRestore {
+    fn drop(&mut self) {
+        if let Some(state) = self.0.take() {
+            CONSOLE.lock(|cell| *cell.borrow_mut() = state);
+        }
+    }
+}
+
 /// The USB receive handler: assembles lines and drives the command channel.
 pub struct CommandHandler;
 
@@ -2160,7 +2188,13 @@ impl ReceiverHandler for CommandHandler {
         // between blocks so the logger's sender half (polled via the join in
         // the logger task) keeps draining the log pipe. A synchronous
         // multi-second burst would overflow the 1 KiB pipe and drop output.
-        let job = CONSOLE.lock(|cell| cell.borrow_mut().feed(data));
+        let state = CONSOLE.lock(|cell| core::mem::take(&mut *cell.borrow_mut()));
+        let mut restore = ConsoleStateRestore(Some(state));
+        let job = match restore.0.as_mut() {
+            Some(state) => state.feed(data),
+            None => None,
+        };
+        drop(restore);
         async move {
             if let Some(job) = job {
                 run_trng_job(job).await;
@@ -3073,13 +3107,27 @@ async fn run_psram_test() {
 }
 
 /// Production adapter for the hardware-independent XMR job state machine.
-struct Pico2Platform;
+/// The session is moved out of the console lock for the whole job, so cache
+/// construction and signing never run inside a critical section.
+struct Pico2Platform {
+    session: Option<ConsoleSession>,
+}
+
+impl Pico2Platform {
+    fn take_session() -> Self {
+        let mut session = CONSOLE.lock(|cell| cell.borrow_mut().session.take());
+        if session.is_none() {
+            session = default_console_session();
+        }
+        Self { session }
+    }
+}
 
 impl XmrJobPlatform for Pico2Platform {
     type Payload = crate::sign_pool::PendingSlot;
 
-    fn session_mnemonic(&self) -> Option<Mnemonic> {
-        CONSOLE.lock(|cell| cell.borrow().session_mnemonic())
+    fn has_session(&self) -> bool {
+        self.session.is_some()
     }
 
     fn has_pending(&self) -> bool {
@@ -3122,27 +3170,28 @@ impl XmrJobPlatform for Pico2Platform {
         crate::perf_timing::reset();
     }
 
-    async fn sign(
-        &mut self,
-        mnemonic: Mnemonic,
-        payload: &[u8],
-        entropy: &[u8],
-        out: &mut [u8],
-    ) -> SignOutcome {
-        let input = SignInput::Mnemonic {
-            mnemonic,
-            passphrase: b"",
-        };
+    async fn sign(&mut self, payload: &[u8], entropy: &[u8], out: &mut [u8]) -> SignOutcome {
         let t0 = Instant::now();
-        // The whole measured stretch lives behind one non-inlined symbol (see `sign_stretch`).
-        let result = crate::sign_pool::sign_stretch(
-            input,
-            UrTypeTag::XmrTxUnsigned,
-            Network::MoneroMainnet,
-            payload,
-            Some(entropy),
-            out,
-        );
+        let session = self.session.as_ref();
+        let result = if let Some(session) = session.and_then(ConsoleSession::key_session) {
+            crate::xmr_job::sign_with_session(session, payload, entropy, out)
+        } else if let Some(mnemonic) = session.and_then(ConsoleSession::mnemonic) {
+            crate::sign_pool::sign_stretch(
+                SignInput::Mnemonic {
+                    mnemonic,
+                    passphrase: b"",
+                },
+                UrTypeTag::XmrTxUnsigned,
+                Network::MoneroMainnet,
+                payload,
+                Some(entropy),
+                out,
+            )
+        } else {
+            Err(shlosilo::error::ShlosiloError::new(
+                shlosilo::error::ShlosiloErrorKind::InvariantViolation,
+            ))
+        };
         SignOutcome {
             result,
             elapsed_ms: t0.elapsed().as_millis(),
@@ -3163,11 +3212,20 @@ impl XmrJobPlatform for Pico2Platform {
     }
 
     fn finish(&mut self) {
-        CONSOLE.lock(|cell| {
+        let (decoder, ws) = CONSOLE.lock(|cell| {
             let mut s = cell.borrow_mut();
+            if s.session.is_none() {
+                s.session = self.session.take();
+            }
             s.sign_pending = false;
-            s.release_ur_session();
+            (s.decoder.take(), s.ur_ws.take())
         });
+        // The decoder borrows the workspace, so drop it first. The 3 MiB wipe
+        // stays outside the critical section.
+        drop(decoder);
+        if let Some(mut ws) = ws {
+            ws.as_mut().fill(0);
+        }
     }
 }
 
@@ -3183,7 +3241,7 @@ impl XmrJobPlatform for Pico2Platform {
 /// onto core1 would remove the stall; the first bring-up values simplicity,
 /// and the stall is bounded and observable.
 async fn run_sign_xmr() {
-    let mut cleanup = SignJobGuard::new(Pico2Platform);
+    let mut cleanup = SignJobGuard::new(Pico2Platform::take_session());
     let _ = run_sign_xmr_job(cleanup.platform_mut()).await;
 }
 

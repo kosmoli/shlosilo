@@ -688,7 +688,7 @@ fn qr_session_sign_matches_handle_chain_oracle() {
         "eth-sign-request",
         ETHEREUM_MAINNET as u8,
         255,
-        registry::KEY_SOURCE_SEED,
+        registry::KEY_SOURCE_SESSION,
         None,
     );
     let session_id = SessionIdentity([0x36; 32]);
@@ -745,25 +745,21 @@ fn qr_session_sign_matches_handle_chain_oracle() {
         "successful prepared sign consumes the attempt"
     );
 
-    // Independent oracle: direct capability signing from the fixture mnemonic,
-    // not the QR session pointer or any prepared-handle helper.
-    let mnemonic = Mnemonic::from_entropy(&FIXTURE_ENTROPY).expect("fixture mnemonic");
+    // Independent oracle: direct capability signing from the same live session
+    // pointer and key-source discriminant as the QR handle chain.
     let mut oracle = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
     let options = capability_sign::SignOptions {
         network: Network::EthereumMainnet,
         tail: TailView::CAKE,
         ki_records: &[],
-        key_source_id: registry::KEY_SOURCE_SEED,
+        key_source_id: registry::KEY_SOURCE_SESSION,
         session_id,
         attempt_nonce,
         review_digest,
         account_id: None,
     };
     let direct_attempt = capability_sign::review_and_prepare(
-        SignInput::Mnemonic {
-            mnemonic,
-            passphrase: b"",
-        },
+        SignInput::Session(session_ref),
         UrTypeTag::EthSignRequest,
         &payload,
         &[],
@@ -786,6 +782,30 @@ fn qr_session_sign_matches_handle_chain_oracle() {
         &signed.bytes[..],
         &oracle[..oracle_len],
         "QR-glue handle-chain sign must be byte-identical to the direct-capability oracle"
+    );
+
+    // Key-source is part of attempt identity: the same request under Seed must
+    // not collide with the Session discriminant used above.
+    let mnemonic = Mnemonic::from_entropy(&FIXTURE_ENTROPY).expect("fixture mnemonic");
+    let seed_options = capability_sign::SignOptions {
+        key_source_id: registry::KEY_SOURCE_SEED,
+        ..options
+    };
+    let seed_attempt = capability_sign::review_and_prepare(
+        SignInput::Mnemonic {
+            mnemonic,
+            passphrase: b"",
+        },
+        UrTypeTag::EthSignRequest,
+        &payload,
+        &[],
+        seed_options,
+    )
+    .expect("direct Seed review and prepare");
+    assert_ne!(
+        seed_attempt.reviewed().attempt_id().0,
+        attempt_id,
+        "Seed and Session key-source discriminants must produce distinct attempt ids"
     );
 
     assert_eq!(

@@ -11,44 +11,40 @@ pub fn derive_view_tag(eight_ra: &[u8; 32], output_index: u64) -> u8 {
     // Z2.4d-2: varint is Monero LEB128 (keystone derive_view_tag -> write_varinteger);
     // it was the BTC-style CompactSize helper — identical below 0x80, divergent at
     // output_index >= 128 (wrong view tag = wallet cannot see the output).
-    let mut buf = [0u8; 8 + 32 + 10];
+    let mut buf = zeroize::Zeroizing::new([0u8; 8 + 32 + 10]);
     let mut pos = 0usize;
     buf[pos..pos + 8].copy_from_slice(b"view_tag");
     pos += 8;
     buf[pos..pos + 32].copy_from_slice(eight_ra);
     pos += 32;
-    if crate::chain::xmr::transaction::monero_encode_varint_at(&mut buf, &mut pos, output_index)
+    if crate::chain::xmr::transaction::monero_encode_varint_at(&mut buf[..], &mut pos, output_index)
         .is_err()
     {
         return 0;
     }
-    crate::encoding::keccak256::hash(&buf[..pos])
-        .map(|h| h[0])
-        .unwrap_or(0)
+    let h =
+        zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&buf[..pos]).unwrap_or([0u8; 32]));
+    h[0]
 }
 
 /// 8 * (r * A_view), compressed point
-pub fn eight_ra(tx_secret: &[u8; 32], dest_view_pub: &[u8; 32]) -> Result<[u8; 32]> {
-    use curve25519_dalek::Scalar as DScalar;
-    use monero_ed25519::CompressedPoint;
-
-    let r = DScalar::from_bytes_mod_order(*tx_secret);
-    let a = CompressedPoint::from(*dest_view_pub)
-        .decompress()
-        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-    let a_ed: curve25519_dalek::EdwardsPoint = a.into();
-    let ra = a_ed * r;
-    Ok(ra.mul_by_cofactor().compress().to_bytes())
+pub fn eight_ra(
+    tx_secret: &[u8; 32],
+    dest_view_pub: &[u8; 32],
+) -> Result<crate::types::SecretBytes<32>> {
+    let r = crate::types::secret_scalar::SecretScalar::from_slice(tx_secret);
+    r.mul_point_cofactor(dest_view_pub)
 }
 
 /// keccak256(8Ra || 0x8d)[..8]
-pub fn payment_id_xor(eight_ra: &[u8; 32]) -> [u8; 8] {
+pub fn payment_id_xor(eight_ra: &[u8; 32]) -> zeroize::Zeroizing<[u8; 8]> {
     // Z2.2 A-class (2026-09-24): 33B stack buffer (was a heap Vec).
-    let mut buf = [0u8; 33];
+    let mut buf = zeroize::Zeroizing::new([0u8; 33]);
     buf[..32].copy_from_slice(eight_ra);
     buf[32] = 0x8d;
-    let h = crate::encoding::keccak256::hash(&buf).unwrap_or([0u8; 32]);
-    let mut out = [0u8; 8];
+    let h =
+        zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&buf[..]).unwrap_or([0u8; 32]));
+    let mut out = zeroize::Zeroizing::new([0u8; 8]);
     out.copy_from_slice(&h[..8]);
     out
 }
@@ -67,25 +63,22 @@ pub fn stealth_address(
     output_index: u64,
     dest_spend_pub: &[u8; 32],
 ) -> Result<[u8; 32]> {
-    use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
-    use curve25519_dalek::Scalar as DScalar;
     use monero_ed25519::CompressedPoint;
 
     // Z2.2 A-class (2026-09-24): stack buffer (was a heap Vec).
     // Z2.4d-2: varint is Monero LEB128 (same oracle as derive_view_tag).
-    let mut buf = [0u8; 32 + 10];
+    let mut buf = zeroize::Zeroizing::new([0u8; 32 + 10]);
     let mut pos = 0usize;
     buf[pos..pos + 32].copy_from_slice(eight_ra);
     pos += 32;
-    crate::chain::xmr::transaction::monero_encode_varint_at(&mut buf, &mut pos, output_index)?;
-    let hs = crate::chain::xmr::subaddress::hash_to_scalar(&buf[..pos])?;
-    let hs_d = DScalar::from_bytes_mod_order(hs);
-    let hs_g: curve25519_dalek::EdwardsPoint = ED25519_BASEPOINT_TABLE * &hs_d;
+    crate::chain::xmr::transaction::monero_encode_varint_at(&mut buf[..], &mut pos, output_index)?;
+    let hs = crate::chain::xmr::subaddress::hash_to_scalar_zeroizing(&buf[..pos])?;
+    let hs = crate::types::secret_scalar::SecretScalar::from_slice(&hs);
     let b = CompressedPoint::from(*dest_spend_pub)
         .decompress()
         .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
     let b_ed: curve25519_dalek::EdwardsPoint = b.into();
-    Ok((b_ed + hs_g).compress().to_bytes())
+    Ok(hs.mul_basepoint_add_point(&b_ed))
 }
 
 /// Export r (business 2: prove payment to address A)
@@ -142,7 +135,7 @@ pub fn verify_payment(
     claimed_stealth: &[u8; 32],
 ) -> Result<bool> {
     let eight = eight_ra(tx_secret, dest_view_pub)?;
-    let expected = stealth_address(&eight, output_index, dest_spend_pub)?;
+    let expected = stealth_address(eight.expose(), output_index, dest_spend_pub)?;
     Ok(&expected == claimed_stealth)
 }
 
@@ -245,10 +238,15 @@ mod tests {
         // view_pub = 3*G
         let view = TxKeyPair::from_secret(SecretBytes::new([3u8; 32])).unwrap();
         let d = eight_ra(keys.secret.expose(), &view.public).unwrap();
-        assert_ne!(d, [0u8; 32]);
+        assert_ne!(*d.expose(), [0u8; 32]);
         // different view → different derivation
         let view2 = TxKeyPair::from_secret(SecretBytes::new([5u8; 32])).unwrap();
-        assert_ne!(d, eight_ra(keys.secret.expose(), &view2.public).unwrap());
+        assert_ne!(
+            d.expose(),
+            eight_ra(keys.secret.expose(), &view2.public)
+                .unwrap()
+                .expose()
+        );
     }
 
     #[test]
@@ -257,7 +255,7 @@ mod tests {
         let dest_view = TxKeyPair::from_secret(SecretBytes::new([9u8; 32])).unwrap();
         let dest_spend = TxKeyPair::from_secret(SecretBytes::new([11u8; 32])).unwrap();
         let eight = eight_ra(tx.secret.expose(), &dest_view.public).unwrap();
-        let stealth = stealth_address(&eight, 0, &dest_spend.public).unwrap();
+        let stealth = stealth_address(eight.expose(), 0, &dest_spend.public).unwrap();
         let proof = export_payment_proof(tx.secret.expose(), &tx.public);
         assert_eq!(proof.tx_pub, tx.public);
         assert!(verify_payment(
@@ -276,6 +274,30 @@ mod tests {
             &stealth,
         )
         .unwrap());
+    }
+
+    #[test]
+    fn secret_staging_stays_in_zeroizing_owners() {
+        let source = include_str!("view_tag.rs");
+        let body = |name: &str| {
+            let start = source.find(name).expect("function exists");
+            let rest = &source[start..];
+            let end = rest.find("\n}\n").expect("function end");
+            &rest[..end + 3]
+        };
+        assert!(body("pub fn derive_view_tag").contains("Zeroizing::new([0u8; 8 + 32 + 10])"));
+        assert!(body("pub fn payment_id_xor").contains("Zeroizing::new([0u8; 33])"));
+        assert!(body("pub fn derive_view_tag").contains("zeroize::Zeroizing::new("));
+        assert!(body("pub fn payment_id_xor").contains("zeroize::Zeroizing::new("));
+        assert!(body("pub fn payment_id_xor").contains("-> zeroize::Zeroizing<[u8; 8]>"));
+        assert!(body("pub fn payment_id_xor")
+            .contains("let mut out = zeroize::Zeroizing::new([0u8; 8])"));
+        let stealth = body("pub fn stealth_address");
+        assert!(stealth.contains("Zeroizing::new([0u8; 32 + 10])"));
+        assert!(stealth.contains("hash_to_scalar_zeroizing"));
+        let eight = body("pub fn eight_ra");
+        assert!(eight.contains("SecretScalar::from_slice"));
+        assert!(eight.contains("mul_point_cofactor"));
     }
 }
 

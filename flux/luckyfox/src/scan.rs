@@ -729,9 +729,23 @@ mod tests {
         let expected =
             shlosilo::types::key_session::KeySession::from_entropy(&entropy, b"").expect("session");
         assert_eq!(
-            source.session.expect("imported session").seed().expose(),
+            source
+                .session
+                .as_ref()
+                .expect("imported session")
+                .seed()
+                .expose(),
             expected.seed().expose()
         );
+        if shlosilo::limits::CHAIN_XMR {
+            assert!(
+                source
+                    .session
+                    .expect("imported session")
+                    .has_subaddress_cache(),
+                "LuckyFox plate import must build the signing cache before publishing"
+            );
+        }
     }
 
     #[test]

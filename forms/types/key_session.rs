@@ -92,26 +92,42 @@ impl KeySession {
                 ))
             }
         }
-        let m = Mnemonic::from_entropy(entropy)?;
-        // Primitive axis (S9 batch B): without `prim-scalar-reduce` the key formula does not
-        // exist, so the session refuses with the PRE-EXISTING kind instead of deriving with a
-        // different (or worse, a silently wrong) algorithm. The length policy above still runs
+        let mnemonic = Mnemonic::from_entropy(entropy)?;
+        Self::from_mnemonic(&mnemonic, passphrase)
+    }
+
+    /// Derive a session from an existing 12/24-word mnemonic.
+    ///
+    /// This is the carrier-facing constructor for console/import paths that
+    /// already hold a `Mnemonic`; it preserves the same seed and Monero key
+    /// derivation as [`KeySession::from_entropy`].
+    pub fn from_mnemonic(mnemonic: &Mnemonic, passphrase: &[u8]) -> Result<Self> {
+        match mnemonic.word_count() {
+            crate::entropy::mnemonic::WordCount::Words12
+            | crate::entropy::mnemonic::WordCount::Words24 => {}
+            _ => {
+                return Err(ShlosiloError::new(
+                    ShlosiloErrorKind::MnemonicInvalidEntropyLength,
+                ))
+            }
+        }
+        // Primitive axis (S9 batch B): without `prim-scalar-reduce` the key formula does
+        // not exist, so the session refuses with the PRE-EXISTING kind instead of deriving with
+        // a different (or worse, a silently wrong) algorithm. The length policy above still runs
         // first: a caller gets the same rejection order in every build.
         #[cfg(not(feature = "prim-scalar-reduce"))]
         {
-            let _ = (m, passphrase);
+            let _ = (mnemonic, passphrase);
             Err(ShlosiloError::new(ShlosiloErrorKind::FeatureNotImplemented))
         }
         #[cfg(feature = "prim-scalar-reduce")]
         {
-            // Defense-in-depth: always passes for entropy-constructed mnemonics (the
-            // length gate above pre-validated the only inputs `Mnemonic` accepts).
-            // Kept as a from_entropy regression guard — removing it keeps tests green,
-            // but drops the belt-and-braces check if construction semantics ever change.
-            m.validate()?;
-            // Real BIP-39 seed (PBKDF2-HMAC-SHA512). Note: `Mnemonic::to_seed` is
-            // still the Phase 2 placeholder — `mnemonic_to_seed` is the production path.
-            let seed = mnemonic_to_seed(&m, passphrase)?;
+            // Defense-in-depth: callers may pass a Mnemonic built from indices, so
+            // validate it before deriving the seed.
+            mnemonic.validate()?;
+            // Real BIP-39 seed (PBKDF2-HMAC-SHA512). Note: `Mnemonic::to_seed`
+            // is still the Phase 2 placeholder — `mnemonic_to_seed` is the production path.
+            let seed = mnemonic_to_seed(mnemonic, passphrase)?;
             let mut seed_buf: [u8; 64] = seed.into_bytes();
             // Take over the plaintext seed BEFORE the fallible derive: if
             // `monero_derive` fails below, `?` returns early and `seed_sb`'s Drop
@@ -156,6 +172,20 @@ impl KeySession {
     /// Borrow the BIP-39 seed (audit point: `expose()` enumerates plaintext access).
     pub fn seed(&self) -> &SecretBytes<64> {
         &self.seed
+    }
+
+    /// Whether the exact subaddress ownership index has been built for this session.
+    /// Chain-subset builds without XMR report `false`; the method stays available
+    /// so carriers can query session capability without chain cfg gates.
+    pub fn has_subaddress_cache(&self) -> bool {
+        #[cfg(feature = "chain-xmr")]
+        {
+            self.subaddr_cache.is_some()
+        }
+        #[cfg(not(feature = "chain-xmr"))]
+        {
+            false
+        }
     }
 
     /// Borrow the exact subaddress ownership index when this session has one.
@@ -220,6 +250,23 @@ mod tests {
         let m = Mnemonic::from_entropy(&[0x11u8; 16]).expect("mnemonic");
         let seed = mnemonic_to_seed(&m, b"").expect("seed");
         assert_eq!(s.seed().expose().as_ref(), seed.as_ref());
+    }
+
+    #[test]
+    fn session_from_mnemonic_matches_entropy_path() {
+        let entropy = [0x31u8; 32];
+        let mnemonic = Mnemonic::from_entropy(&entropy).expect("mnemonic");
+        let from_entropy = KeySession::from_entropy(&entropy, b"").expect("entropy session");
+        let from_mnemonic = KeySession::from_mnemonic(&mnemonic, b"").expect("mnemonic session");
+        assert_eq!(from_entropy.seed().expose(), from_mnemonic.seed().expose());
+        assert_eq!(
+            from_entropy.monero().spend_sk.expose(),
+            from_mnemonic.monero().spend_sk.expose()
+        );
+        assert_eq!(
+            from_entropy.monero().view_sk.expose(),
+            from_mnemonic.monero().view_sk.expose()
+        );
     }
 
     #[test]

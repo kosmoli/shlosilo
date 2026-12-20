@@ -119,14 +119,24 @@ impl TxKeyPair {
 ///
 /// Note: this is not the shared_key of the full Monero protocol (needs view_key); only for Phase C end-to-end testing.
 /// Full protocol: shared_key = Hs(8 * D || P_view || i), where D = view * tx_pub and P_view = view * G
-pub fn derive_simplified_shared_key(tx_pub_key: &[u8; 32], output_index: u64) -> [u8; 32] {
+/// Owner-returning form of the simplified Phase-C shared key.
+pub fn derive_simplified_shared_key_owned(
+    tx_pub_key: &[u8; 32],
+    output_index: u64,
+) -> zeroize::Zeroizing<[u8; 32]> {
     let mut hasher = Sha256::new();
     hasher.update(tx_pub_key);
     hasher.update(output_index.to_le_bytes());
-    let result = hasher.finalize();
-    let mut bytes = [0u8; 32];
-    bytes.copy_from_slice(&result);
+    let result: zeroize::Zeroizing<[u8; 32]> = zeroize::Zeroizing::new(hasher.finalize().into());
+    let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+    bytes.copy_from_slice(&result[..]);
     bytes
+}
+
+/// Test/compatibility wrapper. Production uses the owner-returning helper.
+#[cfg(any(feature = "alloc-fallback", test))]
+pub fn derive_simplified_shared_key(tx_pub_key: &[u8; 32], output_index: u64) -> [u8; 32] {
+    *derive_simplified_shared_key_owned(tx_pub_key, output_index)
 }
 
 /// Encrypt the amount (8 bytes) using the simplified shared_key
@@ -218,11 +228,11 @@ fn resolve_tx_output(
                 (true, Some(ri)) => ri.mul_point_cofactor(&view)?,
                 _ => eight_ra(tx_secret, &view)?,
             };
-            let tag = derive_view_tag(&eight, index);
-            let stealth = stealth_address(&eight, index, &spend)?;
+            let tag = derive_view_tag(eight.expose(), index);
+            let stealth = stealth_address(eight.expose(), index, &spend)?;
             let enc_pid = spec
                 .payment_id
-                .map(|pid| encrypt_payment_id(&pid, &payment_id_xor(&eight)));
+                .map(|pid| encrypt_payment_id(&pid, &payment_id_xor(eight.expose())));
             // Oracle: the table pubkey is one entry per VOUT whenever the
             // table is in play (subaddress entries scale the destination's
             // spend pub, others scale the basepoint).
@@ -298,16 +308,16 @@ pub fn build_and_sign_tx<'a, R: RngCore + CryptoRng>(
             Some(view) => {
                 let eight = eight_ra(tx_keys.secret.expose(), &view)?;
                 // stack scratch: 32B point + LEB128 (<= 9B)
-                let mut buf = [0u8; 41];
-                buf[..32].copy_from_slice(&eight);
+                let mut buf = zeroize::Zeroizing::new([0u8; 41]);
+                buf[..32].copy_from_slice(eight.expose());
                 let mut n = 32usize;
                 // Z2.4d-2: shared_key = Hs(8Ra || Monero-LEB128(i)) — same formula as the
                 // production signer (tx_signer.rs), which was always LEB128. The old
                 // CompactSize helper diverged at i >= 128.
-                monero_encode_varint_at(&mut buf, &mut n, i as u64)?;
-                crate::chain::xmr::subaddress::hash_to_scalar(&buf[..n])?
+                monero_encode_varint_at(&mut buf[..], &mut n, i as u64)?;
+                crate::chain::xmr::subaddress::hash_to_scalar_zeroizing(&buf[..n])?
             }
-            None => derive_simplified_shared_key(&tx_keys.public, i as u64),
+            None => derive_simplified_shared_key_owned(&tx_keys.public, i as u64),
         };
         let encrypted = encrypt_amount(output.amount, &shared_key);
         encrypted_amounts
@@ -1189,10 +1199,10 @@ mod tests {
         let out = &signed.transaction.prefix.outputs[0];
         assert_eq!(out.output_type, out_type::TX_OUT_TO_TAGGED_KEY);
         let eight = eight_ra(signed.tx_secret.expose(), &dest_view.public).unwrap();
-        assert_eq!(out.view_tag, Some(derive_view_tag(&eight, 0)));
+        assert_eq!(out.view_tag, Some(derive_view_tag(eight.expose(), 0)));
         assert_eq!(
             out.stealth_address,
-            stealth_address(&eight, 0, &dest_spend.public).unwrap()
+            stealth_address(eight.expose(), 0, &dest_spend.public).unwrap()
         );
         assert!(verify_payment(
             signed.tx_secret.expose(),
@@ -1202,7 +1212,7 @@ mod tests {
             &out.stealth_address,
         )
         .unwrap());
-        let enc = encrypt_payment_id(&pid, &payment_id_xor(&eight));
+        let enc = encrypt_payment_id(&pid, &payment_id_xor(eight.expose()));
         assert_eq!(
             signed.transaction.prefix.extra.encrypted_payment_id,
             Some(enc)
@@ -1378,7 +1388,7 @@ mod tests {
         // Official shared_key = Hs(8·rA || varint(i))
         let eight = eight_ra(signed.tx_secret.expose(), &dest_view.public).unwrap();
         let mut buf = Vec::new();
-        buf.extend_from_slice(&eight);
+        buf.extend_from_slice(eight.expose());
         monero_encode_varint(&mut buf, 0); // Z2.4d-2: same dialect as the assembly path
         let expected_shared = hash_to_scalar(&buf).unwrap();
 
@@ -1387,7 +1397,7 @@ mod tests {
 
         // The PID xor uses the same key (keccak(8Ra||0x8d)), consistent with the view_tag module
         let _pid = [7u8; 8];
-        assert_ne!(&payment_id_xor(&eight), &[0u8; 8]);
+        assert_ne!(&*payment_id_xor(eight.expose()), &[0u8; 8]);
     }
 
     /// v9.20c: paying a subaddress → extra carries additional_pub_keys (tag 0x03), r_i·B_i per output
