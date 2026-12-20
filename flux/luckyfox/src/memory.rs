@@ -34,6 +34,8 @@ const NO_KI_RECORD: WalletKiRecord = WalletKiRecord {
     wallet_fp: [0u8; 8],
     key_image: [0u8; 32],
     out_pub: [0u8; 32],
+    subaddress_major: 0,
+    subaddress_minor: 0,
 };
 
 /// The spans one session borrows, owned.
@@ -127,6 +129,8 @@ mod tests {
             wallet_fp: [1; 8],
             key_image: [2; 32],
             out_pub: [3; 32],
+            subaddress_major: 4,
+            subaddress_minor: 5,
         };
         memory.clear_pairing_ki();
         assert!(memory
@@ -135,7 +139,9 @@ mod tests {
             .all(|record| record.transfer_idx == 0
                 && record.wallet_fp == [0; 8]
                 && record.key_image == [0; 32]
-                && record.out_pub == [0; 32]));
+                && record.out_pub == [0; 32]
+                && record.subaddress_major == 0
+                && record.subaddress_minor == 0));
         assert_eq!(
             memory.pairing_ki_len(),
             WorkspaceSizes::compute().pairing_ki

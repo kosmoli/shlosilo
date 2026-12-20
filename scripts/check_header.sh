@@ -38,4 +38,6 @@ if ! diff -q "$tmp" shlosilo.h >/dev/null; then
     exit 1
 fi
 
+bash scripts/check_wallet_ki_record_header.sh
+
 echo "header OK (tracked == cbindgen regen)"

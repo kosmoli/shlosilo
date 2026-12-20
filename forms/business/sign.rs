@@ -151,6 +151,13 @@ pub struct WalletKiRecord {
     /// in-order C initializers source-compatible (new tail zero-filled —
     /// every construction site MUST set it, the pins enforce).
     pub out_pub: [u8; 32],
+    /// Exact wallet subaddress major index copied from the matching output
+    /// export detail. `(0, 0)` is the main address; present records always
+    /// carry their real provenance rather than a missing-index sentinel.
+    pub subaddress_major: u32,
+    /// Exact wallet subaddress minor index copied from the matching output
+    /// export detail.
+    pub subaddress_minor: u32,
 }
 
 /// Wallet fingerprint binding the pairing-beat KI retention to the wallet it
@@ -5134,6 +5141,8 @@ mod cache_consumption_tests {
                 wallet_fp: fingerprint,
                 key_image: [0x10 + index as u8; 32],
                 out_pub: [0xa0 + index as u8; 32],
+                subaddress_major: 0,
+                subaddress_minor: 0,
             })
             .collect();
 

@@ -66,6 +66,8 @@ fn records(fingerprint: [u8; 8]) -> Vec<WalletKiRecord> {
             transfer_idx: index,
             key_image: [index as u8 + 1; 32],
             out_pub: [0u8; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect()
 }

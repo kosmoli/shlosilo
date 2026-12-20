@@ -252,6 +252,8 @@ fn sign_e_case_request() {
             wallet_fp: fp,
             key_image: ki,
             out_pub: [i as u8; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         });
     }
 

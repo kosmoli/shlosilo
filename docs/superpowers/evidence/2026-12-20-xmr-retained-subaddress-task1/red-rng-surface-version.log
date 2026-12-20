@@ -1,0 +1,4 @@
+FAIL: cabi-version: source: expected ABI 0.10.0, found 0.9.0
+FAIL: cabi-version: source: expected ABI string 'v0.10.0\\0', found 'v0.9.0\\0'
+FAIL: cabi-version: header: expected ABI 0.10.0, found 0.9.0
+RC=1

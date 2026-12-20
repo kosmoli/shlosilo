@@ -232,6 +232,8 @@ fn retained_copy(lab: &Lab, entry: TxKeyImageEntry) -> WalletKiRecord {
         wallet_fp: lab.fingerprint,
         key_image: entry.key_image,
         out_pub: entry.output_pubkey,
+        subaddress_major: 0,
+        subaddress_minor: 0,
     }
 }
 
@@ -421,12 +423,16 @@ fn duplicate_retained_pubkey_is_emitted_once() {
             wallet_fp: lab.fingerprint,
             key_image,
             out_pub,
+            subaddress_major: 0,
+            subaddress_minor: 0,
         },
         WalletKiRecord {
             transfer_idx: 101,
             wallet_fp: lab.fingerprint,
             key_image,
             out_pub,
+            subaddress_major: 0,
+            subaddress_minor: 0,
         },
     ];
     let (_, new_outputs) = unsigned_fixture(AFTER_PAIRING, lab.view_sk());
@@ -460,12 +466,16 @@ fn mismatched_duplicate_retained_pubkey_refuses() {
             wallet_fp: lab.fingerprint,
             key_image: [0xA1; 32],
             out_pub,
+            subaddress_major: 0,
+            subaddress_minor: 0,
         },
         WalletKiRecord {
             transfer_idx: 101,
             wallet_fp: lab.fingerprint,
             key_image: [0xB2; 32],
             out_pub,
+            subaddress_major: 0,
+            subaddress_minor: 0,
         },
     ];
 

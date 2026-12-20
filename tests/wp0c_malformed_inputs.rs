@@ -242,6 +242,8 @@ fn pairing_accepts(plain: &[u8], view_sk: &[u8; 32], spend_sk: &[u8; 32]) -> boo
         wallet_fp: [0u8; 8],
         key_image: [0u8; 32],
         out_pub: [0xFF; 32],
+        subaddress_major: 0xffff,
+        subaddress_minor: 0xeeee,
     }; 2];
     let mut ki_written = 0usize;
     capability_pairing::pair_with_workspace(

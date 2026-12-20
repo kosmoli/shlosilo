@@ -1,0 +1,10 @@
+== no chain declared (a carrier that implements none of the guarded chains)
+   no-chain: product_task.c compiles
+   no-chain: shlosilo_smoke_task.c compiles
+== all chains declared (the shipping face)
+   all-chains: product_task.c compiles
+   all-chains: shlosilo_smoke_task.c compiles
+
+C CHAIN SUBSET: OK (the C sources compile with no chain, no eth, and all three;
+                chain-specific call sites are guarded rather than assumed present)
+RC=0

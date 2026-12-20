@@ -135,6 +135,8 @@ fn pairing_ffi_zero_alloc() {
             wallet_fp: [0; 8],
             key_image: [0; 32],
             out_pub: [0; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         };
         shlosilo::limits::PAIRING_RECORDS_MAX
     ];

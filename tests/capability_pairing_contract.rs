@@ -190,6 +190,8 @@ fn sentinel_records() -> [WalletKiRecord; 4] {
         wallet_fp: [0xa5; 8],
         key_image: [0xa5; 32],
         out_pub: [0xa5; 32],
+        subaddress_major: 0xaaaa,
+        subaddress_minor: 0x5555,
     }; 4]
 }
 
@@ -199,6 +201,8 @@ fn assert_sentinel_records(records: &[WalletKiRecord; 4]) {
             && record.wallet_fp == [0xa5; 8]
             && record.key_image == [0xa5; 32]
             && record.out_pub == [0xa5; 32]
+            && record.subaddress_major == 0xaaaa
+            && record.subaddress_minor == 0x5555
     }));
 }
 
@@ -233,8 +237,9 @@ fn synthetic_two_output_request() -> (Vec<u8>, KeySession, Vec<ExportedTransferD
         core::array::from_fn(|_| ExportedTransferDetail::default());
     for (index, detail) in storage.iter_mut().enumerate() {
         let tx_pub = point(&[0x22u8 + index as u8; 32]);
-        let offset =
-            calc_output_key_offset(view_sk, &tx_pub, index as u64, 0, 0).expect("synthetic offset");
+        let (major, minor) = [(0x1_0002, 0x1_0005), (0x2_0003, 0x2_0007)][index];
+        let offset = calc_output_key_offset(view_sk, &tx_pub, index as u64, major, minor)
+            .expect("synthetic offset");
         let input_secret =
             Scalar::from_bytes_mod_order(*spend_sk) + Scalar::from_bytes_mod_order(offset);
         detail.version = 1;
@@ -246,8 +251,8 @@ fn synthetic_two_output_request() -> (Vec<u8>, KeySession, Vec<ExportedTransferD
         detail.tx_pubkey = tx_pub;
         detail.flags = 0b0001_0100;
         detail.amount = 1_000_000_000 + index as u64;
-        detail.major = 0;
-        detail.minor = 0;
+        detail.major = major;
+        detail.minor = minor;
     }
     let mut slots: [ExportedTransferDetail; 2] =
         core::array::from_fn(|_| ExportedTransferDetail::default());
@@ -356,6 +361,8 @@ fn capability_pairing_matches_wallet2_cli_golden_and_retention() {
     let spend_pub = point(&spend_sk);
     let view_pub = point(&view_sk);
     assert_eq!(retained[0].transfer_idx, 0);
+    assert_eq!(retained[0].subaddress_major, detail.major);
+    assert_eq!(retained[0].subaddress_minor, detail.minor);
     assert_eq!(retained[0].out_pub, detail.pubkey);
     assert_eq!(retained[0].key_image, golden[0].0);
     assert_eq!(
@@ -486,11 +493,41 @@ fn business_wrapper_retains_multiple_wallet_indexed_records() {
     assert_eq!(retained_len, 2);
     let records = decrypt_records(&out[..outcome.written], view_sk);
     assert_eq!(records.len(), 2);
+
+    // Retention is metadata-only: the same request and entropy with no KI
+    // storage must produce byte-identical response bytes.
+    let mut baseline_backing = vec![0u8; pairing_ws_len()];
+    let mut baseline_ws = carve_pairing_ws(&mut baseline_backing).expect("carve baseline ws");
+    let mut baseline_out = vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+    let mut baseline_len = 0usize;
+    let baseline = pair_business_with_workspace(
+        view_sk,
+        spend_sk,
+        &payload,
+        &ROOT,
+        SESSION_ID,
+        NONCE,
+        &mut baseline_ws,
+        &mut baseline_out,
+        &mut [],
+        &mut baseline_len,
+    )
+    .expect("pairing without retention");
+    assert_eq!(baseline_len, 0);
+    assert_eq!(baseline.written, outcome.written);
+    assert_eq!(
+        &baseline_out[..baseline.written],
+        &out[..outcome.written],
+        "retained subaddress metadata must not change response bytes"
+    );
+
     let spend_pub = point(spend_sk);
     let view_pub = point(view_sk);
     let fingerprint = independent_wallet_fingerprint(&spend_pub, &view_pub);
     for (index, detail) in details.iter().enumerate() {
         assert_eq!(retained[index].transfer_idx, 7 + index as u32);
+        assert_eq!(retained[index].subaddress_major, detail.major);
+        assert_eq!(retained[index].subaddress_minor, detail.minor);
         assert_eq!(retained[index].out_pub, detail.pubkey);
         assert_eq!(retained[index].wallet_fp, fingerprint);
         assert_eq!(retained[index].key_image, records[index].0);

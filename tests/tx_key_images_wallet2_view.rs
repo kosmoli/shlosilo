@@ -175,6 +175,8 @@ fn fixture_gap_records() -> Vec<WalletKiRecord> {
             // record. Distinct per-record pattern so the pin can prove the
             // wire carries RECORD-sourced out_pubs (not derivable ones).
             out_pub: [0xA0u8.wrapping_add(i as u8); 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect()
 }

@@ -710,8 +710,10 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  * 2026-12-19 (RNG contract Phase 2): 8 -> 9. The legacy signing/review/pairing
  * exports are removed and replaced by the handle-backed source/review/prepared
  * surface, so the exported function set changes and strict equality must move.
+ * 2026-12-20 (retained subaddress indices): 9 -> 10. `WalletKiRecord` grows
+ * by two trailing `u32` fields, changing the public retention struct layout.
  */
-#define SHLOSILO_CABI_VERSION_MINOR 9
+#define SHLOSILO_CABI_VERSION_MINOR 10
 
 #define SHLOSILO_CABI_VERSION_PATCH 0
 
@@ -1184,6 +1186,17 @@ typedef struct WalletKiRecord {
    * every construction site MUST set it, the pins enforce).
    */
   uint8_t out_pub[32];
+  /**
+   * Exact wallet subaddress major index copied from the matching output
+   * export detail. `(0, 0)` is the main address; present records always
+   * carry their real provenance rather than a missing-index sentinel.
+   */
+  uint32_t subaddress_major;
+  /**
+   * Exact wallet subaddress minor index copied from the matching output
+   * export detail.
+   */
+  uint32_t subaddress_minor;
 } WalletKiRecord;
 
 /**

@@ -1,0 +1,305 @@
+OK: 6 trailer declarations match the Rust signatures
+WARN: Skip shlosilo::XMR_PAYLOAD_LEN - (not `pub`).
+WARN: Skip shlosilo::XMR_INTEGRATED_PAYLOAD_LEN - (not `pub`).
+WARN: Skip shlosilo::XMR_MAX_PAYLOAD_LEN - (not `pub`).
+WARN: Skip shlosilo::XMR_CHECKSUM_LEN - (not `pub`).
+WARN: Skip shlosilo::REVIEW_LINES_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(REVIEW_LINES_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::PERSONAL_MESSAGE_SHOWN_MAX - (not `pub`).
+WARN: Skip shlosilo::BTC_DETAIL_OUTPUTS_MAX - (not `pub`).
+WARN: Skip shlosilo::LOCKTIME_THRESHOLD - (not `pub`).
+WARN: Skip shlosilo::TD_SHOWN_MAX - (not `pub`).
+WARN: Skip shlosilo::TD_EXPAND_MAX - (not `pub`).
+WARN: Skip shlosilo::TD_VALUE_MAX - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::TD_LABEL_MAX - (not `pub`).
+WARN: Skip shlosilo::TYPED_DATA_WS_BYTES - (not `pub`).
+WARN: Skip shlosilo::SIGN_WS_BASE_ALIGN - (not `pub`).
+WARN: Skip shlosilo::OWNED_PURPOSES - (not `pub`).
+WARN: Skip shlosilo::FIXTURE - (not `pub`).
+WARN: Skip shlosilo::DETAIL_WIRE_MAX - (not `pub`).
+WARN: Skip shlosilo::PAIRING_SCRATCH_LEN - (not `pub`).
+WARN: Skip shlosilo::PAIRING_DETAILS_MAX - (not `pub`).
+WARN: Skip shlosilo::PAIRING_RECORDS_MAX - (not `pub`).
+WARN: Skip shlosilo::PAIRING_WS_BASE_ALIGN - (not `pub`).
+WARN: Skip shlosilo::REQUEST_MAGIC - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::BIP137_MAGIC - (not `pub`).
+WARN: Skip shlosilo::BIP322_TAG - (not `pub`).
+WARN: Skip shlosilo::P2PKH_SCRIPTSIG_MAX - (not `pub`).
+WARN: Skip shlosilo::BT_TX_INPUTS_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(BT_TX_INPUTS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::BT_TX_OUTPUTS_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(BT_TX_OUTPUTS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGHASH_ALL - (not `pub`).
+WARN: Skip shlosilo::PSBT_MAGIC - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Lit { attrs: [], lit: Lit::Int { token: 0x70 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x73 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x62 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x74 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xff } }] })
+WARN: Skip shlosilo::PSBT_MAPS_MAX - (not `pub`).
+WARN: Skip shlosilo::PSBT_WIRE_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::PSBT_TEST_ARENA - (not `pub`).
+WARN: Skip shlosilo::PSBT_TEST_RECS - (not `pub`).
+WARN: Skip shlosilo::EMPTY - (Unsupported expression. Expr::Tuple { attrs: [], paren_token: Paren, elems: [Expr::Lit { attrs: [], lit: Lit::Int { token: 0 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0 } }] })
+WARN: Skip shlosilo::NON_WITNESS_UTXO - (not `pub`).
+WARN: Skip shlosilo::WITNESS_UTXO - (not `pub`).
+WARN: Skip shlosilo::PARTIAL_SIG - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_TYPE - (not `pub`).
+WARN: Skip shlosilo::REDEEM_SCRIPT - (not `pub`).
+WARN: Skip shlosilo::WITNESS_SCRIPT - (not `pub`).
+WARN: Skip shlosilo::BIP32_DERIVATION - (not `pub`).
+WARN: Skip shlosilo::FINAL_SCRIPT_SIG - (not `pub`).
+WARN: Skip shlosilo::FINAL_SCRIPTWITNESS - (not `pub`).
+WARN: Skip shlosilo::TAP_KEY_SIG - (not `pub`).
+WARN: Skip shlosilo::TAP_SCRIPT_SIG - (not `pub`).
+WARN: Skip shlosilo::TAP_LEAF_SCRIPTS - (not `pub`).
+WARN: Skip shlosilo::TAP_BIP32_DERIVATION - (not `pub`).
+WARN: Skip shlosilo::TAP_INTERNAL_KEY - (not `pub`).
+WARN: Skip shlosilo::TAP_MERKLE_ROOT - (not `pub`).
+WARN: Skip shlosilo::REDEEM_SCRIPT - (not `pub`).
+WARN: Skip shlosilo::WITNESS_SCRIPT - (not `pub`).
+WARN: Skip shlosilo::BIP32_DERIVATION - (not `pub`).
+WARN: Skip shlosilo::TAP_BIP32_DERIVATION - (not `pub`).
+WARN: Skip shlosilo::TAP_INTERNAL_KEY - (not `pub`).
+WARN: Skip shlosilo::TAP_TREE - (not `pub`).
+WARN: Skip shlosilo::MAINNET_HRP - (Unsupported literal expression. Lit::Str { token: "bc" })
+WARN: Skip shlosilo::TESTNET_HRP - (Unsupported literal expression. Lit::Str { token: "tb" })
+WARN: Skip shlosilo::TAPTWEAK_TAG - (not `pub`).
+WARN: Skip shlosilo::TAPLEAF_TAG - (not `pub`).
+WARN: Skip shlosilo::TAPBRANCH_TAG - (not `pub`).
+WARN: Skip shlosilo::TAPSIGHASH_TAG - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_DEFAULT - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_ALL - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_NONE - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_SINGLE - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_ANYONECANPAY - (not `pub`).
+WARN: Skip shlosilo::SIGMSG_CAP - (not `pub`).
+WARN: Skip shlosilo::SIGNATURE_MAX - (not `pub`).
+WARN: Skip shlosilo::SEL_TRANSFER - (not `pub`).
+WARN: Skip shlosilo::SEL_APPROVE - (not `pub`).
+WARN: Skip shlosilo::SEL_INCREASE - (not `pub`).
+WARN: Skip shlosilo::SEL_TRANSFER_FROM - (not `pub`).
+WARN: Skip shlosilo::SEL_SET_APPROVAL - (not `pub`).
+WARN: Skip shlosilo::SEL_SAFE721 - (not `pub`).
+WARN: Skip shlosilo::SEL_SAFE721_DATA - (not `pub`).
+WARN: Skip shlosilo::SEL_SAFE1155 - (not `pub`).
+WARN: Skip shlosilo::KNOWN_CHAINS - (Tuples are not supported types.)
+WARN: Skip shlosilo::DOMAIN_TYPE_NAME - (not `pub`).
+WARN: Skip shlosilo::DOMAIN_FIELDS - (not `pub`).
+WARN: Skip shlosilo::JSON_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::JSON_MAX_DEPTH - (not `pub`).
+WARN: Skip shlosilo::JSON_MAX_NODES - (not `pub`).
+WARN: Skip shlosilo::TYPES_MAX - (not `pub`).
+WARN: Skip shlosilo::TYPE_FIELDS_MAX - (not `pub`).
+WARN: Skip shlosilo::NODES_MAX - (not `pub`).
+WARN: Skip shlosilo::DEPTH_MAX - (not `pub`).
+WARN: Skip shlosilo::NAME_BYTES - (not `pub`).
+WARN: Skip shlosilo::ARENA_BYTES - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::TAG_OBJECT - (not `pub`).
+WARN: Skip shlosilo::TAG_ARRAY - (not `pub`).
+WARN: Skip shlosilo::TAG_STRING - (not `pub`).
+WARN: Skip shlosilo::TAG_NUMBER - (not `pub`).
+WARN: Skip shlosilo::TAG_TRUE - (not `pub`).
+WARN: Skip shlosilo::TAG_FALSE - (not `pub`).
+WARN: Skip shlosilo::TAG_NULL - (not `pub`).
+WARN: Skip shlosilo::ENCODE_TYPE_MAX - (not `pub`).
+WARN: Skip shlosilo::ENCODE_TYPE_TYPES_MAX - (not `pub`).
+WARN: Skip shlosilo::ENCODE_TYPE_FRAMES - (not `pub`).
+WARN: Skip shlosilo::NO_FIELD - (not `pub`).
+WARN: Skip shlosilo::NODE_HASH_SLOTS - (not `pub`).
+WARN: Skip shlosilo::DOMAIN_SLOTS - (not `pub`).
+WARN: Skip shlosilo::WS_ALIGN - (not `pub`).
+WARN: Skip shlosilo::WS_NODES_OFF - (not `pub`).
+WARN: Skip shlosilo::WS_NODES_BYTES - (not `pub`).
+WARN: Skip shlosilo::WS_TYPES_OFF - (not `pub`).
+WARN: Skip shlosilo::WS_TYPES_BYTES - (not `pub`).
+WARN: Skip shlosilo::WS_FIELDS_OFF - (not `pub`).
+WARN: Skip shlosilo::WS_FIELDS_BYTES - (not `pub`).
+WARN: Skip shlosilo::WS_ARENA_OFF - (not `pub`).
+WARN: Skip shlosilo::WS_REGIONS - (not `pub`).
+WARN: Skip shlosilo::WS_BYTES - (not `pub`).
+WARN: Skip shlosilo::EIP191_PREFIX - (not `pub`).
+WARN: Skip shlosilo::EIP191_PREFIX_MAX - (not `pub`).
+WARN: Skip shlosilo::OUTPUT_EXPORT_MAGIC - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::KEY_IMAGE_EXPORT_MAGIC - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::NONCE_LEN - (not `pub`).
+WARN: Skip shlosilo::SIG_LEN - (not `pub`).
+WARN: Skip shlosilo::PUBKEY_LEN - (not `pub`).
+WARN: Skip shlosilo::XMR_REVIEW_DESTS_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(XMR_REVIEW_DESTS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::XMR_REVIEW_WS_BASE_ALIGN - (not `pub`).
+WARN: Skip shlosilo::SIGNED_TX_PREFIX - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::NONCE_LEN - (not `pub`).
+WARN: Skip shlosilo::SIG_LEN - (not `pub`).
+WARN: Skip shlosilo::EXPORT_CTX_DOMAIN - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::L - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Lit { attrs: [], lit: Lit::Int { token: 0xed } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xd3 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xf5 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x5c } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x1a } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x63 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x12 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x58 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xd6 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x9c } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xf7 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xa2 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xde } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xf9 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xde } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x14 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x10 } }, Comma] })
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::PREFIX_INPUTS_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(XMR_INPUTS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::EMPTY - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(heapless), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(Vec), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(new), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::MASK_GUARD_CAP - (not `pub`).
+WARN: Skip shlosilo::MAX_INPUTS_TRACKED - (not `pub`).
+WARN: Skip shlosilo::CLSAG_WIRE_MAX - (not `pub`).
+WARN: Skip shlosilo::XMR_SIGN_OUTPUTS_MAX - (not `pub`).
+WARN: Skip shlosilo::UNSIGNED_TX_PREFIX - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::MAGIC_LEN - (not `pub`).
+WARN: Skip shlosilo::SIG_LEN - (not `pub`).
+WARN: Skip shlosilo::NONCE_LEN - (not `pub`).
+WARN: Skip shlosilo::UNSIGNED_TXSET_MAX_PLAIN_LEN - (not `pub`).
+WARN: Skip shlosilo::MIN_TX_CONSTRUCTION_DATA_WIRE - (not `pub`).
+WARN: Skip shlosilo::SCALAR_LEN - (not `pub`).
+WARN: Skip shlosilo::COMPRESSED_POINT_LEN - (not `pub`).
+WARN: Skip shlosilo::SCALAR_LEN - (not `pub`).
+WARN: Skip shlosilo::COMPRESSED_POINT_LEN - (not `pub`).
+WARN: Skip shlosilo::BITCOIN_SEED - (not `pub`).
+WARN: Skip shlosilo::SCALAR_LEN - (not `pub`).
+WARN: Skip shlosilo::COMPRESSED_POINT_LEN - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::CLOCK_FN - (not `no_mangle`).
+WARN: Skip shlosilo::ENABLED - (not `no_mangle`).
+WARN: Skip shlosilo::LAST_MS - (not `no_mangle`).
+WARN: Skip shlosilo::STAGE_MS - (not `no_mangle`).
+WARN: Skip shlosilo::TICK - (not `no_mangle`).
+WARN: Skipping shlosilo::test_clock - (not `no_mangle`, and has no `export_name` attribute)
+WARN: Skip shlosilo::BASE58_ALPHABET - (not `pub`).
+WARN: Skip shlosilo::BASE64_STD_TABLE - (not `pub`).
+WARN: Skip shlosilo::BECH32_CHARSET - (not `pub`).
+WARN: Skip shlosilo::BECH32_CONST - (not `pub`).
+WARN: Skip shlosilo::BECH32M_CONST - (not `pub`).
+WARN: Skip shlosilo::WORDS - (not `pub`).
+WARN: Skip shlosilo::MINIMALS - (not `pub`).
+WARN: Skip shlosilo::MINIMAL_LOOKUP - (not `no_mangle`).
+WARN: Skip shlosilo::MAX_DEPTH - (not `pub`).
+WARN: Skip shlosilo::MAX_NODES - (not `pub`).
+WARN: Skip shlosilo::PART_DATA_MAX - (not `pub`).
+WARN: Skip shlosilo::ZEROES - (not `no_mangle`).
+WARN: Skip shlosilo::MAX_INBOUND_SEQUENCE_COUNT - (not `pub`).
+WARN: Skip shlosilo::MAX_TOTAL_FRAMES - (not `pub`).
+WARN: Skip shlosilo::MAX_XOR_WORK_BYTES - (not `pub`).
+WARN: Skip shlosilo::IDXKEY_WORDS - (not `pub`).
+WARN: Skip shlosilo::FRAGMENT_MAX - (not `pub`).
+WARN: Skip shlosilo::H0 - (not `pub`).
+WARN: Skip shlosilo::K2 - (not `pub`).
+WARN: Skip shlosilo::BIP39_WORDLIST - (not `no_mangle`).
+WARN: Skip shlosilo::SHA512_BLOCK_LEN - (not `pub`).
+WARN: Skip shlosilo::MAX_SALT_LEN - (not `pub`).
+WARN: Skip shlosilo::SHA512_OUTPUT_LEN - (not `pub`).
+WARN: Skip shlosilo::MAX_PLATE_WORDS - (not `pub`).
+WARN: Skip shlosilo::PASSPHRASE_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::ROLLS_MAX_COUNT - (not `pub`).
+WARN: Skip shlosilo::EXPORT_OUTPUT_BUF_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::MNEMONIC_BUF_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::PATH_ELEMS_MAX - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::REVIEW_WS_ARENA - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(PSBT_ARENA_BYTES), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::REVIEW_WS_RECS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(PSBT_RECS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::REVIEW_WS_EIP712 - (not `pub`).
+WARN: Skip shlosilo::REVIEW_WS_EIP712_DISPLAY - (not `pub`).
+WARN: Skip shlosilo::REVIEW_LINES_BUF - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(REVIEW_LINES_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::FRAME_BUF_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::PHASE - (not `no_mangle`).
+WARN: Skip shlosilo::NO_HOOK - (not `pub`).
+WARN: Skip shlosilo::HOOK - (not `no_mangle`).
+WARN: Skip shlosilo::NO_HOOK - (not `pub`).
+WARN: Skip shlosilo::LOAD_FPTR - (not `no_mangle`).
+WARN: Skip shlosilo::STORE_FPTR - (not `no_mangle`).
+WARN: Skip shlosilo::MAGIC - (not `pub`).
+WARN: Skip shlosilo::BUSY_FLAG - (not `pub`).
+WARN: Skip shlosilo::HEADER_SIZE - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::TYPE_TAG_MAX - (not `pub`).
+WARN: Skip shlosilo::REQUIREMENT_NONE - (not `pub`).
+WARN: Skip shlosilo::REQUIREMENT_ONCE - (not `pub`).
+WARN: Skip shlosilo::TYPE_NAME_MAX - (not `pub`).
+WARN: Skip shlosilo::SHLOSILO_VERSION_STRING - (Unsupported expression. Expr::Macro { attrs: [], mac: Macro { path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(concat), arguments: PathArguments::None }] }, bang_token: Not, delimiter: MacroDelimiter::Paren(Paren), tokens: TokenStream [Literal { lit: "v0.5.0-poc4+" }, Punct { char: ',', spacing: Alone }, Ident { sym: env }, Punct { char: '!', spacing: Alone }, Group { delimiter: Parenthesis, stream: TokenStream [Literal { lit: "SHLOSILO_BUILD_GIT" }] }, Punct { char: ',', spacing: Alone }, Literal { lit: "\0" }] } })
+WARN: Skip shlosilo::SHLOSILO_CABI_VERSION_STRING - (Unsupported literal expression. Lit::Str { token: "v0.10.0\0" })
+WARN: Skip shlosilo::PAYLOAD_MAX - (not `pub`).
+WARN: Skip shlosilo::CLOCK_FN - (not `no_mangle`).
+WARN: Skip shlosilo::ACC - (not `no_mangle`).
+WARN: Skip shlosilo::SIGN_WS_BP_CHUNK_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(SIGN_WS_BP_CHUNK_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_BP_CHUNK_TERMS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(SIGN_BP_CHUNK_TERMS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_SCRATCH_BYTES - (Unsupported expression. Expr::Block { attrs: [], label: None, block: Block { brace_token: Brace, stmts: [Stmt::Item(Item::Fn { attrs: [], vis: Visibility::Inherited, sig: Signature { constness: Some(Const), asyncness: None, unsafety: None, abi: None, fn_token: Fn, ident: Ident(straus_scratch_bytes), generics: Generics { lt_token: None, params: [], gt_token: None, where_clause: None }, paren_token: Paren, inputs: [FnArg::Typed(PatType { attrs: [], pat: Pat::Ident { attrs: [], by_ref: None, mutability: None, ident: Ident(terms), subpat: None }, colon_token: Colon, ty: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(usize), arguments: PathArguments::None }] } } })], variadic: None, output: ReturnType::Type(RArrow, Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(usize), arguments: PathArguments::None }] } }) }, block: Block { brace_token: Brace, stmts: [Stmt::Expr(Expr::Binary { attrs: [], left: Expr::Binary { attrs: [], left: Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(terms), arguments: PathArguments::None }] } }, op: BinOp::Mul(Star), right: Expr::Paren { attrs: [], paren_token: Paren, expr: Expr::Binary { attrs: [], left: Expr::Lit { attrs: [], lit: Lit::Int { token: 16 } }, op: BinOp::Mul(Star), right: Expr::Lit { attrs: [], lit: Lit::Int { token: 160 } } } } }, op: BinOp::Add(Plus), right: Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(terms), arguments: PathArguments::None }] } }, op: BinOp::Mul(Star), right: Expr::Lit { attrs: [], lit: Lit::Int { token: 256 } } } }, op: BinOp::Add(Plus), right: Expr::Lit { attrs: [], lit: Lit::Int { token: 64 } } }, None)] } }), Stmt::Expr(Expr::Call { attrs: [], func: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(straus_scratch_bytes), arguments: PathArguments::None }] } }, paren_token: Paren, args: [Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_BP_CHUNK_TERMS), arguments: PathArguments::None }] } }] }, None)] } })
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::SIGN_WS_BP_OVERLAY_BYTES - (Unsupported expression. Expr::If { attrs: [], if_token: If, cond: Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_CN_SCRATCH), arguments: PathArguments::None }] } }, op: BinOp::Gt(Gt), right: Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_BP_STRAUS_BYTES), arguments: PathArguments::None }] } }, op: BinOp::Add(Plus), right: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_BP_WIP_BYTES), arguments: PathArguments::None }] } } } }, then_branch: Block { brace_token: Brace, stmts: [Stmt::Expr(Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_CN_SCRATCH), arguments: PathArguments::None }] } }, None)] }, else_branch: Some((Else, Expr::Block { attrs: [], label: None, block: Block { brace_token: Brace, stmts: [Stmt::Expr(Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_BP_STRAUS_BYTES), arguments: PathArguments::None }] } }, op: BinOp::Add(Plus), right: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_BP_WIP_BYTES), arguments: PathArguments::None }] } } }, None)] } })) })
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::SIGN_WS_PSBT_ARENA - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(PSBT_ARENA_BYTES), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_WS_PSBT_RECS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(PSBT_RECS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_WS_PLAIN - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_PAYLOAD_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_WS_TRANSFERS - (not `pub`).
+WARN: Skip shlosilo::UR_WS_BUFFER_SLOTS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_WS_BUFFER_SLOTS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::UR_WS_DECODED_SLOTS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_WS_DECODED_SLOTS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::UR_WS_QUEUE_SLOTS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_WS_QUEUE_SLOTS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::UR_WS_RECEIVED_SLOTS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_WS_RECEIVED_SLOTS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_OUTPUT_BUF_MAX_LEN - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(SIGN_OUTPUT_BYTES), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SUBADDRESS_CACHE_ENTRIES - (not `pub`).
+WARN: Skip shlosilo::ALL - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UrCryptoAccount), arguments: PathArguments::None }] } }, Comma, Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(BitcoinXpubUri), arguments: PathArguments::None }] } }, Comma, Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UrCryptoHdKey), arguments: PathArguments::None }] } }, Comma, Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(MoneroViewOnlyJsonUnlabelled), arguments: PathArguments::None }] } }, Comma, Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(MoneroViewOnlyJsonLabelled), arguments: PathArguments::None }] } }, Comma] })
+WARN: Skip shlosilo::TAG_CRYPTO_HDKEY - (not `pub`).
+WARN: Skip shlosilo::MASTER_FINGERPRINT - (not `pub`).
+WARN: Skip shlosilo::OUTPUT_DESCRIPTORS - (not `pub`).
+WARN: Skip shlosilo::ACCOUNT_BUF - (not `pub`).
+WARN: Skip shlosilo::KEY_DATA - (not `pub`).
+WARN: Skip shlosilo::CHAIN_CODE - (not `pub`).
+WARN: Skip shlosilo::USE_INFO - (not `pub`).
+WARN: Skip shlosilo::ORIGIN - (not `pub`).
+WARN: Skip shlosilo::CHILDREN - (not `pub`).
+WARN: Skip shlosilo::PARENT_FINGERPRINT - (not `pub`).
+WARN: Skip shlosilo::NAME - (not `pub`).
+WARN: Skip shlosilo::NOTE - (not `pub`).
+WARN: Skip shlosilo::KEYPATH_COMPONENTS - (not `pub`).
+WARN: Skip shlosilo::KEYPATH_SOURCE_FINGERPRINT - (not `pub`).
+WARN: Skip shlosilo::KEYPATH_DEPTH - (not `pub`).
+WARN: Skip shlosilo::TAG_CRYPTO_KEYPATH - (not `pub`).
+WARN: Skip shlosilo::TAG_CRYPTO_COIN_INFO - (not `pub`).
+WARN: Skip shlosilo::COIN_INFO_COIN - (not `pub`).
+WARN: Skip shlosilo::COIN_INFO_NETWORK - (not `pub`).
+WARN: Skip shlosilo::NETWORK_MAINNET - (not `pub`).
+WARN: Skip shlosilo::NETWORK_TESTNET - (not `pub`).
+WARN: Skip shlosilo::TAG_CRYPTO_KEYPATH - (not `pub`).
+WARN: Skip shlosilo::TAG_UUID - (not `pub`).
+WARN: Skip shlosilo::REQUEST_ID_LEN - (not `pub`).
+WARN: Skip shlosilo::KEY_REQUEST_ID - (not `pub`).
+WARN: Skip shlosilo::KEY_ORIGIN - (not `pub`).
+WARN: Skip shlosilo::RS_LEN - (not `pub`).
+WARN: Skip shlosilo::KEY_REQUEST_ID - (not `pub`).
+WARN: Skip shlosilo::KEY_SIGNATURE - (not `pub`).
+WARN: Skip shlosilo::KEY_ORIGIN - (not `pub`).
+WARN: Skip shlosilo::TAG_UUID - (not `pub`).
+WARN: Skip shlosilo::REQUEST_ID_LEN - (not `pub`).
+WARN: Skip shlosilo::UNKNOWN - (Unsupported literal expression. Lit::Str { token: "unknown code" })
+WARN: Skip shlosilo::RULES - (not `pub`).
+WARN: Skip shlosilo::ALL_PHRASES - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Lit { attrs: [], lit: Lit::Str { token: "unknown code" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "sign request: xmr" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "sign request: btc" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "sign request: eth" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "signed: xmr" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "pairing: outputs" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "pairing: key images" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "no batch signing" } }, Comma] })
+WARN: Skip shlosilo::ALL_REPLY_TYPES - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Lit { attrs: [], lit: Lit::Str { token: "xmr-keyimage" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "xmr-txsigned" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "eth-signature" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "psbt" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "crypto-psbt" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "bytes" } }, Comma] })
+WARN: Skip shlosilo::UR_WIRE_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::MULTIPART_PAYLOAD_MAX_LEN - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_PAYLOAD_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::MAX_SEQUENCE_NUMBER - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::DEFAULT_FRAGMENT_LEN - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_ENCODE_FRAGMENT_LEN), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::PART_CBOR_SCRATCH_MAX - (not `pub`).
+WARN: Cannot find a mangling for generic path GenericPath { path: Path { name: "Hmac" }, export_name: "Hmac", generics: [Type(Path(GenericPath { path: Path { name: "Sha512" }, export_name: "Sha512", generics: [], ctype: None }))], ctype: None }. This usually means that a type referenced by this generic was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-base58-monero"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "tx-phase-timing-ffi"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-base58-monero"` in cbindgen config.
+wallet KI record header OK (C initializer and layout)
+header OK (tracked == cbindgen regen)
+RC=0

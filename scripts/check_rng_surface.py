@@ -137,8 +137,8 @@ RAW_RUST_PROBE_PATHS = {
     "RngPurpose": "shlosilo::chain::xmr::signing_rng::RngPurpose",
 }
 
-EXPECTED_CABI_VERSION = (0, 9, 0)
-EXPECTED_CABI_VERSION_STRING = "v0.9.0\\0"
+EXPECTED_CABI_VERSION = (0, 10, 0)
+EXPECTED_CABI_VERSION_STRING = "v0.10.0\\0"
 
 HEADER_RE = re.compile(r"\b(shlosilo_[a-z0-9_]+)\s*\(")
 KEEP_RE = re.compile(
@@ -710,21 +710,21 @@ def self_test() -> int:
         valid_cabi_source = "\n".join(
             [
                 "pub const SHLOSILO_CABI_VERSION_MAJOR: u16 = 0;",
-                "pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 9;",
+                "pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 10;",
                 "pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;",
-                'pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.9.0\\0";',
+                'pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.10.0\\0";',
             ]
         )
         valid_cabi_header = "\n".join(
             [
                 "#define SHLOSILO_CABI_VERSION_MAJOR 0",
-                "#define SHLOSILO_CABI_VERSION_MINOR 9",
+                "#define SHLOSILO_CABI_VERSION_MINOR 10",
                 "#define SHLOSILO_CABI_VERSION_PATCH 0",
             ]
         )
         assert cabi_version_from_source(valid_cabi_source) == (
             0,
-            9,
+            10,
             0,
             EXPECTED_CABI_VERSION_STRING,
         )
@@ -732,46 +732,46 @@ def self_test() -> int:
         assert not check_cabi_version(valid_cabi_source, valid_cabi_header)
 
         stale_cabi_source = valid_cabi_source.replace(
+            "SHLOSILO_CABI_VERSION_MINOR: u16 = 10",
             "SHLOSILO_CABI_VERSION_MINOR: u16 = 9",
-            "SHLOSILO_CABI_VERSION_MINOR: u16 = 8",
-        ).replace('"v0.9.0\\0"', '"v0.8.0\\0"')
+        ).replace('"v0.10.0\\0"', '"v0.9.0\\0"')
         stale_cabi_header = valid_cabi_header.replace(
-            "SHLOSILO_CABI_VERSION_MINOR 9", "SHLOSILO_CABI_VERSION_MINOR 8"
+            "SHLOSILO_CABI_VERSION_MINOR 10", "SHLOSILO_CABI_VERSION_MINOR 9"
         )
         stale_source_errors = check_cabi_version(stale_cabi_source, valid_cabi_header)
         assert any(
-            "expected ABI 0.9.0, found 0.8.0" in error for error in stale_source_errors
+            "expected ABI 0.10.0, found 0.9.0" in error for error in stale_source_errors
         ), stale_source_errors
         assert any("source/header mismatch" in error for error in stale_source_errors)
         stale_header_errors = check_cabi_version(valid_cabi_source, stale_cabi_header)
         assert any(
-            "expected ABI 0.9.0, found 0.8.0" in error for error in stale_header_errors
+            "expected ABI 0.10.0, found 0.9.0" in error for error in stale_header_errors
         ), stale_header_errors
         assert any("source/header mismatch" in error for error in stale_header_errors)
 
         string_only_stale_source = valid_cabi_source.replace(
-            '"v0.9.0\\0"', '"v0.8.0\\0"'
+            '"v0.10.0\\0"', '"v0.9.0\\0"'
         )
         string_only_errors = check_cabi_version(
             string_only_stale_source, valid_cabi_header
         )
         assert not any(
-            "expected ABI 0.9.0, found" in error for error in string_only_errors
+            "expected ABI 0.10.0, found" in error for error in string_only_errors
         ), string_only_errors
         assert any(
-            "expected ABI string" in error and "v0.8.0" in error
+            "expected ABI string" in error and "v0.9.0" in error
             for error in string_only_errors
         ), string_only_errors
 
         combined_string_spoof_source = "\n".join(
             [
                 'const _: &str = r#"',
-                'pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.9.0\\0";',
+                'pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.10.0\\0";',
                 '"#;',
                 "pub const SHLOSILO_CABI_VERSION_MAJOR: u16 = 0;",
-                "pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 9;",
+                "pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 10;",
                 "pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;",
-                'pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.8.0\\0";',
+                'pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.9.0\\0";',
             ]
         )
         combined_string_spoof_errors = check_cabi_version(
@@ -781,7 +781,7 @@ def self_test() -> int:
             "raw-string fake must not hide the real stale ABI string"
         )
         assert any(
-            "expected ABI string" in error and "v0.8.0" in error
+            "expected ABI string" in error and "v0.9.0" in error
             for error in combined_string_spoof_errors
         ), combined_string_spoof_errors
 
@@ -795,9 +795,9 @@ def self_test() -> int:
             [
                 'const _: &str = r#"',
                 "pub const SHLOSILO_CABI_VERSION_MAJOR: u16 = 0;",
-                "pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 9;",
+                "pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 10;",
                 "pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;",
-                'pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.9.0\\0";',
+                'pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.10.0\\0";',
                 '"#;',
             ]
         )
@@ -805,7 +805,7 @@ def self_test() -> int:
             [
                 '#define SPOOF "' + "\\",
                 "#define SHLOSILO_CABI_VERSION_MAJOR 0" + "\\",
-                "#define SHLOSILO_CABI_VERSION_MINOR 9" + "\\",
+                "#define SHLOSILO_CABI_VERSION_MINOR 10" + "\\",
                 "#define SHLOSILO_CABI_VERSION_PATCH 0" + "\\",
                 '";',
             ]

@@ -776,6 +776,8 @@ fn golden_resign_dev_1in_fresh_matches_signed_gold() {
             wallet_fp: fp,
             key_image: src_ki,
             out_pub: [i as u8; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect();
     let out =
@@ -820,6 +822,8 @@ fn dump_ours_signed_dev_1in_fresh_rngctx_gold() {
             wallet_fp: fp,
             key_image: src_ki,
             out_pub: [i as u8; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect();
     let out =
@@ -862,6 +866,8 @@ fn golden_resign_fa_matches_archived_our_container() {
             wallet_fp: fp,
             key_image: src_ki,
             out_pub: [i as u8; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect();
     let out = sign_with_fixed_entropy_records(
@@ -896,6 +902,8 @@ fn dump_ours_signed_fa_gold() {
             wallet_fp: fp,
             key_image: src_ki,
             out_pub: [i as u8; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect();
     let out = sign_with_fixed_entropy_records(
@@ -977,6 +985,8 @@ fn golden_sign_path_embeds_construction_data_extra() {
             wallet_fp: fp,
             key_image: [0x5Au8; 32],
             out_pub: [i as u8; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect();
     let out = sign_with_fixed_entropy_records(

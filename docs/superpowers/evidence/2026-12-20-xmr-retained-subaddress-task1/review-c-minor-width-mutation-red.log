@@ -1,0 +1,4 @@
+scripts/probes/wallet_ki_record_header.c:8:1: error: static assertion failed: "WalletKiRecord minor width"
+    8 | _Static_assert(sizeof(((struct WalletKiRecord *)0)->subaddress_minor) == sizeof(uint32_t),
+      | ^~~~~~~~~~~~~~
+RC=1

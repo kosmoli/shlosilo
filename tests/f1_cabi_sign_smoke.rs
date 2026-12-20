@@ -161,6 +161,8 @@ fn test2_records() -> Vec<WalletKiRecord> {
             wallet_fp: fp,
             key_image: hex32(h),
             out_pub: [i as u8; 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect();
     // Sanity: the retention table must agree with the fresh derivation on the

@@ -157,6 +157,8 @@ fn zero_records() -> [WalletKiRecord; 4] {
         wallet_fp: [0; 8],
         key_image: [0; 32],
         out_pub: [0; 32],
+        subaddress_major: 0,
+        subaddress_minor: 0,
     }; 4]
 }
 
@@ -166,6 +168,8 @@ fn sentinel_records() -> [WalletKiRecord; 4] {
         wallet_fp: [0xa5; 8],
         key_image: [0xa5; 32],
         out_pub: [0xa5; 32],
+        subaddress_major: 0xaaaa,
+        subaddress_minor: 0x5555,
     }; 4]
 }
 
@@ -175,6 +179,8 @@ fn assert_sentinel_records(records: &[WalletKiRecord; 4]) {
             && record.wallet_fp == [0xa5; 8]
             && record.key_image == [0xa5; 32]
             && record.out_pub == [0xa5; 32]
+            && record.subaddress_major == 0xaaaa
+            && record.subaddress_minor == 0x5555
     }));
 }
 
