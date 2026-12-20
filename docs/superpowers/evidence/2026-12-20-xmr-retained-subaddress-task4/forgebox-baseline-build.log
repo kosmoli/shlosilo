@@ -1,0 +1,1484 @@
+toolchain: arm-none-eabi-gcc (xPack GNU Arm Embedded GCC x86_64) 14.2.1 20241119
+XMR review network: 90
+key supply: plate + SE (SHLOSILO_WITH_SE=1)
+Building with option: no_sign
+Building with options: false false false false false false false false false false false true false false false
+chain axis: declaring btc,eth,xmr (staticlib features: default)
+=== shlosilo staticlib: cargo build -p shlosilo-forgebox (thumbv7em-none-eabihf)  ===
+OK: keep-table up to date (106 entries)
+warning: struct `DecodedBlock` is never constructed
+   --> vendor/base58-monero/src/base58.rs:206:8
+    |
+206 | struct DecodedBlock {
+    |        ^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `decode_block` is never used
+   --> vendor/base58-monero/src/base58.rs:211:4
+    |
+211 | fn decode_block(data: &[u8]) -> Result<DecodedBlock> {
+    |    ^^^^^^^^^^^^
+
+warning: `base58-monero` (lib) generated 2 warnings
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/scratch.rs:129:40
+    |
+129 |         debug_assert_eq!(bytes.len() % core::mem::size_of::<T>(), 0);
+    |                                        ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+note: the lint level is defined here
+   --> vendor/curve25519-dalek/src/lib.rs:43:5
+    |
+ 43 |     unused_qualifications
+    |     ^^^^^^^^^^^^^^^^^^^^^
+help: remove the unnecessary path segments
+    |
+129 -         debug_assert_eq!(bytes.len() % core::mem::size_of::<T>(), 0);
+129 +         debug_assert_eq!(bytes.len() % size_of::<T>(), 0);
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/scratch.rs:130:85
+    |
+130 |         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / core::mem::size_of::<T>())
+    |                                                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+130 -         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / core::mem::size_of::<T>())
+130 +         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / size_of::<T>())
+    |
+
+warning: unused import: `alloc::vec::Vec`
+  --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:17:5
+   |
+17 | use alloc::vec::Vec;
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:194:39
+    |
+194 |         scratch: &mut crate::scratch::StrausScratch,
+    |                       ----------------^^^^^^^^^^^^^
+    |                       |
+    |                       expected lifetime parameter
+    |
+note: the lint level is defined here
+   --> vendor/curve25519-dalek/src/lib.rs:41:5
+    |
+ 41 |     rust_2018_idioms,
+    |     ^^^^^^^^^^^^^^^^
+    = note: `#[warn(elided_lifetimes_in_paths)]` implied by `#[warn(rust_2018_idioms)]`
+help: indicate the anonymous lifetime
+    |
+194 |         scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                    ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:213:26
+    |
+213 |         let table_size = core::mem::size_of::<LookupTable<ProjectiveNielsPoint>>();
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+213 -         let table_size = core::mem::size_of::<LookupTable<ProjectiveNielsPoint>>();
+213 +         let table_size = size_of::<LookupTable<ProjectiveNielsPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:214:27
+    |
+214 |         let digits_size = core::mem::size_of::<[i8; 64]>();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+214 -         let digits_size = core::mem::size_of::<[i8; 64]>();
+214 +         let digits_size = size_of::<[i8; 64]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:249:39
+    |
+249 |         scratch: &mut crate::scratch::StrausScratch,
+    |                       ----------------^^^^^^^^^^^^^
+    |                       |
+    |                       expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+249 |         scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                    ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:269:26
+    |
+269 |         let table_size = core::mem::size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+269 -         let table_size = core::mem::size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+269 +         let table_size = size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:270:27
+    |
+270 |         let digits_size = core::mem::size_of::<[i8; 256]>();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+270 -         let digits_size = core::mem::size_of::<[i8; 256]>();
+270 +         let digits_size = size_of::<[i8; 256]>();
+    |
+
+warning: unused import: `alloc::vec::Vec`
+  --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/pippenger.rs:15:5
+   |
+15 | use alloc::vec::Vec;
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `core::cmp::Ordering`
+  --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/pippenger.rs:18:5
+   |
+18 | use core::cmp::Ordering;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::traits::Identity`
+  --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/pippenger.rs:74:13
+   |
+74 |         use crate::traits::Identity;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:127:43
+    |
+127 |             scratch: &mut crate::scratch::StrausScratch,
+    |                           ----------------^^^^^^^^^^^^^
+    |                           |
+    |                           expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+127 |             scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                        ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:145:30
+    |
+145 |             let table_size = core::mem::size_of::<LookupTable<CachedPoint>>();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+145 -             let table_size = core::mem::size_of::<LookupTable<CachedPoint>>();
+145 +             let table_size = size_of::<LookupTable<CachedPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:146:31
+    |
+146 |             let digits_size = core::mem::size_of::<[i8; 64]>();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+146 -             let digits_size = core::mem::size_of::<[i8; 64]>();
+146 +             let digits_size = size_of::<[i8; 64]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:192:43
+    |
+192 |             scratch: &mut crate::scratch::StrausScratch,
+    |                           ----------------^^^^^^^^^^^^^
+    |                           |
+    |                           expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+192 |             scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                        ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:209:30
+    |
+209 |             let table_size = core::mem::size_of::<NafLookupTable5<CachedPoint>>();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+209 -             let table_size = core::mem::size_of::<NafLookupTable5<CachedPoint>>();
+209 +             let table_size = size_of::<NafLookupTable5<CachedPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:210:31
+    |
+210 |             let digits_size = core::mem::size_of::<[i8; 256]>();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+210 -             let digits_size = core::mem::size_of::<[i8; 256]>();
+210 +             let digits_size = size_of::<[i8; 256]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/mod.rs:201:35
+    |
+201 |     scratch: &mut crate::scratch::StrausScratch,
+    |                   ----------------^^^^^^^^^^^^^
+    |                   |
+    |                   expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+201 |     scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/mod.rs:237:28
+    |
+237 |     J: IntoIterator<Item = core::option::Option<EdwardsPoint>>,
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+237 -     J: IntoIterator<Item = core::option::Option<EdwardsPoint>>,
+237 +     J: IntoIterator<Item = Option<EdwardsPoint>>,
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/mod.rs:232:35
+    |
+232 |     scratch: &mut crate::scratch::StrausScratch,
+    |                   ----------------^^^^^^^^^^^^^
+    |                   |
+    |                   expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+232 |     scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                ++++
+
+warning: use of deprecated associated function `core::num::<impl u8>::max_value`: replaced by the `MAX` associated constant on this type
+  --> vendor/curve25519-dalek/src/backend/mod.rs:67:9
+   |
+67 |         cpufeatures::new!(cpuid_avx2, "avx2");
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+   = note: this warning originates in the macro `cpufeatures::new` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:206:13
+    |
+206 |         let mut scalars = scalars.into_iter();
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:207:13
+    |
+207 |         let mut points = points.into_iter();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:262:13
+    |
+262 |         let mut scalars = scalars.into_iter();
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:263:13
+    |
+263 |         let mut points = points.into_iter();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:51:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 51 |                   unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:86:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 86 |                   unsafe { core::arch::x86_64::$add_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:105:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+105 |                   unsafe { core::arch::x86_64::$sub_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:115:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+115 |                   unsafe { core::arch::x86_64::_mm256_and_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:125:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+125 |                   unsafe { core::arch::x86_64::_mm256_xor_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:152:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+152 |                   unsafe { core::arch::x86_64::$shl_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:157:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+157 |                   unsafe { core::arch::x86_64::$shr_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:162:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+162 |                   unsafe { core::arch::x86_64::$extract_intrinsic(self.0, N) as $lane_ty }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:51:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 51 |                   unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:86:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 86 |                   unsafe { core::arch::x86_64::$add_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:105:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+105 |                   unsafe { core::arch::x86_64::$sub_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:115:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+115 |                   unsafe { core::arch::x86_64::_mm256_and_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:125:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+125 |                   unsafe { core::arch::x86_64::_mm256_xor_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:152:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+152 |                   unsafe { core::arch::x86_64::$shl_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:157:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+157 |                   unsafe { core::arch::x86_64::$shr_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:162:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+162 |                   unsafe { core::arch::x86_64::$extract_intrinsic(self.0, N) as $lane_ty }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:258:9
+    |
+258 |         unsafe {
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:270:9
+    |
+270 |         unsafe { u64x4(core::arch::x86_64::_mm256_set1_epi64x(x as i64)) }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:309:9
+    |
+309 |         unsafe {
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:322:9
+    |
+322 |         unsafe { u32x8(core::arch::x86_64::_mm256_set1_epi32(x as i32)) }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:335:9
+    |
+335 |         unsafe { core::arch::x86_64::_mm256_mul_epu32(self.0, rhs.0).into() }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:68:5
+   |
+68 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:89:5
+   |
+89 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:432:13
+    |
+432 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:456:13
+    |
+456 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:479:28
+    |
+479 |         let c9_19: u32x8 = unsafe {
+    |                            ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:663:13
+    |
+663 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:137:17
+    |
+137 |             let mut scalars = scalars.into_iter();
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:138:17
+    |
+138 |             let mut points = points.into_iter();
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:201:17
+    |
+201 |             let mut scalars = scalars.into_iter();
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:202:17
+    |
+202 |             let mut points = points.into_iter();
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: use of deprecated method `digest::generic_array::GenericArray::<T, N>::as_slice`: please upgrade to generic-array 1.x
+   --> vendor/curve25519-dalek/src/scalar.rs:676:48
+    |
+676 |         output.copy_from_slice(hash.finalize().as_slice());
+    |                                                ^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `digest::generic_array::GenericArray::<T, N>::as_slice`: please upgrade to generic-array 1.x
+   --> vendor/curve25519-dalek/src/ristretto.rs:771:45
+    |
+771 |         output_bytes.copy_from_slice(output.as_slice());
+    |                                             ^^^^^^^^
+
+warning: unused import: `subarray_mut`
+  --> vendor/cryptonight/src/slow_hash.rs:15:37
+   |
+15 |     util::{subarray, subarray_copy, subarray_mut},
+   |                                     ^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `subarray_mut` is never used
+  --> vendor/cryptonight/src/util.rs:54:15
+   |
+54 | pub(crate) fn subarray_mut<T: AsMut<[U]> + ?Sized, U, const LEN: usize>(
+   |               ^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused return value of `Option::<T>::map_or` that must be used
+   --> vendor/cryptonight/src/slow_hash.rs:314:5
+    |
+314 |     p1.as_mut().map_or((), |p| p.end());
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if you don't need the returned value, use `if let` instead
+    = note: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+help: use `let _ = ...` to ignore the resulting value
+    |
+314 |     let _ = p1.as_mut().map_or((), |p| p.end());
+    |     +++++++
+
+warning: unused return value of `Option::<T>::map_or` that must be used
+   --> vendor/cryptonight/src/slow_hash.rs:336:5
+    |
+336 |     p2.as_mut().map_or((), |p| p.end());
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if you don't need the returned value, use `if let` instead
+help: use `let _ = ...` to ignore the resulting value
+    |
+336 |     let _ = p2.as_mut().map_or((), |p| p.end());
+    |     +++++++
+
+warning: unused return value of `Option::<T>::map_or` that must be used
+   --> vendor/cryptonight/src/slow_hash.rs:390:5
+    |
+390 |     p3.as_mut().map_or((), |p| p.end());
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if you don't need the returned value, use `if let` instead
+help: use `let _ = ...` to ignore the resulting value
+    |
+390 |     let _ = p3.as_mut().map_or((), |p| p.end());
+    |     +++++++
+
+warning: unused return value of `Option::<T>::map_or` that must be used
+   --> vendor/cryptonight/src/slow_hash.rs:409:5
+    |
+409 |     p4.as_mut().map_or((), |p| p.end());
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if you don't need the returned value, use `if let` instead
+help: use `let _ = ...` to ignore the resulting value
+    |
+409 |     let _ = p4.as_mut().map_or((), |p| p.end());
+    |     +++++++
+
+warning: unused return value of `Option::<T>::map_or` that must be used
+   --> vendor/cryptonight/src/slow_hash.rs:411:5
+    |
+411 |     probe_total.as_mut().map_or((), |p| p.end());
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if you don't need the returned value, use `if let` instead
+help: use `let _ = ...` to ignore the resulting value
+    |
+411 |     let _ = probe_total.as_mut().map_or((), |p| p.end());
+    |     +++++++
+
+warning: `curve25519-dalek` (lib) generated 57 warnings (run `cargo fix --lib -p curve25519-dalek` to apply 23 suggestions)
+warning: `curve25519-dalek` (lib) generated 17 warnings (15 duplicates)
+warning: `cuprate-cryptonight` (lib) generated 7 warnings (run `cargo fix --lib -p cuprate-cryptonight` to apply 1 suggestion)
+   Compiling shlosilo v0.5.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1)
+warning: unused import: `IsIdentity as _`
+  --> vendor/monero-clsag/src/lib.rs:35:12
+   |
+35 |   traits::{IsIdentity as _, MultiscalarMul as _},
+   |            ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-clsag/src/decoys.rs:217:10
+    |
+217 |     impl<'a> io::Write for SliceWriter<'a> {
+    |          ^^ this lifetime...           -- ...is used only here
+    |
+    = note: requested on the command line with `-W single-use-lifetimes`
+help: elide the single-use lifetime
+    |
+217 -     impl<'a> io::Write for SliceWriter<'a> {
+217 +     impl io::Write for SliceWriter<'_> {
+    |
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-clsag/src/lib.rs:582:10
+    |
+582 |     impl<'a> Write for SliceWriter<'a> {
+    |          ^^ this lifetime...       -- ...is used only here
+    |
+help: elide the single-use lifetime
+    |
+582 -     impl<'a> Write for SliceWriter<'a> {
+582 +     impl Write for SliceWriter<'_> {
+    |
+
+warning: variant `Verify` is never constructed
+   --> vendor/monero-clsag/src/lib.rs:148:3
+    |
+146 | enum Mode {
+    |      ---- variant in this enum
+147 |   Sign { signer_index: u8, A: EdwardsPoint, AH: EdwardsPoint },
+148 |   Verify { c1: DScalar, D_serialized: CompressedPoint },
+    |   ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `monero-clsag` (lib) generated 4 warnings (run `cargo fix --lib -p monero-clsag` to apply 3 suggestions)
+warning: unused import: `Read`
+ --> vendor/monero-bulletproofs/src/lib.rs:6:27
+  |
+6 | use std_shims::io::{self, Read, Write};
+  |                           ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `AtomicUsize` and `Ordering`
+ --> vendor/monero-bulletproofs/src/core.rs:1:26
+  |
+1 | use core::sync::atomic::{AtomicUsize, Ordering};
+  |                          ^^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `vec`
+ --> vendor/monero-bulletproofs/src/core.rs:4:17
+  |
+4 | use std_shims::{vec, vec::Vec};
+  |                 ^^^
+
+warning: unused import: `Scalar`
+ --> vendor/monero-bulletproofs/src/plus/mod.rs:3:74
+  |
+3 | use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, EdwardsPoint, Scalar};
+  |                                                                          ^^^^^^
+
+warning: unused import: `ZeroizeOnDrop`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:154:24
+    |
+154 | use zeroize::{Zeroize, ZeroizeOnDrop};
+    |                        ^^^^^^^^^^^^^
+
+warning: unused import: `multiexp_vartime`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:163:22
+    |
+163 |     core::{multiexp, multiexp_vartime, multiexp_vartime_small},
+    |                      ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Zeroizing`
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:30:24
+   |
+30 | use zeroize::{Zeroize, Zeroizing};
+   |                        ^^^^^^^^^
+
+warning: unused import: `WipProof`
+  --> vendor/monero-bulletproofs/src/lib.rs:92:43
+   |
+92 |     AggregateRangeWitness as PlusWitness, WipProof,
+   |                                           ^^^^^^^^
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-bulletproofs/src/lib.rs:448:14
+    |
+448 |         impl<'a> Write for SliceWriter<'a> {
+    |              ^^ this lifetime...       -- ...is used only here
+    |
+    = note: requested on the command line with `-W single-use-lifetimes`
+help: elide the single-use lifetime
+    |
+448 -         impl<'a> Write for SliceWriter<'a> {
+448 +         impl Write for SliceWriter<'_> {
+    |
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-bulletproofs/src/lib.rs:488:14
+    |
+488 |         impl<'a> Write for SliceWriter<'a> {
+    |              ^^ this lifetime...       -- ...is used only here
+    |
+help: elide the single-use lifetime
+    |
+488 -         impl<'a> Write for SliceWriter<'a> {
+488 +         impl Write for SliceWriter<'_> {
+    |
+
+warning: variable does not need to be mutable
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:328:13
+    |
+328 |             mut y,
+    |             ----^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `y_len` is never read
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:347:25
+    |
+347 |         let mut y_len = n_gen;
+    |                         ^^^^^ this value is reassigned later and never used
+...
+444 |             y_len = n_hat;
+    |             ------------- `y_len` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `MAX_LR` is never used
+   --> vendor/monero-bulletproofs/src/lib.rs:103:7
+    |
+103 | const MAX_LR: usize = (MAX_COMMITMENTS.ilog2() as usize) + LOG_COMMITMENT_BITS;
+    |       ^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `multiexp_terms` is never used
+   --> vendor/monero-bulletproofs/src/core.rs:104:4
+    |
+104 | fn multiexp_terms(pairs: &[(Scalar, EdwardsPoint)]) -> EdwardsPoint {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `multiexp_alloc` is never used
+   --> vendor/monero-bulletproofs/src/core.rs:181:15
+    |
+181 | pub(crate) fn multiexp_alloc(pairs: &[(Scalar, EdwardsPoint)]) -> EdwardsPoint {
+    |               ^^^^^^^^^^^^^^
+
+warning: function `multiexp_vartime_alloc` is never used
+   --> vendor/monero-bulletproofs/src/core.rs:192:15
+    |
+192 | pub(crate) fn multiexp_vartime_alloc(pairs: &[(Scalar, EdwardsPoint)]) -> EdwardsPoint {
+    |               ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a constant
+  --> vendor/monero-bulletproofs/src/lib.rs:44:1
+   |
+44 | pub const MAX_COMMITMENTS: usize = 16;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `-W missing-docs`
+
+warning: missing documentation for a module
+  --> vendor/monero-bulletproofs/src/lib.rs:88:1
+   |
+88 | pub mod plus;
+   | ^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/generator_cache_hook.rs:93:5
+   |
+93 |     pub G: &'a [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/generator_cache_hook.rs:94:5
+   |
+94 |     pub H: &'a [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a module
+  --> vendor/monero-bulletproofs/src/plus/mod.rs:10:1
+   |
+10 | pub mod weighted_inner_product;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:92:5
+   |
+92 |     pub a: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:93:5
+   |
+93 |     pub b: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:94:5
+   |
+94 |     pub g: &'a mut [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:95:5
+   |
+95 |     pub h: &'a mut [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:96:5
+   |
+96 |     pub p_y: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:97:5
+   |
+97 |     pub p_zp: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `monero-bulletproofs` (lib) generated 27 warnings (run `cargo fix --lib -p monero-bulletproofs` to apply 11 suggestions)
+warning: shlosilo@0.5.0: shlosilo identity is dirty; git saw: ?? docs/superpowers/evidence/2026-12-20-xmr-retained-subaddress-task4/; ?? flux/keysource/tests/probe_final_sizes.rs
+warning: shlosilo@0.5.0: build identity: limits profile forgebox, qr profile none, chains [btc,eth,xmr], role unspecified, BUILD_FINGERPRINT 0825d38b5d927c64
+   Compiling shlosilo-flux-keysource v0.5.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/keysource)
+   Compiling shlosilo-forgebox v0.5.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/forgebox/staticlib)
+    Finished `release` profile [optimized] target(s) in 10.05s
+    staticlib -> /home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/forgebox/shlosilo/libshlosilo.a (5290968 bytes)
+=== shlosilo C header sync gate (cbindgen regen must equal tracked) ===
+OK: 6 trailer declarations match the Rust signatures
+WARN: Skip shlosilo::XMR_PAYLOAD_LEN - (not `pub`).
+WARN: Skip shlosilo::XMR_INTEGRATED_PAYLOAD_LEN - (not `pub`).
+WARN: Skip shlosilo::XMR_MAX_PAYLOAD_LEN - (not `pub`).
+WARN: Skip shlosilo::XMR_CHECKSUM_LEN - (not `pub`).
+WARN: Skip shlosilo::REVIEW_LINES_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(REVIEW_LINES_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::PERSONAL_MESSAGE_SHOWN_MAX - (not `pub`).
+WARN: Skip shlosilo::BTC_DETAIL_OUTPUTS_MAX - (not `pub`).
+WARN: Skip shlosilo::LOCKTIME_THRESHOLD - (not `pub`).
+WARN: Skip shlosilo::TD_SHOWN_MAX - (not `pub`).
+WARN: Skip shlosilo::TD_EXPAND_MAX - (not `pub`).
+WARN: Skip shlosilo::TD_VALUE_MAX - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::TD_LABEL_MAX - (not `pub`).
+WARN: Skip shlosilo::TYPED_DATA_WS_BYTES - (not `pub`).
+WARN: Skip shlosilo::SIGN_WS_BASE_ALIGN - (not `pub`).
+WARN: Skip shlosilo::OWNED_PURPOSES - (not `pub`).
+WARN: Skip shlosilo::FIXTURE - (not `pub`).
+WARN: Skip shlosilo::DETAIL_WIRE_MAX - (not `pub`).
+WARN: Skip shlosilo::PAIRING_SCRATCH_LEN - (not `pub`).
+WARN: Skip shlosilo::PAIRING_DETAILS_MAX - (not `pub`).
+WARN: Skip shlosilo::PAIRING_RECORDS_MAX - (not `pub`).
+WARN: Skip shlosilo::PAIRING_WS_BASE_ALIGN - (not `pub`).
+WARN: Skip shlosilo::REQUEST_MAGIC - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::BIP137_MAGIC - (not `pub`).
+WARN: Skip shlosilo::BIP322_TAG - (not `pub`).
+WARN: Skip shlosilo::P2PKH_SCRIPTSIG_MAX - (not `pub`).
+WARN: Skip shlosilo::BT_TX_INPUTS_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(BT_TX_INPUTS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::BT_TX_OUTPUTS_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(BT_TX_OUTPUTS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGHASH_ALL - (not `pub`).
+WARN: Skip shlosilo::PSBT_MAGIC - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Lit { attrs: [], lit: Lit::Int { token: 0x70 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x73 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x62 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x74 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xff } }] })
+WARN: Skip shlosilo::PSBT_MAPS_MAX - (not `pub`).
+WARN: Skip shlosilo::PSBT_WIRE_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::PSBT_TEST_ARENA - (not `pub`).
+WARN: Skip shlosilo::PSBT_TEST_RECS - (not `pub`).
+WARN: Skip shlosilo::EMPTY - (Unsupported expression. Expr::Tuple { attrs: [], paren_token: Paren, elems: [Expr::Lit { attrs: [], lit: Lit::Int { token: 0 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0 } }] })
+WARN: Skip shlosilo::NON_WITNESS_UTXO - (not `pub`).
+WARN: Skip shlosilo::WITNESS_UTXO - (not `pub`).
+WARN: Skip shlosilo::PARTIAL_SIG - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_TYPE - (not `pub`).
+WARN: Skip shlosilo::REDEEM_SCRIPT - (not `pub`).
+WARN: Skip shlosilo::WITNESS_SCRIPT - (not `pub`).
+WARN: Skip shlosilo::BIP32_DERIVATION - (not `pub`).
+WARN: Skip shlosilo::FINAL_SCRIPT_SIG - (not `pub`).
+WARN: Skip shlosilo::FINAL_SCRIPTWITNESS - (not `pub`).
+WARN: Skip shlosilo::TAP_KEY_SIG - (not `pub`).
+WARN: Skip shlosilo::TAP_SCRIPT_SIG - (not `pub`).
+WARN: Skip shlosilo::TAP_LEAF_SCRIPTS - (not `pub`).
+WARN: Skip shlosilo::TAP_BIP32_DERIVATION - (not `pub`).
+WARN: Skip shlosilo::TAP_INTERNAL_KEY - (not `pub`).
+WARN: Skip shlosilo::TAP_MERKLE_ROOT - (not `pub`).
+WARN: Skip shlosilo::REDEEM_SCRIPT - (not `pub`).
+WARN: Skip shlosilo::WITNESS_SCRIPT - (not `pub`).
+WARN: Skip shlosilo::BIP32_DERIVATION - (not `pub`).
+WARN: Skip shlosilo::TAP_BIP32_DERIVATION - (not `pub`).
+WARN: Skip shlosilo::TAP_INTERNAL_KEY - (not `pub`).
+WARN: Skip shlosilo::TAP_TREE - (not `pub`).
+WARN: Skip shlosilo::MAINNET_HRP - (Unsupported literal expression. Lit::Str { token: "bc" })
+WARN: Skip shlosilo::TESTNET_HRP - (Unsupported literal expression. Lit::Str { token: "tb" })
+WARN: Skip shlosilo::TAPTWEAK_TAG - (not `pub`).
+WARN: Skip shlosilo::TAPLEAF_TAG - (not `pub`).
+WARN: Skip shlosilo::TAPBRANCH_TAG - (not `pub`).
+WARN: Skip shlosilo::TAPSIGHASH_TAG - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_DEFAULT - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_ALL - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_NONE - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_SINGLE - (not `pub`).
+WARN: Skip shlosilo::SIGHASH_ANYONECANPAY - (not `pub`).
+WARN: Skip shlosilo::SIGMSG_CAP - (not `pub`).
+WARN: Skip shlosilo::SIGNATURE_MAX - (not `pub`).
+WARN: Skip shlosilo::SEL_TRANSFER - (not `pub`).
+WARN: Skip shlosilo::SEL_APPROVE - (not `pub`).
+WARN: Skip shlosilo::SEL_INCREASE - (not `pub`).
+WARN: Skip shlosilo::SEL_TRANSFER_FROM - (not `pub`).
+WARN: Skip shlosilo::SEL_SET_APPROVAL - (not `pub`).
+WARN: Skip shlosilo::SEL_SAFE721 - (not `pub`).
+WARN: Skip shlosilo::SEL_SAFE721_DATA - (not `pub`).
+WARN: Skip shlosilo::SEL_SAFE1155 - (not `pub`).
+WARN: Skip shlosilo::KNOWN_CHAINS - (Tuples are not supported types.)
+WARN: Skip shlosilo::DOMAIN_TYPE_NAME - (not `pub`).
+WARN: Skip shlosilo::DOMAIN_FIELDS - (not `pub`).
+WARN: Skip shlosilo::JSON_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::JSON_MAX_DEPTH - (not `pub`).
+WARN: Skip shlosilo::JSON_MAX_NODES - (not `pub`).
+WARN: Skip shlosilo::TYPES_MAX - (not `pub`).
+WARN: Skip shlosilo::TYPE_FIELDS_MAX - (not `pub`).
+WARN: Skip shlosilo::NODES_MAX - (not `pub`).
+WARN: Skip shlosilo::DEPTH_MAX - (not `pub`).
+WARN: Skip shlosilo::NAME_BYTES - (not `pub`).
+WARN: Skip shlosilo::ARENA_BYTES - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::TAG_OBJECT - (not `pub`).
+WARN: Skip shlosilo::TAG_ARRAY - (not `pub`).
+WARN: Skip shlosilo::TAG_STRING - (not `pub`).
+WARN: Skip shlosilo::TAG_NUMBER - (not `pub`).
+WARN: Skip shlosilo::TAG_TRUE - (not `pub`).
+WARN: Skip shlosilo::TAG_FALSE - (not `pub`).
+WARN: Skip shlosilo::TAG_NULL - (not `pub`).
+WARN: Skip shlosilo::ENCODE_TYPE_MAX - (not `pub`).
+WARN: Skip shlosilo::ENCODE_TYPE_TYPES_MAX - (not `pub`).
+WARN: Skip shlosilo::ENCODE_TYPE_FRAMES - (not `pub`).
+WARN: Skip shlosilo::NO_FIELD - (not `pub`).
+WARN: Skip shlosilo::NODE_HASH_SLOTS - (not `pub`).
+WARN: Skip shlosilo::DOMAIN_SLOTS - (not `pub`).
+WARN: Skip shlosilo::WS_ALIGN - (not `pub`).
+WARN: Skip shlosilo::WS_NODES_OFF - (not `pub`).
+WARN: Skip shlosilo::WS_NODES_BYTES - (not `pub`).
+WARN: Skip shlosilo::WS_TYPES_OFF - (not `pub`).
+WARN: Skip shlosilo::WS_TYPES_BYTES - (not `pub`).
+WARN: Skip shlosilo::WS_FIELDS_OFF - (not `pub`).
+WARN: Skip shlosilo::WS_FIELDS_BYTES - (not `pub`).
+WARN: Skip shlosilo::WS_ARENA_OFF - (not `pub`).
+WARN: Skip shlosilo::WS_REGIONS - (not `pub`).
+WARN: Skip shlosilo::WS_BYTES - (not `pub`).
+WARN: Skip shlosilo::EIP191_PREFIX - (not `pub`).
+WARN: Skip shlosilo::EIP191_PREFIX_MAX - (not `pub`).
+WARN: Skip shlosilo::OUTPUT_EXPORT_MAGIC - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::KEY_IMAGE_EXPORT_MAGIC - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::NONCE_LEN - (not `pub`).
+WARN: Skip shlosilo::SIG_LEN - (not `pub`).
+WARN: Skip shlosilo::PUBKEY_LEN - (not `pub`).
+WARN: Skip shlosilo::XMR_REVIEW_DESTS_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(XMR_REVIEW_DESTS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::XMR_REVIEW_WS_BASE_ALIGN - (not `pub`).
+WARN: Skip shlosilo::SIGNED_TX_PREFIX - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::NONCE_LEN - (not `pub`).
+WARN: Skip shlosilo::SIG_LEN - (not `pub`).
+WARN: Skip shlosilo::EXPORT_CTX_DOMAIN - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::L - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Lit { attrs: [], lit: Lit::Int { token: 0xed } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xd3 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xf5 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x5c } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x1a } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x63 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x12 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x58 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xd6 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x9c } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xf7 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xa2 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xde } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xf9 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0xde } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x14 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x00 } }, Comma, Expr::Lit { attrs: [], lit: Lit::Int { token: 0x10 } }, Comma] })
+WARN: Skip shlosilo::PREFIX_INPUTS_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(XMR_INPUTS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::EMPTY - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(heapless), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(Vec), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(new), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::MASK_GUARD_CAP - (not `pub`).
+WARN: Skip shlosilo::MAX_INPUTS_TRACKED - (not `pub`).
+WARN: Skip shlosilo::CLSAG_WIRE_MAX - (not `pub`).
+WARN: Skip shlosilo::XMR_SIGN_OUTPUTS_MAX - (not `pub`).
+WARN: Skip shlosilo::UNSIGNED_TX_PREFIX - (Unsupported type: Type::Slice { bracket_token: Bracket, elem: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(u8), arguments: PathArguments::None }] } } })
+WARN: Skip shlosilo::MAGIC_LEN - (not `pub`).
+WARN: Skip shlosilo::SIG_LEN - (not `pub`).
+WARN: Skip shlosilo::NONCE_LEN - (not `pub`).
+WARN: Skip shlosilo::UNSIGNED_TXSET_MAX_PLAIN_LEN - (not `pub`).
+WARN: Skip shlosilo::MIN_TX_CONSTRUCTION_DATA_WIRE - (not `pub`).
+WARN: Skip shlosilo::SCALAR_LEN - (not `pub`).
+WARN: Skip shlosilo::COMPRESSED_POINT_LEN - (not `pub`).
+WARN: Skip shlosilo::SCALAR_LEN - (not `pub`).
+WARN: Skip shlosilo::COMPRESSED_POINT_LEN - (not `pub`).
+WARN: Skip shlosilo::BITCOIN_SEED - (not `pub`).
+WARN: Skip shlosilo::SCALAR_LEN - (not `pub`).
+WARN: Skip shlosilo::COMPRESSED_POINT_LEN - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::CLOCK_FN - (not `no_mangle`).
+WARN: Skip shlosilo::ENABLED - (not `no_mangle`).
+WARN: Skip shlosilo::LAST_MS - (not `no_mangle`).
+WARN: Skip shlosilo::STAGE_MS - (not `no_mangle`).
+WARN: Skip shlosilo::TICK - (not `no_mangle`).
+WARN: Skipping shlosilo::test_clock - (not `no_mangle`, and has no `export_name` attribute)
+WARN: Skip shlosilo::BASE58_ALPHABET - (not `pub`).
+WARN: Skip shlosilo::BASE64_STD_TABLE - (not `pub`).
+WARN: Skip shlosilo::BECH32_CHARSET - (not `pub`).
+WARN: Skip shlosilo::BECH32_CONST - (not `pub`).
+WARN: Skip shlosilo::BECH32M_CONST - (not `pub`).
+WARN: Skip shlosilo::WORDS - (not `pub`).
+WARN: Skip shlosilo::MINIMALS - (not `pub`).
+WARN: Skip shlosilo::MINIMAL_LOOKUP - (not `no_mangle`).
+WARN: Skip shlosilo::MAX_DEPTH - (not `pub`).
+WARN: Skip shlosilo::MAX_NODES - (not `pub`).
+WARN: Skip shlosilo::PART_DATA_MAX - (not `pub`).
+WARN: Skip shlosilo::ZEROES - (not `no_mangle`).
+WARN: Skip shlosilo::MAX_INBOUND_SEQUENCE_COUNT - (not `pub`).
+WARN: Skip shlosilo::MAX_TOTAL_FRAMES - (not `pub`).
+WARN: Skip shlosilo::MAX_XOR_WORK_BYTES - (not `pub`).
+WARN: Skip shlosilo::IDXKEY_WORDS - (not `pub`).
+WARN: Skip shlosilo::FRAGMENT_MAX - (not `pub`).
+WARN: Skip shlosilo::H0 - (not `pub`).
+WARN: Skip shlosilo::K2 - (not `pub`).
+WARN: Skip shlosilo::BIP39_WORDLIST - (not `no_mangle`).
+WARN: Skip shlosilo::SHA512_BLOCK_LEN - (not `pub`).
+WARN: Skip shlosilo::MAX_SALT_LEN - (not `pub`).
+WARN: Skip shlosilo::SHA512_OUTPUT_LEN - (not `pub`).
+WARN: Skip shlosilo::MAX_PLATE_WORDS - (not `pub`).
+WARN: Skip shlosilo::PASSPHRASE_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::ROLLS_MAX_COUNT - (not `pub`).
+WARN: Skip shlosilo::EXPORT_OUTPUT_BUF_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::MNEMONIC_BUF_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::PATH_ELEMS_MAX - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::REVIEW_WS_ARENA - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(PSBT_ARENA_BYTES), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::REVIEW_WS_RECS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(PSBT_RECS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::REVIEW_WS_EIP712 - (not `pub`).
+WARN: Skip shlosilo::REVIEW_WS_EIP712_DISPLAY - (not `pub`).
+WARN: Skip shlosilo::REVIEW_LINES_BUF - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(REVIEW_LINES_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::FRAME_BUF_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::PHASE - (not `no_mangle`).
+WARN: Skip shlosilo::NO_HOOK - (not `pub`).
+WARN: Skip shlosilo::HOOK - (not `no_mangle`).
+WARN: Skip shlosilo::NO_HOOK - (not `pub`).
+WARN: Skip shlosilo::LOAD_FPTR - (not `no_mangle`).
+WARN: Skip shlosilo::STORE_FPTR - (not `no_mangle`).
+WARN: Skip shlosilo::MAGIC - (not `pub`).
+WARN: Skip shlosilo::BUSY_FLAG - (not `pub`).
+WARN: Skip shlosilo::HEADER_SIZE - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::TYPE_TAG_MAX - (not `pub`).
+WARN: Skip shlosilo::REQUIREMENT_NONE - (not `pub`).
+WARN: Skip shlosilo::REQUIREMENT_ONCE - (not `pub`).
+WARN: Skip shlosilo::TYPE_NAME_MAX - (not `pub`).
+WARN: Skip shlosilo::SHLOSILO_VERSION_STRING - (Unsupported expression. Expr::Macro { attrs: [], mac: Macro { path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(concat), arguments: PathArguments::None }] }, bang_token: Not, delimiter: MacroDelimiter::Paren(Paren), tokens: TokenStream [Literal { lit: "v0.5.0-poc4+" }, Punct { char: ',', spacing: Alone }, Ident { sym: env }, Punct { char: '!', spacing: Alone }, Group { delimiter: Parenthesis, stream: TokenStream [Literal { lit: "SHLOSILO_BUILD_GIT" }] }, Punct { char: ',', spacing: Alone }, Literal { lit: "\0" }] } })
+WARN: Skip shlosilo::SHLOSILO_CABI_VERSION_STRING - (Unsupported literal expression. Lit::Str { token: "v0.10.0\0" })
+WARN: Skip shlosilo::PAYLOAD_MAX - (not `pub`).
+WARN: Skip shlosilo::CLOCK_FN - (not `no_mangle`).
+WARN: Skip shlosilo::ACC - (not `no_mangle`).
+WARN: Skip shlosilo::SIGN_WS_BP_CHUNK_MAX - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(SIGN_WS_BP_CHUNK_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_BP_CHUNK_TERMS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(SIGN_BP_CHUNK_TERMS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_SCRATCH_BYTES - (Unsupported expression. Expr::Block { attrs: [], label: None, block: Block { brace_token: Brace, stmts: [Stmt::Item(Item::Fn { attrs: [], vis: Visibility::Inherited, sig: Signature { constness: Some(Const), asyncness: None, unsafety: None, abi: None, fn_token: Fn, ident: Ident(straus_scratch_bytes), generics: Generics { lt_token: None, params: [], gt_token: None, where_clause: None }, paren_token: Paren, inputs: [FnArg::Typed(PatType { attrs: [], pat: Pat::Ident { attrs: [], by_ref: None, mutability: None, ident: Ident(terms), subpat: None }, colon_token: Colon, ty: Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(usize), arguments: PathArguments::None }] } } })], variadic: None, output: ReturnType::Type(RArrow, Type::Path { qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(usize), arguments: PathArguments::None }] } }) }, block: Block { brace_token: Brace, stmts: [Stmt::Expr(Expr::Binary { attrs: [], left: Expr::Binary { attrs: [], left: Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(terms), arguments: PathArguments::None }] } }, op: BinOp::Mul(Star), right: Expr::Paren { attrs: [], paren_token: Paren, expr: Expr::Binary { attrs: [], left: Expr::Lit { attrs: [], lit: Lit::Int { token: 16 } }, op: BinOp::Mul(Star), right: Expr::Lit { attrs: [], lit: Lit::Int { token: 160 } } } } }, op: BinOp::Add(Plus), right: Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(terms), arguments: PathArguments::None }] } }, op: BinOp::Mul(Star), right: Expr::Lit { attrs: [], lit: Lit::Int { token: 256 } } } }, op: BinOp::Add(Plus), right: Expr::Lit { attrs: [], lit: Lit::Int { token: 64 } } }, None)] } }), Stmt::Expr(Expr::Call { attrs: [], func: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(straus_scratch_bytes), arguments: PathArguments::None }] } }, paren_token: Paren, args: [Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_BP_CHUNK_TERMS), arguments: PathArguments::None }] } }] }, None)] } })
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::SIGN_WS_BP_OVERLAY_BYTES - (Unsupported expression. Expr::If { attrs: [], if_token: If, cond: Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_CN_SCRATCH), arguments: PathArguments::None }] } }, op: BinOp::Gt(Gt), right: Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_BP_STRAUS_BYTES), arguments: PathArguments::None }] } }, op: BinOp::Add(Plus), right: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_BP_WIP_BYTES), arguments: PathArguments::None }] } } } }, then_branch: Block { brace_token: Brace, stmts: [Stmt::Expr(Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_CN_SCRATCH), arguments: PathArguments::None }] } }, None)] }, else_branch: Some((Else, Expr::Block { attrs: [], label: None, block: Block { brace_token: Brace, stmts: [Stmt::Expr(Expr::Binary { attrs: [], left: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_BP_STRAUS_BYTES), arguments: PathArguments::None }] } }, op: BinOp::Add(Plus), right: Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(SIGN_WS_BP_WIP_BYTES), arguments: PathArguments::None }] } } }, None)] } })) })
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::SIGN_WS_PSBT_ARENA - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(PSBT_ARENA_BYTES), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_WS_PSBT_RECS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(PSBT_RECS_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_WS_PLAIN - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_PAYLOAD_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_WS_TRANSFERS - (not `pub`).
+WARN: Skip shlosilo::UR_WS_BUFFER_SLOTS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_WS_BUFFER_SLOTS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::UR_WS_DECODED_SLOTS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_WS_DECODED_SLOTS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::UR_WS_QUEUE_SLOTS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_WS_QUEUE_SLOTS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::UR_WS_RECEIVED_SLOTS - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_WS_RECEIVED_SLOTS), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::SIGN_OUTPUT_BUF_MAX_LEN - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(SIGN_OUTPUT_BYTES), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::ALL - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UrCryptoAccount), arguments: PathArguments::None }] } }, Comma, Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(BitcoinXpubUri), arguments: PathArguments::None }] } }, Comma, Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UrCryptoHdKey), arguments: PathArguments::None }] } }, Comma, Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(MoneroViewOnlyJsonUnlabelled), arguments: PathArguments::None }] } }, Comma, Expr::Path { attrs: [], qself: None, path: Path { leading_colon: None, segments: [PathSegment { ident: Ident(ExportFormat), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(MoneroViewOnlyJsonLabelled), arguments: PathArguments::None }] } }, Comma] })
+WARN: Skip shlosilo::TAG_CRYPTO_HDKEY - (not `pub`).
+WARN: Skip shlosilo::MASTER_FINGERPRINT - (not `pub`).
+WARN: Skip shlosilo::OUTPUT_DESCRIPTORS - (not `pub`).
+WARN: Skip shlosilo::ACCOUNT_BUF - (not `pub`).
+WARN: Skip shlosilo::KEY_DATA - (not `pub`).
+WARN: Skip shlosilo::CHAIN_CODE - (not `pub`).
+WARN: Skip shlosilo::USE_INFO - (not `pub`).
+WARN: Skip shlosilo::ORIGIN - (not `pub`).
+WARN: Skip shlosilo::CHILDREN - (not `pub`).
+WARN: Skip shlosilo::PARENT_FINGERPRINT - (not `pub`).
+WARN: Skip shlosilo::NAME - (not `pub`).
+WARN: Skip shlosilo::NOTE - (not `pub`).
+WARN: Skip shlosilo::KEYPATH_COMPONENTS - (not `pub`).
+WARN: Skip shlosilo::KEYPATH_SOURCE_FINGERPRINT - (not `pub`).
+WARN: Skip shlosilo::KEYPATH_DEPTH - (not `pub`).
+WARN: Skip shlosilo::TAG_CRYPTO_KEYPATH - (not `pub`).
+WARN: Skip shlosilo::TAG_CRYPTO_COIN_INFO - (not `pub`).
+WARN: Skip shlosilo::COIN_INFO_COIN - (not `pub`).
+WARN: Skip shlosilo::COIN_INFO_NETWORK - (not `pub`).
+WARN: Skip shlosilo::NETWORK_MAINNET - (not `pub`).
+WARN: Skip shlosilo::NETWORK_TESTNET - (not `pub`).
+WARN: Skip shlosilo::TAG_CRYPTO_KEYPATH - (not `pub`).
+WARN: Skip shlosilo::TAG_UUID - (not `pub`).
+WARN: Skip shlosilo::REQUEST_ID_LEN - (not `pub`).
+WARN: Skip shlosilo::KEY_REQUEST_ID - (not `pub`).
+WARN: Skip shlosilo::KEY_ORIGIN - (not `pub`).
+WARN: Skip shlosilo::RS_LEN - (not `pub`).
+WARN: Skip shlosilo::KEY_REQUEST_ID - (not `pub`).
+WARN: Skip shlosilo::KEY_SIGNATURE - (not `pub`).
+WARN: Skip shlosilo::KEY_ORIGIN - (not `pub`).
+WARN: Skip shlosilo::TAG_UUID - (not `pub`).
+WARN: Skip shlosilo::REQUEST_ID_LEN - (not `pub`).
+WARN: Skip shlosilo::UNKNOWN - (Unsupported literal expression. Lit::Str { token: "unknown code" })
+WARN: Skip shlosilo::RULES - (not `pub`).
+WARN: Skip shlosilo::ALL_PHRASES - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Lit { attrs: [], lit: Lit::Str { token: "unknown code" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "sign request: xmr" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "sign request: btc" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "sign request: eth" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "signed: xmr" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "pairing: outputs" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "pairing: key images" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "no batch signing" } }, Comma] })
+WARN: Skip shlosilo::ALL_REPLY_TYPES - (Unsupported expression. Expr::Array { attrs: [], bracket_token: Bracket, elems: [Expr::Lit { attrs: [], lit: Lit::Str { token: "xmr-keyimage" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "xmr-txsigned" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "eth-signature" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "psbt" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "crypto-psbt" } }, Comma, Expr::Lit { attrs: [], lit: Lit::Str { token: "bytes" } }, Comma] })
+WARN: Skip shlosilo::UR_WIRE_MAX_LEN - (not `pub`).
+WARN: Skip shlosilo::MULTIPART_PAYLOAD_MAX_LEN - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_PAYLOAD_MAX), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::MAX_SEQUENCE_NUMBER - (not `pub`).
+WARN: Skip shlosilo::_ - (not `pub`).
+WARN: Skip shlosilo::DEFAULT_FRAGMENT_LEN - (Unsupported path expression. Path { leading_colon: None, segments: [PathSegment { ident: Ident(crate), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(limits), arguments: PathArguments::None }, PathSep, PathSegment { ident: Ident(UR_ENCODE_FRAGMENT_LEN), arguments: PathArguments::None }] })
+WARN: Skip shlosilo::PART_CBOR_SCRATCH_MAX - (not `pub`).
+WARN: Cannot find a mangling for generic path GenericPath { path: Path { name: "Hmac" }, export_name: "Hmac", generics: [Type(Path(GenericPath { path: Path { name: "Sha512" }, export_name: "Sha512", generics: [], ctype: None }))], ctype: None }. This usually means that a type referenced by this generic was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Can't find UrMultipartEncoder. This usually means that this type was incompatible or not found.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-base58-monero"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "tx-phase-timing-ffi"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-ed25519"` in cbindgen config.
+WARN: Missing `[defines]` entry for `feature = "prim-base58-monero"` in cbindgen config.
+wallet KI record header OK (C initializer and layout)
+header OK (tracked == cbindgen regen)
+    header OK (tracked == regen)
+~/works/shlosilo-poc4-xmr-ownership-o1/flux/forgebox/build ~/works/shlosilo-poc4-xmr-ownership-o1/flux/forgebox
+-- XMR review network: 90
+-- shlosilo: integrating libshlosilo.a from /home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/forgebox/shlosilo
+-- key supply: staticlib SE face = TRUE, source set SE = ON
+-- chain axis: declaring SHLOSILO_CHAIN_BTC
+-- chain axis: declaring SHLOSILO_CHAIN_ETH
+-- chain axis: declaring SHLOSILO_CHAIN_XMR
+-- chain axis: staticlib XMR face = TRUE, xmr declared = yes
+CMake Warning at CMakeLists.txt:379 (message):
+  firmware identity is dirty; git saw: ??
+  docs/superpowers/evidence/2026-12-20-xmr-retained-subaddress-task4/; ??
+  flux/keysource/tests/probe_final_sizes.rs
+
+
+-- forgebox firmware identity: 4a4fbc1-dirty
+CMake Warning (dev) at CMakeLists.txt:441 (add_custom_command):
+  COMMENT requires exactly one argument, but multiple values or COMMENT
+  keywords have been given.
+
+  Policy CMP0175 is not set: add_custom_command() rejects invalid arguments.
+  Run "cmake --help-policy CMP0175" for policy details.  Use the cmake_policy
+  command to set the policy and suppress this warning.
+This warning is for project developers.  Use -Wno-dev to suppress it.
+
+-- Configuring done (0.1s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/forgebox/build
+[  1%] Building C object CMakeFiles/mh1903.elf.dir/src/tasks/product_task.c.obj
+[  1%] Building C object CMakeFiles/mh1903.elf.dir/src/ui/shlosilo_ui.c.obj
+In file included from ../src/tasks/product_task.c:43:
+../shlosilo/shlosilo_limits.h:1:38: warning: "/*" within comment [-Wcomment]
+    1 | /* @generated by build.rs from limits/*.toml - do not edit.
+In file included from ../src/diag/crash_blackbox.h:49,
+                 from ../src/tasks/product_task.c:44:
+../src/diag/crash_record.h:42:9: warning: "CRASH_PHASE_PAIR_LOOP" redefined
+   42 | #define CRASH_PHASE_PAIR_LOOP    3u
+      |         ^~~~~~~~~~~~~~~~~~~~~
+In file included from ../src/tasks/product_task.c:39:
+../shlosilo/shlosilo.h:537:9: note: this is the location of the previous definition
+  537 | #define CRASH_PHASE_PAIR_LOOP 3
+      |         ^~~~~~~~~~~~~~~~~~~~~
+../src/diag/crash_record.h:44:9: warning: "CRASH_PHASE_DECRYPT_IN" redefined
+   44 | #define CRASH_PHASE_DECRYPT_IN   5u
+      |         ^~~~~~~~~~~~~~~~~~~~~~
+../shlosilo/shlosilo.h:543:9: note: this is the location of the previous definition
+  543 | #define CRASH_PHASE_DECRYPT_IN 5
+      |         ^~~~~~~~~~~~~~~~~~~~~~
+../src/diag/crash_record.h:45:9: warning: "CRASH_PHASE_SIG_VERIFY" redefined
+   45 | #define CRASH_PHASE_SIG_VERIFY   6u
+      |         ^~~~~~~~~~~~~~~~~~~~~~
+../shlosilo/shlosilo.h:545:9: note: this is the location of the previous definition
+  545 | #define CRASH_PHASE_SIG_VERIFY 6
+      |         ^~~~~~~~~~~~~~~~~~~~~~
+../src/diag/crash_record.h:46:9: warning: "CRASH_PHASE_CN_DONE" redefined
+   46 | #define CRASH_PHASE_CN_DONE      7u
+      |         ^~~~~~~~~~~~~~~~~~~
+../shlosilo/shlosilo.h:549:9: note: this is the location of the previous definition
+  549 | #define CRASH_PHASE_CN_DONE 7
+      |         ^~~~~~~~~~~~~~~~~~~
+../src/diag/crash_record.h:47:9: warning: "CRASH_PHASE_OWNERSHIP" redefined
+   47 | #define CRASH_PHASE_OWNERSHIP    8u
+      |         ^~~~~~~~~~~~~~~~~~~~~
+../shlosilo/shlosilo.h:551:9: note: this is the location of the previous definition
+  551 | #define CRASH_PHASE_OWNERSHIP 8
+      |         ^~~~~~~~~~~~~~~~~~~~~
+../src/diag/crash_record.h:48:9: warning: "CRASH_PHASE_PARSED" redefined
+   48 | #define CRASH_PHASE_PARSED       9u
+      |         ^~~~~~~~~~~~~~~~~~
+../shlosilo/shlosilo.h:553:9: note: this is the location of the previous definition
+  553 | #define CRASH_PHASE_PARSED 9
+      |         ^~~~~~~~~~~~~~~~~~
+../src/diag/crash_record.h:49:9: warning: "CRASH_PHASE_SIG_OK" redefined
+   49 | #define CRASH_PHASE_SIG_OK       10u
+      |         ^~~~~~~~~~~~~~~~~~
+../shlosilo/shlosilo.h:547:9: note: this is the location of the previous definition
+  547 | #define CRASH_PHASE_SIG_OK 10
+      |         ^~~~~~~~~~~~~~~~~~
+../src/diag/crash_record.h:51:9: warning: "CRASH_PHASE_NONE" redefined
+   51 | #define CRASH_PHASE_NONE         0xFFu
+      |         ^~~~~~~~~~~~~~~~
+../shlosilo/shlosilo.h:532:9: note: this is the location of the previous definition
+  532 | #define CRASH_PHASE_NONE 255
+      |         ^~~~~~~~~~~~~~~~
+../src/tasks/product_task.c: In function 'scan_ur_hit':
+../src/tasks/product_task.c:3049:14: warning: unused variable 'l2' [-Wunused-variable]
+ 3049 |         char l2[48];
+      |              ^~
+../src/tasks/product_task.c: In function 'scan_step':
+../src/tasks/product_task.c:3302:27: warning: variable 'dec' set but not used [-Wunused-but-set-variable]
+ 3302 |     uint32_t cam, vR, vW, dec;
+      |                           ^~~
+../src/tasks/product_task.c:3302:23: warning: variable 'vW' set but not used [-Wunused-but-set-variable]
+ 3302 |     uint32_t cam, vR, vW, dec;
+      |                       ^~
+../src/tasks/product_task.c:3302:19: warning: variable 'vR' set but not used [-Wunused-but-set-variable]
+ 3302 |     uint32_t cam, vR, vW, dec;
+      |                   ^~
+../src/tasks/product_task.c:3302:14: warning: variable 'cam' set but not used [-Wunused-but-set-variable]
+ 3302 |     uint32_t cam, vR, vW, dec;
+      |              ^~~
+../src/tasks/product_task.c:3301:26: warning: unused variable 'l3' [-Wunused-variable]
+ 3301 |     char l1[40], l2[40], l3[40];
+      |                          ^~
+../src/tasks/product_task.c:3301:18: warning: unused variable 'l2' [-Wunused-variable]
+ 3301 |     char l1[40], l2[40], l3[40];
+      |                  ^~
+../src/tasks/product_task.c:3301:10: warning: unused variable 'l1' [-Wunused-variable]
+ 3301 |     char l1[40], l2[40], l3[40];
+      |          ^~
+../src/tasks/product_task.c: In function 'export_show':
+../src/tasks/product_task.c:3529:58: warning: passing argument 11 of 'shlosilo_export_format_payload_ffi' from incompatible pointer type [-Wincompatible-pointer-types]
+ 3529 |                                                buf, cap, &actual);
+      |                                                          ^~~~~~~
+      |                                                          |
+      |                                                          uint32_t * {aka long unsigned int *}
+../shlosilo/shlosilo.h:2019:54: note: expected 'unsigned int *' but argument is of type 'uint32_t *' {aka 'long unsigned int *'}
+ 2019 |                                        unsigned int *actual_len);
+      |                                        ~~~~~~~~~~~~~~^~~~~~~~~~
+../src/tasks/product_task.c:3563:54: warning: passing argument 11 of 'shlosilo_export_format_session_ffi' from incompatible pointer type [-Wincompatible-pointer-types]
+ 3563 |                                            buf, cap, &actual);
+      |                                                      ^~~~~~~
+      |                                                      |
+      |                                                      uint32_t * {aka long unsigned int *}
+../shlosilo/shlosilo.h:2048:54: note: expected 'unsigned int *' but argument is of type 'uint32_t *' {aka 'long unsigned int *'}
+ 2048 |                                        unsigned int *actual_len);
+      |                                        ~~~~~~~~~~~~~~^~~~~~~~~~
+[  2%] Linking C executable mh1903.elf
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-closer.o): in function `_close_r':
+(.text._close_r+0xc): warning: _close is not implemented and will always fail
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-closer.o): note: the message above does not take linker garbage collection into account
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-fstatr.o): in function `_fstat_r':
+(.text._fstat_r+0xe): warning: _fstat is not implemented and will always fail
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-fstatr.o): note: the message above does not take linker garbage collection into account
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-signalr.o): in function `_getpid_r':
+(.text._getpid_r+0x0): warning: _getpid is not implemented and will always fail
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-signalr.o): note: the message above does not take linker garbage collection into account
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-isattyr.o): in function `_isatty_r':
+(.text._isatty_r+0xc): warning: _isatty is not implemented and will always fail
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-isattyr.o): note: the message above does not take linker garbage collection into account
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-signalr.o): in function `_kill_r':
+(.text._kill_r+0xe): warning: _kill is not implemented and will always fail
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-signalr.o): note: the message above does not take linker garbage collection into account
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-lseekr.o): in function `_lseek_r':
+(.text._lseek_r+0x10): warning: _lseek is not implemented and will always fail
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-lseekr.o): note: the message above does not take linker garbage collection into account
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-readr.o): in function `_read_r':
+(.text._read_r+0x10): warning: _read is not implemented and will always fail
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: /home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/lib/thumb/v7e-m+fp/hard/libg_nano.a(libc_a-readr.o): note: the message above does not take linker garbage collection into account
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: warning: _exit.o: missing .note.GNU-stack section implies executable stack
+/home/komo/.local/toolchains/gnu-arm/bin/../lib/gcc/arm-none-eabi/14.2.1/../../../../arm-none-eabi/bin/ld: NOTE: This behaviour is deprecated and will be removed in a future version of the linker
+Building mh1903.bin and mh1903.hex; Invoking: Cross ARM GNU Print Size
+   text	   data	    bss	    dec	    hex	filename
+1364448	  38192	 914352	2316992	 235ac0	mh1903.elf
+      0	1402640	      0	1402640	 156710	mh1903.hex
+[100%] Built target mh1903.elf
+len =  12
+~/works/shlosilo-poc4-xmr-ownership-o1/flux/forgebox
+    identity: rust='4a4fbc1-dirty' c='4a4fbc1-dirty' (HEAD 4a4fbc1)

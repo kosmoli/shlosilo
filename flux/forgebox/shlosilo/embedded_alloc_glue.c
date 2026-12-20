@@ -141,7 +141,7 @@ unsigned int shlosilo_sram_pool_block_count(void)
 }
 
 /* Product-line SRAM window handoff (2026-09-18). The QR decode pool
- * (0x20086000..0x200EC800, see product_task.c) overlaps this pool's NOLOAD
+ * (0x20084000..0x200EA800, see product_task.c) overlaps this pool's NOLOAD
  * section; the window is time-shared - the scanner and the Rust allocator
  * never use it at the same moment (single task, exclusive UI flows).
  * shlosilo_sram_pool_reset() drops this allocator's bookkeeping after the

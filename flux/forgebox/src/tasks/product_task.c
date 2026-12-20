@@ -913,11 +913,11 @@ static void seed_plate_wipe(void)
  * shlosilo_keysource_se_ws_len() bytes - one shared layout, Task 8): caller-
  * pinned static storage - BSS-zeroed at boot (the REQUIRED initial state),
  * stable address for the self-referential handle (shlosilo.h contract).
- * Sized generously at compile time and checked against the runtime query
- * before first use (contract 3: the query is the single layout source).
+ * The 32-bit query is 171 bytes after cache retirement; 256 leaves 85 bytes
+ * of alignment/headroom. The runtime query remains the authoritative check.
  * Shared by the QR plate flow and the SE unlock flow: one live session per
  * workspace (an open on a busy workspace answers -23). */
-#define KEY_WS_MAX             12288
+#define KEY_WS_MAX             256
 static uint8_t g_key_ws[KEY_WS_MAX];
 
 /* ---- Phase 4 acceptance ②: wallet staging ('key new' / 'key plate') ----
@@ -3206,7 +3206,7 @@ static void scan_ur_hit(const char *text)
  *
  * Set to 0 to fall back to the PSRAM pool (A/B switch). */
 #define QR_POOL_IN_SRAM     1
-#define QR_POOL_SRAM_ADDR   0x20086000u   /* after .bss, ends 0x200EC800 < data_parser */
+#define QR_POOL_SRAM_ADDR   0x20084000u   /* after .bss, ends 0x200EA800 < data_parser */
 
 static void scan_enter(void)
 {

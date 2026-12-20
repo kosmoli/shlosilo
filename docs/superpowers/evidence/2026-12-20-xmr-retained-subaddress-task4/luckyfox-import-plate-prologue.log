@@ -1,0 +1,9 @@
+
+target/armv7-unknown-linux-musleabihf/release/shlosilo-flux-luckyfox:	file format elf32-littlearm
+
+Disassembly of section .text:
+
+000c346c <_RNvNtCsdDiHP9Ae1cp_22shlosilo_flux_luckyfox7product12import_plate>:
+   c346c: e92d47f0     	push	{r4, r5, r6, r7, r8, r9, r10, lr}
+   c3470: e24ddf4e     	sub	sp, sp, #312
+000c346c 000002b8 t shlosilo_flux_luckyfox::product::import_plate

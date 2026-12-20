@@ -1,5 +1,7 @@
 # XMR subaddress cache implementation plan
 
+> **Historical:** Superseded by `2026-12-20-xmr-retained-subaddress-indices.md`. The production cache and all key-open construction were retired in `4a4fbc15`; do not execute this plan.
+
 > **For Hermes:** Execute task-by-task with TDD. Crypto/security-sensitive implementation stays in the parent agent; only mechanical fixture/doc work may be delegated.
 
 **Goal:** Remove the 31 s indexed subaddress scan from the signing window without changing wallet2 ownership semantics, and emit true Monero key images.

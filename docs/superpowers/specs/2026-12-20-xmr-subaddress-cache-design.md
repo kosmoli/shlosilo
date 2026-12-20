@@ -1,7 +1,7 @@
 # XMR subaddress ownership cache and true key-image repair
 
 **Date:** 2026-12-20  
-**Status:** Implemented; R1–R14 and final dual-review remediation targeted evidence complete; final 55/55 gate batch green; clean firmware build and same-firmware A/B pending
+**Status:** Superseded by `2026-12-20-xmr-retained-subaddress-indices-design.md`; the production full-window cache was retired in `4a4fbc15`. Retained as historical design/evidence only.
 **Supersedes:** the uncommitted `AllOutputs` prototype; the frozen I12 positional contract remains `WalletIndexedFull + Wallet2Owned`.
 
 ## Problem

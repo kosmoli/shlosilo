@@ -1,7 +1,7 @@
-//! Source guards for ForgeBox key-open cache builds.
+//! Source guards for ForgeBox key-open workspace sizing and watchdog coverage.
 //!
-//! Cache construction is deliberately performed during key import/unlock, but
-//! those operations take long enough to need the same watchdog feed as signing.
+//! The workspace is checked against the runtime query before every open; the
+//! long key-derivation/signing window keeps the same watchdog feed as signing.
 
 use std::fs;
 
@@ -89,7 +89,7 @@ fn key_open_call_positions(code: &str) -> Vec<usize> {
 }
 
 #[test]
-fn forgebox_key_workspace_has_room_for_the_session_cache() {
+fn forgebox_key_workspace_matches_measured_budget() {
     let source = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/flux/forgebox/src/tasks/product_task.c"
@@ -105,9 +105,9 @@ fn forgebox_key_workspace_has_room_for_the_session_cache() {
                 .and_then(|value| value.parse::<usize>().ok())
         })
         .expect("KEY_WS_MAX numeric definition");
-    assert!(
-        define >= 11_047,
-        "KEY_WS_MAX must hold the 10,854-byte cache plus keysource overhead; got {define}"
+    assert_eq!(
+        define, 256,
+        "KEY_WS_MAX must match the post-cache 256-byte budget (target query 171); got {define}"
     );
 }
 

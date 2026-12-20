@@ -16,7 +16,7 @@ ur_ws_queue_slots = 256  # UR fountain cascade-queue slots
 ur_ws_received_slots = 4096  # UR received-sequence slots (fountain sequence space)
 ur_payload_max = 61440  # Inbound UR payload bytes (keep <= slots x max sender fragment)
 sign_ws_bp_chunk_max = 36  # BP+ multiexp chunk terms ceiling (runtime knob clamps to this)
-sign_bp_chunk_terms = 8  # BP+ multiexp chunk terms this carrier asks for (per-call value on the straus scratch; <= sign_ws_bp_chunk_max). Tables now live in the carrier's internal SRAM (product_task.c g_bp_scratch). Historical tier selection: storage_bytes(8) = 8*(16*160) + 8*256 + 64 = 22,592 B; 16 terms = 45,120 B overlapped the then-current QR decode pool at 0x20084000 and the scan-page guard refused to start the camera. The pool has since moved to 0x20086000; no new maximum-tier measurement is claimed here.
+sign_bp_chunk_terms = 8  # BP+ multiexp chunk terms this carrier asks for (per-call value on the straus scratch; <= sign_ws_bp_chunk_max). Tables now live in the carrier's internal SRAM (product_task.c g_bp_scratch). Historical tier selection: storage_bytes(8) = 8*(16*160) + 8*256 + 64 = 22,592 B; 16 terms = 45,120 B overlapped the then-current QR decode pool at 0x20084000 and the scan-page guard refused to start the camera. The cache-era workspace temporarily moved the pool to 0x20086000; retained-index retirement shrank KEY_WS_MAX to 256 and the final candidate restores 0x20084000 with _ebss=0x200829d4 (5,676 B margin), proven by the final linker map.
 pairing_records_max = 128  # XMR pairing: key-image records per response (mirrors the Rust ceiling)
 c_header = 1  # 1 = also emit the C projection header (only the C-driven carrier needs it)
 psram_budget_bytes = 8384512  # heap the workspaces may use at peak
