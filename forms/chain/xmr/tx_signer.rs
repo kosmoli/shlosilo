@@ -191,7 +191,9 @@ impl Drop for ZeroizingMaskGuard {
 }
 
 use crate::chain::xmr::clsag::{self as clsag_mod};
+#[cfg(test)]
 use crate::chain::xmr::subaddress::hash_to_scalar;
+use crate::chain::xmr::subaddress::hash_to_scalar_zeroizing;
 use crate::chain::xmr::transaction::{
     bytes_to_monerod_scalar, monerod_scalar_to_bytes, TransactionPrefix, TxExtra, TxInput, TxOutput,
 };
@@ -236,8 +238,8 @@ struct OutputDerivation {
     /// previously a plain [u8;32] Copy field copied at construction — pre-construction `?` and source copies were never erased)
     shared_key: crate::types::SecretBytes<32>,
     /// 8Ra (cofactored ECDH shared point) — kept for the claimability
-    /// self-audit (PIN-3, 2026-10-28).
-    eight_ra: [u8; 32],
+    /// self-audit (PIN-3, 2026-10-28) and owned from creation.
+    eight_ra: crate::types::SecretBytes<32>,
     commitment_mask: crate::types::SecretBytes<32>,
     encrypted_amount: [u8; 8],
     stealth_address: [u8; 32],
@@ -264,7 +266,7 @@ pub(crate) fn derive_output_add_key(
     let mut len = 58usize;
     crate::chain::xmr::transaction::monero_encode_varint_at(&mut buf[..], &mut len, index as u64)?;
     Ok(
-        crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(hash_to_scalar(
+        crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(*hash_to_scalar_zeroizing(
             &buf[..len],
         )?),
     )
@@ -288,18 +290,20 @@ fn derive_output(
 ) -> Result<OutputDerivation> {
     // Audit #10 P1-03: whitelisted point multiplication — secrets are never
     // exposed as &Scalar; decompression/multiplication happen internally.
-    let ecdh_bytes = match (dest.is_subaddress, r_i) {
-        (true, Some(ri)) => ri.mul_point(&dest.view_public_key)?,
-        _ => r.mul_point(&dest.view_public_key)?,
+    let ecdh_bytes = if let Some(ri) = r_i {
+        ri.mul_point_secret(&dest.view_public_key)?
+    } else {
+        r.mul_point_secret(&dest.view_public_key)?
     };
-    let ecdh_point: curve25519_dalek::EdwardsPoint = CompressedPoint::from(ecdh_bytes)
-        .decompress()
-        .ok_or_else(err)?
-        .into();
+    let ecdh_point = zeroize::Zeroizing::new(
+        CompressedPoint::from(*ecdh_bytes.expose())
+            .decompress()
+            .ok_or_else(err)?
+            .into(),
+    );
 
     // 8Ra = ecdh · cofactor(8), compressed then || varint(index)
-    let eight_ra_pt = ecdh_point.mul_by_cofactor();
-    let eight_ra = eight_ra_pt.compress().to_bytes();
+    let eight_ra = crate::types::secret_scalar::cofactor_compress(ecdh_point);
 
     // Audit #8 P0-01: temporary buffers go into Zeroizing from creation (avoiding manual cleanup ordering
     // affecting protocol semantics — previously od_data was zeroized before its consumers, so stealth used
@@ -307,7 +311,7 @@ fn derive_output(
     // Z5.3 F-cut: fixed stack staging (byte-identical hash inputs; the Vec
     // capacity-33 staging allocated per output).
     let mut od_data = zeroize::Zeroizing::new([0u8; 48]);
-    od_data[..32].copy_from_slice(&eight_ra);
+    od_data[..32].copy_from_slice(eight_ra.expose());
     let mut od_len = 32usize;
     crate::chain::xmr::transaction::monero_encode_varint_at(
         &mut od_data[..],
@@ -315,13 +319,17 @@ fn derive_output(
         index as u64,
     )?;
 
-    let shared_key = crate::types::SecretBytes::new(hash_to_scalar(&od_data[..od_len])?);
+    let mut hashed = hash_to_scalar_zeroizing(&od_data[..od_len])?;
+    let shared_key = crate::types::SecretBytes::take(&mut hashed);
 
     // mask = Hs("commitment_mask" || shared_key)
     let mut mask_data = zeroize::Zeroizing::new([0u8; 47]);
     mask_data[..15].copy_from_slice(b"commitment_mask");
     mask_data[15..].copy_from_slice(shared_key.expose());
-    let commitment_mask = crate::types::SecretBytes::new(hash_to_scalar(&mask_data[..])?);
+    let commitment_mask = {
+        let mut hashed = hash_to_scalar_zeroizing(&mask_data[..])?;
+        crate::types::SecretBytes::take(&mut hashed)
+    };
 
     // enc amount = amount XOR Hs("amount"||shared_key)[..8] (LE)
     let mut amt_data = zeroize::Zeroizing::new([0u8; 38]);
@@ -330,8 +338,12 @@ fn derive_output(
     let amt_mask = zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&amt_data[..])?);
     let mut mask8 = zeroize::Zeroizing::new([0u8; 8]);
     mask8.copy_from_slice(&amt_mask[..8]);
-    let xor_val = u64::from_le_bytes(*mask8);
-    let encrypted_amount = (dest.amount ^ xor_val).to_le_bytes();
+    let amount_bytes = dest.amount.to_le_bytes();
+    let mut encrypted_amount = zeroize::Zeroizing::new([0u8; 8]);
+    for i in 0..8 {
+        encrypted_amount[i] = amount_bytes[i] ^ mask8[i];
+    }
+    let encrypted_amount = *encrypted_amount;
 
     // stealth = B_dest + Hs(8Ra||varint(idx))·G(monero one-time address)
     // Audit #8 P0-01: Hs(8Ra||o) = shared_key (same hash) — reuse it directly
@@ -348,7 +360,7 @@ fn derive_output(
     // view tag = keccak("view_tag" || 8Ra || varint(o))[0]
     let mut vt_data = zeroize::Zeroizing::new([0u8; 50]);
     vt_data[..8].copy_from_slice(b"view_tag");
-    vt_data[8..40].copy_from_slice(&eight_ra);
+    vt_data[8..40].copy_from_slice(eight_ra.expose());
     let mut vt_len = 40usize;
     crate::chain::xmr::transaction::monero_encode_varint_at(
         &mut vt_data[..],
@@ -382,6 +394,7 @@ fn derive_output(
 /// receive rule — a mis-derived output can no longer leave the device.
 fn verify_claim_identity(
     d: &OutputDerivation,
+    eight_ra: &[u8; 32],
     pos: usize,
     dest: &TxDestinationEntry,
 ) -> Result<()> {
@@ -389,15 +402,16 @@ fn verify_claim_identity(
     let unclaimable = || ShlosiloError::new(ShlosiloErrorKind::OutputUnclaimable);
     // 1) index binding: the shared key must be the receiver's formula at pos
     let mut od = zeroize::Zeroizing::new([0u8; 48]);
-    od[..32].copy_from_slice(&d.eight_ra);
+    od[..32].copy_from_slice(eight_ra);
     let mut od_len = 32usize;
     crate::chain::xmr::transaction::monero_encode_varint_at(&mut od[..], &mut od_len, pos as u64)?;
-    let shared = crate::types::SecretBytes::new(hash_to_scalar(&od[..od_len])?);
+    let mut hashed = hash_to_scalar_zeroizing(&od[..od_len])?;
+    let shared = crate::types::SecretBytes::take(&mut hashed);
     if shared.expose() != d.shared_key.expose() {
         return Err(unclaimable());
     }
     // 2) view-tag binding
-    if derive_view_tag(&d.eight_ra, pos as u64) != d.view_tag {
+    if derive_view_tag(eight_ra, pos as u64) != d.view_tag {
         return Err(unclaimable());
     }
     // 3) claim identity: stealth == dest.spend + shared*G
@@ -413,13 +427,14 @@ fn verify_claim_identity(
 }
 
 /// payment_id_xor = keccak(8Ra || 0x8d)[..8]
-fn payment_id_xor(ecdh_view_times_tx_pub: &[u8; 32]) -> [u8; 8] {
+fn payment_id_xor(ecdh_view_times_tx_pub: &[u8; 32]) -> zeroize::Zeroizing<[u8; 8]> {
     // Z5.3 tail cut: fixed stack staging (the Vec allocated per call).
-    let mut data = [0u8; 33];
+    let mut data = zeroize::Zeroizing::new([0u8; 33]);
     data[..32].copy_from_slice(ecdh_view_times_tx_pub);
     data[32] = 0x8d;
-    let h = crate::encoding::keccak256::hash(&data).unwrap_or([0u8; 32]);
-    let mut out = [0u8; 8];
+    let h =
+        zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&data[..]).unwrap_or([0u8; 32]));
+    let mut out = zeroize::Zeroizing::new([0u8; 8]);
     out.copy_from_slice(&h[..8]);
     out
 }
@@ -610,6 +625,79 @@ pub(crate) fn check_table_lengths(
     Ok(())
 }
 
+/// Public per-output derivation facts shared by the wire signer and the
+/// wallet2 cold-map key-image recomputation. Keeping one planner prevents the
+/// two consumers from drifting on change ECDH or additional-key selection.
+pub(crate) struct OutputDerivationPlan {
+    pub(crate) need_additional_txkeys: bool,
+    pub(crate) change_eight_ra: crate::types::SecretBytes<32>,
+    pub(crate) tx_pub: [u8; 32],
+}
+
+impl OutputDerivationPlan {
+    /// wallet2 uses the per-output secret only for subaddress destinations
+    /// when the additional-key table is active. Standard destinations keep the
+    /// main tx secret even when that table is present.
+    pub(crate) fn uses_per_output_key(&self, dest: &TxDestinationEntry) -> bool {
+        self.need_additional_txkeys && dest.is_subaddress
+    }
+}
+
+/// Mirror wallet2's transaction-key classification and change ECDH exactly.
+pub(crate) fn plan_output_derivations(
+    tx_data: &TxConstructionData,
+    view_sec: &[u8; 32],
+    r_bytes: &zeroize::Zeroizing<[u8; 32]>,
+) -> Result<OutputDerivationPlan> {
+    let r = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(**r_bytes);
+    let is_change_dest = |d: &TxDestinationEntry| {
+        tx_data.change_dts.amount > 0 && same_address(d, &tx_data.change_dts)
+    };
+    let mut num_std = 0usize;
+    let mut num_sub = 0usize;
+    let mut single_dest_sub: Option<[u8; 32]> = None;
+    for (index, destination) in tx_data.splitted_dsts.iter().enumerate() {
+        if is_change_dest(destination) {
+            continue;
+        }
+        if tx_data
+            .splitted_dsts
+            .iter()
+            .take(index)
+            .any(|previous| same_address(previous, destination))
+        {
+            continue;
+        }
+        if destination.is_subaddress {
+            num_sub += 1;
+            single_dest_sub = Some(destination.spend_public_key);
+        } else {
+            num_std += 1;
+        }
+    }
+    let need_additional_txkeys = num_sub > 0 && (num_std > 0 || num_sub > 1);
+    let single_sub_shape = num_std == 0 && num_sub == 1;
+    let tx_pub_point = if single_sub_shape {
+        let sub = single_dest_sub.ok_or_else(err)?;
+        r.mul_point(&sub)?
+    } else {
+        r.mul_basepoint()
+    };
+    let point = crate::types::secret_scalar::SecretScalar::from_slice(view_sec)
+        .mul_point_secret(&tx_pub_point)?;
+    let change_ecdh_pt = zeroize::Zeroizing::new(
+        CompressedPoint::from(*point.expose())
+            .decompress()
+            .ok_or_else(err)?
+            .into(),
+    );
+    Ok(OutputDerivationPlan {
+        need_additional_txkeys,
+        change_eight_ra: crate::types::secret_scalar::cofactor_compress(change_ecdh_pt),
+        tx_pub: tx_pub_point,
+    })
+}
+
 /// Core signing into a caller-workspace slot (Z3.2b). `out` receives the
 /// official monerod wire directly; over-slot raises explicit BufferTooSmall
 /// (RequiredLength), never truncation.
@@ -658,71 +746,35 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     // before any key material is used: economics, output ceiling, curve
     // points, address text/type binding, payment ids and change identity.
     validate_tx_semantics(tx_data)?;
+    // Change is always wallet-owned. External recipients use their own view
+    // secret, so only the change key pair can be validated against ours here;
+    // non-change ownership is filtered by destination_subaddress_index.
+    let main_spend_pub =
+        crate::types::secret_scalar::SecretScalar::from_slice(spend_sec).mul_basepoint();
+    if tx_data.change_dts.amount > 0
+        && !crate::chain::xmr::subaddress::destination_view_matches(
+            &main_spend_pub,
+            view_sec,
+            &tx_data.change_dts,
+        )
+    {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
+    }
     let rct_type = resolve_rct_type(tx_data.rct_config.bp_version)?;
 
-    // r is injected by the caller (§B.5: TxKey purpose subdomain derivation)
-    //
-    // wallet2 `construct_tx_and_get_tx_key` mirror (oracle: cryptonote_tx_utils.cpp):
-    // - classify_addresses skips the change destination and dedups by address;
-    // - need_additional_txkeys = num_sub > 0 && (num_std > 0 || num_sub > 1);
-    // - the tx pubkey tweaks to r·A_s ONLY for the single-subaddress-dest
-    //   shape (num_std == 0 && num_sub == 1); otherwise r·G.
-    // 2026-10-23 fund-loss fix: the old shape tweaked whenever any subaddress
-    // dest existed (keystone divergence) and the additional-key table was
-    // per-subaddress-dest — both broke the stock receiver lookup
-    // (is_out_to_acc_precomp indexes additional[output_index] and requires
-    // table length == vout count).
-    let is_change_dest = |d: &TxDestinationEntry| same_address(d, &tx_data.change_dts);
-    let mut num_std = 0usize;
-    let mut num_sub = 0usize;
-    let mut single_dest_sub: Option<[u8; 32]> = None;
-    for (index, d) in tx_data.splitted_dsts.iter().enumerate() {
-        if is_change_dest(d) {
-            continue;
-        }
-        // wallet2 classifies and deduplicates by the full address. The output
-        // ceiling is 16, so a linear scan avoids another fixed stack table.
-        if tx_data
-            .splitted_dsts
-            .iter()
-            .take(index)
-            .any(|previous| same_address(previous, d))
-        {
-            continue;
-        }
-        if d.is_subaddress {
-            num_sub += 1;
-            single_dest_sub = Some(d.spend_public_key);
-        } else {
-            num_std += 1;
-        }
-    }
-    let need_additional_txkeys = num_sub > 0 && (num_std > 0 || num_sub > 1);
-    let single_sub_shape = num_std == 0 && num_sub == 1;
-    let tx_pub_point = if single_sub_shape {
-        // oracle: R = r·A_s (the single subaddress destination's spend pub)
-        let sub = single_dest_sub.ok_or_else(err)?;
-        r.mul_point(&sub)?
-    } else {
-        r.mul_basepoint()
+    // One planner owns the wallet2 classification and change ECDH rules; the
+    // cold-map KI path in business::sign consumes the same plan.
+    let output_plan = plan_output_derivations(tx_data, view_sec, r_bytes)?;
+    let need_additional_txkeys = output_plan.need_additional_txkeys;
+    let change_eight_ra = &output_plan.change_eight_ra;
+    let tx_pub = output_plan.tx_pub;
+    let is_change_dest = |d: &TxDestinationEntry| {
+        tx_data.change_dts.amount > 0 && same_address(d, &tx_data.change_dts)
     };
-    let tx_pub = tx_pub_point; // mul_point/mul_basepoint already return compressed bytes
 
     #[cfg(feature = "tx-phase-timing-ffi")]
     let mut px2 = PhaseProbe::start(2);
     // ---- 2. per-output derivation (keystone commitments_and_encrypted_amounts) ----
-    // change_dts is "back to self" — ecdh = view_sec · TxPub (is_change_dest branch)
-    // Audit #9 P1-02 + #10 P1-04: v_scalar derives from the long-term view secret — whitelisted point multiplication
-    let change_ecdh_pt = {
-        let v_scalar = crate::types::secret_scalar::SecretScalar::from_slice(view_sec);
-        let pt_bytes = v_scalar.mul_point(&tx_pub_point)?;
-        let decompressed: curve25519_dalek::EdwardsPoint = CompressedPoint::from(pt_bytes)
-            .decompress()
-            .ok_or_else(err)?
-            .into();
-        decompressed
-    };
-    let change_eight_ra = change_ecdh_pt.mul_by_cofactor().compress().to_bytes();
 
     // Z5.3 tail cut: fixed per-output staging (the Vec grew per output; the
     // placeholder owners are overwritten in-loop and zeroized on drop).
@@ -742,7 +794,7 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     let outinfo_placeholder = || OutInfo {
         deriv: OutputDerivation {
             shared_key: crate::types::SecretBytes::new([0u8; 32]),
-            eight_ra: [0u8; 32],
+            eight_ra: crate::types::SecretBytes::zeroed(),
             commitment_mask: crate::types::SecretBytes::new([0u8; 32]),
             encrypted_amount: [0u8; 8],
             stealth_address: [0u8; 32],
@@ -758,7 +810,7 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
             is_subaddress: false,
             is_integrated: false,
         },
-        eight_ra_for_pid: None,
+        change_eight_ra: None,
     };
     let mut outs: [OutInfo; OUTINFO_MAX] = core::array::from_fn(|_| outinfo_placeholder());
     let mut outs_len = 0usize;
@@ -788,30 +840,36 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
             let shared_key = {
                 // Z5.3 final sweep: fixed stack staging (was Vec).
                 let mut od = zeroize::Zeroizing::new([0u8; 48]);
-                od[..32].copy_from_slice(&change_eight_ra);
+                od[..32].copy_from_slice(change_eight_ra.expose());
                 let mut od_len = 32usize;
                 crate::chain::xmr::transaction::monero_encode_varint_at(
                     &mut od[..],
                     &mut od_len,
                     i as u64,
                 )?;
-                crate::types::SecretBytes::new(hash_to_scalar(&od[..od_len])?)
+                let mut hashed = hash_to_scalar_zeroizing(&od[..od_len])?;
+                crate::types::SecretBytes::take(&mut hashed)
             };
             let commitment_mask = {
                 let mut md = zeroize::Zeroizing::new([0u8; 47]);
                 md[..15].copy_from_slice(b"commitment_mask");
                 md[15..].copy_from_slice(shared_key.expose());
-                crate::types::SecretBytes::new(hash_to_scalar(&md[..])?)
+                let mut hashed = hash_to_scalar_zeroizing(&md[..])?;
+                crate::types::SecretBytes::take(&mut hashed)
             };
             let encrypted_amount = {
                 let mut ad = zeroize::Zeroizing::new([0u8; 38]);
                 ad[..6].copy_from_slice(b"amount");
                 ad[6..].copy_from_slice(shared_key.expose());
-                let h = crate::encoding::keccak256::hash(&ad[..])?;
-                let mut m8 = [0u8; 8];
+                let h = zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&ad[..])?);
+                let mut m8 = zeroize::Zeroizing::new([0u8; 8]);
                 m8.copy_from_slice(&h[..8]);
-                let m8 = u64::from_le_bytes(m8);
-                (dest.amount ^ m8).to_le_bytes()
+                let amount_bytes = dest.amount.to_le_bytes();
+                let mut encrypted_amount = zeroize::Zeroizing::new([0u8; 8]);
+                for i in 0..8 {
+                    encrypted_amount[i] = amount_bytes[i] ^ m8[i];
+                }
+                *encrypted_amount
             };
             // stealth (change also outputs a one-time address) — audit #11 P1-03:
             // hs goes into a SecretScalar owner; decompression moved earlier, all `?`s covered by the owner's Drop
@@ -827,14 +885,14 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
             // view tag
             let mut vt = zeroize::Zeroizing::new([0u8; 50]);
             vt[..8].copy_from_slice(b"view_tag");
-            vt[8..40].copy_from_slice(&change_eight_ra);
+            vt[8..40].copy_from_slice(change_eight_ra.expose());
             let mut vt_len = 40usize;
             crate::chain::xmr::transaction::monero_encode_varint_at(
                 &mut vt[..],
                 &mut vt_len,
                 i as u64,
             )?;
-            let vt_full = crate::encoding::keccak256::hash(&vt[..vt_len])?;
+            let vt_full = zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&vt[..vt_len])?);
             outs[outs_len] = OutInfo {
                 deriv: OutputDerivation {
                     shared_key,
@@ -842,24 +900,29 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
                     encrypted_amount,
                     stealth_address,
                     additional_tx_key: add_pub,
-                    eight_ra: change_eight_ra,
+                    eight_ra: crate::types::SecretBytes::zeroed(),
                     view_tag: vt_full[0],
                 },
                 is_change: true,
                 dest: dest.clone(),
-                eight_ra_for_pid: Some(change_eight_ra),
+                change_eight_ra: Some(change_eight_ra),
             };
-            verify_claim_identity(&outs[outs_len].deriv, i, dest)?;
+            verify_claim_identity(&outs[outs_len].deriv, outs[outs_len].eight_ra(), i, dest)?;
             outs_len += 1;
         } else {
-            let mut deriv = derive_output(&r, r_i.as_ref(), view_sec, dest, &tx_pub, i)?;
+            let ecdh_r_i = if output_plan.uses_per_output_key(dest) {
+                r_i.as_ref()
+            } else {
+                None
+            };
+            let mut deriv = derive_output(&r, ecdh_r_i, view_sec, dest, &tx_pub, i)?;
             deriv.additional_tx_key = add_pub;
-            verify_claim_identity(&deriv, i, dest)?;
+            verify_claim_identity(&deriv, deriv.eight_ra.expose(), i, dest)?;
             outs[outs_len] = OutInfo {
                 deriv,
                 is_change: false,
                 dest: dest.clone(),
-                eight_ra_for_pid: None,
+                change_eight_ra: None,
             };
             outs_len += 1;
         }
@@ -876,15 +939,13 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     // In the fixture the change is the main address; its payment_id_xors come from the 8Ra of view_sec·TxPub XOR an all-zero pid
     if tx_data.splitted_dsts.len() == 2 {
         if let Some(o) = outs.iter().find(|o| o.is_change) {
-            if let Some(e8ra) = o.eight_ra_for_pid {
-                let xor = payment_id_xor(&e8ra);
-                let zero_pid = [0u8; 8];
-                let mut enc8 = [0u8; 8];
-                for i in 0..8 {
-                    enc8[i] = zero_pid[i] ^ xor[i];
-                }
-                extra = extra.with_encrypted_payment_id(enc8);
+            let xor = payment_id_xor(o.eight_ra());
+            let zero_pid = [0u8; 8];
+            let mut enc8 = [0u8; 8];
+            for i in 0..8 {
+                enc8[i] = zero_pid[i] ^ xor[i];
             }
+            extra = extra.with_encrypted_payment_id(enc8);
         }
     }
 
@@ -935,15 +996,16 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
         for i in (1..offs.len()).rev() {
             offs[i] -= offs[i - 1];
         }
-        // Audit #9 P1-01: bind the tuple directly as mut — a `let mut x = x` shadow is a
-        // Copy; the old (immutable) binding cannot be erased; declaring mut at the binding enables in-place zeroization
-        let (key_image, mut key_offset) = crate::chain::xmr::subaddress::derive_input_from_source(
-            view_sec,
-            spend_sec,
-            src,
-            tx_data.subaddr_account,
-            &tx_data.subaddr_indices,
-        )?;
+        // Audit #9 P1-01: the offset is returned as a SecretBytes owner; no
+        // plain Copy binding or success-path-only manual zeroization is needed.
+        let (key_image, key_offset) =
+            crate::chain::xmr::subaddress::derive_input_from_source_owned(
+                view_sec,
+                spend_sec,
+                src,
+                tx_data.subaddr_account,
+                &tx_data.subaddr_indices,
+            )?;
         if tx_inputs_len >= tx_inputs.len() {
             // A3a-02: bound by the caller's ACTUAL slice, not the config cap — the entry
             // guard makes this unreachable, but forms must never abort the device
@@ -956,14 +1018,13 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
         // A3a-10: the derived one-time spend key arrives as an owner (`SecretBytes`); the
         // pool takes it over in place, which also zeroes the owner's copy.
         let mut input_sk =
-            crate::chain::xmr::subaddress::derive_input_spend_key(spend_sec, &key_offset)?;
+            crate::chain::xmr::subaddress::derive_input_spend_key(spend_sec, key_offset.expose())?;
         if !input_sks.push_take(input_sk.expose_mut()) {
             // Guard full: capacity, reported like every other over-cap refusal.
             return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
-        } // input_sk taken over in place into the owner
-        key_offset.zeroize(); // in place (mut declared at the binding; no shadow Copy)
-                              // P1-03 + audit #8 P1-01: mask written into a local buffer then taken over in place via push_take
-                              // (after push the caller's buffer is zeroized immediately; no second live copy exists)
+        } // input_sk taken over in place into the owner; key_offset drops zeroized here
+          // P1-03 + audit #8 P1-01: mask written into a local buffer then taken over in place via push_take
+          // (after push the caller's buffer is zeroized immediately; no second live copy exists)
         let mut mask_copy = [0u8; 32];
         src.mask.write_into(&mut mask_copy);
         if !input_real_masks.push_take(&mut mask_copy) {
@@ -1272,11 +1333,19 @@ fn compute_fee(tx_data: &TxConstructionData<'_>) -> u64 {
     input_sum.saturating_sub(out_sum)
 }
 
-struct OutInfo {
+struct OutInfo<'a> {
     deriv: OutputDerivation,
     is_change: bool,
     dest: TxDestinationEntry,
-    eight_ra_for_pid: Option<[u8; 32]>,
+    change_eight_ra: Option<&'a crate::types::SecretBytes<32>>,
+}
+
+impl<'a> OutInfo<'a> {
+    fn eight_ra(&self) -> &[u8; 32] {
+        self.change_eight_ra
+            .map(|owner| owner.expose())
+            .unwrap_or_else(|| self.deriv.eight_ra.expose())
+    }
 }
 
 /// Assemble the official monerod wire-format transaction (binary_archive layout reverse-confirmed by P1-06 oracle)
@@ -1355,6 +1424,54 @@ mod guard_tests {
         // OutputDerivation is likewise a secret owner (contains shared_key/commitment_mask)
         assert!(core::mem::needs_drop::<OutputDerivation>());
         static_assertions::assert_not_impl_any!(OutputDerivation: Clone, Copy);
+    }
+
+    fn assert_secret_bytes_owner(_: &crate::types::SecretBytes<32>) {}
+
+    #[test]
+    fn output_plan_change_eight_ra_is_owned_and_drop_zeroizes() {
+        assert!(core::mem::needs_drop::<OutputDerivationPlan>());
+        static_assertions::assert_not_impl_any!(OutputDerivationPlan: Clone, Copy);
+        let mut slot = core::mem::MaybeUninit::<OutputDerivationPlan>::uninit();
+        // SAFETY: the slot is initialized before any field access, and the raw
+        // bytes pointer is used only for deliberate test-only drop forensics.
+        unsafe {
+            let slot_ptr = slot.as_mut_ptr();
+            slot_ptr.write(OutputDerivationPlan {
+                need_additional_txkeys: true,
+                change_eight_ra: crate::types::SecretBytes::new([0xA5u8; 32]),
+                tx_pub: [0x11u8; 32],
+            });
+            assert_secret_bytes_owner(&(*slot_ptr).change_eight_ra);
+            let bytes_ptr = (*slot_ptr).change_eight_ra.expose() as *const [u8; 32];
+            assert_eq!(core::ptr::read_unaligned(bytes_ptr), [0xA5u8; 32]);
+            core::ptr::drop_in_place(slot_ptr);
+            assert_eq!(core::ptr::read_unaligned(bytes_ptr), [0u8; 32]);
+        }
+    }
+
+    #[test]
+    fn output_derivation_eight_ra_is_owned_and_drop_zeroizes() {
+        let mut slot = core::mem::MaybeUninit::<OutputDerivation>::uninit();
+        // SAFETY: initialize the whole value, borrow the owner's real byte
+        // pointer, then observe that exact storage after its Drop has run.
+        unsafe {
+            let slot_ptr = slot.as_mut_ptr();
+            slot_ptr.write(OutputDerivation {
+                shared_key: crate::types::SecretBytes::new([0x22u8; 32]),
+                eight_ra: crate::types::SecretBytes::new([0x5Au8; 32]),
+                commitment_mask: crate::types::SecretBytes::new([0x33u8; 32]),
+                encrypted_amount: [0u8; 8],
+                stealth_address: [0u8; 32],
+                additional_tx_key: None,
+                view_tag: 0,
+            });
+            assert_secret_bytes_owner(&(*slot_ptr).eight_ra);
+            let bytes_ptr = (*slot_ptr).eight_ra.expose() as *const [u8; 32];
+            assert_eq!(core::ptr::read_unaligned(bytes_ptr), [0x5Au8; 32]);
+            core::ptr::drop_in_place(slot_ptr);
+            assert_eq!(core::ptr::read_unaligned(bytes_ptr), [0u8; 32]);
+        }
     }
 
     /// get() is a read-only borrow: returns a reference to the data without transferring ownership (the guard still holds it and still owns zeroization)
@@ -1564,6 +1681,20 @@ fn test_dest(amount: u64, pt: [u8; 32], is_subaddress: bool) -> TxDestinationEnt
     }
 }
 
+#[cfg(test)]
+fn test_main_dest(amount: u64, spend_sec: &[u8; 32], view_sec: &[u8; 32]) -> TxDestinationEntry {
+    TxDestinationEntry {
+        original: heapless::Vec::new(),
+        amount,
+        spend_public_key: crate::types::secret_scalar::SecretScalar::from_slice(spend_sec)
+            .mul_basepoint(),
+        view_public_key: crate::types::secret_scalar::SecretScalar::from_slice(view_sec)
+            .mul_basepoint(),
+        is_subaddress: false,
+        is_integrated: false,
+    }
+}
+
 /// Build a source owned by this wallet: real dest = (spend+offset)·G, real C = Commit(mask, amount).
 #[cfg(test)]
 fn owned_source(
@@ -1672,7 +1803,7 @@ fn multi_input_signer_succeeds_and_balances() {
     let (spend_sec, view_sec) = test_wallet_keys();
     let dest_pt = point_of(1);
     let dest = test_dest(2500, dest_pt, false);
-    let change = test_dest(400, dest_pt, false);
+    let change = test_main_dest(400, &spend_sec, &view_sec);
     let mut t_src: [Option<crate::chain::xmr::unsigned_txset::TxSourceEntry>; 2] =
         core::array::from_fn(|_| None);
     let mut t_src_f = crate::types::SliceVec::new(&mut t_src);
@@ -1940,14 +2071,7 @@ fn signer_clsag_failure_populates_then_drops_owner() {
     };
     // Zero change keeps the economics valid (1000 in, 900 out, 100 fee) so the
     // injected decoy failure below is reached after the shared validation.
-    let change_dest = TxDestinationEntry {
-        original: heapless::Vec::new(),
-        amount: 0,
-        spend_public_key: [0x77u8; 32],
-        view_public_key: [0x77u8; 32],
-        is_subaddress: false,
-        is_integrated: false,
-    };
+    let change_dest = test_main_dest(0, &spend_sec, &view_sec);
     let mut t_src = [None; 1];
     let mut t_src_f = crate::types::SliceVec::new(&mut t_src);
     t_src_f.push(Some(source)).unwrap();
@@ -2024,8 +2148,7 @@ fn multi_input_clsag_failure_drops_all_owners() {
     use crate::types::SecretBytes;
 
     let (spend_sec, view_sec) = test_wallet_keys();
-    let dest_pt = point_of(1);
-    let dest = test_dest(900, dest_pt, false);
+    let dest = test_main_dest(900, &spend_sec, &view_sec);
     let good = owned_source(&spend_sec, &view_sec, 1000, mask_of(0x66), point_of(5), 2);
 
     // this test's transaction opens before any guard Drop (cleared before the call + lock held)
@@ -2132,9 +2255,9 @@ fn multi_input_clsag_failure_drops_all_owners() {
 fn change_output_derivation_kat() {
     let (spend_sec, view_sec) = test_wallet_keys();
     let dest_pt = point_of(1);
-    let change_pt = point_of(4);
     let dest = test_dest(900, dest_pt, false);
-    let change = test_dest(100, change_pt, false);
+    let change = test_main_dest(100, &spend_sec, &view_sec);
+    let change_pt = change.spend_public_key;
     let mut t_src: [Option<crate::chain::xmr::unsigned_txset::TxSourceEntry>; 1] = [None; 1];
     let mut t_src_f = crate::types::SliceVec::new(&mut t_src);
     t_src_f
@@ -2306,7 +2429,7 @@ fn dshape_every_output_stock_recognizable() {
             }
             // the view tag rides the same shared derivation
             let eight = eight_ra(receiver_view, key).expect("eight");
-            derive_view_tag(&eight, output_index as u64) == out_tag
+            derive_view_tag(eight.expose(), output_index as u64) == out_tag
         };
         if try_key(tx_pub) {
             return true;
@@ -2520,7 +2643,8 @@ mod claim_identity_tests {
         let r = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order([3u8; 32]);
         let dest = test_dest();
         let d = derive_output(&r, None, &[0u8; 32], &dest, &[0u8; 32], 5).unwrap();
-        verify_claim_identity(&d, 5, &dest).expect("well-formed output must verify");
+        verify_claim_identity(&d, d.eight_ra.expose(), 5, &dest)
+            .expect("well-formed output must verify");
     }
 
     #[test]
@@ -2529,7 +2653,7 @@ mod claim_identity_tests {
         let dest = test_dest();
         let d = derive_output(&r, None, &[0u8; 32], &dest, &[0u8; 32], 5).unwrap();
         // the F7 index axis: derived at 5, claimed at 4 -> refuse
-        assert!(verify_claim_identity(&d, 4, &dest).is_err());
+        assert!(verify_claim_identity(&d, d.eight_ra.expose(), 4, &dest).is_err());
     }
 
     #[test]
@@ -2539,7 +2663,7 @@ mod claim_identity_tests {
         let d = derive_output(&r, None, &[0u8; 32], &dest, &[0u8; 32], 5).unwrap();
         let mut other = test_dest();
         other.spend_public_key = pt(8);
-        assert!(verify_claim_identity(&d, 5, &other).is_err());
+        assert!(verify_claim_identity(&d, d.eight_ra.expose(), 5, &other).is_err());
     }
 
     #[test]
@@ -2548,7 +2672,7 @@ mod claim_identity_tests {
         let dest = test_dest();
         let mut d = derive_output(&r, None, &[0u8; 32], &dest, &[0u8; 32], 5).unwrap();
         d.view_tag ^= 0x55;
-        assert!(verify_claim_identity(&d, 5, &dest).is_err());
+        assert!(verify_claim_identity(&d, d.eight_ra.expose(), 5, &dest).is_err());
     }
 }
 

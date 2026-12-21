@@ -89,6 +89,7 @@ fn expected_account(seed: &[u8; 64], key_source_id: u8) -> [u8; 32] {
 
 /// One real payload from whichever chain subset is compiled, so account and
 /// output-policy pins run in all seven chain-axis combinations.
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 fn account_probe() -> (UrTypeTag, &'static [u8], &'static [u8], Network) {
     #[cfg(feature = "chain-btc")]
     {
@@ -775,6 +776,7 @@ fn type_tag_mismatch_is_rejected_before_payload_parsing() {
 }
 
 #[test]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 fn derived_account_commitment_is_stable_for_the_same_seed_and_source() {
     let (tag, type_bytes, payload, network) = account_probe();
     let first = classify(
@@ -814,6 +816,7 @@ fn derived_account_commitment_is_stable_for_the_same_seed_and_source() {
 }
 
 #[test]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 fn derived_account_commitment_changes_with_seed_or_key_source() {
     let (tag, type_bytes, payload, network) = account_probe();
     let other_seed = [0x5a; 64];
@@ -867,6 +870,7 @@ fn derived_account_commitment_changes_with_seed_or_key_source() {
 }
 
 #[test]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 fn explicit_account_commitment_passes_through_unchanged() {
     let (tag, type_bytes, payload, network) = account_probe();
     let account = [0xa7; 32];
@@ -887,6 +891,7 @@ fn explicit_account_commitment_passes_through_unchanged() {
 }
 
 #[test]
+#[cfg(any(feature = "chain-btc", feature = "chain-eth", feature = "chain-xmr"))]
 fn undersized_output_cap_is_rejected_like_preflight() {
     let (tag, type_bytes, payload, network) = account_probe();
     let mut arena = [0u8; 0];

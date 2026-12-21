@@ -325,16 +325,17 @@ fn process_output_export_with_records<R: RngCore + CryptoRng>(
             // I13: the mapping key rides the record. Response record i and
             // detail i are born in the same parse pass in the same order — a
             // missing detail refuses the retention (never a zero key).
-            let out_pub = ws
+            let detail = ws
                 .details
                 .get(i)
-                .map(|d| d.pubkey)
                 .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
             ki_out[i] = crate::business::sign::WalletKiRecord {
                 transfer_idx,
                 wallet_fp: wfp,
                 key_image: *image,
-                out_pub,
+                out_pub: detail.pubkey,
+                subaddress_major: detail.major,
+                subaddress_minor: detail.minor,
             };
             *ki_written = i + 1;
         }
@@ -724,12 +725,16 @@ pub(crate) mod tests {
             wallet_fp: [0xa5; 8],
             key_image: [0xa5; 32],
             out_pub: [0xa5; 32],
+            subaddress_major: 0xaaaa,
+            subaddress_minor: 0x5555,
         }];
         let mut ki_b = [crate::business::sign::WalletKiRecord {
             transfer_idx: u32::MAX,
             wallet_fp: [0x5a; 8],
             key_image: [0x5a; 32],
             out_pub: [0x5a; 32],
+            subaddress_major: 0xaaaa,
+            subaddress_minor: 0x5555,
         }];
         let mut ki_written_a = 0;
         let mut ki_written_b = 0;
@@ -775,6 +780,8 @@ pub(crate) mod tests {
         assert_eq!(ki_a[0].wallet_fp, ki_b[0].wallet_fp);
         assert_eq!(ki_a[0].key_image, ki_b[0].key_image);
         assert_eq!(ki_a[0].out_pub, ki_b[0].out_pub);
+        assert_eq!(ki_a[0].subaddress_major, ki_b[0].subaddress_major);
+        assert_eq!(ki_a[0].subaddress_minor, ki_b[0].subaddress_minor);
     }
 
     /// Both sides of the canonical attempt-id guard fail closed on both faces,
@@ -804,6 +811,8 @@ pub(crate) mod tests {
                     wallet_fp: [0xa5; 8],
                     key_image: [0xa5; 32],
                     out_pub: [0xa5; 32],
+                    subaddress_major: 0xaaaa,
+                    subaddress_minor: 0x5555,
                 }];
                 let mut ki_written = 7;
                 let result = if session_face {
@@ -852,6 +861,8 @@ pub(crate) mod tests {
                 assert_eq!(ki[0].wallet_fp, [0xa5; 8]);
                 assert_eq!(ki[0].key_image, [0xa5; 32]);
                 assert_eq!(ki[0].out_pub, [0xa5; 32]);
+                assert_eq!(ki[0].subaddress_major, 0xaaaa);
+                assert_eq!(ki[0].subaddress_minor, 0x5555);
                 assert_eq!(ki_written, 7);
             }
         }

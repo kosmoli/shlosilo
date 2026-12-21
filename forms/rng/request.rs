@@ -213,12 +213,58 @@ impl<'a> ReviewedRequest<'a> {
         self.tail
     }
 
-    /// Return the borrowed seed when this review uses the C handle-backed input.
+    /// Return the borrowed seed when this review uses a handle-backed session or direct seed input.
+    #[cfg(test)]
     pub(crate) fn seed(&self) -> Option<&'a [u8; 64]> {
         match &self.sign_input {
             SignInput::Seed { seed } => Some(*seed),
+            SignInput::Session(session) => Some(session.seed().expose()),
             SignInput::Mnemonic { .. } => None,
         }
+    }
+
+    /// Rebind the canonical type-tag storage while preserving the signing-input
+    /// variant. Session reviews must keep the same live session; Mnemonic input
+    /// cannot be duplicated through a borrowed rebind and is rejected.
+    pub(crate) fn rebind_type_tag(
+        &self,
+        type_tag: &'a [u8],
+        session_id: SessionIdentity,
+        attempt_nonce: u64,
+    ) -> Result<Self, ReviewError> {
+        let sign_input = match &self.sign_input {
+            SignInput::Seed { seed } => SignInput::Seed { seed },
+            SignInput::Session(session) => SignInput::Session(session),
+            SignInput::Mnemonic { .. } => {
+                return Err(ReviewError::Identity(IdentityError::UnknownChainId(
+                    self.identity.chain_id,
+                )))
+            }
+        };
+        let identity = RequestIdentity {
+            type_tag,
+            ..self.identity
+        };
+        let rebound = Self::review_with_digest(
+            self.request,
+            identity,
+            sign_input,
+            self.tail,
+            self.review_digest,
+            session_id,
+            attempt_nonce,
+        )
+        .map_err(|_| {
+            ReviewError::Identity(IdentityError::UnknownChainId(self.identity.chain_id))
+        })?;
+        if rebound.request_digest() != self.request_digest
+            || rebound.attempt_id() != self.attempt_id
+        {
+            return Err(ReviewError::Identity(IdentityError::UnknownChainId(
+                self.identity.chain_id,
+            )));
+        }
+        Ok(rebound)
     }
 
     /// Consume the review and return its bound signing input.

@@ -71,7 +71,7 @@ fn derives_output(
     let Ok(eight) = eight_ra(view, key) else {
         return false;
     };
-    derive_view_tag(&eight, j) == out_tag
+    derive_view_tag(eight.expose(), j) == out_tag
 }
 
 /// Decrypt the device's signed container envelope

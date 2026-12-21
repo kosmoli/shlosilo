@@ -87,6 +87,7 @@ fn resolve_seed<'a>(sign_input: &'a SignInput<'_>) -> Result<SeedMaterial<'a>> {
     let mut restored = [0u8; 64];
     match sign_input {
         SignInput::Seed { seed } => Ok(SeedMaterial::Borrowed(seed)),
+        SignInput::Session(session) => Ok(SeedMaterial::Borrowed(session.seed().expose())),
         SignInput::Mnemonic {
             mnemonic,
             passphrase,
@@ -132,6 +133,13 @@ pub struct WalletKiRecord {
     /// in-order C initializers source-compatible (new tail zero-filled —
     /// every construction site MUST set it, the pins enforce).
     pub out_pub: [u8; 32],
+    /// Exact wallet subaddress major index copied from the matching output
+    /// export detail. `(0, 0)` is the main address; present records always
+    /// carry their real provenance rather than a missing-index sentinel.
+    pub subaddress_major: u32,
+    /// Exact wallet subaddress minor index copied from the matching output
+    /// export detail.
+    pub subaddress_minor: u32,
 }
 
 /// Wallet fingerprint binding the pairing-beat KI retention to the wallet it
@@ -365,7 +373,9 @@ fn classify_template<'a>(
                 Network::MoneroMainnet
             },
             algorithm_id: registry::ALGORITHM_ID_CLSAG,
-            tail_view: if tail == TailView::CAKE {
+            tail_view: if tail.key_images
+                == crate::canonical::KeyImagesPositionalView::WalletIndexedFull
+            {
                 registry::TAIL_VIEW_INDEXED
             } else {
                 registry::TAIL_VIEW_KEYED
@@ -389,7 +399,7 @@ fn validate_identity_tail(
         crate::types::chain_kind::ChainKind::Eth => registry::TAIL_VIEW_NOT_APPLICABLE,
         #[cfg(feature = "chain-xmr")]
         crate::types::chain_kind::ChainKind::Xmr => {
-            if tail == TailView::CAKE {
+            if tail.key_images == crate::canonical::KeyImagesPositionalView::WalletIndexedFull {
                 registry::TAIL_VIEW_INDEXED
             } else {
                 registry::TAIL_VIEW_KEYED
@@ -1477,6 +1487,49 @@ fn push_tki_dedup(
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))
 }
 
+/// Resolve destination ownership from retained exact indices when available.
+/// A matching-fingerprint record set is authoritative: a miss is final. Only
+/// callers without such records use the legacy exact-scan lookup.
+#[cfg(feature = "chain-xmr")]
+fn destination_ownership_index(
+    records: &[WalletKiRecord],
+    session_fp: [u8; 8],
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+) -> Option<(u32, u32)> {
+    use crate::chain::xmr::subaddress::{destination_view_matches, subaddress_spend_matches_index};
+
+    if !records.iter().any(|record| record.wallet_fp == session_fp) {
+        return crate::chain::xmr::subaddress::destination_subaddress_index(
+            main_spend_pub,
+            main_view_sec,
+            dest,
+        );
+    }
+    if !destination_view_matches(main_spend_pub, main_view_sec, dest) {
+        return None;
+    }
+    if dest.spend_public_key == *main_spend_pub {
+        return Some((0, 0));
+    }
+    for record in records {
+        if record.wallet_fp != session_fp {
+            continue;
+        }
+        if subaddress_spend_matches_index(
+            main_spend_pub,
+            main_view_sec,
+            dest,
+            record.subaddress_major,
+            record.subaddress_minor,
+        ) {
+            return Some((record.subaddress_major, record.subaddress_minor));
+        }
+    }
+    None
+}
+
 /// Derive the CLSAG stream for one transaction from its complete construction-data digest.
 #[cfg(feature = "chain-xmr")]
 fn clsag_rng_for_tx(
@@ -1490,6 +1543,148 @@ fn clsag_rng_for_tx(
         &digest,
     )
     .map_err(ShlosiloError::from)
+}
+
+#[allow(clippy::too_many_arguments)] // private helper keeps the full receiver-oracle context explicit
+#[cfg(feature = "chain-xmr")]
+fn derive_output_key_image_for_destination(
+    spend_sec: &[u8; 32],
+    view_sec: &[u8; 32],
+    tx_key: &zeroize::Zeroizing<[u8; 32]>,
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+    output_index: u64,
+    is_change: bool,
+    output_plan: Option<&crate::chain::xmr::tx_signer::OutputDerivationPlan>,
+    subaddress_index: Option<(u32, u32)>,
+    expected_stealth: Option<&[u8; 32]>,
+) -> Result<([u8; 32], [u8; 32])> {
+    let a = monero_ed25519::CompressedPoint::from(dest.view_public_key)
+        .decompress()
+        .ok_or_else(|| {
+            crate::error::ShlosiloError::new(crate::error::ShlosiloErrorKind::EncodingInvalidFormat)
+        })?;
+    let a_ed: curve25519_dalek::EdwardsPoint = a.into();
+    let a_bytes = a_ed.compress().to_bytes();
+    #[cfg(feature = "tx-phase-timing-ffi")]
+    let mut px14 = PhaseProbe::start(14);
+    let derived_eight_ra;
+    let eight_ra: &[u8; 32] = if let Some(plan) = output_plan {
+        if is_change {
+            plan.change_eight_ra.expose()
+        } else {
+            let r = crate::types::secret_scalar::SecretScalar::from_slice(tx_key);
+            let shared = if plan.uses_per_output_key(dest) {
+                let r_i = crate::chain::xmr::tx_signer::derive_output_add_key(
+                    tx_key,
+                    output_index as usize,
+                )?;
+                r_i.mul_point_secret(&a_bytes)?
+            } else {
+                r.mul_point_secret(&a_bytes)?
+            };
+            let point = zeroize::Zeroizing::new(
+                monero_ed25519::CompressedPoint::from(*shared.expose())
+                    .decompress()
+                    .ok_or_else(|| {
+                        crate::error::ShlosiloError::new(
+                            crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
+                        )
+                    })?
+                    .into(),
+            );
+            derived_eight_ra = crate::types::secret_scalar::cofactor_compress(point);
+            derived_eight_ra.expose()
+        }
+    } else {
+        // `AllPlusRetained` keeps its established hs-only shape. Its entries
+        // are not wallet2 cold-map inputs and do not carry receiver KIs.
+        let r = crate::types::secret_scalar::SecretScalar::from_slice(tx_key);
+        let shared = r.mul_point_secret(&a_bytes).map_err(|_| {
+            crate::error::ShlosiloError::new(crate::error::ShlosiloErrorKind::EncodingInvalidFormat)
+        })?;
+        let point = zeroize::Zeroizing::new(
+            monero_ed25519::CompressedPoint::from(*shared.expose())
+                .decompress()
+                .ok_or_else(|| {
+                    crate::error::ShlosiloError::new(
+                        crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
+                    )
+                })?
+                .into(),
+        );
+        derived_eight_ra = crate::types::secret_scalar::cofactor_compress(point);
+        derived_eight_ra.expose()
+    };
+    #[cfg(feature = "tx-phase-timing-ffi")]
+    if let Some(p) = px14.as_mut() {
+        p.end();
+    }
+    let mut od = zeroize::Zeroizing::new([0u8; 42]);
+    let mut od_n = 0usize;
+    crate::types::push::push_slice(&mut od[..], &mut od_n, eight_ra)?;
+    crate::chain::xmr::transaction::monero_encode_varint_at(&mut od[..], &mut od_n, output_index)?;
+    let shared_key = crate::chain::xmr::subaddress::hash_to_scalar_zeroizing(&od[..od_n])?;
+    let hs = crate::types::secret_scalar::SecretScalar::from_slice(&shared_key);
+    let b_dest: curve25519_dalek::EdwardsPoint =
+        monero_ed25519::CompressedPoint::from(dest.spend_public_key)
+            .decompress()
+            .ok_or_else(|| {
+                crate::error::ShlosiloError::new(
+                    crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
+                )
+            })?
+            .into();
+
+    #[cfg(feature = "tx-phase-timing-ffi")]
+    let mut px15 = PhaseProbe::start(15);
+    let stealth = hs.mul_basepoint_add_point(&b_dest);
+    let image_secret = if let Some((major, minor)) = subaddress_index {
+        let m = if (major, minor) == (0, 0) {
+            zeroize::Zeroizing::new([0u8; 32])
+        } else {
+            crate::chain::xmr::subaddress::calc_subaddress_m(view_sec, major, minor)?
+        };
+        let x = crate::types::secret_scalar::SecretScalar::from_slice(spend_sec)
+            .add_secret(&crate::types::secret_scalar::SecretScalar::from_slice(&m))
+            .add_secret(&hs);
+        if x.mul_basepoint() != stealth {
+            return Err(crate::error::ShlosiloError::new(
+                crate::error::ShlosiloErrorKind::InvariantViolation,
+            ));
+        }
+        x
+    } else {
+        hs
+    };
+    if let Some(expected) = expected_stealth {
+        if stealth != *expected {
+            return Err(crate::error::ShlosiloError::new(
+                crate::error::ShlosiloErrorKind::InvariantViolation,
+            ));
+        }
+    }
+    #[cfg(feature = "tx-phase-timing-ffi")]
+    if let Some(p) = px15.as_mut() {
+        p.end();
+    }
+    #[cfg(feature = "tx-phase-timing-ffi")]
+    let mut px16 = PhaseProbe::start(16);
+    let hp: curve25519_dalek::EdwardsPoint = monero_ed25519::Point::biased_hash(stealth).into();
+    #[cfg(feature = "tx-phase-timing-ffi")]
+    if let Some(p) = px16.as_mut() {
+        p.end();
+    }
+    let hp_bytes = hp.compress().to_bytes();
+    #[cfg(feature = "tx-phase-timing-ffi")]
+    let mut px17 = PhaseProbe::start(17);
+    let image = image_secret.mul_point(&hp_bytes).map_err(|_| {
+        crate::error::ShlosiloError::new(crate::error::ShlosiloErrorKind::EncodingInvalidFormat)
+    })?;
+    #[cfg(feature = "tx-phase-timing-ffi")]
+    if let Some(p) = px17.as_mut() {
+        p.end();
+    }
+    Ok((stealth, image))
 }
 
 #[allow(clippy::too_many_arguments)] // frozen arg list + the scratch region
@@ -1520,17 +1715,10 @@ fn sign_xmr_with_ws<'a>(
     // fix37 wallet fingerprint of THIS session's wallet: retention records are
     // bound to it on the pairing leg; records with a foreign fingerprint are
     // ignored below (conservative filler covers).
-    let session_fp: [u8; 8] = {
-        use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
-        use curve25519_dalek::scalar::Scalar;
-        let spend_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*spend_sec))
-            .compress()
-            .to_bytes();
-        let view_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*view_sec))
-            .compress()
-            .to_bytes();
-        wallet_fingerprint(&spend_pub, &view_pub)
-    };
+    let our_spend_pub =
+        crate::types::secret_scalar::SecretScalar::from_slice(&spend_sec).mul_basepoint();
+    let view_pub = crate::types::secret_scalar::SecretScalar::from_slice(&view_sec).mul_basepoint();
+    let session_fp = wallet_fingerprint(&our_spend_pub, &view_pub);
     // CN computed only once for the same view_sk (shared by decrypt + encrypt; the 2MB scratchpad dominates on device)
     // Audit #12 P1-02: the CN key is an owner from creation (Zeroizing); the helper returns the owner.
     // T-04 follow-up: the CN-V0 derivation borrows the overlay region in
@@ -1829,6 +2017,29 @@ fn sign_xmr_with_ws<'a>(
                 ))
             }
         };
+        let change_owned = if tx_data.change_dts.amount > 0 {
+            match tail.tx_key_images {
+                crate::canonical::TxKeyImagesView::Wallet2Owned => destination_ownership_index(
+                    ki_records,
+                    session_fp,
+                    &our_spend_pub,
+                    &view_sec,
+                    &tx_data.change_dts,
+                ),
+                crate::canonical::TxKeyImagesView::AllPlusRetained => {
+                    crate::chain::xmr::subaddress::destination_subaddress_index(
+                        &our_spend_pub,
+                        &view_sec,
+                        &tx_data.change_dts,
+                    )
+                }
+            }
+        } else {
+            None
+        };
+        if tx_data.change_dts.amount > 0 && change_owned.is_none() {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
+        }
         let tx_bytes_len = crate::chain::xmr::tx_signer::sign_tx_from_construction_with_rngs_into(
             &tx_data,
             &spend_sec,
@@ -1882,7 +2093,7 @@ fn sign_xmr_with_ws<'a>(
             .flatten()
             .zip(tx_data.selected_transfers.iter())
         {
-            let (ki, _off) = crate::chain::xmr::subaddress::derive_input_from_source(
+            let (ki, _off) = crate::chain::xmr::subaddress::derive_input_from_source_owned(
                 &view_sec,
                 &spend_sec,
                 src,
@@ -1939,7 +2150,8 @@ fn sign_xmr_with_ws<'a>(
             pushb(&mut key_images_str, b' ')?;
         }
 
-        // tx_key_images: output one-time address + Hs(shared_key)·Hp(stealth)
+        // tx_key_images: output one-time address + true receiver key image
+        // (spend_sec + m + hs)·Hp(stealth) for wallet-owned outputs.
         // wallet2 fill semantics (wallet2.cpp:8055-8070 is_out_to_acc loop):
         // record every output BACK TO THIS WALLET — change and self-pay
         // INCLUDED, external recipients EXCLUDED. Ownership = the
@@ -1948,110 +2160,61 @@ fn sign_xmr_with_ws<'a>(
         // (amount, spend_pub) skip was the inverted filter pinned by
         // tests/tx_key_images_wallet2_view.rs (landed red 2026-10-31, GREEN
         // since this WP2 first-batch fix).
-        let our_spend_pub = {
-            use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
-            use curve25519_dalek::scalar::Scalar;
-            (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*spend_sec))
-                .compress()
-                .to_bytes()
+        let signed_prefix = {
+            let mut pos = 0usize;
+            Some(
+                crate::chain::xmr::transaction::TransactionPrefix::deserialize(
+                    tx_bytes_borrow,
+                    &mut pos,
+                )?,
+            )
         };
+        if let Some(prefix) = signed_prefix.as_ref() {
+            if prefix.outputs_len != tx_data.splitted_dsts.len() {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+            }
+        }
         #[cfg(feature = "tx-phase-timing-ffi")]
         let mut px13 = PhaseProbe::start(13);
+        let output_plan = Some(crate::chain::xmr::tx_signer::plan_output_derivations(
+            &tx_data, &view_sec, &r_bytes,
+        )?);
         for (i, dest) in tx_data.splitted_dsts.iter().enumerate() {
-            let owned = crate::chain::xmr::subaddress::wallet_owns_destination(
-                &our_spend_pub,
-                &view_sec,
-                dest,
-            );
-            // Wire-tail view (canonical enum; I1 — no profile import here):
-            // Cake = wallet-owned only (I12), keystone = every new output.
-            let include = match tail.tx_key_images {
-                crate::canonical::TxKeyImagesView::Wallet2Owned => owned,
-                crate::canonical::TxKeyImagesView::AllPlusRetained => true,
+            let is_change = tx_data.change_dts.amount > 0
+                && crate::chain::xmr::unsigned_txset::same_address(dest, &tx_data.change_dts);
+            // Cake = wallet-owned only (I12); keystone = every new output.
+            // Keep the ownership proof inside the only arm that needs it;
+            // AllPlusRetained must not pay for an ownership decision it ignores.
+            let owned_index = match tail.tx_key_images {
+                crate::canonical::TxKeyImagesView::Wallet2Owned if is_change => change_owned,
+                crate::canonical::TxKeyImagesView::Wallet2Owned => destination_ownership_index(
+                    ki_records,
+                    session_fp,
+                    &our_spend_pub,
+                    &view_sec,
+                    dest,
+                ),
+                crate::canonical::TxKeyImagesView::AllPlusRetained => None,
             };
-            if !include {
+            if tail.tx_key_images == crate::canonical::TxKeyImagesView::Wallet2Owned
+                && owned_index.is_none()
+            {
                 continue;
             }
-            // Audit #9 P1-04: all secrets in the key-image recomputation section are owner-wrapped:
-            // r → SecretScalar (zeroed on Drop on error paths; dalek Scalar itself is Copy with no Drop)
-            let r = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(*r_bytes);
-            // shared (compressed 8Ra point bytes) = ECDH intermediate (shared_key is recomputable) → Zeroizing
-            // destructuring done outside the closure (a closure returning Result cannot use ?)
-            let a = monero_ed25519::CompressedPoint::from(dest.view_public_key)
-                .decompress()
-                .ok_or_else(|| {
-                    crate::error::ShlosiloError::new(
-                        crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
-                    )
-                })?;
-            let a_ed: curve25519_dalek::EdwardsPoint = a.into();
-            let a_bytes = a_ed.compress().to_bytes();
-            #[cfg(feature = "tx-phase-timing-ffi")]
-            let mut px14 = PhaseProbe::start(14);
-            let shared = zeroize::Zeroizing::new(r.mul_point_cofactor(&a_bytes).map_err(|_| {
-                crate::error::ShlosiloError::new(
-                    crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
-                )
-            })?);
-            // Z3.2c: stack-fixed od (32B shared ‖ varint(i) ≤ 10B) — Zeroizing
-            // owner on the stack, explicit wipe via Drop as before.
-            #[cfg(feature = "tx-phase-timing-ffi")]
-            if let Some(p) = px14.as_mut() {
-                p.end();
-            }
-            let mut od = zeroize::Zeroizing::new([0u8; 42]);
-            let mut od_n = 0usize;
-            crate::types::push::push_slice(&mut od[..], &mut od_n, shared.as_ref())?;
-            crate::chain::xmr::transaction::monero_encode_varint_at(
-                &mut od[..],
-                &mut od_n,
+            let expected_stealth = signed_prefix
+                .as_ref()
+                .map(|prefix| prefix.outputs[i].stealth_address);
+            let (stealth, image) = derive_output_key_image_for_destination(
+                &spend_sec,
+                &view_sec,
+                &r_bytes,
+                dest,
                 i as u64,
+                is_change,
+                output_plan.as_ref(),
+                owned_index,
+                expected_stealth.as_ref(),
             )?;
-            let shared_key = zeroize::Zeroizing::new(
-                crate::chain::xmr::subaddress::hash_to_scalar(&od[..od_n])?,
-            );
-            // hs(SecretScalar): key-image = Hp(stealth) · hs — held by an owner,
-            // zeroed on Drop at end of scope
-            let hs = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(*shared_key);
-            // key image = Hs(shared_key) · Hp(stealth) — stealth is the output's
-            // one-time address = B_dest + hs·G
-            let b_dest: curve25519_dalek::EdwardsPoint =
-                monero_ed25519::CompressedPoint::from(dest.spend_public_key)
-                    .decompress()
-                    .ok_or_else(|| {
-                        crate::error::ShlosiloError::new(
-                            crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
-                        )
-                    })?
-                    .into();
-            // both stealth and image consume hs — all scalar multiplications complete inside the within_scalar closure
-            #[cfg(feature = "tx-phase-timing-ffi")]
-            let mut px15 = PhaseProbe::start(15);
-            let stealth = hs.mul_basepoint_add_point(&b_dest);
-            #[cfg(feature = "tx-phase-timing-ffi")]
-            if let Some(p) = px15.as_mut() {
-                p.end();
-            }
-            #[cfg(feature = "tx-phase-timing-ffi")]
-            let mut px16 = PhaseProbe::start(16);
-            let hp: curve25519_dalek::EdwardsPoint =
-                monero_ed25519::Point::biased_hash(stealth).into();
-            #[cfg(feature = "tx-phase-timing-ffi")]
-            if let Some(p) = px16.as_mut() {
-                p.end();
-            }
-            let hp_bytes = hp.compress().to_bytes();
-            #[cfg(feature = "tx-phase-timing-ffi")]
-            let mut px17 = PhaseProbe::start(17);
-            let image = hs.mul_point(&hp_bytes).map_err(|_| {
-                crate::error::ShlosiloError::new(
-                    crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
-                )
-            })?;
-            #[cfg(feature = "tx-phase-timing-ffi")]
-            if let Some(p) = px17.as_mut() {
-                p.end();
-            }
             let entry = TxKeyImageEntry {
                 output_pubkey: stealth,
                 key_image: image,
@@ -2896,6 +3059,173 @@ mod tests {
     use crate::chain::xmr::signing_rng::{purpose_rng, RngPurpose};
     #[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
     use alloc::vec::Vec;
+
+    #[cfg(feature = "chain-xmr")]
+    #[test]
+    fn session_sign_input_borrows_seed() {
+        let session = crate::types::key_session::KeySession::from_entropy(&[0x11u8; 16], b"")
+            .expect("session");
+        let input = SignInput::Session(&session);
+        let seed = resolve_seed(&input).expect("seed");
+        assert_eq!(seed.expose(), session.seed().expose());
+        match seed {
+            SeedMaterial::Borrowed(borrowed) => {
+                assert!(
+                    core::ptr::eq(borrowed, session.seed().expose()),
+                    "Session signing must borrow the live seed, not copy it"
+                );
+            }
+            SeedMaterial::Owned(_) => panic!("Session signing must not manufacture a seed owner"),
+        }
+        assert!(matches!(input, SignInput::Session(_)));
+    }
+
+    #[cfg(feature = "chain-xmr")]
+    #[test]
+    fn output_key_image_oracle_covers_main_and_subaddress() {
+        use crate::chain::xmr::subaddress::{calc_subaddress_m, derive_subaddress};
+        use crate::chain::xmr::unsigned_txset::TxDestinationEntry;
+        use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
+        use curve25519_dalek::scalar::Scalar;
+
+        let mut spend_sec = [0u8; 32];
+        spend_sec[0] = 1;
+        let mut view_sec = [0u8; 32];
+        view_sec[0] = 2;
+        let mut tx_key = zeroize::Zeroizing::new([0u8; 32]);
+        tx_key[0] = 3;
+        let spend_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(spend_sec))
+            .compress()
+            .to_bytes();
+        let view_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(view_sec))
+            .compress()
+            .to_bytes();
+
+        for (major, minor) in [(0u32, 0u32), (0, 1), (3, 17)] {
+            let (dest, m_bytes) = if (major, minor) == (0, 0) {
+                (
+                    TxDestinationEntry {
+                        original: heapless::Vec::new(),
+                        amount: 1,
+                        spend_public_key: spend_pub,
+                        view_public_key: view_pub,
+                        is_subaddress: false,
+                        is_integrated: false,
+                    },
+                    zeroize::Zeroizing::new([0u8; 32]),
+                )
+            } else {
+                let sub =
+                    derive_subaddress(&spend_sec, &view_sec, &spend_pub, &view_pub, major, minor)
+                        .expect("subaddress");
+                (
+                    TxDestinationEntry {
+                        original: heapless::Vec::new(),
+                        amount: 1,
+                        spend_public_key: sub.spend_pub,
+                        view_public_key: sub.view_pub,
+                        is_subaddress: true,
+                        is_integrated: false,
+                    },
+                    calc_subaddress_m(&view_sec, major, minor).expect("m"),
+                )
+            };
+            let dest_view: curve25519_dalek::EdwardsPoint =
+                monero_ed25519::CompressedPoint::from(dest.view_public_key)
+                    .decompress()
+                    .expect("view point")
+                    .into();
+            let shared = (dest_view * Scalar::from_bytes_mod_order(*tx_key))
+                .mul_by_cofactor()
+                .compress()
+                .to_bytes();
+            let mut od = [0u8; 33];
+            od[..32].copy_from_slice(&shared);
+            od[32] = 7;
+            let hs_bytes = crate::encoding::keccak256::hash(&od).expect("hs");
+            let hs = Scalar::from_bytes_mod_order(hs_bytes);
+            let b_dest: curve25519_dalek::EdwardsPoint =
+                monero_ed25519::CompressedPoint::from(dest.spend_public_key)
+                    .decompress()
+                    .expect("spend point")
+                    .into();
+            let p = (b_dest + ED25519_BASEPOINT_TABLE * &hs)
+                .compress()
+                .to_bytes();
+            let x = Scalar::from_bytes_mod_order(spend_sec)
+                + Scalar::from_bytes_mod_order(*m_bytes)
+                + hs;
+            assert_eq!(
+                (ED25519_BASEPOINT_TABLE * &x).compress().to_bytes(),
+                p,
+                "receiver secret reproduces the stealth output"
+            );
+            let hp: curve25519_dalek::EdwardsPoint = monero_ed25519::Point::biased_hash(p).into();
+            let expected = (hp * x).compress().to_bytes();
+            let legacy = (hp * hs).compress().to_bytes();
+            assert_ne!(expected, legacy, "the old hs-only image is not a key image");
+            let hs_only_p = (b_dest + ED25519_BASEPOINT_TABLE * &hs)
+                .compress()
+                .to_bytes();
+            let (hs_only_actual, _) = derive_output_key_image_for_destination(
+                &spend_sec,
+                &view_sec,
+                &tx_key,
+                &dest,
+                7,
+                false,
+                None,
+                None,
+                Some(&hs_only_p),
+            )
+            .expect("hs-only path");
+            assert_eq!(hs_only_actual, hs_only_p, "ECDH/hs path reproduces P");
+            let (actual_stealth, actual) = derive_output_key_image_for_destination(
+                &spend_sec,
+                &view_sec,
+                &tx_key,
+                &dest,
+                7,
+                false,
+                None,
+                Some((major, minor)),
+                Some(&p),
+            )
+            .expect("true key image");
+            assert_eq!(actual_stealth, p, "helper reproduces the signed output");
+            assert_eq!(actual, expected, "main/subaddress receiver oracle");
+
+            let mut bad_dest = dest.clone();
+            bad_dest.spend_public_key = (ED25519_BASEPOINT_TABLE * &Scalar::from(9u8))
+                .compress()
+                .to_bytes();
+            let bad_point: curve25519_dalek::EdwardsPoint =
+                monero_ed25519::CompressedPoint::from(bad_dest.spend_public_key)
+                    .decompress()
+                    .expect("bad spend point")
+                    .into();
+            let bad_p = (bad_point + ED25519_BASEPOINT_TABLE * &hs)
+                .compress()
+                .to_bytes();
+            let err = derive_output_key_image_for_destination(
+                &spend_sec,
+                &view_sec,
+                &tx_key,
+                &bad_dest,
+                7,
+                false,
+                None,
+                Some((major, minor)),
+                Some(&bad_p),
+            )
+            .expect_err("x·G == P guard rejects a mismatched destination");
+            assert_eq!(
+                err.kind,
+                crate::error::ShlosiloErrorKind::InvariantViolation,
+                "destination identity mismatch is fail-closed"
+            );
+        }
+    }
 
     fn sign_raw_for_test(
         sign_input: SignInput<'_>,
@@ -4796,6 +5126,201 @@ mod t04_overlay_pins {
         assert!(
             raw.iter().all(|&b| b == 0),
             "the CN phase guard must zeroize the overlay even on unwind"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "chain-xmr", feature = "alloc-fallback"))]
+mod retained_ownership_tests {
+    extern crate alloc;
+    extern crate self as shlosilo;
+
+    mod fixture {
+        include!("../../tests/common/xmr_owned_fixture.rs");
+    }
+
+    use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use fixture::{lab, patched_fixture, signed_tx_key_images};
+
+    const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/tx2_cake_real_unsigned.bin");
+
+    fn try_signed_map_len(
+        input: SignInput<'_>,
+        encrypted: &[u8],
+        view: &[u8; 32],
+        records: &[WalletKiRecord],
+    ) -> Result<usize> {
+        let mut output = vec![0u8; 65_536];
+        let written = sign_with_entropy_ws_views(
+            TailView::CAKE,
+            input,
+            UrTypeTag::XmrTxUnsigned,
+            encrypted,
+            records,
+            &[0x77; 32],
+            None,
+            None,
+            &mut output,
+        )?;
+        let plain = crate::chain::xmr::signed_txset::decrypt_signed_txset(&output[..written], view)
+            .expect("decrypt signed fixture");
+        Ok(signed_tx_key_images(&plain).len())
+    }
+
+    fn signed_map_len(
+        input: SignInput<'_>,
+        encrypted: &[u8],
+        view: &[u8; 32],
+        records: &[WalletKiRecord],
+    ) -> usize {
+        try_signed_map_len(input, encrypted, view, records).expect("production sign entry")
+    }
+
+    fn retained_records(fingerprint: [u8; 8], indices: &[(u32, u32)]) -> Vec<WalletKiRecord> {
+        (0..5usize)
+            .map(|transfer_idx| {
+                let (subaddress_major, subaddress_minor) =
+                    indices.get(transfer_idx).copied().unwrap_or((0, 0));
+                WalletKiRecord {
+                    transfer_idx: transfer_idx as u32,
+                    wallet_fp: fingerprint,
+                    key_image: [0x10 + transfer_idx as u8; 32],
+                    out_pub: [0xa0 + transfer_idx as u8; 32],
+                    subaddress_major,
+                    subaddress_minor,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn production_sign_entry_uses_retained_indices_for_seed_and_session() {
+        let (session, _, view, fingerprint) = lab();
+        let encrypted = patched_fixture(&view, FIXTURE, false, true, false, false);
+        let records = retained_records(fingerprint, &[(0, 0), (1, 0)]);
+        for input in [
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
+            SignInput::Session(&session),
+        ] {
+            assert_eq!(signed_map_len(input, &encrypted, &view, &records), 1);
+        }
+    }
+
+    #[test]
+    fn production_sign_entry_retained_miss_is_final_and_emits_nothing() {
+        let (session, _, view, fingerprint) = lab();
+        let encrypted = patched_fixture(&view, FIXTURE, false, true, false, false);
+        let records = retained_records(fingerprint, &[(0, 0)]);
+        for input in [
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
+            SignInput::Session(&session),
+        ] {
+            let mut output = vec![0u8; 65_536];
+            let result = sign_with_entropy_ws_views(
+                TailView::CAKE,
+                input,
+                UrTypeTag::XmrTxUnsigned,
+                &encrypted,
+                &records,
+                &[0x77; 32],
+                None,
+                None,
+                &mut output,
+            );
+            assert_eq!(
+                result.expect_err("retained miss must be final").kind,
+                ShlosiloErrorKind::InvariantViolation
+            );
+            assert!(output.iter().all(|byte| *byte == 0));
+        }
+    }
+
+    #[test]
+    fn production_sign_entry_foreign_records_do_not_satisfy_positional_coverage() {
+        let (session, _, view, fingerprint) = lab();
+        let encrypted = patched_fixture(&view, FIXTURE, false, true, false, false);
+        let mut foreign_fp = fingerprint;
+        foreign_fp[0] ^= 1;
+        let records = retained_records(foreign_fp, &[(1, 0)]);
+        let mut output = vec![0u8; 65_536];
+        let result = sign_with_entropy_ws_views(
+            TailView::CAKE,
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
+            UrTypeTag::XmrTxUnsigned,
+            &encrypted,
+            &records,
+            &[0x77; 32],
+            None,
+            None,
+            &mut output,
+        );
+        assert_eq!(
+            result
+                .expect_err("foreign records cannot fill wallet positions")
+                .kind,
+            ShlosiloErrorKind::KeyImageRecordMissing
+        );
+        assert!(output.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn retained_resolver_falls_back_only_without_matching_fingerprint() {
+        let (session, _, view, fingerprint) = lab();
+        let main_spend_pub = crate::types::secret_scalar::SecretScalar::from_slice(
+            session.monero().spend_sk.expose(),
+        )
+        .mul_basepoint();
+        let sub = crate::chain::xmr::subaddress::derive_subaddress_spend_pub(
+            &main_spend_pub,
+            &view,
+            1,
+            0,
+        )
+        .expect("owned subaddress");
+        let view_pub = crate::types::secret_scalar::SecretScalar::from_slice(&view)
+            .mul_point(&sub)
+            .expect("subaddress view pub");
+        let dest = crate::chain::xmr::unsigned_txset::TxDestinationEntry {
+            spend_public_key: sub,
+            view_public_key: view_pub,
+            is_subaddress: true,
+            ..Default::default()
+        };
+        let mut foreign_fp = fingerprint;
+        foreign_fp[0] ^= 1;
+        for records in [Vec::new(), retained_records(foreign_fp, &[(0, 0)])] {
+            assert_eq!(
+                destination_ownership_index(&records, fingerprint, &main_spend_pub, &view, &dest,),
+                Some((1, 0))
+            );
+        }
+        let wrong = retained_records(fingerprint, &[(0, 0)]);
+        assert_eq!(
+            destination_ownership_index(&wrong, fingerprint, &main_spend_pub, &view, &dest,),
+            None
+        );
+        let wrong_sub = retained_records(fingerprint, &[(1, 1)]);
+        assert_eq!(
+            destination_ownership_index(&wrong_sub, fingerprint, &main_spend_pub, &view, &dest,),
+            None,
+            "a different retained subaddress index must not establish ownership"
+        );
+
+        let correct = retained_records(fingerprint, &[(1, 0)]);
+        let mut bad_view = dest;
+        bad_view.view_public_key[0] ^= 1;
+        assert_eq!(
+            destination_ownership_index(&correct, fingerprint, &main_spend_pub, &view, &bad_view,),
+            None,
+            "production resolver must reject a mismatched view key before deriving ownership"
         );
     }
 }

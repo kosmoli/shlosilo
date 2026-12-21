@@ -39,14 +39,41 @@ fn map_prepare_error(error: PrepareError) -> ShlosiloError {
     }
 }
 
-/// Review and prepare a seed-backed request without touching entropy or output.
-pub(crate) fn review_and_prepare<'a>(
-    seed: &'a [u8; 64],
+fn key_source_id_for_input(input: &SignInput<'_>) -> u8 {
+    match input {
+        SignInput::Seed { .. } | SignInput::Mnemonic { .. } => registry::KEY_SOURCE_SEED,
+        SignInput::Session(_) => registry::KEY_SOURCE_SESSION,
+    }
+}
+
+/// Review and prepare a request through the supplied signing-input variant.
+pub(crate) fn review_and_prepare_input<'a>(
+    input: SignInput<'a>,
     tag: UrTypeTag,
     network: Network,
     payload: &'a [u8],
     entropy: Option<&[u8]>,
     ws: &mut SignWs<'_>,
+) -> Result<PreparedAttempt<'a>, ShlosiloError> {
+    review_and_prepare_input_with_nonce(
+        input,
+        tag,
+        network,
+        payload,
+        entropy,
+        ws,
+        fresh_attempt_nonce(),
+    )
+}
+
+fn review_and_prepare_input_with_nonce<'a>(
+    input: SignInput<'a>,
+    tag: UrTypeTag,
+    network: Network,
+    payload: &'a [u8],
+    entropy: Option<&[u8]>,
+    ws: &mut SignWs<'_>,
+    attempt_nonce: u64,
 ) -> Result<PreparedAttempt<'a>, ShlosiloError> {
     match entropy {
         Some(entropy) if !matches!(entropy.len(), 32 | 64) => {
@@ -63,7 +90,7 @@ pub(crate) fn review_and_prepare<'a>(
         type_tag_bytes: tag.type_name().as_bytes(),
         network,
         tail: TailView::CAKE,
-        key_source_id: registry::KEY_SOURCE_SEED,
+        key_source_id: key_source_id_for_input(&input),
         account_id: None,
     };
     let review_digest = ReviewDigest::from_canonical_segments(core::iter::empty());
@@ -72,10 +99,10 @@ pub(crate) fn review_and_prepare<'a>(
     let (reviewed, requirement) = review_and_classify(
         payload,
         context,
-        SignInput::Seed { seed },
+        input,
         review_digest,
         SESSION_IDENTITY,
-        fresh_attempt_nonce(),
+        attempt_nonce,
         SIGN_OUTPUT_BUF_MAX_LEN,
         psbt_arena,
         psbt_recs,
@@ -98,6 +125,34 @@ pub(crate) fn review_and_prepare<'a>(
     }
 }
 
+/// Review and prepare a seed-backed request without touching entropy or output.
+#[cfg(test)]
+pub(crate) fn review_and_prepare<'a>(
+    seed: &'a [u8; 64],
+    tag: UrTypeTag,
+    network: Network,
+    payload: &'a [u8],
+    entropy: Option<&[u8]>,
+    ws: &mut SignWs<'_>,
+) -> Result<PreparedAttempt<'a>, ShlosiloError> {
+    review_and_prepare_input(SignInput::Seed { seed }, tag, network, payload, entropy, ws)
+}
+
+#[allow(clippy::too_many_arguments)] // internal capability path
+fn sign_with_input<'a>(
+    input: SignInput<'a>,
+    tag: UrTypeTag,
+    network: Network,
+    payload: &'a [u8],
+    entropy: Option<&[u8]>,
+    ws: &mut SignWs<'_>,
+    scratch: Option<&mut [u8]>,
+    out: &mut [u8],
+) -> Result<usize, ShlosiloError> {
+    let attempt = review_and_prepare_input(input, tag, network, payload, entropy, ws)?;
+    sign_prepared(attempt, &[], Some(ws), scratch, out)
+}
+
 #[allow(clippy::too_many_arguments)] // internal seed-based capability path
 fn sign_with_seed<'a>(
     seed: &'a [u8; 64],
@@ -109,8 +164,16 @@ fn sign_with_seed<'a>(
     scratch: Option<&mut [u8]>,
     out: &mut [u8],
 ) -> Result<usize, ShlosiloError> {
-    let attempt = review_and_prepare(seed, tag, network, payload, entropy, ws)?;
-    sign_prepared(attempt, &[], Some(ws), scratch, out)
+    sign_with_input(
+        SignInput::Seed { seed },
+        tag,
+        network,
+        payload,
+        entropy,
+        ws,
+        scratch,
+        out,
+    )
 }
 
 /// Restore a mnemonic once, then review, prepare, and sign in one workspace.
@@ -132,6 +195,16 @@ pub(crate) fn sign_with_workspace<'a>(
         SignInput::Seed { seed } => {
             sign_with_seed(seed, tag, network, payload, entropy, ws, scratch, out)
         }
+        SignInput::Session(session) => sign_with_input(
+            SignInput::Session(session),
+            tag,
+            network,
+            payload,
+            entropy,
+            ws,
+            scratch,
+            out,
+        ),
         SignInput::Mnemonic {
             mnemonic,
             passphrase,
@@ -216,6 +289,75 @@ mod tests {
         let backing: &'static mut [u8] =
             Box::leak(std::vec![0u8; SignWsLayout::compute().total].into_boxed_slice());
         carve_sign_ws(backing).expect("workspace carve")
+    }
+
+    #[test]
+    fn session_input_uses_session_key_source_discriminant() {
+        use shlosilo::types::key_session::KeySession;
+
+        let session = KeySession::from_entropy(&[0x11; 16], b"").expect("session");
+        assert_eq!(
+            key_source_id_for_input(&SignInput::Session(&session)),
+            registry::KEY_SOURCE_SESSION
+        );
+        assert_eq!(
+            key_source_id_for_input(&SignInput::Seed {
+                seed: session.seed().expose(),
+            }),
+            registry::KEY_SOURCE_SEED
+        );
+    }
+
+    #[test]
+    fn reviewed_identity_uses_session_discriminant() {
+        if !shlosilo::limits::CHAIN_XMR || !shlosilo::limits::CHAIN_ETH {
+            return;
+        }
+        use shlosilo::rng::identity::registry;
+        use shlosilo::types::key_session::KeySession;
+
+        const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
+        let decoded =
+            shlosilo::ur::ur_decode::decode(ETH_SIGN_REQUEST_URI).expect("decode fixture");
+        let payload = decoded.as_ref();
+        let session = KeySession::from_entropy(&[0x11; 16], b"").expect("session");
+        let mut session_ws = workspace();
+        let mut seed_ws = workspace();
+        let session_attempt = review_and_prepare_input_with_nonce(
+            SignInput::Session(&session),
+            UrTypeTag::EthSignRequest,
+            Network::EthereumMainnet,
+            payload,
+            None,
+            &mut session_ws,
+            0x5a5a_5a5a_1234_5678,
+        )
+        .expect("Session review and prepare");
+        assert_eq!(
+            session_attempt.reviewed().identity().key_source_id,
+            registry::KEY_SOURCE_SESSION
+        );
+        let seed_attempt = review_and_prepare_input_with_nonce(
+            SignInput::Seed {
+                seed: session.seed().expose(),
+            },
+            UrTypeTag::EthSignRequest,
+            Network::EthereumMainnet,
+            payload,
+            None,
+            &mut seed_ws,
+            0x5a5a_5a5a_1234_5678,
+        )
+        .expect("Seed review and prepare");
+        assert_eq!(
+            seed_attempt.reviewed().identity().key_source_id,
+            registry::KEY_SOURCE_SEED
+        );
+        assert_ne!(
+            session_attempt.reviewed().attempt_id().0,
+            seed_attempt.reviewed().attempt_id().0,
+            "key-source discriminant must reach attempt identity"
+        );
     }
 
     #[test]

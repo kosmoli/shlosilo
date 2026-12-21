@@ -540,13 +540,15 @@ fn validate_tx_semantics_inner(
     network: Option<Network>,
 ) -> Result<()> {
     validate_and_sum_tx(tx)?;
-    if tx.change_dts.is_integrated {
-        return Err(err());
-    }
-    validate_curve_point(tx.change_dts.spend_public_key)?;
-    validate_curve_point(tx.change_dts.view_public_key)?;
-    if !tx.change_dts.original.is_empty() {
-        validate_destination_text(&tx.change_dts, network)?;
+    if tx.change_dts.amount > 0 {
+        if tx.change_dts.is_integrated {
+            return Err(err());
+        }
+        validate_curve_point(tx.change_dts.spend_public_key)?;
+        validate_curve_point(tx.change_dts.view_public_key)?;
+        if !tx.change_dts.original.is_empty() {
+            validate_destination_text(&tx.change_dts, network)?;
+        }
     }
 
     let payment_id = payment_id_from_extra(&tx.extra)?;
@@ -636,22 +638,25 @@ fn validate_txset_inner(unsigned: &UnsignedTx<'_>, network: Option<Network>) -> 
     let mut change: Option<&TxDestinationEntry> = None;
     for tx in unsigned.txes.iter().flatten() {
         validate_tx_semantics_inner(tx, network)?;
-        if let Some(previous) = change {
-            if !same_address(previous, &tx.change_dts)
-                || previous.is_subaddress != tx.change_dts.is_subaddress
-                || previous.is_integrated != tx.change_dts.is_integrated
-            {
-                return Err(err());
+        if tx.change_dts.amount > 0 {
+            if let Some(previous) = change {
+                if !same_address(previous, &tx.change_dts)
+                    || previous.is_subaddress != tx.change_dts.is_subaddress
+                    || previous.is_integrated != tx.change_dts.is_integrated
+                {
+                    return Err(err());
+                }
+            } else {
+                change = Some(&tx.change_dts);
             }
-        } else {
-            change = Some(&tx.change_dts);
         }
     }
     Ok(())
 }
 
 /// Validate all transactions and wallet2's invariant that one unsigned set
-/// uses the same change address for every transaction.
+/// uses the same non-zero change address for every transaction. Zero-default
+/// no-change transactions do not participate in the comparison.
 pub fn validate_txset_semantics(unsigned: &UnsignedTx<'_>) -> Result<()> {
     validate_txset_inner(unsigned, None)
 }
@@ -812,8 +817,9 @@ pub(crate) fn decrypt_unsigned_txset_with_chacha_key(
     // monero secret_key_to_public_key = s·G, **no Ed25519 clamp**
     // (cannot use curve_primitive::scalar_from_bytes — SigningKey clamps!)
     use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
-    use curve25519_dalek::scalar::Scalar;
-    let v_scalar = Scalar::from_bytes_mod_order(*view_sk);
+    let v_scalar = zeroize::Zeroizing::new(
+        crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(view_sk),
+    );
     let view_pub = (ED25519_BASEPOINT_TABLE * &v_scalar).compress().to_bytes();
     let msg_hash = crate::encoding::keccak256::hash(raw_data)?;
     if !check_monero_signature(&msg_hash, &view_pub, sig_bytes)? {
@@ -1590,6 +1596,59 @@ mod tests {
             dest(40, 1, 2),
         );
         assert!(validate_and_sum_tx(&negative_fee).is_err());
+    }
+
+    #[test]
+    fn txset_change_consistency_ignores_zero_default() {
+        let mut zero_storage = TestStorage::new();
+        let zero_tx = zero_storage.tx(
+            Some(source(100)),
+            &[standard_dest(100, 1, 2)],
+            TxDestinationEntry::default(),
+        );
+        let mut change_storage = TestStorage::new();
+        let change = standard_dest(40, 3, 4);
+        let change_tx = change_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 5, 6), change.clone()],
+            change,
+        );
+        let mut txes = [None, None];
+        let mut slots = crate::types::SliceVec::new(&mut txes);
+        slots.push(Some(zero_tx)).unwrap();
+        slots.push(Some(change_tx)).unwrap();
+        let unsigned = UnsignedTx {
+            txes: slots,
+            transfers: None,
+        };
+        assert!(validate_unsigned_txset(&unsigned, Network::MoneroMainnet).is_ok());
+    }
+
+    #[test]
+    fn txset_change_consistency_rejects_different_non_zero_change() {
+        let mut first_storage = TestStorage::new();
+        let first_change = standard_dest(40, 3, 4);
+        let first_tx = first_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 5, 6), first_change.clone()],
+            first_change,
+        );
+        let mut second_storage = TestStorage::new();
+        let second_change = standard_dest(40, 7, 8);
+        let second_tx = second_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 9, 10), second_change.clone()],
+            second_change,
+        );
+        let mut txes = [None, None];
+        let mut slots = crate::types::SliceVec::new(&mut txes);
+        slots.push(Some(first_tx)).unwrap();
+        slots.push(Some(second_tx)).unwrap();
+        let unsigned = UnsignedTx {
+            txes: slots,
+            transfers: None,
+        };
+        assert!(validate_unsigned_txset(&unsigned, Network::MoneroMainnet).is_err());
     }
 
     #[test]

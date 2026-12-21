@@ -37,7 +37,7 @@ use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_keysource::keysource::ffi::{
     shlosilo_keysource_qr_close_ffi, shlosilo_keysource_qr_open_ffi,
 };
-use shlosilo_flux_keysource::keysource::se::{AccountEntropy, SeKeySource, PASSWORD_MAX_LEN};
+use shlosilo_flux_keysource::keysource::se::{SeKeySource, PASSWORD_MAX_LEN};
 use shlosilo_flux_keysource::keysource::se_ffi::{
     shlosilo_keysource_se_close_ffi, shlosilo_keysource_se_open_ffi, shlosilo_keysource_se_ws_len,
 };

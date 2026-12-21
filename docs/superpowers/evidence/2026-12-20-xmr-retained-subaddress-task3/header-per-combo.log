@@ -1,0 +1,33 @@
+
+== [1/4] chains=btc,eth,xmr
+   header: 2599 lines, 109 function decls
+   keep:   107 entries, 106 entry points
+   header exposes exactly the entry points this chain set carries (106 decls)
+   all-on header == committed shlosilo.h (byte-identical)
+   all-on keep table == committed shim table (byte-identical)
+   header-only declarations (hooks the C host provides): shlosilo_embedded_free shlosilo_embedded_malloc shlosilo_panic_hook
+
+== [2/4] chains=btc
+   header: 2599 lines, 109 function decls
+   keep:   104 entries, 103 entry points
+   header exposes exactly the entry points this chain set carries (103 decls)
+   xmr-only entry point absent from the keep table (as declared)
+
+== [3/4] chains=eth
+   header: 2599 lines, 109 function decls
+   keep:   104 entries, 103 entry points
+   header exposes exactly the entry points this chain set carries (103 decls)
+   xmr-only entry point absent from the keep table (as declared)
+
+== [4/4] chains=xmr
+   header: 2599 lines, 109 function decls
+   keep:   107 entries, 106 entry points
+   header exposes exactly the entry points this chain set carries (106 decls)
+   keep table has 106 of 106 all-on entry points
+
+   guards bite: btc-only sees 103 decls, all-on sees 106 (chain-exclusive hidden)
+
+HEADER PER COMBO: OK (all-on reproduces both committed surfaces byte-identically;
+                   keep tables follow the declared chain set in both directions;
+                   the guarded header exposes exactly that surface per chain set;
+                   the header declares nothing the product does not carry)

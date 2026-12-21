@@ -53,12 +53,18 @@ pub const L: [u8; 32] = [
 /// **Input**: `data: &[u8]` of any length
 /// **Output**: 32-byte reduced scalar
 pub fn hash_to_scalar(data: &[u8]) -> Result<[u8; 32]> {
+    Ok(*hash_to_scalar_zeroizing(data)?)
+}
+
+pub(crate) fn hash_to_scalar_zeroizing(data: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]>> {
     let mut hasher = Keccak::v256();
     hasher.update(data);
-    let mut out = [0u8; 32];
-    hasher.finalize(&mut out);
-    let scalar = reduce_scalar(&out)?;
-    Ok(crate::curve_primitive::ed25519::scalar_to_bytes(&scalar))
+    let mut out = zeroize::Zeroizing::new([0u8; 32]);
+    hasher.finalize(&mut *out);
+    let scalar = zeroize::Zeroizing::new(reduce_scalar(&out[..])?);
+    Ok(zeroize::Zeroizing::new(
+        crate::curve_primitive::ed25519::scalar_to_bytes(&scalar),
+    ))
 }
 
 /// Compute the subaddress derivation scalar m (aligned with keystone / official Monero wallet2.cpp)
@@ -76,17 +82,21 @@ pub fn hash_to_scalar(data: &[u8]) -> Result<[u8; 32]> {
 /// - minor: minor index (u32)
 ///
 /// **Output**: 32-byte derivation scalar m (reduced)
-pub fn calc_subaddress_m(view_sec: &[u8; 32], account: u32, minor: u32) -> Result<[u8; 32]> {
+pub fn calc_subaddress_m(
+    view_sec: &[u8; 32],
+    account: u32,
+    minor: u32,
+) -> Result<zeroize::Zeroizing<[u8; 32]>> {
     // data = "SubAddr" || 0x00 || view_sec || major_LE || minor_LE
     // Z2.2 A-class (2026-09-24): 48B stack buffer (was a heap Vec) —
     // byte layout unchanged: "SubAddr" || 0x00 || view_sec || major_LE || minor_LE.
-    let mut data = [0u8; 7 + 1 + 32 + 4 + 4];
+    let mut data = zeroize::Zeroizing::new([0u8; 7 + 1 + 32 + 4 + 4]);
     data[..7].copy_from_slice(b"SubAddr");
     // data[7] stays 0x00
     data[8..40].copy_from_slice(view_sec);
     data[40..44].copy_from_slice(&account.to_le_bytes());
     data[44..48].copy_from_slice(&minor.to_le_bytes());
-    hash_to_scalar(&data)
+    hash_to_scalar_zeroizing(&data[..])
 }
 
 /// Subaddress key pair
@@ -138,13 +148,13 @@ pub fn derive_subaddress(
     // the moment it exists instead of relying on the tail of the function to wipe it.
     //
     // 1. m = Hs("SubAddr" || 0x00 || view_sec || major || minor)
-    let m = zeroize::Zeroizing::new(calc_subaddress_m(main_view_sec, account, minor)?);
+    let m = calc_subaddress_m(main_view_sec, account, minor)?;
     let m_dalek = zeroize::Zeroizing::new(reduce_scalar_to_dalek(&m));
 
     // 2. subaddr_spend_sec = (m + main_spend_sec) mod L
     let spend_sec_dalek = zeroize::Zeroizing::new(reduce_scalar_to_dalek(main_spend_sec));
     let subaddr_spend_sec_dalek = zeroize::Zeroizing::new(*m_dalek + *spend_sec_dalek);
-    let mut subaddr_spend_sec: [u8; 32] = subaddr_spend_sec_dalek.to_bytes();
+    let mut subaddr_spend_sec = zeroize::Zeroizing::new(subaddr_spend_sec_dalek.to_bytes());
 
     // 3. subaddr_spend_pub = main_spend_pub + m * G  (= subaddr_spend_sec * G)
     let m_g: curve25519_dalek::EdwardsPoint = ED25519_BASEPOINT_TABLE * &*m_dalek;
@@ -161,7 +171,7 @@ pub fn derive_subaddress(
     let view_sec_dalek = zeroize::Zeroizing::new(reduce_scalar_to_dalek(main_view_sec));
     let subaddr_view_sec_dalek =
         zeroize::Zeroizing::new(*view_sec_dalek * *subaddr_spend_sec_dalek);
-    let mut subaddr_view_sec: [u8; 32] = subaddr_view_sec_dalek.to_bytes();
+    let mut subaddr_view_sec = zeroize::Zeroizing::new(subaddr_view_sec_dalek.to_bytes());
 
     // 5. subaddr_view_pub = subaddr_spend_pub * view_sec  (= subaddr_view_sec * G)
     let subaddr_view_pub_point = subaddr_spend_pub_point * *view_sec_dalek;
@@ -182,9 +192,97 @@ pub fn derive_subaddress(
 /// (key = subaddress spend pubkey, (0,0) = the main address); the device
 /// signer has no map and derives this window instead. A destination outside
 /// the window is treated as foreign (wallet2 with a smaller map would do the
-/// same). A cached map is the LuckyFox-layer upgrade.
+/// same).
 pub const SUB_LOOKAHEAD_MAJOR: u32 = 8;
 pub const SUB_LOOKAHEAD_MINOR: u32 = 200;
+
+/// True iff the destination view public key matches the wallet view secret.
+/// Main addresses publish `view_sec · G`; subaddresses publish
+/// `view_sec · sub_spend_pub`. wallet2 credits an output only after deriving
+/// the spend key from the ECDH derivation, so a mismatched view key is not
+/// ownership.
+pub(crate) fn destination_view_matches(
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+) -> bool {
+    let view = crate::types::secret_scalar::SecretScalar::from_slice(main_view_sec);
+    let derived = if dest.spend_public_key == *main_spend_pub {
+        Some(view.mul_basepoint())
+    } else {
+        view.mul_point(&dest.spend_public_key).ok()
+    };
+    derived
+        .map(|derived| derived == dest.view_public_key)
+        .unwrap_or(false)
+}
+
+/// Compare a destination spend public key with one explicit retained index.
+/// View-key validation is deliberately separate so a caller can validate the
+/// destination once before iterating a record set.
+pub(crate) fn subaddress_spend_matches_index(
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+    major: u32,
+    minor: u32,
+) -> bool {
+    if major == 0 && minor == 0 {
+        return dest.spend_public_key == *main_spend_pub;
+    }
+    derive_subaddress_spend_pub(main_spend_pub, main_view_sec, major, minor)
+        .map(|spend_pub| spend_pub == dest.spend_public_key)
+        .unwrap_or(false)
+}
+
+/// Validate one explicit retained subaddress candidate against the complete
+/// destination key pair. The index is only a candidate: both the derived spend
+/// public key and the wallet view-key relation must match.
+#[cfg(test)]
+pub(crate) fn destination_matches_subaddress_index(
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+    major: u32,
+    minor: u32,
+) -> bool {
+    if !destination_view_matches(main_spend_pub, main_view_sec, dest) {
+        return false;
+    }
+    subaddress_spend_matches_index(main_spend_pub, main_view_sec, dest, major, minor)
+}
+
+/// Return the exact `(major, minor)` for a wallet-owned destination.
+///
+/// Main address is `(0,0)`. Callers without retained exact indices use this
+/// legacy bounded scan; retained-index callers resolve candidates directly.
+pub(crate) fn destination_subaddress_index(
+    main_spend_pub: &[u8; 32],
+    main_view_sec: &[u8; 32],
+    dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
+) -> Option<(u32, u32)> {
+    if !destination_view_matches(main_spend_pub, main_view_sec, dest) {
+        return None;
+    }
+    if dest.spend_public_key == *main_spend_pub {
+        return Some((0, 0));
+    }
+    for major in 0..=SUB_LOOKAHEAD_MAJOR {
+        for minor in 0..=SUB_LOOKAHEAD_MINOR {
+            if major == 0 && minor == 0 {
+                continue;
+            }
+            if let Ok(spend_pub) =
+                derive_subaddress_spend_pub(main_spend_pub, main_view_sec, major, minor)
+            {
+                if spend_pub == dest.spend_public_key {
+                    return Some((major, minor));
+                }
+            }
+        }
+    }
+    None
+}
 
 /// True iff the destination address belongs to THIS wallet — the wallet2
 /// `m_subaddresses` map test at construction time (cryptonote_format_utils.cpp
@@ -197,31 +295,7 @@ pub fn wallet_owns_destination(
     main_view_sec: &[u8; 32],
     dest: &crate::chain::xmr::unsigned_txset::TxDestinationEntry,
 ) -> bool {
-    if dest.spend_public_key == *main_spend_pub {
-        return true; // map entry (0,0): the main address
-    }
-    // A destination that is NOT a subaddress can only ever be our main address: the lookahead
-    // below cannot make it match, so its 9 x 201 = 1809 derivations (each a basepoint scalar
-    // multiplication) are pure waste on that answer. Measured on pico2 (2026-11-22): this function
-    // was 39.98 s of a 71.5 s XMR sign - 1809 mults for one foreign payment output - while the four
-    // crypto operations it guards took 46 ms.
-    if !dest.is_subaddress {
-        return false;
-    }
-    for major in 0..=SUB_LOOKAHEAD_MAJOR {
-        for minor in 0..=SUB_LOOKAHEAD_MINOR {
-            if major == 0 && minor == 0 {
-                continue; // (0,0) is the main address, handled above
-            }
-            if let Ok(sp) = derive_subaddress_spend_pub(main_spend_pub, main_view_sec, major, minor)
-            {
-                if sp == dest.spend_public_key {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    destination_subaddress_index(main_spend_pub, main_view_sec, dest).is_some()
 }
 
 #[cfg(test)]
@@ -240,9 +314,23 @@ mod wallet_ownership_tests {
     use super::*;
     use crate::chain::xmr::unsigned_txset::TxDestinationEntry;
 
-    fn dest(spend_pub: [u8; 32], is_sub: bool) -> TxDestinationEntry {
+    fn dest(
+        spend_pub: [u8; 32],
+        main_spend_pub: [u8; 32],
+        view_sec: &[u8; 32],
+        is_sub: bool,
+    ) -> TxDestinationEntry {
+        let view_scalar = crate::types::secret_scalar::SecretScalar::from_slice(view_sec);
+        let view_pub = if spend_pub == main_spend_pub {
+            view_scalar.mul_basepoint()
+        } else {
+            view_scalar
+                .mul_point(&spend_pub)
+                .expect("destination view public key")
+        };
         TxDestinationEntry {
             spend_public_key: spend_pub,
+            view_public_key: view_pub,
             is_subaddress: is_sub,
             ..TxDestinationEntry::default()
         }
@@ -270,12 +358,12 @@ mod wallet_ownership_tests {
         assert!(wallet_owns_destination(
             &main_spend_pub,
             &view_sec,
-            &dest(main_spend_pub, false)
+            &dest(main_spend_pub, main_spend_pub, &view_sec, false)
         ));
         assert!(wallet_owns_destination(
             &main_spend_pub,
             &view_sec,
-            &dest(main_spend_pub, true)
+            &dest(main_spend_pub, main_spend_pub, &view_sec, true)
         ));
 
         // subaddress entries inside the window (two corners)
@@ -283,7 +371,11 @@ mod wallet_ownership_tests {
             let sp = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, major, minor)
                 .expect("sub spend pub");
             assert!(
-                wallet_owns_destination(&main_spend_pub, &view_sec, &dest(sp, true)),
+                wallet_owns_destination(
+                    &main_spend_pub,
+                    &view_sec,
+                    &dest(sp, main_spend_pub, &view_sec, true)
+                ),
                 "our subaddress ({major},{minor}) must be owned"
             );
         }
@@ -295,24 +387,29 @@ mod wallet_ownership_tests {
         assert!(!wallet_owns_destination(
             &main_spend_pub,
             &view_sec,
-            &dest(sp_far, true)
+            &dest(sp_far, main_spend_pub, &view_sec, true)
         ));
 
-        // 2026-11-22: the fast path trusts `dest.is_subaddress` to skip the lookahead. These two
-        // assertions pin the whole trade-off - the cost of the skip is that a wallet which flags a
-        // subaddress output as a plain one loses that output's key-image entry, which is acceptable
-        // because the flag is part of the request the wallet itself constructs (wallet2 fills it
-        // from its own subaddress map).
+        // wallet2 map membership is derived identity, not the request flag. A
+        // wallet-owned subaddress misflagged as standard must still be found.
         {
             let sp = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, 0, 6)
                 .expect("sub spend pub");
             assert!(
-                wallet_owns_destination(&main_spend_pub, &view_sec, &dest(sp, true)),
+                wallet_owns_destination(
+                    &main_spend_pub,
+                    &view_sec,
+                    &dest(sp, main_spend_pub, &view_sec, true)
+                ),
                 "a subaddress output flagged as such is still found by the lookahead"
             );
             assert!(
-                !wallet_owns_destination(&main_spend_pub, &view_sec, &dest(sp, false)),
-                "a subaddress output flagged as a plain address is NOT owned: the lookahead is                  skipped, and that is the documented price of the 40 s this saves"
+                wallet_owns_destination(
+                    &main_spend_pub,
+                    &view_sec,
+                    &dest(sp, main_spend_pub, &view_sec, false)
+                ),
+                "a wallet-owned subaddress remains owned when the request flag is wrong"
             );
         }
 
@@ -321,13 +418,47 @@ mod wallet_ownership_tests {
         assert!(!wallet_owns_destination(
             &main_spend_pub,
             &view_sec,
-            &dest(foreign, false)
+            &dest(foreign, main_spend_pub, &view_sec, false)
         ));
         assert!(!wallet_owns_destination(
             &main_spend_pub,
             &view_sec,
-            &dest(foreign, true)
+            &dest(foreign, main_spend_pub, &view_sec, true)
         ));
+    }
+
+    #[test]
+    fn wallet_ownership_requires_matching_view_public_key() {
+        let spend_sec = [0x31u8; 32];
+        let view_sec = [0x32u8; 32];
+        let main_spend_pub = pub_of(&spend_sec);
+        let view_scalar = crate::types::secret_scalar::SecretScalar::from_slice(&view_sec);
+        let main_view_pub = view_scalar.mul_basepoint();
+
+        let mut main = dest(main_spend_pub, main_spend_pub, &view_sec, false);
+        main.view_public_key = main_view_pub;
+        assert!(wallet_owns_destination(&main_spend_pub, &view_sec, &main));
+        let mut bad_main = main.clone();
+        bad_main.view_public_key = pub_of(&[0x99u8; 32]);
+        assert!(
+            !wallet_owns_destination(&main_spend_pub, &view_sec, &bad_main),
+            "a main spend pub with a foreign view pub is not ours"
+        );
+
+        let sub_spend =
+            derive_subaddress_spend_pub(&main_spend_pub, &view_sec, 0, 6).expect("sub spend pub");
+        let sub_view = view_scalar
+            .mul_point(&sub_spend)
+            .expect("subaddress view public key");
+        let mut sub = dest(sub_spend, main_spend_pub, &view_sec, true);
+        sub.view_public_key = sub_view;
+        assert!(wallet_owns_destination(&main_spend_pub, &view_sec, &sub));
+        let mut bad_sub = sub.clone();
+        bad_sub.view_public_key = pub_of(&[0x98u8; 32]);
+        assert!(
+            !wallet_owns_destination(&main_spend_pub, &view_sec, &bad_sub),
+            "a subaddress spend pub with a foreign view pub is not ours"
+        );
     }
 }
 
@@ -343,7 +474,7 @@ pub fn derive_subaddress_spend_pub(
     minor: u32,
 ) -> Result<[u8; 32]> {
     let m = calc_subaddress_m(main_view_sec, account, minor)?;
-    let m_dalek = reduce_scalar_to_dalek(&m);
+    let m_dalek = zeroize::Zeroizing::new(reduce_scalar_to_dalek(&m));
     let m_g: curve25519_dalek::EdwardsPoint = ED25519_BASEPOINT_TABLE * &m_dalek;
     let main_spend_pub_comp = CompressedPoint::from(*main_spend_pub);
     let main_spend_pub_point = main_spend_pub_comp
@@ -521,6 +652,55 @@ mod tests {
 /// - major/minor: subaddress (account, minor); main address = (0,0)
 ///
 /// **Output**: 32-byte key offset (reduced scalar)
+/// Production owner-returning form of [`calc_output_key_offset`].
+///
+/// ECDH shared bytes, hash staging, and the resulting offset stay in
+/// `Zeroizing`/`SecretBytes` owners on every success and error path.
+pub fn calc_output_key_offset_owned(
+    view_sec: &[u8; 32],
+    tx_pubkey: &[u8; 32],
+    internal_output_index: u64,
+    major: u32,
+    minor: u32,
+) -> Result<crate::types::SecretBytes<32>> {
+    // 1. recv_derivation = view · tx_pub, multiplied by cofactor 8
+    let view_scalar = zeroize::Zeroizing::new(reduce_scalar_to_dalek(view_sec));
+    let tx_pub_point: curve25519_dalek::EdwardsPoint = CompressedPoint::from(*tx_pubkey)
+        .decompress()
+        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?
+        .into();
+    let shared_point = zeroize::Zeroizing::new(tx_pub_point * *view_scalar);
+    let recv_bytes = crate::types::secret_scalar::cofactor_compress(shared_point);
+
+    // 2. Hs(recv || varint(index))
+    // Z5.3 F-cut: fixed stack staging (the Vec allocated per input).
+    let mut data = zeroize::Zeroizing::new([0u8; 41]);
+    data[..32].copy_from_slice(recv_bytes.expose());
+    let mut data_len = 32usize;
+    // Z2.4d-2: varint is Monero LEB128 (identical to CompactSize below 0x80 only —
+    // internal_output_index >= 128 previously derived a wrong key offset).
+    crate::chain::xmr::transaction::monero_encode_varint_at(
+        &mut data[..],
+        &mut data_len,
+        internal_output_index,
+    )?;
+    let mut hashed = hash_to_scalar_zeroizing(&data[..data_len])?;
+    let mut key_offset = crate::types::SecretBytes::take(&mut hashed);
+
+    // 3. Add subaddress m(major,minor)
+    if major != 0 || minor != 0 {
+        let m = calc_subaddress_m(view_sec, major, minor)?;
+        let m_dalek = zeroize::Zeroizing::new(reduce_scalar_to_dalek(&m));
+        let ko_dalek = zeroize::Zeroizing::new(reduce_scalar_to_dalek(key_offset.expose()));
+        let sum = zeroize::Zeroizing::new(*ko_dalek + *m_dalek);
+        let mut sum_bytes = zeroize::Zeroizing::new(sum.to_bytes());
+        key_offset = crate::types::SecretBytes::take(&mut sum_bytes);
+    }
+    Ok(key_offset)
+}
+
+/// Compatibility/test wrapper returning a plain copy. Production signing paths
+/// use [`calc_output_key_offset_owned`] so the offset never leaves its owner.
 pub fn calc_output_key_offset(
     view_sec: &[u8; 32],
     tx_pubkey: &[u8; 32],
@@ -528,37 +708,9 @@ pub fn calc_output_key_offset(
     major: u32,
     minor: u32,
 ) -> Result<[u8; 32]> {
-    // 1. recv_derivation = view · tx_pub, multiplied by cofactor 8
-    let view_scalar = reduce_scalar_to_dalek(view_sec);
-    let tx_pub_point: curve25519_dalek::EdwardsPoint = CompressedPoint::from(*tx_pubkey)
-        .decompress()
-        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?
-        .into();
-    let recv = (tx_pub_point * view_scalar).mul_by_cofactor();
-    let recv_bytes = recv.compress().to_bytes();
-
-    // 2. Hs(recv || varint(index))
-    // Z5.3 F-cut: fixed stack staging (the Vec allocated per input).
-    let mut data = [0u8; 41];
-    data[..32].copy_from_slice(&recv_bytes);
-    let mut data_len = 32usize;
-    // Z2.4d-2: varint is Monero LEB128 (identical to CompactSize below 0x80 only —
-    // internal_output_index >= 128 previously derived a wrong key offset).
-    crate::chain::xmr::transaction::monero_encode_varint_at(
-        &mut data,
-        &mut data_len,
-        internal_output_index,
-    )?;
-    let mut key_offset = hash_to_scalar(&data[..data_len])?;
-
-    // 3. Add subaddress m(major,minor)
-    if major != 0 || minor != 0 {
-        let m = calc_subaddress_m(view_sec, major, minor)?;
-        let m_dalek = reduce_scalar_to_dalek(&m);
-        let ko_dalek = reduce_scalar_to_dalek(&key_offset);
-        key_offset = (ko_dalek + m_dalek).to_bytes();
-    }
-    Ok(key_offset)
+    let owned =
+        calc_output_key_offset_owned(view_sec, tx_pubkey, internal_output_index, major, minor)?;
+    Ok(*owned.expose())
 }
 
 /// Compute the input's real spend private key: spend_sec + key_offset
@@ -571,10 +723,11 @@ pub fn derive_input_spend_key(
     spend_sec: &[u8; 32],
     key_offset: &[u8; 32],
 ) -> Result<crate::types::SecretBytes<32>> {
-    let s = reduce_scalar_to_dalek(spend_sec);
-    let o = reduce_scalar_to_dalek(key_offset);
+    let s = zeroize::Zeroizing::new(reduce_scalar_to_dalek(spend_sec));
+    let o = zeroize::Zeroizing::new(reduce_scalar_to_dalek(key_offset));
+    let sum = zeroize::Zeroizing::new(*s + *o);
     // `take` zeroes this binding as the owner takes it over (produced-as-owner, per audit #9).
-    let mut bytes = (s + o).to_bytes();
+    let mut bytes = zeroize::Zeroizing::new(sum.to_bytes());
     Ok(crate::types::SecretBytes::take(&mut bytes))
 }
 
@@ -588,7 +741,7 @@ pub fn derive_key_image_with_offset(
     output_pubkey: &[u8; 32],
 ) -> Result<[u8; 32]> {
     let input_sk = derive_input_spend_key(spend_sec, key_offset)?;
-    let input_sk_dalek = reduce_scalar_to_dalek(input_sk.expose());
+    let input_sk_dalek = zeroize::Zeroizing::new(reduce_scalar_to_dalek(input_sk.expose()));
 
     // verify input_sk · G == output_pubkey
     let derived_pub = (ED25519_BASEPOINT_TABLE * &input_sk_dalek)
@@ -601,7 +754,7 @@ pub fn derive_key_image_with_offset(
     // image = input_sk · Hp(output_pubkey)
     let hp: curve25519_dalek::EdwardsPoint =
         monero_ed25519::Point::biased_hash(*output_pubkey).into();
-    let image = (hp * input_sk_dalek).compress().to_bytes();
+    let image = (hp * *input_sk_dalek).compress().to_bytes();
     Ok(image)
 }
 
@@ -610,13 +763,13 @@ pub fn derive_key_image_with_offset(
 /// Aligned with keystone `calc_key_image_by_index` + `try_to_generate_image`:
 /// 1. Select the tx pubkey (with additional keys, use additional[internal_output_index])
 /// 2. For each subaddr minor: compute key_offset → verify output_pubkey → key image
-pub fn derive_input_from_source(
+pub fn derive_input_from_source_owned(
     view_sec: &[u8; 32],
     spend_sec: &[u8; 32],
     source: &crate::chain::xmr::unsigned_txset::TxSourceEntry,
     subaddr_account: u32,
     subaddr_indices: &[u32],
-) -> Result<([u8; 32], [u8; 32])> {
+) -> Result<([u8; 32], crate::types::SecretBytes<32>)> {
     let real = source
         .outputs
         .get(source.real_output as usize)
@@ -649,18 +802,40 @@ pub fn derive_input_from_source(
     for key in candidates.iter().flatten() {
         // iterate subaddr minors, verifying output_pubkey
         for &minor in subaddr_indices {
-            let offset = calc_output_key_offset(view_sec, key, idx, subaddr_account, minor)?;
-            if let Ok(image) = derive_key_image_with_offset(spend_sec, &offset, &output_pubkey) {
+            let offset = calc_output_key_offset_owned(view_sec, key, idx, subaddr_account, minor)?;
+            if let Ok(image) =
+                derive_key_image_with_offset(spend_sec, offset.expose(), &output_pubkey)
+            {
                 return Ok((image, offset));
             }
         }
         // main-address fallback (major=0, minor=0)
-        let offset = calc_output_key_offset(view_sec, key, idx, subaddr_account, 0)?;
-        if let Ok(image) = derive_key_image_with_offset(spend_sec, &offset, &output_pubkey) {
+        let offset = calc_output_key_offset_owned(view_sec, key, idx, subaddr_account, 0)?;
+        if let Ok(image) = derive_key_image_with_offset(spend_sec, offset.expose(), &output_pubkey)
+        {
             return Ok((image, offset));
         }
     }
     Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))
+}
+
+/// Compatibility/test wrapper returning a plain offset copy. Production
+/// signing uses [`derive_input_from_source_owned`].
+pub fn derive_input_from_source(
+    view_sec: &[u8; 32],
+    spend_sec: &[u8; 32],
+    source: &crate::chain::xmr::unsigned_txset::TxSourceEntry,
+    subaddr_account: u32,
+    subaddr_indices: &[u32],
+) -> Result<([u8; 32], [u8; 32])> {
+    let (image, offset) = derive_input_from_source_owned(
+        view_sec,
+        spend_sec,
+        source,
+        subaddr_account,
+        subaddr_indices,
+    )?;
+    Ok((image, *offset.expose()))
 }
 
 /// Main-address input derivation (no subaddress offset; image = spend · Hp(spend·G))
@@ -671,6 +846,42 @@ pub fn derive_key_image_main(spend_sec: &[u8; 32]) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests2 {
     use super::*;
+
+    #[test]
+    fn zeroizing_hash_drop_clears_real_storage() {
+        let mut slot = core::mem::MaybeUninit::<zeroize::Zeroizing<[u8; 32]>>::uninit();
+        // SAFETY: initialize the hash owner, borrow its real byte pointer, then
+        // observe that exact storage after Drop.
+        unsafe {
+            let slot_ptr = slot.as_mut_ptr();
+            slot_ptr.write(hash_to_scalar_zeroizing(b"owner-drop").expect("hash"));
+            let bytes_ptr: *const [u8; 32] = &**slot_ptr;
+            assert!((*bytes_ptr).iter().any(|&byte| byte != 0));
+            core::ptr::drop_in_place(slot_ptr);
+            assert_eq!(*bytes_ptr, [0u8; 32]);
+        }
+    }
+
+    /// The owner-returning offset clears its real storage on Drop.
+    #[test]
+    fn owned_offset_drop_zeroizes_real_storage() {
+        let view = [0x42u8; 32];
+        let txpub = (ED25519_BASEPOINT_TABLE * &curve25519_dalek::Scalar::from(5u8))
+            .compress()
+            .to_bytes();
+        let mut slot = core::mem::MaybeUninit::<crate::types::SecretBytes<32>>::uninit();
+        // SAFETY: initialize the owner, borrow its real byte pointer, then
+        // observe that exact storage after Drop has run.
+        unsafe {
+            let slot_ptr = slot.as_mut_ptr();
+            slot_ptr
+                .write(calc_output_key_offset_owned(&view, &txpub, 7, 0, 0).expect("owned offset"));
+            let bytes_ptr = (*slot_ptr).expose() as *const [u8; 32];
+            assert!((*bytes_ptr).iter().any(|&byte| byte != 0));
+            core::ptr::drop_in_place(slot_ptr);
+            assert_eq!(*bytes_ptr, [0u8; 32]);
+        }
+    }
 
     /// key_offset determinism: same input, same output
     #[test]
@@ -725,5 +936,108 @@ mod tests2 {
         let wrong_pub = [0x99u8; 32];
         let offset = [0u8; 32];
         assert!(derive_key_image_with_offset(&spend_sec, &offset, &wrong_pub).is_err());
+    }
+}
+
+#[cfg(test)]
+mod ownership_lookup_tests {
+    use super::*;
+    use crate::chain::xmr::unsigned_txset::TxDestinationEntry;
+    use crate::types::key_session::KeySession;
+
+    fn session_and_main_pub() -> (KeySession, [u8; 32]) {
+        let session = KeySession::from_entropy(&[0x31u8; 32], b"").expect("session");
+        let main_spend_pub = crate::types::secret_scalar::SecretScalar::from_slice(
+            session.monero().spend_sk.expose(),
+        )
+        .mul_basepoint();
+        (session, main_spend_pub)
+    }
+
+    fn dest(
+        spend_pub: [u8; 32],
+        main_spend_pub: [u8; 32],
+        view_sec: &[u8; 32],
+        is_sub: bool,
+    ) -> TxDestinationEntry {
+        let view_scalar = crate::types::secret_scalar::SecretScalar::from_slice(view_sec);
+        let view_pub = if spend_pub == main_spend_pub {
+            view_scalar.mul_basepoint()
+        } else {
+            view_scalar
+                .mul_point(&spend_pub)
+                .expect("destination view public key")
+        };
+        TxDestinationEntry {
+            spend_public_key: spend_pub,
+            view_public_key: view_pub,
+            is_subaddress: is_sub,
+            ..TxDestinationEntry::default()
+        }
+    }
+
+    #[test]
+    fn retained_index_predicate_requires_exact_key_pair() {
+        let (session, main_spend_pub) = session_and_main_pub();
+        let view_sec = *session.monero().view_sk.expose();
+        let sub = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, 0x1_0002, 0x2_0003)
+            .expect("retained subaddress spend pub");
+        let valid = dest(sub, main_spend_pub, &view_sec, true);
+
+        assert!(destination_matches_subaddress_index(
+            &main_spend_pub,
+            &view_sec,
+            &valid,
+            0x1_0002,
+            0x2_0003,
+        ));
+        assert!(!destination_matches_subaddress_index(
+            &main_spend_pub,
+            &view_sec,
+            &valid,
+            0x1_0002,
+            0x2_0004,
+        ));
+        assert!(destination_matches_subaddress_index(
+            &main_spend_pub,
+            &view_sec,
+            &dest(main_spend_pub, main_spend_pub, &view_sec, false),
+            0,
+            0,
+        ));
+
+        let mut bad_view = valid;
+        bad_view.view_public_key[0] ^= 1;
+        assert!(!destination_matches_subaddress_index(
+            &main_spend_pub,
+            &view_sec,
+            &bad_view,
+            0x1_0002,
+            0x2_0003,
+        ));
+    }
+
+    #[test]
+    fn legacy_exact_scan_matches_ownership() {
+        let (session, main_spend_pub) = session_and_main_pub();
+        let view_sec = *session.monero().view_sk.expose();
+        for (major, minor) in [(0u32, 1u32), (3, 17), (8, 200)] {
+            let spend_pub = derive_subaddress_spend_pub(&main_spend_pub, &view_sec, major, minor)
+                .expect("owned spend pub");
+            let d = dest(spend_pub, main_spend_pub, &view_sec, true);
+            assert!(wallet_owns_destination(&main_spend_pub, &view_sec, &d));
+            assert_eq!(
+                destination_subaddress_index(&main_spend_pub, &view_sec, &d),
+                Some((major, minor))
+            );
+        }
+        let external = derive_subaddress_spend_pub(&main_spend_pub, &[0x99u8; 32], 0, 7)
+            .expect("external spend pub");
+        let d = dest(external, main_spend_pub, &view_sec, true);
+        assert!(!wallet_owns_destination(&main_spend_pub, &view_sec, &d));
+        assert_eq!(
+            destination_subaddress_index(&main_spend_pub, &view_sec, &d),
+            None
+        );
     }
 }

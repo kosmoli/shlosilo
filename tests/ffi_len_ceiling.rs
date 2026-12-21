@@ -66,6 +66,8 @@ fn empty_record() -> shlosilo::business::sign::WalletKiRecord {
         wallet_fp: [0u8; 8],
         key_image: [0u8; 32],
         out_pub: [0u8; 32],
+        subaddress_major: 0,
+        subaddress_minor: 0,
     }
 }
 

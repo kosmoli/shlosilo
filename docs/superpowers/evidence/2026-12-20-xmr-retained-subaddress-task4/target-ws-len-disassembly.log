@@ -1,0 +1,14 @@
+
+flux/forgebox/build/mh1903.elf:     file format elf32-littlearm
+
+
+Disassembly of section .text:
+
+0115bcd0 <shlosilo_keysource_qr_ws_len>:
+ 115bcd0:	b580      	push	{r7, lr}
+ 115bcd2:	466f      	mov	r7, sp
+ 115bcd4:	20ab      	movs	r0, #171	@ 0xab
+ 115bcd6:	bd80      	pop	{r7, pc}
+200858d4 B _ebss
+200118c4 00003000 b g_key_ws
+0115bcd0 00000008 T shlosilo_keysource_qr_ws_len

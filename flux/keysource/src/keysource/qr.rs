@@ -86,8 +86,8 @@ impl<'s> KeySource<'s> for QrKeySource<'s> {
         // error and never a passphrase) — the passphrase is always empty here.
         let session = KeySession::from_entropy(entropy.expose(), b"")
             .map_err(|_| KeySourceError::new(KeySourceErrorKind::DecodeRejected))?;
-        // Staged plaintext dies before the session goes live (SecretBytes
-        // hygiene: only the KeySession's own ZeroizeOnDrop fields persist).
+        // Staged plaintext dies before the session is published; only the
+        // KeySession's ZeroizeOnDrop fields survive.
         drop(entropy);
         // In-place into the CALLER's slot (MaybeUninit-backed, never Boxed).
         // `open` is the sole handle source (serial is slot-owned) and

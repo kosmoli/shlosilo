@@ -91,6 +91,15 @@ The only accepted combinations are `(WalletIndexedFull, Wallet2Owned)` and
 `(Empty, AllPlusRetained)`. Both mixed pairs are rejected with
 `ShlosiloErrorKind::BufferKindMismatch` before seed derivation or workspace work.
 
+For `Wallet2Owned`, output ownership is exact: production sessions resolve the
+retained `(major, minor)` indices captured during pairing, derive only those
+candidates, and compare the full spend public key plus the wallet view-key
+relation. A matching-record miss is final. Callers without matching records use
+the legacy exact scan; no key-open subaddress cache is built. Ownership is
+derived spend-public-key equality; `is_subaddress` is only a classification
+hint and cannot suppress an exact match. `AllPlusRetained` does not consult
+ownership because its contract includes every output.
+
 ### D6 — capacity widening lands after structure
 
 Initial structural work keeps `SIGN_WS_PLAIN` and `SIGN_WS_TKI` unchanged so the
@@ -111,6 +120,22 @@ Measured before the change: `ExportedTransferDetail` is 368 B, 128 entries are
 workspace is caller-owned PSRAM/heap on ForgeBox and LuckyFox; the review path
 does not allocate the new pool.
 
+### D7 — wallet2 cold-map entries carry true receiver key images
+
+For every wallet-owned output in `Wallet2Owned`, derive
+`x = spend_sec + m + hs`, verify `x·G == P`, then emit `KI = x·Hp(P)`. The main
+address uses `m = 0`; a subaddress uses the exact `(major, minor)` recovered by
+the ownership lookup. A mismatch is `InvariantViolation`. The former
+`hs·Hp(P)` value is not a receiver key image and must not enter wallet2's cold
+map. The signer and cold-map helper share one `OutputDerivationPlan`, so change
+and additional-key ECDH rules cannot drift: a non-change output uses `r_i·A_v`
+only when additional keys are active and the destination is a subaddress;
+otherwise it uses `r·A_v`. Ownership first validates the address key pair
+(`view_pub = view_sec·G` for main, `view_pub = view_sec·sub_spend_pub` for a
+subaddress), and the signer applies the same check to change. Secret
+intermediates, including ECDH shared bytes/points and `8Ra`, are borrowed or
+owned by `Zeroizing`/`SecretBytes`/`SecretScalar` from creation. `Ed25519Scalar::zeroize` drops the old key in place and installs a valid all-zero seed key; it must not take the allocating `from_keypair_bytes` error path. `AllPlusRetained` keeps its existing all-output shape and is outside this invariant.
+
 ## Acceptance
 
 - Parser tests consume the three real fixtures and assert offset/total/count,
@@ -119,8 +144,19 @@ does not allocate the new pool.
   after-pairing empty-suffix fixture; indexed signing still refuses uncovered
   positions.
 - Keyed map de-duplication and capacity refusal are pinned.
-- Existing indexed/keyed golden tests remain byte-identical.
-- Full 47-gate batch, clean ForgeBox and LuckyFox builds, and real-device
+- Existing indexed/keyed golden tests remain byte-identical except for the
+  approved `Wallet2Owned` true-KI correction; unchanged container regions are
+  proven identical and the superseded fixtures are archived.
+- Retained-index propagation/resolver tests, cache-retirement source guard,
+  production QR FFI/rebind/Session routing, Seed-vs-Session byte parity, and the
+  zero-KI, omit-`m`, and remove-`x·G == P` mutation red proofs are retained.
+- Mixed additional-key standard self-pay matches the independent receiver
+  oracle; main/subaddress view-key mismatch regressions fail closed; owned
+  `8Ra` fields expose live-object Drop zeroization. Reverting the per-output
+  predicate or either view-key guard produces a named red.
+- `Ed25519Scalar::zeroize` is allocation-free and idempotent; the key-image
+  noalloc runtime test reports zero steady-state allocations.
+- Full gate batch, clean ForgeBox and LuckyFox builds, and real-device
   two-leg `xmr-txunsigned -> xmr-txsigned` acceptance with a real wallet and txid.
 
 ## Non-goals

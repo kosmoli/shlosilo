@@ -85,7 +85,6 @@ pub(crate) fn fixture_mnemonic() -> Result<Mnemonic, ShlosiloError> {
 
 #[cfg(feature = "bench")]
 const REPORT_CAP: usize = 1024;
-
 /// The stored report: written exactly once at boot, then read by the
 /// reporting task on every cycle.
 ///

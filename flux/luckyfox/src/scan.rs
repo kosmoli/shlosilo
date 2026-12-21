@@ -729,7 +729,12 @@ mod tests {
         let expected =
             shlosilo::types::key_session::KeySession::from_entropy(&entropy, b"").expect("session");
         assert_eq!(
-            source.session.expect("imported session").seed().expose(),
+            source
+                .session
+                .as_ref()
+                .expect("imported session")
+                .seed()
+                .expose(),
             expected.seed().expose()
         );
     }

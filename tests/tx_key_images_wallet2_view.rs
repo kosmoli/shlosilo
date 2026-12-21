@@ -175,6 +175,8 @@ fn fixture_gap_records() -> Vec<WalletKiRecord> {
             // record. Distinct per-record pattern so the pin can prove the
             // wire carries RECORD-sourced out_pubs (not derivable ones).
             out_pub: [0xA0u8.wrapping_add(i as u8); 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect()
 }
@@ -280,7 +282,8 @@ fn tx_key_images_wallet2_view_includes_change() {
 
     // ── what the sign leg recorded ────────────────────────────────────────
     let (_kis, tkis) = parse_signed_tail(&plain);
-    let recorded: std::collections::BTreeSet<[u8; 32]> = tkis.iter().map(|(p, _k)| *p).collect();
+    let recorded: std::collections::BTreeMap<[u8; 32], [u8; 32]> =
+        tkis.iter().map(|(p, k)| (*p, *k)).collect();
 
     // ── what wallet2's is_out_to_acc says the set must be ─────────────────
     // Parse the signed plain model to reach the tx wire + construction data.
@@ -325,7 +328,11 @@ fn tx_key_images_wallet2_view_includes_change() {
         .iter()
         .map(|e: &TxKeyImageEntry| e.output_pubkey)
         .collect();
-    assert_eq!(model_pubs, recorded, "model and tail agree on the wire set");
+    assert_eq!(
+        model_pubs,
+        recorded.keys().copied().collect(),
+        "model and tail agree on the wire set"
+    );
 
     let ptx = set.ptx.iter().flatten().next().expect("one pending tx");
     let mut pos = 0usize;
@@ -338,23 +345,35 @@ fn tx_key_images_wallet2_view_includes_change() {
     // Ownership is decided by DERIVED IDENTITY against the stealth address.
     let mut owned = std::collections::BTreeSet::<[u8; 32]>::new();
     for (i, out) in prefix.outputs[..prefix.outputs_len].iter().enumerate() {
-        let try_key = |key: &[u8; 32]| -> bool {
-            let Ok(off) = calc_output_key_offset(&view_sk, key, i as u64, 0, 0) else {
-                return false;
-            };
+        let try_key = |key: &[u8; 32]| -> Option<[u8; 32]> {
+            let off = calc_output_key_offset(&view_sk, key, i as u64, 0, 0).ok()?;
             use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
             use curve25519_dalek::scalar::Scalar;
-            let sk = Scalar::from_bytes_mod_order(spend_sk) + Scalar::from_bytes_mod_order(off);
-            (ED25519_BASEPOINT_TABLE * &sk).compress().to_bytes() == out.stealth_address
+            let x = Scalar::from_bytes_mod_order(spend_sk) + Scalar::from_bytes_mod_order(off);
+            let p = out.stealth_address;
+            if (ED25519_BASEPOINT_TABLE * &x).compress().to_bytes() != p {
+                return None;
+            }
+            let hp: curve25519_dalek::EdwardsPoint = monero_ed25519::Point::biased_hash(p).into();
+            Some((hp * x).compress().to_bytes())
         };
-        let owned_here = try_key(&tx_pub) || additional.get(i).map(try_key).unwrap_or(false);
-        if owned_here {
+        let expected_ki = try_key(&tx_pub).or_else(|| additional.get(i).and_then(try_key));
+        if let Some(ki) = expected_ki {
             owned.insert(out.stealth_address);
+            assert_eq!(
+                recorded.get(&out.stealth_address),
+                Some(&ki),
+                "wallet2 cold-map KI must be (spend + m + hs) * Hp(P), output {i}"
+            );
         }
     }
 
     assert_eq!(
-        recorded, owned,
+        recorded
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        owned,
         "(I12): tx_key_images must be the wallet2 view — every \
          wallet-owned output (change + self-pay) included, external \
          recipients excluded (oracle: wallet2.cpp:8055-8070 is_out_to_acc \
@@ -386,17 +405,22 @@ fn keystone_wire_is_empty_positional_plus_two_fill_map() {
         ks_kis.len()
     );
 
-    // The new-outputs leg (first): byte-identical to the Cake view's map on
-    // this all-owned fixture — every new output, ownership ignored.
+    // The new-output pubkey sequence matches the Cake view on this all-owned
+    // fixture. KI values intentionally differ: Wallet2Owned now carries true
+    // receiver key images, while AllPlusRetained preserves its existing
+    // ecosystem all-output shape (external outputs have no receiver secret).
     let retained_start = cake_tkis.len();
     assert!(
         ks_tkis.len() > retained_start,
         "the two-fill map must carry the retained leg"
     );
     assert_eq!(
-        &ks_tkis[..retained_start],
-        &cake_tkis[..],
-        "new-outputs leg matches the Cake view (all-owned fixture)"
+        &ks_tkis[..retained_start]
+            .iter()
+            .map(|(p, _)| *p)
+            .collect::<Vec<_>>(),
+        &cake_tkis.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
+        "new-output pubkey order matches the Cake view (all-owned fixture)"
     );
 
     // The retained leg (second): the FULL retention set — every fp-matched

@@ -60,7 +60,9 @@ pub const SHLOSILO_CABI_VERSION_MAJOR: u16 = 0;
 /// 2026-12-19 (RNG contract Phase 2): 8 -> 9. The legacy signing/review/pairing
 /// exports are removed and replaced by the handle-backed source/review/prepared
 /// surface, so the exported function set changes and strict equality must move.
-pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 9;
+/// 2026-12-20 (retained subaddress indices): 9 -> 10. `WalletKiRecord` grows
+/// by two trailing `u32` fields, changing the public retention struct layout.
+pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 10;
 pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 
 /// C ABI version string (NUL-terminated)
@@ -89,7 +91,9 @@ pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 ///
 /// **RNG contract Phase 2 (2026-12-19)**: 0.8.0 → 0.9.0 — legacy signing/review/pairing
 /// exports are replaced by the handle-backed source/review/prepared surface.
-pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.9.0\0";
+/// **Retained subaddress indices (2026-12-20)**: 0.9.0 → 0.10.0 — `WalletKiRecord`
+/// gains trailing `subaddress_major` and `subaddress_minor` fields.
+pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.10.0\0";
 
 /// extern "C" returning the version string (C side strdups it before use)
 #[no_mangle]
@@ -144,10 +148,11 @@ mod tests {
         // S11a binding (2026-11-28): 0.6.0 → 0.7.0 (review out_reviewed_digest + sign reviewed_digest)
         // Generic session review (2026-12-09): 0.7.0 → 0.8.0 (three additive review exports)
         // RNG contract Phase 2 (2026-12-19): 0.8.0 → 0.9.0 (handle-backed surface replaces legacy exports)
+        // Retained subaddress indices (2026-12-20): 0.9.0 → 0.10.0 (WalletKiRecord grows by two u32 fields)
         assert_eq!(SHLOSILO_CABI_VERSION_MAJOR, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 9);
+        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 10);
         assert_eq!(SHLOSILO_CABI_VERSION_PATCH, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.9.0\0");
+        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.10.0\0");
     }
 
     #[test]

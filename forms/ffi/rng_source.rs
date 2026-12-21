@@ -31,7 +31,7 @@ use crate::ffi::rng_handle::{
     validate_handle_raw, HandleError, HandleKind, HandleWorkspace, ShlosiloHandle,
 };
 use crate::network::Network;
-use crate::rng::identity::{AttemptId, RequestIdentity, SessionIdentity};
+use crate::rng::identity::{AttemptId, SessionIdentity};
 use crate::rng::request::{
     EntropyRequirement, PreparedAttempt, RequestEntropy, ReviewError, ReviewedRequest,
 };
@@ -813,9 +813,7 @@ unsafe fn build_review_handle<'a>(
             key_source_id,
             account_id,
         };
-        let sign_input = SignInput::Seed {
-            seed: session.seed().expose(),
-        };
+        let sign_input = SignInput::Session(session);
         let (reviewed, requirement) = if needs_key {
             review_and_classify(
                 request,
@@ -1122,9 +1120,7 @@ pub unsafe extern "C" fn shlosilo_review_attempt_id_ffi(
 /// Rebind a reviewed request stored in a C workspace to a type-tag region that
 /// outlives the workspace take. The original slot is untouched on every error.
 ///
-/// C review/attempt payloads are explicitly Seed-only. The variant is inspected
-/// through a shared borrow, and the rebound value is constructed from copied
-/// borrows; no payload ownership is duplicated with `ptr::read`.
+/// Seed and Session inputs preserve their variant; Mnemonic remains rejected.
 fn rebind_reviewed_slot<'a>(
     slot: *mut ReviewedRequest<'a>,
     type_tag: &'a [u8],
@@ -1135,32 +1131,9 @@ fn rebind_reviewed_slot<'a>(
     // uniquely borrowed. Shared inspection cannot move or drop the slot value.
     let current = unsafe { &*slot };
     let identity = current.identity();
-    let seed = current.seed().ok_or(ReviewError::Identity(
-        crate::rng::identity::IdentityError::UnknownChainId(identity.chain_id),
-    ))?;
-    let request = current.request();
-    let review_digest = current.review_digest();
     let request_digest = current.request_digest();
     let attempt_id = current.attempt_id();
-    let tail = current.tail();
-    let identity = RequestIdentity {
-        type_tag,
-        ..identity
-    };
-    let rebound = ReviewedRequest::review_with_digest(
-        request,
-        identity,
-        SignInput::Seed { seed },
-        tail,
-        review_digest,
-        session_id,
-        attempt_nonce,
-    )
-    .map_err(|_| {
-        ReviewError::Identity(crate::rng::identity::IdentityError::UnknownChainId(
-            identity.chain_id,
-        ))
-    })?;
+    let rebound = current.rebind_type_tag(type_tag, session_id, attempt_nonce)?;
     if rebound.request_digest() != request_digest || rebound.attempt_id() != attempt_id {
         return Err(ReviewError::Identity(
             crate::rng::identity::IdentityError::UnknownChainId(identity.chain_id),
@@ -1938,7 +1911,7 @@ pub unsafe extern "C" fn shlosilo_xmr_pairing_prepared_ffi(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::identity::ReviewDigest;
+    use crate::rng::identity::{RequestIdentity, ReviewDigest};
     use alloc::vec;
     use alloc::vec::Vec;
     use core::mem::{align_of, offset_of, size_of};
@@ -2572,8 +2545,49 @@ mod tests {
         assert_eq!(out_len, 0);
     }
 
+    #[cfg(feature = "chain-xmr")]
     #[test]
-    fn rebind_rejects_non_seed_without_touching_slot() {
+    fn rebind_preserves_session_input() {
+        let request = b"request";
+        let type_tag = b"crypto-psbt";
+        let session = KeySession::from_entropy(&[0x55u8; 16], b"").expect("session");
+        let identity = RequestIdentity {
+            chain_id: 0,
+            network_id: 1,
+            algorithm_id: 2,
+            tail_view: 255,
+            key_source_id: 255,
+            account_id: None,
+            derivation_path: &[],
+            type_tag,
+            payload: request,
+        };
+        let mut reviewed = ReviewedRequest::review_with_digest(
+            request,
+            identity,
+            SignInput::Session(&session),
+            TailView::CAKE,
+            ReviewDigest([0x44; 32]),
+            SessionIdentity([0x44; 32]),
+            7,
+        )
+        .expect("review");
+        rebind_reviewed_slot(&mut reviewed, type_tag, SessionIdentity([0x44; 32]), 7)
+            .expect("rebind");
+        match reviewed.into_sign_input() {
+            SignInput::Session(rebound) => {
+                assert!(
+                    core::ptr::eq(rebound, &session),
+                    "rebind replaced the live session"
+                );
+                assert_eq!(rebound.seed().expose(), session.seed().expose());
+            }
+            _ => panic!("rebind downgraded the session input to Seed"),
+        }
+    }
+
+    #[test]
+    fn rebind_rejects_mnemonic_without_touching_slot() {
         let request = b"request";
         let type_tag = b"crypto-psbt";
         let mnemonic = crate::entropy::mnemonic::Mnemonic::from_entropy(&[0x66u8; 16]).unwrap();

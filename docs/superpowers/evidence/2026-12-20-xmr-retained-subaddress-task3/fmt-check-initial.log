@@ -1,0 +1,98 @@
+Diff in /home/komo/works/shlosilo-poc4-xmr-ownership-o1/forms/business/sign.rs:5289:
+         foreign_fp[0] ^= 1;
+         for records in [Vec::new(), retained_records(foreign_fp, &[(0, 0)])] {
+             assert_eq!(
+-                destination_ownership_index(
+-                    &records,
+-                    fingerprint,
+-                    &main_spend_pub,
+-                    &view,
+-                    &dest,
+-                ),
++                destination_ownership_index(&records, fingerprint, &main_spend_pub, &view, &dest,),
+                 Some((1, 0))
+             );
+         }
+Diff in /home/komo/works/shlosilo-poc4-xmr-ownership-o1/forms/business/sign.rs:5306:
+         );
+         let wrong_sub = retained_records(fingerprint, &[(1, 1)]);
+         assert_eq!(
+-            destination_ownership_index(
+-                &wrong_sub,
+-                fingerprint,
+-                &main_spend_pub,
+-                &view,
+-                &dest,
+-            ),
++            destination_ownership_index(&wrong_sub, fingerprint, &main_spend_pub, &view, &dest,),
+             None,
+             "a different retained subaddress index must not establish ownership"
+         );
+Diff in /home/komo/works/shlosilo-poc4-xmr-ownership-o1/forms/business/sign.rs:5321:
+         let mut bad_view = dest;
+         bad_view.view_public_key[0] ^= 1;
+         assert_eq!(
+-            destination_ownership_index(
+-                &correct,
+-                fingerprint,
+-                &main_spend_pub,
+-                &view,
+-                &bad_view,
+-            ),
++            destination_ownership_index(&correct, fingerprint, &main_spend_pub, &view, &bad_view,),
+             None,
+             "production resolver must reject a mismatched view key before deriving ownership"
+         );
+Diff in /home/komo/works/shlosilo-poc4-xmr-ownership-o1/forms/ffi/rng_source.rs:2576:
+             .expect("rebind");
+         match reviewed.into_sign_input() {
+             SignInput::Session(rebound) => {
+-                assert!(core::ptr::eq(rebound, &session), "rebind replaced the live session");
++                assert!(
++                    core::ptr::eq(rebound, &session),
++                    "rebind replaced the live session"
++                );
+                 assert_eq!(rebound.seed().expose(), session.seed().expose());
+             }
+             _ => panic!("rebind downgraded the session input to Seed"),
+Diff in /home/komo/works/shlosilo-poc4-xmr-ownership-o1/tests/xmr_full_window_cache_retired.rs:50:
+     for dir in ["forms", "flux"] {
+         collect_rust_sources(&root.join(dir), &mut files);
+     }
+-    assert!(!files.is_empty(), "source-face scan collected no Rust files");
++    assert!(
++        !files.is_empty(),
++        "source-face scan collected no Rust files"
++    );
+
+    let mut hits = Vec::new();
+     for path in files {
+Diff in /home/komo/works/shlosilo-poc4-xmr-ownership-o1/tests/xmr_wallet2_owned_ecdh_parity.rs:18:
+ use shlosilo::chain::xmr::signed_txset::{
+     decrypt_signed_txset, deserialize_signed_plain, PendingTx, SignedTxSetPools, TxKeyImageEntry,
+ };
+-use shlosilo::chain::xmr::subaddress::{
+-    calc_output_key_offset, derive_key_image_with_offset,
+-};
++use shlosilo::chain::xmr::subaddress::{calc_output_key_offset, derive_key_image_with_offset};
+ use shlosilo::chain::xmr::transaction::TransactionPrefix;
+ use shlosilo::chain::xmr::unsigned_txset::{same_address, TxDestinationEntry};
+ use shlosilo::error::ShlosiloErrorKind;
+Diff in /home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/pico2/src/console_session.rs:144:
+         let session = ConsoleSession::from_mnemonic(mnemonic, true).expect("key session");
+         let key = session.key_session().expect("key session");
+         assert_eq!(key.seed().expose(), expected.seed().expose());
+-        assert_eq!(key.monero().spend_sk.expose(), expected.monero().spend_sk.expose());
+-        assert_eq!(key.monero().view_sk.expose(), expected.monero().view_sk.expose());
++        assert_eq!(
++            key.monero().spend_sk.expose(),
++            expected.monero().spend_sk.expose()
++        );
++        assert_eq!(
++            key.monero().view_sk.expose(),
++            expected.monero().view_sk.expose()
++        );
+         for len in [20usize, 24, 28] {
+             let mnemonic = Mnemonic::from_entropy(&[0x33; 32][..len]).expect("mnemonic");
+             assert!(ConsoleSession::from_mnemonic(mnemonic, true).is_err());
+RC=1

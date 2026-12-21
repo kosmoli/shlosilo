@@ -21,4 +21,5 @@ pub mod slice_vec;
 
 pub use secret_bytes::SecretBytes;
 pub use slice_vec::SliceVec;
+pub use zeroize::Zeroizing;
 pub mod wire_bytes;

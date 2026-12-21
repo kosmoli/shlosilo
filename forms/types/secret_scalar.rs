@@ -69,11 +69,13 @@ impl SecretScalar {
         Ok(self.with(|v| (point * v).compress().to_bytes()))
     }
 
-    /// Whitelist: point multiplication + cofactor (8Ra = (A_v·r)·8 variant, compressed point input).
-    pub fn mul_point_cofactor(
+    /// Whitelist: arbitrary point multiplication whose compressed result is
+    /// secret (for example an ECDH shared point). The byte slot is owned from
+    /// creation and zeroized on drop; use `mul_point` only for public results.
+    pub fn mul_point_secret(
         &self,
         point_bytes: &[u8; 32],
-    ) -> Result<[u8; 32], crate::error::ShlosiloError> {
+    ) -> Result<crate::types::SecretBytes<32>, crate::error::ShlosiloError> {
         let point: curve25519_dalek::EdwardsPoint =
             curve25519_dalek::edwards::CompressedEdwardsY(*point_bytes)
                 .decompress()
@@ -82,7 +84,28 @@ impl SecretScalar {
                         crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
                     )
                 })?;
-        Ok(self.with(|v| (point * v).mul_by_cofactor().compress().to_bytes()))
+        Ok(self.with(|v| {
+            let shared_point = Zeroizing::new(point * v);
+            let mut shared = Zeroizing::new(shared_point.compress().to_bytes());
+            crate::types::SecretBytes::take(&mut shared)
+        }))
+    }
+
+    /// Whitelist: point multiplication + cofactor (8Ra = (A_v·r)·8 variant, compressed point input).
+    /// The compressed result is secret and stays inside `SecretBytes` until the caller explicitly borrows it.
+    pub fn mul_point_cofactor(
+        &self,
+        point_bytes: &[u8; 32],
+    ) -> Result<crate::types::SecretBytes<32>, crate::error::ShlosiloError> {
+        let point: curve25519_dalek::EdwardsPoint =
+            curve25519_dalek::edwards::CompressedEdwardsY(*point_bytes)
+                .decompress()
+                .ok_or_else(|| {
+                    crate::error::ShlosiloError::new(
+                        crate::error::ShlosiloErrorKind::EncodingInvalidFormat,
+                    )
+                })?;
+        Ok(self.with(|v| cofactor_compress(Zeroizing::new(point * v))))
     }
 
     /// Whitelist: multi-scalar multiplication (monero stealth = B_dest + Hs·G).
@@ -144,6 +167,16 @@ impl SecretScalar {
     }
 }
 
+/// Cofactor-multiply a secret point and compress it without ever binding the
+/// cofactor result as a plain `EdwardsPoint`.
+pub(crate) fn cofactor_compress(
+    point: Zeroizing<curve25519_dalek::EdwardsPoint>,
+) -> crate::types::SecretBytes<32> {
+    let cofactored = Zeroizing::new(point.mul_by_cofactor());
+    let mut bytes = Zeroizing::new(cofactored.compress().to_bytes());
+    crate::types::SecretBytes::take(&mut bytes)
+}
+
 impl core::fmt::Debug for SecretScalar {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("SecretScalar([REDACTED])")
@@ -193,6 +226,25 @@ mod tests {
         assert_ne!(p, [0u8; 32]);
     }
 
+    #[test]
+    fn secret_point_multiplication_returns_drop_zeroized_owner() {
+        let owner = SecretScalar::from_bytes_mod_order([0x77u8; 32]);
+        let point = curve25519_dalek::constants::ED25519_BASEPOINT_TABLE
+            * &curve25519_dalek::Scalar::from(9u8);
+        let point_bytes = point.compress().to_bytes();
+        let mut slot = core::mem::MaybeUninit::<crate::types::SecretBytes<32>>::uninit();
+        // SAFETY: initialize the returned owner and observe its real byte
+        // storage after Drop; the stack allocation remains live.
+        unsafe {
+            let slot_ptr = slot.as_mut_ptr();
+            slot_ptr.write(owner.mul_point_secret(&point_bytes).expect("secret point"));
+            let bytes_ptr = (*slot_ptr).expose() as *const [u8; 32];
+            assert!((*bytes_ptr).iter().any(|&byte| byte != 0));
+            core::ptr::drop_in_place(slot_ptr);
+            assert_eq!(*bytes_ptr, [0u8; 32]);
+        }
+    }
+
     /// Audit #11 P0-01: untrusted compressed point decompression failure → Err (no panic).
     /// The re-review reproduced the panic with an out-of-repo PoC using [0x02;32] (on device = abort/DoS).
     /// Totality is a hard gate for this type's API — any regression fails.
@@ -207,6 +259,7 @@ mod tests {
             * &curve25519_dalek::Scalar::from(1u8);
         let pt_bytes = pt.compress().to_bytes();
         assert!(owner.mul_point(&pt_bytes).is_ok());
+        assert!(owner.mul_point_secret(&pt_bytes).is_ok());
         assert!(owner.mul_point_cofactor(&pt_bytes).is_ok());
     }
 
@@ -251,5 +304,132 @@ mod tests {
         let expect =
             Scalar::from_bytes_mod_order([1u8; 32]) + Scalar::from_bytes_mod_order([2u8; 32]);
         assert_eq!(out, expect.to_bytes());
+    }
+
+    #[test]
+    fn cofactor_compress_keeps_the_point_owner_until_compression() {
+        let source = include_str!("secret_scalar.rs");
+        let start = source
+            .find("pub(crate) fn cofactor_compress")
+            .expect("cofactor helper exists");
+        let rest = &source[start..];
+        let end = rest.find("impl core::fmt::Debug").expect("helper end");
+        let body = &rest[..end];
+        assert!(body.contains("Zeroizing::new(point.mul_by_cofactor())"));
+        assert!(!body.contains("point.mul_by_cofactor().compress()"));
+    }
+
+    #[test]
+    fn production_cofactor_sites_use_the_owner_helper() {
+        fn body<'a>(source: &'a str, name: &str) -> &'a str {
+            let start = source.find(name).expect("production function exists");
+            let rest = &source[start..];
+            let end = rest.find("\n}\n").expect("production function end");
+            &rest[..end + 3]
+        }
+        let signer = include_str!("../chain/xmr/tx_signer.rs");
+        let derive_output = body(signer, "fn derive_output(");
+        assert!(derive_output.contains("cofactor_compress(ecdh_point)"));
+        assert!(!derive_output.contains("mul_by_cofactor"));
+
+        let subaddress = include_str!("../chain/xmr/subaddress.rs");
+        let calc_offset = body(subaddress, "pub fn calc_output_key_offset_owned(");
+        assert!(calc_offset.contains("cofactor_compress(shared_point)"));
+        assert!(!calc_offset.contains("mul_by_cofactor"));
+    }
+
+    #[test]
+    fn reviewed_secret_paths_build_owners_directly() {
+        fn body<'a>(source: &'a str, name: &str) -> &'a str {
+            let start = source.find(name).expect("production function exists");
+            let rest = &source[start..];
+            let end = rest.find("\n}\n").expect("production function end");
+            &rest[..end + 3]
+        }
+        let export = include_str!("../chain/xmr/key_image_export.rs");
+        let encrypt = body(export, "fn encrypt_export_payload_into");
+        assert!(encrypt.contains("zeroize::Zeroizing::new("));
+        assert!(encrypt.contains("reduce_scalar_to_dalek(view_sk)"));
+        assert!(!encrypt.contains("let plain ="));
+        assert!(!encrypt.contains("let v_scalar = Scalar::from_bytes_mod_order"));
+
+        let unsigned = include_str!("../chain/xmr/unsigned_txset.rs");
+        let decrypt = body(unsigned, "fn decrypt_unsigned_txset_with_chacha_key(");
+        assert!(decrypt.contains("zeroize::Zeroizing::new("));
+        assert!(decrypt.contains("reduce_scalar_to_dalek(view_sk)"));
+        assert!(!decrypt.contains("let plain ="));
+        assert!(!decrypt.contains("let v_scalar = Scalar::from_bytes_mod_order"));
+
+        let subaddress = include_str!("../chain/xmr/subaddress.rs");
+        let spend = body(subaddress, "pub fn derive_input_spend_key(");
+        assert!(spend.contains("let sum = zeroize::Zeroizing::new(*s + *o)"));
+        assert!(!spend.contains("let sum = *s + *o"));
+        assert!(!spend.contains("(*s + *o).to_bytes()"));
+
+        let builder = include_str!("../chain/xmr/tx_builder.rs");
+        let build = body(builder, "pub fn build_and_sign_tx");
+        assert!(build.contains("hash_to_scalar_zeroizing(&buf[..n])"));
+        assert!(build.contains("derive_simplified_shared_key_owned"));
+        assert!(!build.contains("hash_to_scalar(&buf[..n])"));
+        let simplified = body(builder, "pub fn derive_simplified_shared_key_owned");
+        assert!(simplified.contains("zeroize::Zeroizing::new(hasher.finalize().into())"));
+        assert!(simplified.contains("zeroize::Zeroizing::new([0u8; 32])"));
+        assert!(!simplified.contains("let result = hasher.finalize()"));
+    }
+
+    #[test]
+    fn production_mask_and_digest_results_stay_in_owners() {
+        fn body<'a>(source: &'a str, name: &str) -> &'a str {
+            let start = source.find(name).expect("production function exists");
+            let rest = &source[start..];
+            let end = rest.find("\n}\n").expect("production function end");
+            &rest[..end + 3]
+        }
+        let signer = include_str!("../chain/xmr/tx_signer.rs");
+        let sign = body(signer, "pub fn sign_tx_from_construction_with_rngs_into");
+        assert!(sign.contains(
+            "let h = zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&ad[..])?)"
+        ));
+        assert!(sign.contains("let mut m8 = zeroize::Zeroizing::new([0u8; 8])"));
+        assert!(sign.contains("let vt_full = zeroize::Zeroizing::new(crate::encoding::keccak256::hash(&vt[..vt_len])?)"));
+        assert!(sign.contains("SecretBytes::take(&mut hashed)"));
+        assert!(!sign.contains("SecretBytes::new(*hash_to_scalar_zeroizing"));
+        assert!(!sign.contains("SecretBytes::new(*hashed)"));
+        assert!(!sign.contains("u64::from_le_bytes"));
+        assert!(!sign.contains("let xor_val"));
+        assert!(sign.contains("encrypted_amount[i] = amount_bytes[i] ^ m8[i]"));
+        assert!(sign.contains("enc8[i] = zero_pid[i] ^ xor[i]"));
+        assert!(!sign.contains("*m8"));
+        assert!(!sign.contains("*xor"));
+        let derive = body(signer, "fn derive_output(");
+        assert!(derive.contains("SecretBytes::take(&mut hashed)"));
+        assert!(!derive.contains("SecretBytes::new(*hashed)"));
+        assert!(!derive.contains("u64::from_le_bytes"));
+        assert!(derive.contains("encrypted_amount[i] = amount_bytes[i] ^ mask8[i]"));
+        assert!(!derive.contains("*mask8"));
+        let pid = body(signer, "fn payment_id_xor(");
+        assert!(pid.contains("-> zeroize::Zeroizing<[u8; 8]>"));
+        assert!(pid.contains("let mut out = zeroize::Zeroizing::new([0u8; 8])"));
+        assert!(pid.contains("zeroize::Zeroizing::new("));
+        assert!(!pid.contains("*h"));
+    }
+
+    #[test]
+    fn planned_eight_ra_is_borrowed_not_copied() {
+        let signer = include_str!("../chain/xmr/tx_signer.rs");
+        assert!(signer.contains("change_eight_ra: Some(change_eight_ra)"));
+        assert!(!signer.contains("SecretBytes::new(*change_eight_ra.expose())"));
+        assert!(signer.contains("fn eight_ra(&self) -> &[u8; 32]"));
+        let business = include_str!("../business/sign.rs");
+        assert!(!business.contains("SecretBytes::new(*change_eight_ra.expose())"));
+        let start = business
+            .find("fn derive_output_key_image_for_destination(")
+            .expect("business KI helper");
+        let rest = &business[start..];
+        let end = rest.find("\n}\n").expect("business KI helper end");
+        let body = &rest[..end + 3];
+        assert!(body
+            .contains("let shared_key = crate::chain::xmr::subaddress::hash_to_scalar_zeroizing"));
+        assert!(!body.contains("let shared_key = zeroize::Zeroizing::new("));
     }
 }

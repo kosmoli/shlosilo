@@ -99,6 +99,8 @@ mod tests {
             wallet_fp: fp,
             key_image: [ki; 32],
             out_pub: [ki; 32],
+            subaddress_major: idx,
+            subaddress_minor: u32::from(ki),
         }
     }
 
@@ -144,6 +146,10 @@ mod tests {
         assert_eq!((stats.updated, stats.appended, stats.dropped), (1, 0, 0));
         assert_eq!(len, 2);
         assert_eq!(key_images(&store, len), vec![[0x01; 32], [0x22; 32]]);
+        assert_eq!(store[0].subaddress_major, 0);
+        assert_eq!(store[0].subaddress_minor, 0x01);
+        assert_eq!(store[1].subaddress_major, 1);
+        assert_eq!(store[1].subaddress_minor, 0x22);
     }
 
     #[test]

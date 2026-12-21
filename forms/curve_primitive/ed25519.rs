@@ -41,20 +41,13 @@ impl Drop for Ed25519Scalar {
     }
 }
 
-// provides a manual Zeroize impl (SigningKey already zeroizes)
+// provides a manual Zeroize impl (SigningKey itself already zeroizes)
 impl Zeroize for Ed25519Scalar {
     fn zeroize(&mut self) {
-        // call SigningKey's Zeroize (if it exists); otherwise drop + rewrite
-        let mut sk_bytes = self.inner.to_bytes();
-        sk_bytes.zeroize();
-        // rebuild the SigningKey to overwrite inner's memory
-        if let Ok(new_sk) = SigningKey::from_keypair_bytes(&{
-            let mut kp = [0u8; 64];
-            kp[..32].copy_from_slice(&sk_bytes);
-            kp
-        }) {
-            self.inner = new_sk;
-        }
+        // Replacing the key drops the old SigningKey in place (its Drop zeroizes
+        // the secret), then installs a valid all-zero key. Constructing it from
+        // a seed avoids `from_keypair_bytes`, whose validation error allocates.
+        self.inner = SigningKey::from_bytes(&[0u8; SECRET_KEY_LENGTH]);
     }
 }
 
@@ -110,13 +103,7 @@ pub fn base_mul_raw(scalar: &[u8; SCALAR_LEN]) -> Result<Ed25519Point> {
 
 /// Zero scalar (for accumulator initialization)
 pub fn scalar_zero() -> Ed25519Scalar {
-    let zero_bytes = [0u8; SECRET_KEY_LENGTH];
-    // uses from_keypair_bytes accepting 64 bytes (sk || pk)
-    let mut kp_bytes = [0u8; 64];
-    kp_bytes[..32].copy_from_slice(&zero_bytes);
-    // pk = base_mul(zero_scalar) = identity
-    // uses from_keypair_bytes + an error fallback to unsafe from_bytes
-    let sk = SigningKey::from_bytes(&zero_bytes);
+    let sk = SigningKey::from_bytes(&[0u8; SECRET_KEY_LENGTH]);
     Ed25519Scalar { inner: sk }
 }
 
@@ -165,6 +152,16 @@ mod tests {
     const _: fn() -> Ed25519Point = generator;
     const _: fn(&Ed25519Scalar) -> Ed25519Point = base_mul;
     const _: fn() -> Ed25519Scalar = scalar_zero;
+
+    #[test]
+    fn scalar_zeroize_installs_zero_seed_and_is_idempotent() {
+        let mut scalar = scalar_from_bytes(&[0x11; SECRET_KEY_LENGTH]).expect("scalar");
+        assert_eq!(scalar_to_bytes(&scalar), [0x11; SECRET_KEY_LENGTH]);
+        scalar.zeroize();
+        assert_eq!(scalar_to_bytes(&scalar), [0u8; SECRET_KEY_LENGTH]);
+        scalar.zeroize();
+        assert_eq!(scalar_to_bytes(&scalar), [0u8; SCALAR_LEN]);
+    }
 
     #[test]
     fn scalar_not_copy() {

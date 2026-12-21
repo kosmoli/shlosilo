@@ -2759,6 +2759,8 @@ mod tests {
             wallet_fp: [fp; 8],
             key_image: [ki; 32],
             out_pub: [ki; 32],
+            subaddress_major: idx,
+            subaddress_minor: u32::from(ki),
         };
         let mut store = [mk(0xEE, 0xFFFF_FFFF, 0xEE); 4];
         let mut len: c_uint = 0;
@@ -2779,6 +2781,8 @@ mod tests {
         assert_eq!(rc, OK);
         assert_eq!(len, 1);
         assert_eq!(store[0].key_image, [0xB1; 32]);
+        assert_eq!(store[0].subaddress_major, 0);
+        assert_eq!(store[0].subaddress_minor, 0xB1);
         // I1 drops `len` but does not scrub slots: the stale byte pattern is
         // outside the logical store and must never be read back.
         assert_eq!(store[1].key_image, [0x02; 32]);

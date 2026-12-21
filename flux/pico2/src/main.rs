@@ -20,6 +20,7 @@ mod bitbang;
 mod camera;
 #[cfg(feature = "console")]
 mod console;
+mod console_session;
 mod fault;
 mod font;
 mod lcd;

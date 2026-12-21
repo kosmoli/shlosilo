@@ -404,11 +404,11 @@ pub(crate) fn request_type_allowed(type_name: &str, xmr_paired: bool) -> bool {
 
 /// Import one decoded plate, preserving an identical live seed and reporting replacements.
 fn import_plate(
-    entropy: &[u8],
+    opened: Result<KeySession, shlosilo::error::ShlosiloError>,
     session: &mut Option<KeySession>,
     state: &mut ProductUiState,
 ) -> TextAction {
-    let next = match KeySession::from_entropy(entropy, b"") {
+    let next = match opened {
         Ok(next) => next,
         Err(_) => {
             state.clear_notice();
@@ -426,7 +426,6 @@ fn import_plate(
         }
         return TextAction::ConsumedWith(state.notice.unwrap_or_else(|| state.key_loaded()));
     }
-
     let replaced = session.is_some();
     drop(session.replace(next));
     state.plate_imported();
@@ -461,9 +460,9 @@ pub fn handle_text(
         return TextAction::ConsumedWith(state.wrong_unsigned());
     }
     if let Some((entropy, entropy_len)) = decode_bip39_plate(bytes) {
-        let action = import_plate(&entropy[..entropy_len], session, state);
+        let opened = KeySession::from_entropy(&entropy[..entropy_len], b"");
         drop(entropy);
-        return action;
+        return import_plate(opened, session, state);
     }
     match seed_qr::classify(bytes) {
         SeedQrClass::Standard | SeedQrClass::Compact => {
@@ -474,9 +473,9 @@ pub fn handle_text(
                     return TextAction::ConsumedWith(state.unreadable());
                 }
             };
-            let action = import_plate(entropy.expose(), session, state);
+            let opened = KeySession::from_entropy(entropy.expose(), b"");
             drop(entropy);
-            action
+            import_plate(opened, session, state)
         }
         SeedQrClass::UrTransport => {
             state.clear_notice();

@@ -113,7 +113,7 @@ fn build_fixture(seed: &[u8; 64]) -> (String, zeroize::Zeroizing<Vec<u8>>) {
     let view_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
 
     let dest_pt = point_of(1);
-    let change = dest(400, dest_pt);
+    let change = main_dest(400, &spend_sec, &view_sec);
     let pay = dest(500, dest_pt);
     let mut f_src = [None; 1];
     let mut f_src_f = shlosilo::types::SliceVec::new(&mut f_src);
@@ -222,6 +222,19 @@ fn dest(amount: u64, pt: [u8; 32]) -> TxDestinationEntry {
         amount,
         spend_public_key: pt,
         view_public_key: pt,
+        is_subaddress: false,
+        is_integrated: false,
+    }
+}
+
+fn main_dest(amount: u64, spend_sec: &[u8; 32], view_sec: &[u8; 32]) -> TxDestinationEntry {
+    TxDestinationEntry {
+        original: heapless::Vec::new(),
+        amount,
+        spend_public_key: shlosilo::types::secret_scalar::SecretScalar::from_slice(spend_sec)
+            .mul_basepoint(),
+        view_public_key: shlosilo::types::secret_scalar::SecretScalar::from_slice(view_sec)
+            .mul_basepoint(),
         is_subaddress: false,
         is_integrated: false,
     }

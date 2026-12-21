@@ -1,0 +1,50 @@
+scripts/probes/wallet_ki_record_header.c:5:1: error: static assertion failed: "WalletKiRecord size"
+    5 | _Static_assert(sizeof(struct WalletKiRecord) == 84, "WalletKiRecord size");
+      | ^~~~~~~~~~~~~~
+In file included from /usr/include/stdlib.h:32,
+                 from ./shlosilo.h:23,
+                 from scripts/probes/wallet_ki_record_header.c:3:
+scripts/probes/wallet_ki_record_header.c:6:16: error: ‘struct WalletKiRecord’ has no member named ‘subaddress_major’
+    6 | _Static_assert(offsetof(struct WalletKiRecord, subaddress_major) == 76,
+      |                ^~~~~~~~
+scripts/probes/wallet_ki_record_header.c:6:16: error: expression in static assertion is not an integer
+scripts/probes/wallet_ki_record_header.c:8:16: error: ‘struct WalletKiRecord’ has no member named ‘subaddress_minor’
+    8 | _Static_assert(offsetof(struct WalletKiRecord, subaddress_minor) == 80,
+      |                ^~~~~~~~
+scripts/probes/wallet_ki_record_header.c:8:16: error: expression in static assertion is not an integer
+scripts/probes/wallet_ki_record_header.c:12:23: warning: excess elements in struct initializer
+   12 |     7, {1}, {2}, {3}, 4, 5,
+      |                       ^
+scripts/probes/wallet_ki_record_header.c:12:23: note: (near initialization for ‘positional_initializer’)
+scripts/probes/wallet_ki_record_header.c:12:26: warning: excess elements in struct initializer
+   12 |     7, {1}, {2}, {3}, 4, 5,
+      |                          ^
+scripts/probes/wallet_ki_record_header.c:12:26: note: (near initialization for ‘positional_initializer’)
+scripts/probes/wallet_ki_record_header.c:20:6: error: ‘struct WalletKiRecord’ has no member named ‘subaddress_major’
+   20 |     .subaddress_major = 9,
+      |      ^~~~~~~~~~~~~~~~
+scripts/probes/wallet_ki_record_header.c:20:25: warning: excess elements in struct initializer
+   20 |     .subaddress_major = 9,
+      |                         ^
+scripts/probes/wallet_ki_record_header.c:20:25: note: (near initialization for ‘designated_initializer’)
+scripts/probes/wallet_ki_record_header.c:21:6: error: ‘struct WalletKiRecord’ has no member named ‘subaddress_minor’
+   21 |     .subaddress_minor = 10,
+      |      ^~~~~~~~~~~~~~~~
+scripts/probes/wallet_ki_record_header.c:21:25: warning: excess elements in struct initializer
+   21 |     .subaddress_minor = 10,
+      |                         ^~
+scripts/probes/wallet_ki_record_header.c:21:25: note: (near initialization for ‘designated_initializer’)
+scripts/probes/wallet_ki_record_header.c: In function ‘wallet_ki_record_probe’:
+scripts/probes/wallet_ki_record_header.c:25:34: error: ‘struct WalletKiRecord’ has no member named ‘subaddress_major’
+   25 |     return positional_initializer.subaddress_major
+      |                                  ^
+scripts/probes/wallet_ki_record_header.c:26:33: error: ‘struct WalletKiRecord’ has no member named ‘subaddress_minor’
+   26 |         + positional_initializer.subaddress_minor
+      |                                 ^
+scripts/probes/wallet_ki_record_header.c:27:33: error: ‘struct WalletKiRecord’ has no member named ‘subaddress_major’
+   27 |         + designated_initializer.subaddress_major
+      |                                 ^
+scripts/probes/wallet_ki_record_header.c:28:33: error: ‘struct WalletKiRecord’ has no member named ‘subaddress_minor’
+   28 |         + designated_initializer.subaddress_minor;
+      |                                 ^
+RC=1

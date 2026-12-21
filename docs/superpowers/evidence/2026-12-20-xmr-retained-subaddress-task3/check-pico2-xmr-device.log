@@ -1,0 +1,1296 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.47
+   Compiling version_check v0.9.5
+    Checking typenum v1.20.1
+    Checking subtle v2.6.1
+   Compiling rustversion v1.0.23
+    Checking cfg-if v1.0.4
+   Compiling semver v1.0.28
+    Checking const-oid v0.9.6
+    Checking critical-section v1.2.0
+    Checking rand_core v0.10.1
+   Compiling autocfg v1.5.1
+    Checking byteorder v1.5.0
+   Compiling keccak v0.1.6
+   Compiling defmt v1.1.1
+    Checking stable_deref_trait v1.2.1
+    Checking cmov v0.5.4
+   Compiling log v0.4.34
+    Checking const-oid v0.10.2
+   Compiling thiserror v2.0.20
+    Checking nb v1.1.0
+   Compiling libc v0.2.189
+   Compiling cortex-m v0.7.9
+   Compiling memchr v2.8.3
+   Compiling portable-atomic v1.13.1
+   Compiling serde_core v1.0.229
+   Compiling parking_lot_core v0.9.12
+    Checking embedded-hal v1.0.0
+    Checking nb v0.1.3
+    Checking hash32 v0.3.1
+   Compiling cpufeatures v0.2.17
+   Compiling zerocopy v0.8.56
+   Compiling defmt-macros v1.1.1
+   Compiling semver-parser v0.7.0
+    Checking foldhash v0.2.0
+   Compiling scopeguard v1.2.0
+   Compiling regex-syntax v0.8.11
+   Compiling smallvec v1.16.1
+    Checking void v1.0.2
+   Compiling rustc_version v0.4.1
+    Checking ctutils v0.4.2
+   Compiling lock_api v0.4.14
+    Checking embedded-hal v0.2.7
+   Compiling hashbrown v0.17.1
+   Compiling heapless v0.9.3
+   Compiling serde v1.0.229
+   Compiling siphasher v1.0.3
+   Compiling semver v0.9.0
+   Compiling equivalent v1.0.2
+   Compiling generic-array v0.14.9
+    Checking ff v0.14.0
+   Compiling hashbrown v0.16.1
+    Checking embedded-io v0.7.1
+   Compiling fixedbitset v0.5.7
+   Compiling new_debug_unreachable v1.0.6
+   Compiling phf_shared v0.11.3
+    Checking bitflags v1.3.2
+    Checking cpubits v0.1.1
+   Compiling term v1.2.1
+   Compiling either v1.18.0
+   Compiling spin v0.10.1
+   Compiling paste v1.0.15
+   Compiling rustc_version v0.2.3
+   Compiling precomputed-hash v0.1.1
+   Compiling num-traits v0.2.19
+   Compiling bit-vec v0.8.0
+    Checking rand_core v0.6.4
+   Compiling same-file v1.0.6
+   Compiling aho-corasick v1.1.5
+    Checking embedded-io-async v0.7.0
+   Compiling curve25519-dalek v4.1.3 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/curve25519-dalek)
+   Compiling itertools v0.14.0
+   Compiling walkdir v2.5.0
+   Compiling ena v0.14.4
+   Compiling bit-set v0.8.0
+   Compiling embedded-hal-async v1.0.0
+   Compiling ascii-canvas v4.0.0
+   Compiling bare-metal v0.2.5
+   Compiling litrs v1.0.0
+   Compiling embassy-sync v0.8.0
+   Compiling indexmap v2.14.2
+    Checking futures-core v0.3.34
+   Compiling pico-args v0.5.0
+   Compiling cortex-m-rt v0.7.6
+   Compiling embassy-time-driver v0.2.2
+   Compiling cortex-m-macros v0.7.8
+   Compiling unicode-xid v0.2.6
+   Compiling crypto-bigint v0.5.5
+    Checking group v0.14.0
+   Compiling embedded-io-async v0.6.1
+   Compiling syn v2.0.119
+   Compiling syn v3.0.3
+    Checking arrayvec v0.7.8
+    Checking vcell v0.1.3
+    Checking futures-sink v0.3.34
+   Compiling heapless v0.8.0
+   Compiling std-shims v0.1.5 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/std-shims)
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.6
+    Checking base16ct v1.0.0
+   Compiling monero-io v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-io)
+   Compiling digest v0.10.7
+    Checking volatile-register v0.2.2
+    Checking embassy-futures v0.1.2
+   Compiling ident_case v1.0.1
+   Compiling debug-helper v0.3.14
+   Compiling strsim v0.11.1
+   Compiling sha3 v0.10.9
+    Checking bitfield v0.13.2
+   Compiling fnv v1.0.7
+   Compiling document-features v0.2.12
+   Compiling parking_lot v0.12.5
+    Checking embedded-io v0.6.1
+   Compiling crc-any v2.5.1
+   Compiling monero-primitives v0.1.0
+   Compiling heapless v0.7.17
+   Compiling proc-macro-error-attr2 v2.0.0
+   Compiling string_cache v0.8.9
+   Compiling unicode-width v0.1.14
+   Compiling libm v0.2.16
+   Compiling embassy-time-queue-utils v0.3.2
+   Compiling petgraph v0.7.1
+   Compiling crunchy v0.2.4
+   Compiling embassy-hal-internal v0.4.0
+   Compiling termcolor v1.4.1
+   Compiling rp2040-boot2 v0.3.0
+    Checking hmac v0.12.1
+    Checking inout v0.1.4
+   Compiling sha2 v0.10.9
+    Checking once_cell v1.21.4
+   Compiling regex-automata v0.4.18
+    Checking hash32 v0.2.1
+   Compiling rp-pac v7.0.0
+    Checking embedded-storage v0.3.1
+    Checking embassy-net-driver v0.2.0
+    Checking embassy-executor-timer-queue v0.1.0
+    Checking signature v2.2.0
+    Checking usb-device v0.3.2
+   Compiling codespan-reporting v0.11.1
+    Checking threefish v0.5.2
+   Compiling tiny-keccak v2.0.2
+    Checking encode_unicode v0.3.6
+   Compiling g2poly v1.2.2 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/g2poly)
+   Compiling fixed v1.31.0
+    Checking allocator-api2 v0.2.21
+   Compiling embassy-usb v0.6.0
+    Checking rgb v0.8.53
+    Checking hex-literal v0.4.1
+   Compiling embassy-hal-internal v0.5.0
+    Checking embassy-time v0.5.1
+    Checking skein v0.1.1
+    Checking embedded-storage-async v0.4.1
+    Checking ed25519 v2.2.3
+    Checking embassy-net-driver-channel v0.4.0
+    Checking cipher v0.4.4
+    Checking groestl v0.10.1
+    Checking hex-conservative v0.2.2
+   Compiling shlosilo v0.5.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1)
+    Checking smart-leds-trait v0.3.2
+   Compiling defmt-rtt v1.3.0
+   Compiling embassy-executor v0.10.0
+    Checking az v1.3.0
+    Checking bitflags v2.13.1
+    Checking bytemuck v1.25.2
+    Checking const-default v1.0.0
+   Compiling embassy-rp v0.10.0
+    Checking chacha20 v0.9.1
+    Checking rlsf v0.2.3
+    Checking bitcoin_hashes v0.14.101
+    Checking smart-leds v0.4.0
+    Checking embassy-embedded-hal v0.6.0
+    Checking pbkdf2 v0.12.2
+    Checking hkdf v0.12.4
+    Checking ripemd v0.1.3
+    Checking embedded-hal-nb v1.0.0
+    Checking rand_core v0.9.5
+   Compiling shlosilo-pico2 v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/pico2)
+    Checking linked_list_allocator v0.10.6
+    Checking sha2-const-stable v0.1.0
+    Checking cordyceps v0.3.5
+    Checking base58-monero v2.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/base58-monero)
+    Checking embedded-alloc v0.7.0
+    Checking static_cell v2.1.1
+    Checking qrcodegen-no-heap v1.8.1
+    Checking lru v0.18.4
+warning: shlosilo@0.5.0: shlosilo identity is dirty; git saw: M flux/keysource/src/keysource/ffi.rs;  M flux/keysource/src/keysource/qr.rs;  M flux/keysource/src/keysource/se.rs;  D flux/keysource/tests/qr_cache.rs;  M flux/keysource/tests/se_ffi.rs;  M flux/luckyfox/src/product.rs;  M flux/luckyfox/src/scan.rs;  M flux/pico2/src/console.rs;  M flux/pico2/src/console_session.rs;  M flux/pico2/src/sign_pool.rs;  M flux/pico2/src/xmr_job.rs;  M forms/business/sign.rs;  M forms/chain/xmr/subaddress.rs;  M forms/ffi/rng_source.rs;  M forms/types/key_session.rs;  M forms/types/mod.rs;  M forms/types/sign_input.rs;  D forms/types/subaddress_cache.rs;  M tests/xmr_wallet2_owned_ecdh_parity.rs; ?? docs/superpowers/evidence/2026-12-20-xmr-retained-subaddress-task3/; ?? tests/xmr_full_window_cache_retired.rs
+warning: shlosilo@0.5.0: build identity: limits profile pico2, qr profile none, chains [xmr], role unspecified, BUILD_FINGERPRINT ec58c7b49e15d5c5
+    Checking ssmarshal v1.0.0
+   Compiling lalrpop-util v0.22.2
+   Compiling regex v1.13.1
+   Compiling lalrpop v0.22.2
+   Compiling darling_core v0.20.11
+   Compiling proc-macro-error2 v2.0.1
+   Compiling zeroize_derive v1.5.0
+   Compiling zerocopy-derive v0.8.56
+   Compiling num_enum_derive v0.7.6
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling cortex-m-rt-macros v0.7.6
+   Compiling g2gen v1.2.2
+   Compiling num-derive v0.4.2
+   Compiling thiserror-impl v2.0.20
+   Compiling bitfield-macros v0.19.5
+    Checking g2p v1.2.2 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/g2p)
+    Checking rqrr v0.11.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/rqrr)
+    Checking zeroize v1.9.0
+    Checking hybrid-array v0.4.14
+    Checking der v0.8.1
+   Compiling num_enum v0.7.6
+   Compiling bitfield v0.19.5
+   Compiling pio-core v0.3.0
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/scratch.rs:129:40
+    |
+129 |         debug_assert_eq!(bytes.len() % core::mem::size_of::<T>(), 0);
+    |                                        ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+note: the lint level is defined here
+   --> vendor/curve25519-dalek/src/lib.rs:43:5
+    |
+ 43 |     unused_qualifications
+    |     ^^^^^^^^^^^^^^^^^^^^^
+help: remove the unnecessary path segments
+    |
+129 -         debug_assert_eq!(bytes.len() % core::mem::size_of::<T>(), 0);
+129 +         debug_assert_eq!(bytes.len() % size_of::<T>(), 0);
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/scratch.rs:130:85
+    |
+130 |         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / core::mem::size_of::<T>())
+    |                                                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+130 -         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / core::mem::size_of::<T>())
+130 +         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / size_of::<T>())
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:194:39
+    |
+194 |         scratch: &mut crate::scratch::StrausScratch,
+    |                       ----------------^^^^^^^^^^^^^
+    |                       |
+    |                       expected lifetime parameter
+    |
+note: the lint level is defined here
+   --> vendor/curve25519-dalek/src/lib.rs:41:5
+    |
+ 41 |     rust_2018_idioms,
+    |     ^^^^^^^^^^^^^^^^
+    = note: `#[warn(elided_lifetimes_in_paths)]` implied by `#[warn(rust_2018_idioms)]`
+help: indicate the anonymous lifetime
+    |
+194 |         scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                    ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:213:26
+    |
+213 |         let table_size = core::mem::size_of::<LookupTable<ProjectiveNielsPoint>>();
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+213 -         let table_size = core::mem::size_of::<LookupTable<ProjectiveNielsPoint>>();
+213 +         let table_size = size_of::<LookupTable<ProjectiveNielsPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:214:27
+    |
+214 |         let digits_size = core::mem::size_of::<[i8; 64]>();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+214 -         let digits_size = core::mem::size_of::<[i8; 64]>();
+214 +         let digits_size = size_of::<[i8; 64]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:249:39
+    |
+249 |         scratch: &mut crate::scratch::StrausScratch,
+    |                       ----------------^^^^^^^^^^^^^
+    |                       |
+    |                       expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+249 |         scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                    ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:269:26
+    |
+269 |         let table_size = core::mem::size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+269 -         let table_size = core::mem::size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+269 +         let table_size = size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:270:27
+    |
+270 |         let digits_size = core::mem::size_of::<[i8; 256]>();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+270 -         let digits_size = core::mem::size_of::<[i8; 256]>();
+270 +         let digits_size = size_of::<[i8; 256]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/mod.rs:201:35
+    |
+201 |     scratch: &mut crate::scratch::StrausScratch,
+    |                   ----------------^^^^^^^^^^^^^
+    |                   |
+    |                   expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+201 |     scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/mod.rs:237:28
+    |
+237 |     J: IntoIterator<Item = core::option::Option<EdwardsPoint>>,
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+237 -     J: IntoIterator<Item = core::option::Option<EdwardsPoint>>,
+237 +     J: IntoIterator<Item = Option<EdwardsPoint>>,
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/mod.rs:232:35
+    |
+232 |     scratch: &mut crate::scratch::StrausScratch,
+    |                   ----------------^^^^^^^^^^^^^
+    |                   |
+    |                   expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+232 |     scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                ++++
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:127:43
+    |
+127 |             scratch: &mut crate::scratch::StrausScratch,
+    |                           ----------------^^^^^^^^^^^^^
+    |                           |
+    |                           expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+127 |             scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                        ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:145:30
+    |
+145 |             let table_size = core::mem::size_of::<LookupTable<CachedPoint>>();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+145 -             let table_size = core::mem::size_of::<LookupTable<CachedPoint>>();
+145 +             let table_size = size_of::<LookupTable<CachedPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:146:31
+    |
+146 |             let digits_size = core::mem::size_of::<[i8; 64]>();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+146 -             let digits_size = core::mem::size_of::<[i8; 64]>();
+146 +             let digits_size = size_of::<[i8; 64]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:192:43
+    |
+192 |             scratch: &mut crate::scratch::StrausScratch,
+    |                           ----------------^^^^^^^^^^^^^
+    |                           |
+    |                           expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+192 |             scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                        ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:209:30
+    |
+209 |             let table_size = core::mem::size_of::<NafLookupTable5<CachedPoint>>();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+209 -             let table_size = core::mem::size_of::<NafLookupTable5<CachedPoint>>();
+209 +             let table_size = size_of::<NafLookupTable5<CachedPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:210:31
+    |
+210 |             let digits_size = core::mem::size_of::<[i8; 256]>();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+210 -             let digits_size = core::mem::size_of::<[i8; 256]>();
+210 +             let digits_size = size_of::<[i8; 256]>();
+    |
+
+warning: use of deprecated method `digest::generic_array::GenericArray::<T, N>::as_slice`: please upgrade to generic-array 1.x
+   --> vendor/curve25519-dalek/src/scalar.rs:676:48
+    |
+676 |         output.copy_from_slice(hash.finalize().as_slice());
+    |                                                ^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+    Checking quircs v0.10.2 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/quircs)
+warning: use of deprecated method `digest::generic_array::GenericArray::<T, N>::as_slice`: please upgrade to generic-array 1.x
+   --> vendor/curve25519-dalek/src/ristretto.rs:771:45
+    |
+771 |         output_bytes.copy_from_slice(output.as_slice());
+    |                                             ^^^^^^^^
+
+   Compiling usbd-hid-descriptors v0.10.2
+   Compiling usbd-hid-macros v0.10.2
+    Checking crypto-common v0.2.2
+    Checking block-buffer v0.12.1
+    Checking crypto-bigint v0.7.5
+    Checking wnaf v0.14.0
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:206:13
+    |
+206 |         let mut scalars = scalars.into_iter();
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:207:13
+    |
+207 |         let mut points = points.into_iter();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:262:13
+    |
+262 |         let mut scalars = scalars.into_iter();
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:263:13
+    |
+263 |         let mut points = points.into_iter();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: use of deprecated associated function `core::num::<impl u8>::max_value`: replaced by the `MAX` associated constant on this type
+  --> vendor/curve25519-dalek/src/backend/mod.rs:67:9
+   |
+67 |         cpufeatures::new!(cpuid_avx2, "avx2");
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+   = note: this warning originates in the macro `cpufeatures::new` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+    Checking sec1 v0.8.1
+   Compiling darling_macro v0.20.11
+warning: `curve25519-dalek` (lib) generated 17 warnings (run `cargo fix --lib -p curve25519-dalek` to apply 11 suggestions)
+    Checking monero-ed25519 v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-ed25519)
+    Checking ed25519-dalek v2.2.0
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:51:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 51 |                   unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:86:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 86 |                   unsafe { core::arch::x86_64::$add_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:105:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+105 |                   unsafe { core::arch::x86_64::$sub_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:115:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+115 |                   unsafe { core::arch::x86_64::_mm256_and_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:125:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+125 |                   unsafe { core::arch::x86_64::_mm256_xor_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:152:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+152 |                   unsafe { core::arch::x86_64::$shl_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:157:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+157 |                   unsafe { core::arch::x86_64::$shr_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:162:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+162 |                   unsafe { core::arch::x86_64::$extract_intrinsic(self.0, N) as $lane_ty }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:51:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 51 |                   unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:86:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 86 |                   unsafe { core::arch::x86_64::$add_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:105:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+105 |                   unsafe { core::arch::x86_64::$sub_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:115:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+115 |                   unsafe { core::arch::x86_64::_mm256_and_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:125:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+125 |                   unsafe { core::arch::x86_64::_mm256_xor_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:152:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+152 |                   unsafe { core::arch::x86_64::$shl_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:157:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+157 |                   unsafe { core::arch::x86_64::$shr_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:162:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+162 |                   unsafe { core::arch::x86_64::$extract_intrinsic(self.0, N) as $lane_ty }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:258:9
+    |
+258 |         unsafe {
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:270:9
+    |
+270 |         unsafe { u64x4(core::arch::x86_64::_mm256_set1_epi64x(x as i64)) }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:309:9
+    |
+309 |         unsafe {
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:322:9
+    |
+322 |         unsafe { u32x8(core::arch::x86_64::_mm256_set1_epi32(x as i32)) }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:335:9
+    |
+335 |         unsafe { core::arch::x86_64::_mm256_mul_epu32(self.0, rhs.0).into() }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:68:5
+   |
+68 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:89:5
+   |
+89 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:432:13
+    |
+432 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:456:13
+    |
+456 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:479:28
+    |
+479 |         let c9_19: u32x8 = unsafe {
+    |                            ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:663:13
+    |
+663 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:137:17
+    |
+137 |             let mut scalars = scalars.into_iter();
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:138:17
+    |
+138 |             let mut points = points.into_iter();
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:201:17
+    |
+201 |             let mut scalars = scalars.into_iter();
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:202:17
+    |
+202 |             let mut points = points.into_iter();
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+   Compiling darling v0.20.11
+   Compiling embassy-executor-macros v0.8.0
+    Checking digest v0.11.3
+    Checking usbd-hid v0.10.2
+   Compiling defmt-parser v1.0.0
+    Checking hmac v0.13.0
+    Checking signature v3.0.0
+    Checking sha2 v0.11.0
+warning: `curve25519-dalek` (lib) generated 53 warnings (15 duplicates) (run `cargo fix --lib -p curve25519-dalek` to apply 8 suggestions)
+   Compiling monero-bulletproofs-generators v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-bulletproofs-generators)
+    Checking monero-clsag v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-clsag)
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-clsag/src/decoys.rs:217:10
+    |
+217 |     impl<'a> io::Write for SliceWriter<'a> {
+    |          ^^ this lifetime...           -- ...is used only here
+    |
+    = note: requested on the command line with `-W single-use-lifetimes`
+help: elide the single-use lifetime
+    |
+217 -     impl<'a> io::Write for SliceWriter<'a> {
+217 +     impl io::Write for SliceWriter<'_> {
+    |
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-clsag/src/lib.rs:582:10
+    |
+582 |     impl<'a> Write for SliceWriter<'a> {
+    |          ^^ this lifetime...       -- ...is used only here
+    |
+help: elide the single-use lifetime
+    |
+582 -     impl<'a> Write for SliceWriter<'a> {
+582 +     impl Write for SliceWriter<'_> {
+    |
+
+   Compiling monero-bulletproofs v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-bulletproofs)
+warning: `monero-clsag` (lib) generated 2 warnings (run `cargo fix --lib -p monero-clsag` to apply 2 suggestions)
+    Checking elliptic-curve v0.14.1
+    Checking rfc6979 v0.6.0
+    Checking primefield v0.14.0
+    Checking primeorder v0.14.0
+    Checking ecdsa v0.17.0
+    Checking embassy-usb-driver v0.2.2
+    Checking k256 v0.14.0
+    Checking embassy-usb-logger v0.6.0
+    Checking ppv-lite86 v0.2.21
+    Checking half v2.7.1
+    Checking jh v0.1.0
+    Checking rand_chacha v0.3.1
+    Checking cuprate-cryptonight v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/cryptonight)
+warning: unused import: `alloc::vec::Vec`
+ --> vendor/cryptonight/src/slow_hash.rs:2:5
+  |
+2 | use alloc::vec::Vec;
+  |     ^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `subarray_mut`
+  --> vendor/cryptonight/src/slow_hash.rs:15:37
+   |
+15 |     util::{subarray, subarray_copy, subarray_mut},
+   |                                     ^^^^^^^^^^^^
+
+warning: unused import: `noop_probe::PhaseProbe`
+  --> vendor/cryptonight/src/slow_hash.rs:32:5
+   |
+32 | use noop_probe::PhaseProbe;
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `PhaseProbe` is never constructed
+  --> vendor/cryptonight/src/slow_hash.rs:23:23
+   |
+23 |     pub(crate) struct PhaseProbe;
+   |                       ^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated items `start` and `end` are never used
+  --> vendor/cryptonight/src/slow_hash.rs:25:23
+   |
+24 |     impl PhaseProbe {
+   |     --------------- associated items in this implementation
+25 |         pub(crate) fn start(_phase: u8) -> Option<Self> {
+   |                       ^^^^^
+...
+28 |         pub(crate) fn end(&mut self) {}
+   |                       ^^^
+
+warning: function `subarray_mut` is never used
+  --> vendor/cryptonight/src/util.rs:54:15
+   |
+54 | pub(crate) fn subarray_mut<T: AsMut<[U]> + ?Sized, U, const LEN: usize>(
+   |               ^^^^^^^^^^^^
+
+warning: `cuprate-cryptonight` (lib) generated 6 warnings (run `cargo fix --lib -p cuprate-cryptonight` to apply 3 suggestions)
+warning: unused import: `edwards::EdwardsPoint`
+  --> vendor/monero-bulletproofs/src/scalar_vector.rs:10:24
+   |
+10 | use curve25519_dalek::{edwards::EdwardsPoint, scalar::Scalar};
+   |                        ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::core::multiexp`
+  --> vendor/monero-bulletproofs/src/scalar_vector.rs:12:5
+   |
+12 | use crate::core::multiexp;
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `AtomicUsize` and `Ordering`
+ --> vendor/monero-bulletproofs/src/core.rs:1:26
+  |
+1 | use core::sync::atomic::{AtomicUsize, Ordering};
+  |                          ^^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `multiexp`
+  --> vendor/monero-bulletproofs/src/original/mod.rs:16:12
+   |
+16 |     core::{multiexp, MAX_COMMITMENTS},
+   |            ^^^^^^^^
+
+warning: unused import: `IpProof`
+  --> vendor/monero-bulletproofs/src/lib.rs:85:47
+   |
+85 |     AggregateRangeWitness as OriginalWitness, IpProof,
+   |                                               ^^^^^^^
+
+warning: unused import: `std_shims::vec::Vec`
+ --> vendor/monero-bulletproofs/src/plus/transcript.rs:3:5
+  |
+3 | use std_shims::vec::Vec;
+  |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `vec`
+ --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:2:17
+  |
+2 | use std_shims::{vec, vec::Vec};
+  |                 ^^^
+
+warning: unused import: `ZeroizeOnDrop`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:154:24
+    |
+154 | use zeroize::{Zeroize, ZeroizeOnDrop};
+    |                        ^^^^^^^^^^^^^
+
+warning: unused import: `multiexp_vartime`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:163:22
+    |
+163 |     core::{multiexp, multiexp_vartime, multiexp_vartime_small},
+    |                      ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Zeroizing`
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:30:24
+   |
+30 | use zeroize::{Zeroize, Zeroizing};
+   |                        ^^^^^^^^^
+
+warning: unused imports: `PointVector` and `u64_decompose`
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:40:19
+   |
+40 | use crate::plus::{u64_decompose, PointVector, ScalarVector};
+   |                   ^^^^^^^^^^^^^  ^^^^^^^^^^^
+
+warning: unexpected `cfg` condition value: `alloc`
+   --> vendor/monero-bulletproofs/src/lib.rs:531:11
+    |
+531 |     #[cfg(feature = "alloc")]
+    |           ^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `alloc-fallback`, `compile-time-generators`, `default`, `prove-timing`, and `std`
+    = help: consider adding `alloc` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+    = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-bulletproofs/src/lib.rs:448:14
+    |
+448 |         impl<'a> Write for SliceWriter<'a> {
+    |              ^^ this lifetime...       -- ...is used only here
+    |
+    = note: requested on the command line with `-W single-use-lifetimes`
+help: elide the single-use lifetime
+    |
+448 -         impl<'a> Write for SliceWriter<'a> {
+448 +         impl Write for SliceWriter<'_> {
+    |
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-bulletproofs/src/lib.rs:488:14
+    |
+488 |         impl<'a> Write for SliceWriter<'a> {
+    |              ^^ this lifetime...       -- ...is used only here
+    |
+help: elide the single-use lifetime
+    |
+488 -         impl<'a> Write for SliceWriter<'a> {
+488 +         impl Write for SliceWriter<'_> {
+    |
+
+warning: unused variable: `straus`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:277:9
+    |
+277 |         straus: &mut curve25519_dalek::scratch::StrausScratch,
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_straus`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:328:13
+    |
+328 |             mut y,
+    |             ----^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `y_len` is never read
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:347:25
+    |
+347 |         let mut y_len = n_gen;
+    |                         ^^^^^ this value is reassigned later and never used
+...
+444 |             y_len = n_hat;
+    |             ------------- `y_len` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `weighted_inner_product` is never used
+   --> vendor/monero-bulletproofs/src/scalar_vector.rs:121:19
+    |
+ 90 | impl ScalarVector {
+    | ----------------- method in this implementation
+...
+121 |     pub(crate) fn weighted_inner_product(self, vector: &Self, y: &Self) -> Scalar {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `multiexp_terms` is never used
+   --> vendor/monero-bulletproofs/src/core.rs:104:4
+    |
+104 | fn multiexp_terms(pairs: &[(Scalar, EdwardsPoint)]) -> EdwardsPoint {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `u64_decompose` is never used
+  --> vendor/monero-bulletproofs/src/plus/mod.rs:84:4
+   |
+84 | fn u64_decompose(value: u64) -> ScalarVector {
+   |    ^^^^^^^^^^^^^
+
+warning: associated function `next_G_H` is never used
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:268:8
+    |
+227 | impl WipStatement {
+    | ----------------- associated function in this implementation
+...
+268 |     fn next_G_H(
+    |        ^^^^^^^^
+
+warning: fields `0` and `1` are never read
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:13:34
+   |
+13 |     pub(crate) struct PhaseProbe(pub(crate) u8, pub(crate) u32);
+   |                       ---------- ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^
+   |                       |
+   |                       fields in this struct
+   |
+   = help: consider removing these fields
+
+warning: associated function `d_j` is never used
+   --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:119:8
+    |
+ 95 | impl<'a> AggregateRangeStatement<'a> {
+    | ------------------------------------ associated function in this implementation
+...
+119 |     fn d_j(j: usize, m: usize) -> ScalarVector {
+    |        ^^^
+
+warning: fields `0` and `1` are never read
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:12:34
+   |
+12 |     pub(crate) struct PhaseProbe(pub(crate) u8, pub(crate) u32);
+   |                       ---------- ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^
+   |                       |
+   |                       fields in this struct
+   |
+   = help: consider removing these fields
+
+warning: missing documentation for a constant
+  --> vendor/monero-bulletproofs/src/lib.rs:44:1
+   |
+44 | pub const MAX_COMMITMENTS: usize = 16;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `-W missing-docs`
+
+warning: missing documentation for a module
+  --> vendor/monero-bulletproofs/src/lib.rs:88:1
+   |
+88 | pub mod plus;
+   | ^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/generator_cache_hook.rs:93:5
+   |
+93 |     pub G: &'a [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/generator_cache_hook.rs:94:5
+   |
+94 |     pub H: &'a [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a module
+  --> vendor/monero-bulletproofs/src/plus/mod.rs:10:1
+   |
+10 | pub mod weighted_inner_product;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:92:5
+   |
+92 |     pub a: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:93:5
+   |
+93 |     pub b: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:94:5
+   |
+94 |     pub g: &'a mut [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:95:5
+   |
+95 |     pub h: &'a mut [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:96:5
+   |
+96 |     pub p_y: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:97:5
+   |
+97 |     pub p_zp: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `monero-bulletproofs` (lib) generated 35 warnings (run `cargo fix --lib -p monero-bulletproofs` to apply 15 suggestions)
+   Compiling pio-parser v0.3.0
+warning: method `push_fmt_preserve_case` is never used
+   --> forms/business/review.rs:221:8
+    |
+161 | impl ReviewView {
+    | --------------- method in this implementation
+...
+221 |     fn push_fmt_preserve_case(&mut self, args: core::fmt::Arguments<'_>) -> Result<()> {
+    |        ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `shlosilo` (lib) generated 1 warning
+   Compiling pio-proc v0.3.0
+    Checking pio v0.3.0
+warning: unused import: `shlosilo::entropy::mnemonic::Mnemonic`
+  --> flux/pico2/src/console.rs:36:5
+   |
+36 | use shlosilo::entropy::mnemonic::Mnemonic;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `cmd_perfbench` is never used
+    --> flux/pico2/src/console.rs:1702:8
+     |
+ 148 | impl ConsoleState {
+     | ----------------- method in this implementation
+...
+1702 |     fn cmd_perfbench(&self, args: &[u8]) {
+     |        ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `from_mnemonic` is never used
+  --> flux/pico2/src/console_session.rs:79:12
+   |
+78 | impl ConsoleSession {
+   | ------------------- associated function in this implementation
+79 |     pub fn from_mnemonic(
+   |            ^^^^^^^^^^^^^
+
+warning: `shlosilo-pico2` (bin "shlosilo-pico2") generated 3 warnings (run `cargo fix --bin "shlosilo-pico2" -p shlosilo-pico2` to apply 1 suggestion)
+warning: unused dependency `quircs`
+  --> flux/pico2/Cargo.toml:65:1
+   |
+65 | quircs = "0.10"
+   | ^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `quircs`
+warning: unused dependency `rqrr`
+  --> flux/pico2/Cargo.toml:54:1
+   |
+54 | rqrr = { version = "0.11", default-features = false }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `rqrr`
+warning: `shlosilo-pico2` (manifest) generated 2 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 13.95s
+warning: the following packages contain code that will be rejected by a future version of Rust: proc-macro-error2 v2.0.1
+note: to see what the problems were, use the option `--future-incompat-report`, or run `cargo report future-incompatibilities --id 1`
+RC=0

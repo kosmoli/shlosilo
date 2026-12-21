@@ -1,4 +1,5 @@
 use crate::entropy::mnemonic::Mnemonic;
+use crate::types::key_session::KeySession;
 
 /// Signing input (v2 §1.1 dual flows: default dice-roll zero-storage + alternative TRNG/SE persistence)
 ///
@@ -12,4 +13,6 @@ pub enum SignInput<'a> {
     },
     /// Alternative: a seed read from an SE chip / HSM
     Seed { seed: &'a [u8; 64] },
+    /// Persistent/imported key session; borrows its seed for this signing operation.
+    Session(&'a KeySession),
 }

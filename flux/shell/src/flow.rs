@@ -168,9 +168,9 @@ pub struct ReviewLayout {
 /// Entropy is deliberately absent: [`Carrier::fill_entropy`] supplies it only
 /// after a randomized leg has been reviewed and classified.
 pub struct ShellConfig<'a> {
-    /// Key source for this run, borrowed. The current seed-backed flow reads it through
-    /// [`ShellKeys::seed`] and never copies it; forms' sign entry takes
-    /// `SignInput::Seed` by reference and derives nothing of its own here.
+    /// Key source for this run, borrowed. The seed-backed flow reads it through
+    /// [`ShellKeys::seed`]; a live session is passed to forms as
+    /// `SignInput::Session` so key borrowing and entropy lifetime stay on the same path.
     ///
     /// The pairing leg derives the wallet's Monero spend/view keys from these same bytes
     /// (forms' own derivation, `business::sign`'s path), so a pairing reply and a signature
@@ -688,6 +688,10 @@ fn run_loop<C: Carrier>(
             ShellKeys::Seed(_) => registry::KEY_SOURCE_SEED,
             ShellKeys::Session(_) => registry::KEY_SOURCE_SESSION,
         };
+        let sign_input = match config.keys {
+            ShellKeys::Seed(seed) => SignInput::Seed { seed },
+            ShellKeys::Session(session) => SignInput::Session(session),
+        };
         let (reviewed, requirement) = match review_and_classify(
             payload,
             SigningRequestContext {
@@ -698,9 +702,7 @@ fn run_loop<C: Carrier>(
                 key_source_id,
                 account_id: None,
             },
-            SignInput::Seed {
-                seed: config.keys.seed(),
-            },
+            sign_input,
             review_digest,
             config.session_id,
             0,

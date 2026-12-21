@@ -201,6 +201,8 @@ fn import_does_not_pollute_transfers_zero() {
             wallet_fp: fp,
             key_image: true_key_image(i as usize),
             out_pub: [0x70u8.wrapping_add(i as u8); 32],
+            subaddress_major: 0,
+            subaddress_minor: 0,
         })
         .collect();
     let err = sign_stripped_fixture(&records)

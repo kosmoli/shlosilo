@@ -1,0 +1,1454 @@
+   Compiling curve25519-dalek v4.1.3 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/curve25519-dalek)
+   Compiling ppv-lite86 v0.2.21
+   Compiling digest v0.10.7
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/scratch.rs:129:40
+    |
+129 |         debug_assert_eq!(bytes.len() % core::mem::size_of::<T>(), 0);
+    |                                        ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+note: the lint level is defined here
+   --> vendor/curve25519-dalek/src/lib.rs:43:5
+    |
+ 43 |     unused_qualifications
+    |     ^^^^^^^^^^^^^^^^^^^^^
+help: remove the unnecessary path segments
+    |
+129 -         debug_assert_eq!(bytes.len() % core::mem::size_of::<T>(), 0);
+129 +         debug_assert_eq!(bytes.len() % size_of::<T>(), 0);
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/scratch.rs:130:85
+    |
+130 |         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / core::mem::size_of::<T>())
+    |                                                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+130 -         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / core::mem::size_of::<T>())
+130 +         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / size_of::<T>())
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:194:39
+    |
+194 |         scratch: &mut crate::scratch::StrausScratch,
+    |                       ----------------^^^^^^^^^^^^^
+    |                       |
+    |                       expected lifetime parameter
+    |
+note: the lint level is defined here
+   --> vendor/curve25519-dalek/src/lib.rs:41:5
+    |
+ 41 |     rust_2018_idioms,
+    |     ^^^^^^^^^^^^^^^^
+    = note: `#[warn(elided_lifetimes_in_paths)]` implied by `#[warn(rust_2018_idioms)]`
+help: indicate the anonymous lifetime
+    |
+194 |         scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                    ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:213:26
+    |
+213 |         let table_size = core::mem::size_of::<LookupTable<ProjectiveNielsPoint>>();
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+213 -         let table_size = core::mem::size_of::<LookupTable<ProjectiveNielsPoint>>();
+213 +         let table_size = size_of::<LookupTable<ProjectiveNielsPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:214:27
+    |
+214 |         let digits_size = core::mem::size_of::<[i8; 64]>();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+214 -         let digits_size = core::mem::size_of::<[i8; 64]>();
+214 +         let digits_size = size_of::<[i8; 64]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:249:39
+    |
+249 |         scratch: &mut crate::scratch::StrausScratch,
+    |                       ----------------^^^^^^^^^^^^^
+    |                       |
+    |                       expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+249 |         scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                    ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:269:26
+    |
+269 |         let table_size = core::mem::size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+269 -         let table_size = core::mem::size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+269 +         let table_size = size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:270:27
+    |
+270 |         let digits_size = core::mem::size_of::<[i8; 256]>();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+270 -         let digits_size = core::mem::size_of::<[i8; 256]>();
+270 +         let digits_size = size_of::<[i8; 256]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:127:43
+    |
+127 |             scratch: &mut crate::scratch::StrausScratch,
+    |                           ----------------^^^^^^^^^^^^^
+    |                           |
+    |                           expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+127 |             scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                        ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:145:30
+    |
+145 |             let table_size = core::mem::size_of::<LookupTable<CachedPoint>>();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+145 -             let table_size = core::mem::size_of::<LookupTable<CachedPoint>>();
+145 +             let table_size = size_of::<LookupTable<CachedPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:146:31
+    |
+146 |             let digits_size = core::mem::size_of::<[i8; 64]>();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+146 -             let digits_size = core::mem::size_of::<[i8; 64]>();
+146 +             let digits_size = size_of::<[i8; 64]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:192:43
+    |
+192 |             scratch: &mut crate::scratch::StrausScratch,
+    |                           ----------------^^^^^^^^^^^^^
+    |                           |
+    |                           expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+192 |             scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                        ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:209:30
+    |
+209 |             let table_size = core::mem::size_of::<NafLookupTable5<CachedPoint>>();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+209 -             let table_size = core::mem::size_of::<NafLookupTable5<CachedPoint>>();
+209 +             let table_size = size_of::<NafLookupTable5<CachedPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:210:31
+    |
+210 |             let digits_size = core::mem::size_of::<[i8; 256]>();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+210 -             let digits_size = core::mem::size_of::<[i8; 256]>();
+210 +             let digits_size = size_of::<[i8; 256]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/mod.rs:201:35
+    |
+201 |     scratch: &mut crate::scratch::StrausScratch,
+    |                   ----------------^^^^^^^^^^^^^
+    |                   |
+    |                   expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+201 |     scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/mod.rs:237:28
+    |
+237 |     J: IntoIterator<Item = core::option::Option<EdwardsPoint>>,
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+237 -     J: IntoIterator<Item = core::option::Option<EdwardsPoint>>,
+237 +     J: IntoIterator<Item = Option<EdwardsPoint>>,
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/mod.rs:232:35
+    |
+232 |     scratch: &mut crate::scratch::StrausScratch,
+    |                   ----------------^^^^^^^^^^^^^
+    |                   |
+    |                   expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+232 |     scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                ++++
+
+warning: use of deprecated associated function `core::num::<impl u8>::max_value`: replaced by the `MAX` associated constant on this type
+  --> vendor/curve25519-dalek/src/backend/mod.rs:67:9
+   |
+67 |         cpufeatures::new!(cpuid_avx2, "avx2");
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+   = note: this warning originates in the macro `cpufeatures::new` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:206:13
+    |
+206 |         let mut scalars = scalars.into_iter();
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:207:13
+    |
+207 |         let mut points = points.into_iter();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:262:13
+    |
+262 |         let mut scalars = scalars.into_iter();
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:263:13
+    |
+263 |         let mut points = points.into_iter();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:51:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 51 |                   unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:86:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 86 |                   unsafe { core::arch::x86_64::$add_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:105:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+105 |                   unsafe { core::arch::x86_64::$sub_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:115:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+115 |                   unsafe { core::arch::x86_64::_mm256_and_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:125:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+125 |                   unsafe { core::arch::x86_64::_mm256_xor_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:152:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+152 |                   unsafe { core::arch::x86_64::$shl_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:157:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+157 |                   unsafe { core::arch::x86_64::$shr_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:162:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+162 |                   unsafe { core::arch::x86_64::$extract_intrinsic(self.0, N) as $lane_ty }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:51:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 51 |                   unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:86:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 86 |                   unsafe { core::arch::x86_64::$add_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:105:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+105 |                   unsafe { core::arch::x86_64::$sub_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:115:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+115 |                   unsafe { core::arch::x86_64::_mm256_and_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:125:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+125 |                   unsafe { core::arch::x86_64::_mm256_xor_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:152:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+152 |                   unsafe { core::arch::x86_64::$shl_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:157:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+157 |                   unsafe { core::arch::x86_64::$shr_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:162:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+162 |                   unsafe { core::arch::x86_64::$extract_intrinsic(self.0, N) as $lane_ty }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:258:9
+    |
+258 |         unsafe {
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:270:9
+    |
+270 |         unsafe { u64x4(core::arch::x86_64::_mm256_set1_epi64x(x as i64)) }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:309:9
+    |
+309 |         unsafe {
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:322:9
+    |
+322 |         unsafe { u32x8(core::arch::x86_64::_mm256_set1_epi32(x as i32)) }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:335:9
+    |
+335 |         unsafe { core::arch::x86_64::_mm256_mul_epu32(self.0, rhs.0).into() }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:68:5
+   |
+68 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:89:5
+   |
+89 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:432:13
+    |
+432 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:456:13
+    |
+456 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:479:28
+    |
+479 |         let c9_19: u32x8 = unsafe {
+    |                            ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:663:13
+    |
+663 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:137:17
+    |
+137 |             let mut scalars = scalars.into_iter();
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:138:17
+    |
+138 |             let mut points = points.into_iter();
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:201:17
+    |
+201 |             let mut scalars = scalars.into_iter();
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:202:17
+    |
+202 |             let mut points = points.into_iter();
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: `curve25519-dalek` (lib) generated 53 warnings (run `cargo fix --lib -p curve25519-dalek` to apply 19 suggestions)
+   Compiling shlosilo v0.5.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1)
+   Compiling sha3 v0.10.9
+   Compiling hmac v0.12.1
+   Compiling ripemd v0.1.3
+   Compiling sha2 v0.10.9
+   Compiling rand_chacha v0.3.1
+   Compiling rand_chacha v0.9.0
+   Compiling pbkdf2 v0.12.2
+   Compiling monero-primitives v0.1.0
+   Compiling proptest v1.11.0
+   Compiling rand v0.8.8
+warning: shlosilo@0.5.0: shlosilo identity is dirty; git saw: M flux/luckyfox/src/memory.rs;  M flux/shell/src/workspace.rs;  M forms/business/ki_store.rs;  M forms/business/sign.rs;  M forms/business/xmr_pairing.rs;  M forms/ffi/c_abi.rs;  M forms/ffi/version.rs;  M scripts/check_header.sh;  M scripts/check_rng_surface.py;  M shlosilo.h;  M tests/capability_pairing_contract.rs;  M tests/common/rng_ffi.rs;  M tests/e_case_walker.rs;  M tests/f1_cabi_sign_smoke.rs;  M tests/ffi_len_ceiling.rs;  M tests/ffi_rng_pairing_contract.rs;  M tests/golden_vin_order_1024.rs;  M tests/golden_wallet2_bytes.rs;  M tests/pin_failure_text.rs;  M tests/pin_import_key_images_pollution.rs;  M tests/pin_signed_key_images_wallet_indexed.rs;  M tests/tx2_whitebox_tools.rs;  M tests/tx_key_images_wallet2_view.rs;  M tests/wp0b_ki_sync_matrix.rs;  M tests/wp0c_malformed_inputs.rs;  M tests/xmr_leg3_keyed_sign.rs;  M tests/xmr_pairing_zero_alloc.rs;  M tests/xmr_wallet2_owned_ecdh_parity.rs; ?? docs/superpowers/evidence/; ?? scripts/check_wallet_ki_record_header.sh; ?? scripts/probes/; ?? tests/wallet_ki_record_layout.rs
+warning: shlosilo@0.5.0: build identity: limits profile host, qr profile none, chains [none], role unspecified, BUILD_FINGERPRINT d805c53792a2d29a
+   Compiling fixed-hash v0.8.0
+   Compiling monero-ed25519 v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-ed25519)
+   Compiling monero v0.21.0
+warning: unused import: `registry`
+  --> forms/business/sign.rs:21:28
+   |
+21 | use crate::rng::identity::{registry, RequestIdentity, ReviewDigest, SessionIdentity};
+   |                            ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::types::caps as c`
+    --> forms/business/sign.rs:1030:13
+     |
+1030 |         use crate::types::caps as c;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `crate::types::caps as c`
+    --> forms/business/sign.rs:1272:9
+     |
+1272 |     use crate::types::caps as c;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unreachable statement
+   --> forms/business/sign.rs:428:5
+    |
+413 |       let expected = match chain_kind {
+    |  ____________________-
+414 | |         #[cfg(feature = "chain-btc")]
+415 | |         crate::types::chain_kind::ChainKind::Btc => registry::TAIL_VIEW_NOT_APPLICABLE,
+416 | |         #[cfg(feature = "chain-eth")]
+...   |
+426 | |         _ => return Err(err(ShlosiloErrorKind::ChainKindUnsupported)),
+427 | |     };
+    | |_____- any code following this `match` expression is unreachable, as all arms diverge
+428 | /     if identity_tail != expected {
+429 | |         return Err(err(ShlosiloErrorKind::InvariantViolation));
+430 | |     }
+    | |_____^ unreachable statement
+    |
+    = note: `#[warn(unreachable_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `curve25519-dalek` (lib) generated 53 warnings (53 duplicates)
+warning: unused variable: `fallback_network`
+   --> forms/business/sign.rs:312:5
+    |
+312 |     fallback_network: Network,
+    |     ^^^^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_fallback_network`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `tail`
+   --> forms/business/sign.rs:410:5
+    |
+410 |     tail: TailView,
+    |     ^^^^ help: if this is intentional, prefix it with an underscore: `_tail`
+
+warning: unused variable: `identity_tail`
+   --> forms/business/sign.rs:411:5
+    |
+411 |     identity_tail: u8,
+    |     ^^^^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_identity_tail`
+
+   Compiling monero-bulletproofs v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-bulletproofs)
+   Compiling monero-bulletproofs-generators v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-bulletproofs-generators)
+   Compiling monero-clsag v0.1.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/vendor/monero-clsag)
+warning: unused import: `std_shims::prelude::*`
+ --> vendor/monero-bulletproofs-generators/src/lib.rs:5:5
+  |
+5 | use std_shims::prelude::*;
+  |     ^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `curve25519_dalek::EdwardsPoint`
+ --> vendor/monero-bulletproofs-generators/src/lib.rs:7:5
+  |
+7 | use curve25519_dalek::EdwardsPoint;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `monero_io::VarInt`
+ --> vendor/monero-bulletproofs-generators/src/lib.rs:9:5
+  |
+9 | use monero_io::VarInt;
+  |     ^^^^^^^^^^^^^^^^^
+
+warning: unused import: `monero_ed25519::Point`
+  --> vendor/monero-bulletproofs-generators/src/lib.rs:10:5
+   |
+10 | use monero_ed25519::Point;
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `monero_primitives::keccak256`
+  --> vendor/monero-bulletproofs-generators/src/lib.rs:11:5
+   |
+11 | use monero_primitives::keccak256;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `monero-bulletproofs-generators` (lib) generated 5 warnings (run `cargo fix --lib -p monero-bulletproofs-generators` to apply 5 suggestions)
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-clsag/src/decoys.rs:217:10
+    |
+217 |     impl<'a> io::Write for SliceWriter<'a> {
+    |          ^^ this lifetime...           -- ...is used only here
+    |
+    = note: requested on the command line with `-W single-use-lifetimes`
+help: elide the single-use lifetime
+    |
+217 -     impl<'a> io::Write for SliceWriter<'a> {
+217 +     impl io::Write for SliceWriter<'_> {
+    |
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-clsag/src/lib.rs:582:10
+    |
+582 |     impl<'a> Write for SliceWriter<'a> {
+    |          ^^ this lifetime...       -- ...is used only here
+    |
+help: elide the single-use lifetime
+    |
+582 -     impl<'a> Write for SliceWriter<'a> {
+582 +     impl Write for SliceWriter<'_> {
+    |
+
+warning: unused import: `edwards::EdwardsPoint`
+  --> vendor/monero-bulletproofs/src/scalar_vector.rs:10:24
+   |
+10 | use curve25519_dalek::{edwards::EdwardsPoint, scalar::Scalar};
+   |                        ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::core::multiexp`
+  --> vendor/monero-bulletproofs/src/scalar_vector.rs:12:5
+   |
+12 | use crate::core::multiexp;
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `AtomicUsize` and `Ordering`
+ --> vendor/monero-bulletproofs/src/core.rs:1:26
+  |
+1 | use core::sync::atomic::{AtomicUsize, Ordering};
+  |                          ^^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `multiexp`
+  --> vendor/monero-bulletproofs/src/original/mod.rs:16:12
+   |
+16 |     core::{multiexp, MAX_COMMITMENTS},
+   |            ^^^^^^^^
+
+warning: unused import: `IpProof`
+  --> vendor/monero-bulletproofs/src/lib.rs:85:47
+   |
+85 |     AggregateRangeWitness as OriginalWitness, IpProof,
+   |                                               ^^^^^^^
+
+warning: unused import: `std_shims::vec::Vec`
+ --> vendor/monero-bulletproofs/src/plus/transcript.rs:3:5
+  |
+3 | use std_shims::vec::Vec;
+  |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `vec`
+ --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:2:17
+  |
+2 | use std_shims::{vec, vec::Vec};
+  |                 ^^^
+
+warning: unused import: `ZeroizeOnDrop`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:154:24
+    |
+154 | use zeroize::{Zeroize, ZeroizeOnDrop};
+    |                        ^^^^^^^^^^^^^
+
+warning: unused import: `multiexp_vartime`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:163:22
+    |
+163 |     core::{multiexp, multiexp_vartime, multiexp_vartime_small},
+    |                      ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Zeroizing`
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:30:24
+   |
+30 | use zeroize::{Zeroize, Zeroizing};
+   |                        ^^^^^^^^^
+
+warning: unused imports: `PointVector` and `u64_decompose`
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:40:19
+   |
+40 | use crate::plus::{u64_decompose, PointVector, ScalarVector};
+   |                   ^^^^^^^^^^^^^  ^^^^^^^^^^^
+
+warning: unexpected `cfg` condition value: `alloc`
+   --> vendor/monero-bulletproofs/src/lib.rs:531:11
+    |
+531 |     #[cfg(feature = "alloc")]
+    |           ^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `alloc-fallback`, `compile-time-generators`, `default`, `prove-timing`, and `std`
+    = help: consider adding `alloc` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+    = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-bulletproofs/src/lib.rs:448:14
+    |
+448 |         impl<'a> Write for SliceWriter<'a> {
+    |              ^^ this lifetime...       -- ...is used only here
+    |
+    = note: requested on the command line with `-W single-use-lifetimes`
+help: elide the single-use lifetime
+    |
+448 -         impl<'a> Write for SliceWriter<'a> {
+448 +         impl Write for SliceWriter<'_> {
+    |
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-bulletproofs/src/lib.rs:488:14
+    |
+488 |         impl<'a> Write for SliceWriter<'a> {
+    |              ^^ this lifetime...       -- ...is used only here
+    |
+help: elide the single-use lifetime
+    |
+488 -         impl<'a> Write for SliceWriter<'a> {
+488 +         impl Write for SliceWriter<'_> {
+    |
+
+warning: function `at` is never used
+    --> forms/business/sign.rs:1293:15
+     |
+1293 |     unsafe fn at<'a, T>(base: *mut u8, off: usize, count: usize) -> &'a mut [T] {
+     |               ^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `straus`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:277:9
+    |
+277 |         straus: &mut curve25519_dalek::scratch::StrausScratch,
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_straus`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:328:13
+    |
+328 |             mut y,
+    |             ----^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `y_len` is never read
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:347:25
+    |
+347 |         let mut y_len = n_gen;
+    |                         ^^^^^ this value is reassigned later and never used
+...
+444 |             y_len = n_hat;
+    |             ------------- `y_len` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `weighted_inner_product` is never used
+   --> vendor/monero-bulletproofs/src/scalar_vector.rs:121:19
+    |
+ 90 | impl ScalarVector {
+    | ----------------- method in this implementation
+...
+121 |     pub(crate) fn weighted_inner_product(self, vector: &Self, y: &Self) -> Scalar {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `multiexp_terms` is never used
+   --> vendor/monero-bulletproofs/src/core.rs:104:4
+    |
+104 | fn multiexp_terms(pairs: &[(Scalar, EdwardsPoint)]) -> EdwardsPoint {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `u64_decompose` is never used
+  --> vendor/monero-bulletproofs/src/plus/mod.rs:84:4
+   |
+84 | fn u64_decompose(value: u64) -> ScalarVector {
+   |    ^^^^^^^^^^^^^
+
+warning: associated function `next_G_H` is never used
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:268:8
+    |
+227 | impl WipStatement {
+    | ----------------- associated function in this implementation
+...
+268 |     fn next_G_H(
+    |        ^^^^^^^^
+
+warning: fields `0` and `1` are never read
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:13:34
+   |
+13 |     pub(crate) struct PhaseProbe(pub(crate) u8, pub(crate) u32);
+   |                       ---------- ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^
+   |                       |
+   |                       fields in this struct
+   |
+   = help: consider removing these fields
+
+warning: associated function `d_j` is never used
+   --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:119:8
+    |
+ 95 | impl<'a> AggregateRangeStatement<'a> {
+    | ------------------------------------ associated function in this implementation
+...
+119 |     fn d_j(j: usize, m: usize) -> ScalarVector {
+    |        ^^^
+
+warning: fields `0` and `1` are never read
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:12:34
+   |
+12 |     pub(crate) struct PhaseProbe(pub(crate) u8, pub(crate) u32);
+   |                       ---------- ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^
+   |                       |
+   |                       fields in this struct
+   |
+   = help: consider removing these fields
+
+warning: missing documentation for a constant
+  --> vendor/monero-bulletproofs/src/lib.rs:44:1
+   |
+44 | pub const MAX_COMMITMENTS: usize = 16;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `-W missing-docs`
+
+warning: missing documentation for a module
+  --> vendor/monero-bulletproofs/src/lib.rs:88:1
+   |
+88 | pub mod plus;
+   | ^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/generator_cache_hook.rs:93:5
+   |
+93 |     pub G: &'a [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/generator_cache_hook.rs:94:5
+   |
+94 |     pub H: &'a [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a module
+  --> vendor/monero-bulletproofs/src/plus/mod.rs:10:1
+   |
+10 | pub mod weighted_inner_product;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:92:5
+   |
+92 |     pub a: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:93:5
+   |
+93 |     pub b: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:94:5
+   |
+94 |     pub g: &'a mut [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:95:5
+   |
+95 |     pub h: &'a mut [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:96:5
+   |
+96 |     pub p_y: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:97:5
+   |
+97 |     pub p_zp: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `monero-clsag` (lib) generated 2 warnings (run `cargo fix --lib -p monero-clsag` to apply 2 suggestions)
+warning: `monero-bulletproofs` (lib) generated 35 warnings (run `cargo fix --lib -p monero-bulletproofs` to apply 15 suggestions)
+warning: `shlosilo` (lib) generated 8 warnings (run `cargo fix --lib -p shlosilo` to apply 6 suggestions)
+warning: unused import: `alloc::format`
+    --> forms/business/review.rs:4376:9
+     |
+4376 |     use alloc::format;
+     |         ^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `registry`
+  --> forms/business/sign.rs:21:28
+   |
+21 | use crate::rng::identity::{registry, RequestIdentity, ReviewDigest, SessionIdentity};
+   |                            ^^^^^^^^
+
+warning: unused import: `super::*`
+    --> forms/business/sign.rs:5054:9
+     |
+5054 |     use super::*;
+     |         ^^^^^^^^
+
+warning: unused import: `crate::types::caps as c`
+    --> forms/ffi/c_abi.rs:2427:13
+     |
+2427 |         use crate::types::caps as c;
+     |             ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `String`
+   --> forms/ffi/export_abi.rs:302:25
+    |
+302 |     use alloc::string::{String, ToString};
+    |                         ^^^^^^
+
+warning: unused import: `alloc::vec`
+   --> forms/ffi/export_abi.rs:303:9
+    |
+303 |     use alloc::vec;
+    |         ^^^^^^^^^^
+
+warning: unused import: `core::mem::MaybeUninit`
+   --> forms/ffi/export_abi.rs:305:9
+    |
+305 |     use core::mem::MaybeUninit;
+    |         ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `alloc::vec::Vec`
+    --> forms/ffi/rng_source.rs:1916:9
+     |
+1916 |     use alloc::vec::Vec;
+     |         ^^^^^^^^^^^^^^^
+
+warning: unused imports: `preflight` and `sign_prepared`
+ --> tests/rng_preflight_contract.rs:9:32
+  |
+9 | use shlosilo::business::sign::{preflight, sign_prepared, SignInput};
+  |                                ^^^^^^^^^  ^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `KeyImagesPositionalView` and `TxKeyImagesView`
+  --> tests/rng_preflight_contract.rs:10:27
+   |
+10 | use shlosilo::canonical::{KeyImagesPositionalView, TailView, TxKeyImagesView};
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^            ^^^^^^^^^^^^^^^
+
+warning: unused import: `shlosilo::entropy::mnemonic::Mnemonic`
+  --> tests/rng_preflight_contract.rs:11:5
+   |
+11 | use shlosilo::entropy::mnemonic::Mnemonic;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `shlosilo::error::ShlosiloErrorKind`
+  --> tests/rng_preflight_contract.rs:12:5
+   |
+12 | use shlosilo::error::ShlosiloErrorKind;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `shlosilo::network::Network`
+  --> tests/rng_preflight_contract.rs:13:5
+   |
+13 | use shlosilo::network::Network;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `EntropyRequirement`, `PreparedAttempt`, and `RequestEntropy`
+  --> tests/rng_preflight_contract.rs:16:5
+   |
+16 |     EntropyRequirement, PreparedAttempt, RequestEntropy, ReviewError, ReviewedRequest,
+   |     ^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^
+
+warning: unused import: `shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN`
+  --> tests/rng_preflight_contract.rs:18:5
+   |
+18 | use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `UrMultipartDecoder`
+  --> tests/transport_limits.rs:34:34
+   |
+34 | use shlosilo::ur::ur_multipart::{UrMultipartDecoder, UrMultipartEncoder};
+   |                                  ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `REVIEW_MODEL` is never used
+  --> tests/rng_preflight_contract.rs:20:7
+   |
+20 | const REVIEW_MODEL: &[u8] = b"rng-preflight-contract-review";
+   |       ^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `SESSION` is never used
+  --> tests/rng_preflight_contract.rs:21:7
+   |
+21 | const SESSION: SessionIdentity = SessionIdentity([0x31; 32]);
+   |       ^^^^^^^
+
+warning: constant `ATTEMPT_NONCE` is never used
+  --> tests/rng_preflight_contract.rs:22:7
+   |
+22 | const ATTEMPT_NONCE: u64 = 9;
+   |       ^^^^^^^^^^^^^
+
+warning: static `ZERO_SEED` is never used
+  --> tests/rng_preflight_contract.rs:23:8
+   |
+23 | static ZERO_SEED: [u8; 64] = [0u8; 64];
+   |        ^^^^^^^^^
+
+warning: function `sha256_hex` is never used
+  --> tests/rng_preflight_contract.rs:25:4
+   |
+25 | fn sha256_hex(bytes: &[u8]) -> String {
+   |    ^^^^^^^^^^
+
+warning: function `identity` is never used
+  --> tests/rng_preflight_contract.rs:63:4
+   |
+63 | fn identity<'a>(
+   |    ^^^^^^^^
+
+warning: function `review` is never used
+  --> tests/rng_preflight_contract.rs:84:4
+   |
+84 | fn review<'a>(
+   |    ^^^^^^
+
+warning: unused import: `shlosilo::error::ShlosiloErrorKind`
+  --> tests/rng_review_classify_contract.rs:14:5
+   |
+14 | use shlosilo::error::ShlosiloErrorKind;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `registry`
+  --> tests/rng_review_classify_contract.rs:16:31
+   |
+16 | use shlosilo::rng::identity::{registry, ReviewDigest, SessionIdentity};
+   |                               ^^^^^^^^
+
+warning: constant `SESSION` is never used
+  --> tests/rng_review_classify_contract.rs:24:7
+   |
+24 | const SESSION: SessionIdentity = SessionIdentity([0x15; 32]);
+   |       ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: static `ZERO_SEED` is never used
+  --> tests/rng_review_classify_contract.rs:26:8
+   |
+26 | static ZERO_SEED: [u8; 64] = [0u8; 64];
+   |        ^^^^^^^^^
+
+warning: function `context` is never used
+  --> tests/rng_review_classify_contract.rs:35:4
+   |
+35 | fn context<'a>(
+   |    ^^^^^^^
+
+warning: function `classify` is never used
+  --> tests/rng_review_classify_contract.rs:53:4
+   |
+53 | fn classify<'a>(
+   |    ^^^^^^^^
+
+warning: function `expected_account` is never used
+  --> tests/rng_review_classify_contract.rs:82:4
+   |
+82 | fn expected_account(seed: &[u8; 64], key_source_id: u8) -> [u8; 32] {
+   |    ^^^^^^^^^^^^^^^^
+
+warning: `shlosilo` (test "rng_preflight_contract") generated 14 warnings (run `cargo fix --test "rng_preflight_contract" -p shlosilo` to apply 7 suggestions)
+warning: unused import: `SHLOSILO_SIGN_SCRATCH_ALIGN`
+  --> tests/ffi_scratch_contract.rs:26:54
+   |
+26 |     shlosilo_sign_scratch_len, shlosilo_sign_ws_len, SHLOSILO_SIGN_SCRATCH_ALIGN,
+   |                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `shlosilo` (test "ffi_scratch_contract") generated 1 warning (run `cargo fix --test "ffi_scratch_contract" -p shlosilo` to apply 1 suggestion)
+warning: `shlosilo` (test "transport_limits") generated 1 warning (run `cargo fix --test "transport_limits" -p shlosilo` to apply 1 suggestion)
+warning: `shlosilo` (test "rng_review_classify_contract") generated 7 warnings (run `cargo fix --test "rng_review_classify_contract" -p shlosilo` to apply 2 suggestions)
+warning: unused import: `shlosilo::ur::ur_multipart::UrMultipartDecoder`
+  --> tests/ur_uppercase_frames.rs:17:5
+   |
+17 | use shlosilo::ur::ur_multipart::UrMultipartDecoder;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `SPARROW_UPPER_FRAMES` is never used
+  --> tests/ur_uppercase_frames.rs:22:7
+   |
+22 | const SPARROW_UPPER_FRAMES: &[&str] = &[
+   |       ^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `SCRATCH` is never used
+  --> tests/ur_uppercase_frames.rs:29:7
+   |
+29 | const SCRATCH: usize = 4096;
+   |       ^^^^^^^
+
+warning: `shlosilo` (test "ur_uppercase_frames") generated 3 warnings (run `cargo fix --test "ur_uppercase_frames" -p shlosilo` to apply 1 suggestion)
+warning: unused variable: `ws`
+    --> forms/ffi/c_abi.rs:2435:13
+     |
+2435 |         let ws = carve_sign_ws(&mut buf).expect("carve at exactly total must succeed");
+     |             ^^ help: if this is intentional, prefix it with an underscore: `_ws`
+
+warning: constant `TEST_ETH_REQUEST_ID` is never used
+    --> forms/business/sign.rs:4286:11
+     |
+4286 |     const TEST_ETH_REQUEST_ID: [u8; 16] = [
+     |           ^^^^^^^^^^^^^^^^^^^
+
+warning: constant `ENTROPY` is never used
+   --> forms/ffi/export_abi.rs:307:11
+    |
+307 |     const ENTROPY: [u8; 16] = [
+    |           ^^^^^^^
+
+warning: `shlosilo` (lib test) generated 18 warnings (7 duplicates) (run `cargo fix --lib -p shlosilo --tests` to apply 9 suggestions)
+    Finished `test` profile [optimized + debuginfo] target(s) in 9.80s
+  Executable unittests forms/lib.rs (target/debug/build/shlosilo/95bfc787ae60e28a/out/shlosilo-95bfc787ae60e28a)
+  Executable tests/address_encoding_primitives.rs (target/debug/build/shlosilo/88f2ed8d7f6d2b13/out/address_encoding_primitives-88f2ed8d7f6d2b13)
+  Executable tests/bip340_cross_validation.rs (target/debug/build/shlosilo/0f00fa2958999206/out/bip340_cross_validation-0f00fa2958999206)
+  Executable tests/bip341_official_vectors.rs (target/debug/build/shlosilo/6008c1bce56b2630/out/bip341_official_vectors-6008c1bce56b2630)
+  Executable tests/bp_plus_npow2_verify.rs (target/debug/build/shlosilo/2a96f123792f2395/out/bp_plus_npow2_verify-2a96f123792f2395)
+  Executable tests/btc_key_address_pins.rs (target/debug/build/shlosilo/c8addc8068d05d47/out/btc_key_address_pins-c8addc8068d05d47)
+  Executable tests/btc_legacy_p2pkh_core_gold.rs (target/debug/build/shlosilo/c24b6196a69d8379/out/btc_legacy_p2pkh_core_gold-c24b6196a69d8379)
+  Executable tests/btc_script_address_render.rs (target/debug/build/shlosilo/1f9dd62c798f6286/out/btc_script_address_render-1f9dd62c798f6286)
+  Executable tests/cake_legacy_p2pkh_real.rs (target/debug/build/shlosilo/7f2e5caba21b18b4/out/cake_legacy_p2pkh_real-7f2e5caba21b18b4)
+  Executable tests/cake_psbt_dialect_finalize.rs (target/debug/build/shlosilo/9ce60b2e5275464c/out/cake_psbt_dialect_finalize-9ce60b2e5275464c)
+  Executable tests/cake_real_container_probe.rs (target/debug/build/shlosilo/4dac66a5c3ee7de7/out/cake_real_container_probe-4dac66a5c3ee7de7)
+  Executable tests/cake_unspecified_fingerprint.rs (target/debug/build/shlosilo/2b657e6659c1c9ca/out/cake_unspecified_fingerprint-2b657e6659c1c9ca)
+  Executable tests/capability_pairing_contract.rs (target/debug/build/shlosilo/5d233c5723eff6f7/out/capability_pairing_contract-5d233c5723eff6f7)
+  Executable tests/decoder_probe.rs (target/debug/build/shlosilo/f31dc74099572d76/out/decoder_probe-f31dc74099572d76)
+  Executable tests/e_case_walker.rs (target/debug/build/shlosilo/65dc9c8ffcada9ad/out/e_case_walker-65dc9c8ffcada9ad)
+  Executable tests/eip712_budget_spike.rs (target/debug/build/shlosilo/14e52b8dd915b511/out/eip712_budget_spike-14e52b8dd915b511)
+  Executable tests/eip712_pool.rs (target/debug/build/shlosilo/38db823d3f856a22/out/eip712_pool-38db823d3f856a22)
+  Executable tests/eip712_pool_hash.rs (target/debug/build/shlosilo/020aa7991094f854/out/eip712_pool_hash-020aa7991094f854)
+  Executable tests/eip712_review_page.rs (target/debug/build/shlosilo/a3316133261605ef/out/eip712_review_page-a3316133261605ef)
+  Executable tests/epee_domain_probe.rs (target/debug/build/shlosilo/02ad675162d5528c/out/epee_domain_probe-02ad675162d5528c)
+  Executable tests/eth_address_and_chain_pins.rs (target/debug/build/shlosilo/79b883173a2d49c0/out/eth_address_and_chain_pins-79b883173a2d49c0)
+  Executable tests/eth_keystone_cross_validation.rs (target/debug/build/shlosilo/057cd18977414a8c/out/eth_keystone_cross_validation-057cd18977414a8c)
+  Executable tests/eth_mainnet_recovery.rs (target/debug/build/shlosilo/5bbc94ffd1035360/out/eth_mainnet_recovery-5bbc94ffd1035360)
+  Executable tests/eth_metamask_interop.rs (target/debug/build/shlosilo/523e703012baa2f4/out/eth_metamask_interop-523e703012baa2f4)
+  Executable tests/eth_review_style.rs (target/debug/build/shlosilo/8ff40174a2892c70/out/eth_review_style-8ff40174a2892c70)
+  Executable tests/f1_cabi_sign_smoke.rs (target/debug/build/shlosilo/924d9726a95c6ae7/out/f1_cabi_sign_smoke-924d9726a95c6ae7)
+  Executable tests/ffi_gencache_provide.rs (target/debug/build/shlosilo/9e72fe9f8c7d8f2b/out/ffi_gencache_provide-9e72fe9f8c7d8f2b)
+  Executable tests/ffi_len_ceiling.rs (target/debug/build/shlosilo/9989a73e141f09dd/out/ffi_len_ceiling-9989a73e141f09dd)
+  Executable tests/ffi_rng_handle_contract.rs (target/debug/build/shlosilo/c15a62c4be7c4090/out/ffi_rng_handle_contract-c15a62c4be7c4090)
+  Executable tests/ffi_rng_pairing_contract.rs (target/debug/build/shlosilo/822f59539e33d21d/out/ffi_rng_pairing_contract-822f59539e33d21d)
+  Executable tests/ffi_rng_review_contract.rs (target/debug/build/shlosilo/e4a5509d09ef98bd/out/ffi_rng_review_contract-e4a5509d09ef98bd)
+  Executable tests/ffi_rng_source_contract.rs (target/debug/build/shlosilo/6d8b4ebb32dc1563/out/ffi_rng_source_contract-6d8b4ebb32dc1563)
+  Executable tests/ffi_scratch_contract.rs (target/debug/build/shlosilo/c3c77d52fe09134f/out/ffi_scratch_contract-c3c77d52fe09134f)
+  Executable tests/forgebox_key_cache_guards.rs (target/debug/build/shlosilo/8449cd9a0e4582c1/out/forgebox_key_cache_guards-8449cd9a0e4582c1)
+  Executable tests/frag_mismatch_probe.rs (target/debug/build/shlosilo/315a466f0266b640/out/frag_mismatch_probe-315a466f0266b640)
+  Executable tests/gen_fixture.rs (target/debug/build/shlosilo/40bee597ee91bb18/out/gen_fixture-40bee597ee91bb18)
+  Executable tests/gen_xmr_fixture.rs (target/debug/build/shlosilo/9ad96f903aae6a52/out/gen_xmr_fixture-9ad96f903aae6a52)
+  Executable tests/golden_ki_pairing_1020.rs (target/debug/build/shlosilo/b0e5e3d718d8335d/out/golden_ki_pairing_1020-b0e5e3d718d8335d)
+  Executable tests/golden_p2in_decrypt.rs (target/debug/build/shlosilo/6881dbce23d69fd0/out/golden_p2in_decrypt-6881dbce23d69fd0)
+  Executable tests/golden_recognition_real_outputs_1022.rs (target/debug/build/shlosilo/7e4c49854a7b9acd/out/golden_recognition_real_outputs_1022-7e4c49854a7b9acd)
+  Executable tests/golden_vin_order_1024.rs (target/debug/build/shlosilo/01ca4528d64bd616/out/golden_vin_order_1024-01ca4528d64bd616)
+  Executable tests/golden_wallet2_bytes.rs (target/debug/build/shlosilo/f815b3103adee5a0/out/golden_wallet2_bytes-f815b3103adee5a0)
+  Executable tests/key_session_derive_kat.rs (target/debug/build/shlosilo/99b4c4174b5e3ebe/out/key_session_derive_kat-99b4c4174b5e3ebe)
+  Executable tests/key_session_ffi.rs (target/debug/build/shlosilo/2bf7a0092e759860/out/key_session_ffi-2bf7a0092e759860)
+  Executable tests/keyimage_shape_probe.rs (target/debug/build/shlosilo/a24b42e69d3fe3cd/out/keyimage_shape_probe-a24b42e69d3fe3cd)
+  Executable tests/keystone_cross_validation.rs (target/debug/build/shlosilo/440af8bbd39ade98/out/keystone_cross_validation-440af8bbd39ade98)
+  Executable tests/limits_profile.rs (target/debug/build/shlosilo/5e573b0471a07f19/out/limits_profile-5e573b0471a07f19)
+  Executable tests/limits_report.rs (target/debug/build/shlosilo/d51d0fab541dae7c/out/limits_report-d51d0fab541dae7c)
+  Executable tests/monero_export_pins.rs (target/debug/build/shlosilo/fc9ff716449de24a/out/monero_export_pins-fc9ff716449de24a)
+  Executable tests/noalloc_runtime.rs (target/debug/build/shlosilo/59ab7ef74152be1a/out/noalloc_runtime-59ab7ef74152be1a)
+  Executable tests/p001_entropy_floor.rs (target/debug/build/shlosilo/66c6eee50977aa91/out/p001_entropy_floor-66c6eee50977aa91)
+  Executable tests/p001_psbt_totality.rs (target/debug/build/shlosilo/55b59db4b2a73131/out/p001_psbt_totality-55b59db4b2a73131)
+  Executable tests/p002_export_stub.rs (target/debug/build/shlosilo/b70b6af7ba97e5e8/out/p002_export_stub-b70b6af7ba97e5e8)
+  Executable tests/p002_ffi_boundary.rs (target/debug/build/shlosilo/57c1ba51536eb9ed/out/p002_ffi_boundary-57c1ba51536eb9ed)
+  Executable tests/p102_multipart_budget.rs (target/debug/build/shlosilo/acbf7be4e8467042/out/p102_multipart_budget-acbf7be4e8467042)
+  Executable tests/p15_timing_totality.rs (target/debug/build/shlosilo/85ed3fce04ff55b2/out/p15_timing_totality-85ed3fce04ff55b2)
+  Executable tests/p1_06_xmr_business.rs (target/debug/build/shlosilo/abab51a1b10b9842/out/p1_06_xmr_business-abab51a1b10b9842)
+  Executable tests/p2_03_payload_budget.rs (target/debug/build/shlosilo/9c51fe9cf78a595c/out/p2_03_payload_budget-9c51fe9cf78a595c)
+  Executable tests/p2sh_p2wpkh_device_path.rs (target/debug/build/shlosilo/46515cc38431307b/out/p2sh_p2wpkh_device_path-46515cc38431307b)
+  Executable tests/p2tr_device_path.rs (target/debug/build/shlosilo/390b5c2cfee165cb/out/p2tr_device_path-390b5c2cfee165cb)
+  Executable tests/p63_btc_psbt.rs (target/debug/build/shlosilo/36d779f6b51e6938/out/p63_btc_psbt-36d779f6b51e6938)
+  Executable tests/p63_btc_sign.rs (target/debug/build/shlosilo/3052c8dd1193e275/out/p63_btc_sign-3052c8dd1193e275)
+  Executable tests/p63_xmr_diag.rs (target/debug/build/shlosilo/601540770891bdc5/out/p63_xmr_diag-601540770891bdc5)
+  Executable tests/p63_xmr_keyimage.rs (target/debug/build/shlosilo/a8fce197d8effcb5/out/p63_xmr_keyimage-a8fce197d8effcb5)
+  Executable tests/p63_xmr_mask_diag.rs (target/debug/build/shlosilo/9a9ef21ff09e897d/out/p63_xmr_mask_diag-9a9ef21ff09e897d)
+  Executable tests/p63_xmr_official_diag.rs (target/debug/build/shlosilo/e6e1b060c2c2eae0/out/p63_xmr_official_diag-e6e1b060c2c2eae0)
+  Executable tests/p63_xmr_prefix_consensus.rs (target/debug/build/shlosilo/5a06f2ce01c127b5/out/p63_xmr_prefix_consensus-5a06f2ce01c127b5)
+  Executable tests/p63_xmr_sign.rs (target/debug/build/shlosilo/7157f033401372c1/out/p63_xmr_sign-7157f033401372c1)
+  Executable tests/p63_xmr_unsigned.rs (target/debug/build/shlosilo/701755ce72e9c230/out/p63_xmr_unsigned-701755ce72e9c230)
+  Executable tests/p63_xmr_wire_diag.rs (target/debug/build/shlosilo/5c016864f743a4d7/out/p63_xmr_wire_diag-5c016864f743a4d7)
+  Executable tests/p64_xmr_multi_input.rs (target/debug/build/shlosilo/73040341e53aa046/out/p64_xmr_multi_input-73040341e53aa046)
+  Executable tests/pico2_smoke_parity.rs (target/debug/build/shlosilo/8c5db6adfbfec753/out/pico2_smoke_parity-8c5db6adfbfec753)
+  Executable tests/pico2_ur_carousel_host.rs (target/debug/build/shlosilo/7c680357459c3adf/out/pico2_ur_carousel_host-7c680357459c3adf)
+  Executable tests/pin_details_pool_over8.rs (target/debug/build/shlosilo/97185b8aba56be42/out/pin_details_pool_over8-97185b8aba56be42)
+  Executable tests/pin_failure_text.rs (target/debug/build/shlosilo/2838e8f6c54da637/out/pin_failure_text-2838e8f6c54da637)
+  Executable tests/pin_import_key_images_pollution.rs (target/debug/build/shlosilo/3e3d55bf09bffb49/out/pin_import_key_images_pollution-3e3d55bf09bffb49)
+  Executable tests/pin_mnemonic_to_seed.rs (target/debug/build/shlosilo/13548c50862ce943/out/pin_mnemonic_to_seed-13548c50862ce943)
+  Executable tests/pin_pairing_records_cap.rs (target/debug/build/shlosilo/bac703d9d4523558/out/pin_pairing_records_cap-bac703d9d4523558)
+  Executable tests/pin_signed_key_images_wallet_indexed.rs (target/debug/build/shlosilo/5bd8b5a75094a681/out/pin_signed_key_images_wallet_indexed-5bd8b5a75094a681)
+  Executable tests/pin_ur_single_frame_budget.rs (target/debug/build/shlosilo/3df52f77c5ecd0bf/out/pin_ur_single_frame_budget-3df52f77c5ecd0bf)
+  Executable tests/profile_views.rs (target/debug/build/shlosilo/8af23548e25087ff/out/profile_views-8af23548e25087ff)
+  Executable tests/psbt_43_inputs_end_to_end.rs (target/debug/build/shlosilo/27bb40420b7def2b/out/psbt_43_inputs_end_to_end-27bb40420b7def2b)
+  Executable tests/psbt_many_inputs_capacity.rs (target/debug/build/shlosilo/8770f955bd22e055/out/psbt_many_inputs_capacity-8770f955bd22e055)
+  Executable tests/psbt_type_alias.rs (target/debug/build/shlosilo/3af0d39f55a3e63e/out/psbt_type_alias-3af0d39f55a3e63e)
+  Executable tests/qr_decode_host.rs (target/debug/build/shlosilo/17a4e1efa72e7b20/out/qr_decode_host-17a4e1efa72e7b20)
+  Executable tests/r3_device_face_probe.rs (target/debug/build/shlosilo/f77c44ee7392d817/out/r3_device_face_probe-f77c44ee7392d817)
+  Executable tests/real_fixture.rs (target/debug/build/shlosilo/652225c9d96ad889/out/real_fixture-652225c9d96ad889)
+  Executable tests/review_sign_agreement.rs (target/debug/build/shlosilo/3822ee211c81d03d/out/review_sign_agreement-3822ee211c81d03d)
+  Executable tests/review_style.rs (target/debug/build/shlosilo/fc299592b19bbeb2/out/review_style-fc299592b19bbeb2)
+  Executable tests/review_view.rs (target/debug/build/shlosilo/549ff022ca3c8136/out/review_view-549ff022ca3c8136)
+  Executable tests/rng_capability_contract.rs (target/debug/build/shlosilo/784d096c436e77ff/out/rng_capability_contract-784d096c436e77ff)
+  Executable tests/rng_ffi_helper_contract.rs (target/debug/build/shlosilo/5d02c2e30fb15563/out/rng_ffi_helper_contract-5d02c2e30fb15563)
+  Executable tests/rng_identity_vectors.rs (target/debug/build/shlosilo/15025fd165bb6fc5/out/rng_identity_vectors-15025fd165bb6fc5)
+  Executable tests/rng_preflight_contract.rs (target/debug/build/shlosilo/881e0bf1433555d6/out/rng_preflight_contract-881e0bf1433555d6)
+  Executable tests/rng_review_classify_contract.rs (target/debug/build/shlosilo/c52fd28aa353e08c/out/rng_review_classify_contract-c52fd28aa353e08c)
+  Executable tests/rng_surface_pins.rs (target/debug/build/shlosilo/cc918c22f975d6a3/out/rng_surface_pins-cc918c22f975d6a3)
+  Executable tests/rng_test_support_contract.rs (target/debug/build/shlosilo/5f399078777b315d/out/rng_test_support_contract-5f399078777b315d)
+  Executable tests/scratch_dump_transfers.rs (target/debug/build/shlosilo/c52a7f160d59c670/out/scratch_dump_transfers-c52a7f160d59c670)
+  Executable tests/seed_qr_encode_ffi.rs (target/debug/build/shlosilo/51b8de7f57e56446/out/seed_qr_encode_ffi-51b8de7f57e56446)
+  Executable tests/seed_qr_oracle.rs (target/debug/build/shlosilo/a5dd9df1337ed28e/out/seed_qr_oracle-a5dd9df1337ed28e)
+  Executable tests/seed_qr_probe_ffi.rs (target/debug/build/shlosilo/8f388793dcb5c632/out/seed_qr_probe_ffi-8f388793dcb5c632)
+  Executable tests/session_review.rs (target/debug/build/shlosilo/e56100a4675a1e83/out/session_review-e56100a4675a1e83)
+  Executable tests/sign_ws_input_tables.rs (target/debug/build/shlosilo/f14483d8dd59331b/out/sign_ws_input_tables-f14483d8dd59331b)
+  Executable tests/t04_fptr_contract.rs (target/debug/build/shlosilo/8081b6b21e5b8b0f/out/t04_fptr_contract-8081b6b21e5b8b0f)
+  Executable tests/taproot_keystone_cross_validation.rs (target/debug/build/shlosilo/35f240b88fa9cad2/out/taproot_keystone_cross_validation-35f240b88fa9cad2)
+  Executable tests/taproot_odd_y_internal_key.rs (target/debug/build/shlosilo/d2e48f25999aa9cf/out/taproot_odd_y_internal_key-d2e48f25999aa9cf)
+  Executable tests/transport_limits.rs (target/debug/build/shlosilo/07cadcb22e050ec7/out/transport_limits-07cadcb22e050ec7)
+  Executable tests/tx2_partial_decrypt.rs (target/debug/build/shlosilo/cc34781aa48671bf/out/tx2_partial_decrypt-cc34781aa48671bf)
+  Executable tests/tx2_whitebox_tools.rs (target/debug/build/shlosilo/d73aa27367ee788b/out/tx2_whitebox_tools-d73aa27367ee788b)
+  Executable tests/tx_key_images_wallet2_view.rs (target/debug/build/shlosilo/db1da7221762d958/out/tx_key_images_wallet2_view-db1da7221762d958)
+  Executable tests/ur_cbor_shell.rs (target/debug/build/shlosilo/f1bdb2a9e7bff7cc/out/ur_cbor_shell-f1bdb2a9e7bff7cc)
+  Executable tests/ur_combo_repro.rs (target/debug/build/shlosilo/c2a571844efbf1d2/out/ur_combo_repro-c2a571844efbf1d2)
+  Executable tests/ur_crypto_hdkey_registry_shape.rs (target/debug/build/shlosilo/242a8769b6e21cb4/out/ur_crypto_hdkey_registry_shape-242a8769b6e21cb4)
+  Executable tests/ur_decode_pool_budget.rs (target/debug/build/shlosilo/ebc85ba68503e405/out/ur_decode_pool_budget-ebc85ba68503e405)
+  Executable tests/ur_directional_caps.rs (target/debug/build/shlosilo/0e64706aa865a2aa/out/ur_directional_caps-0e64706aa865a2aa)
+  Executable tests/ur_fragment_ceiling_reality.rs (target/debug/build/shlosilo/742d1bec556dac3e/out/ur_fragment_ceiling_reality-742d1bec556dac3e)
+  Executable tests/ur_frame_count_single_source.rs (target/debug/build/shlosilo/3a365394168c0843/out/ur_frame_count_single_source-3a365394168c0843)
+  Executable tests/ur_frames_to_bytes.rs (target/debug/build/shlosilo/15bc8fb7dc7ff5ef/out/ur_frames_to_bytes-15bc8fb7dc7ff5ef)
+  Executable tests/ur_index_domain.rs (target/debug/build/shlosilo/16f9e250b7955f67/out/ur_index_domain-16f9e250b7955f67)
+  Executable tests/ur_inject_matrix.rs (target/debug/build/shlosilo/f75e4369e6573796/out/ur_inject_matrix-f75e4369e6573796)
+  Executable tests/ur_layer_probe.rs (target/debug/build/shlosilo/d86b3078c3a741a4/out/ur_layer_probe-d86b3078c3a741a4)
+  Executable tests/ur_message_shell_shape.rs (target/debug/build/shlosilo/5950bc758166637e/out/ur_message_shell_shape-5950bc758166637e)
+  Executable tests/ur_order_independence.rs (target/debug/build/shlosilo/f15291ee0ea4241c/out/ur_order_independence-f15291ee0ea4241c)
+  Executable tests/ur_single_part_case.rs (target/debug/build/shlosilo/223d1d87532cee59/out/ur_single_part_case-223d1d87532cee59)
+  Executable tests/ur_type_table.rs (target/debug/build/shlosilo/dcde102591947ad6/out/ur_type_table-dcde102591947ad6)
+  Executable tests/ur_uppercase_frames.rs (target/debug/build/shlosilo/c271566edab60bcd/out/ur_uppercase_frames-c271566edab60bcd)
+  Executable tests/ur_ws_contract.rs (target/debug/build/shlosilo/df029b221f18a898/out/ur_ws_contract-df029b221f18a898)
+  Executable tests/wallet_fp_golden.rs (target/debug/build/shlosilo/6c3f8cd11859bebb/out/wallet_fp_golden-6c3f8cd11859bebb)
+  Executable tests/wallet_ki_record_layout.rs (target/debug/build/shlosilo/f9501a5a9db29618/out/wallet_ki_record_layout-f9501a5a9db29618)
+  Executable tests/wallet_request_frames.rs (target/debug/build/shlosilo/40295027b2409888/out/wallet_request_frames-40295027b2409888)
+  Executable tests/watchonly_probe.rs (target/debug/build/shlosilo/c3b222722028659c/out/watchonly_probe-c3b222722028659c)
+  Executable tests/wp0b_ki_sync_matrix.rs (target/debug/build/shlosilo/88a8d0aa068175b9/out/wp0b_ki_sync_matrix-88a8d0aa068175b9)
+  Executable tests/wp0c_envelope_params.rs (target/debug/build/shlosilo/da2b19a7af59ff93/out/wp0c_envelope_params-da2b19a7af59ff93)
+  Executable tests/wp0c_malformed_inputs.rs (target/debug/build/shlosilo/76374b914aac1855/out/wp0c_malformed_inputs-76374b914aac1855)
+  Executable tests/xmr_device_blob_verify.rs (target/debug/build/shlosilo/8b27d287de75fb14/out/xmr_device_blob_verify-8b27d287de75fb14)
+  Executable tests/xmr_device_peak_fixture.rs (target/debug/build/shlosilo/d38e394ca60221d0/out/xmr_device_peak_fixture-d38e394ca60221d0)
+  Executable tests/xmr_generator_cache.rs (target/debug/build/shlosilo/79c5bbd8453c5f8a/out/xmr_generator_cache-79c5bbd8453c5f8a)
+  Executable tests/xmr_generator_cache_load.rs (target/debug/build/shlosilo/9d1608cd8d115175/out/xmr_generator_cache_load-9d1608cd8d115175)
+  Executable tests/xmr_generator_dual_set.rs (target/debug/build/shlosilo/c15ae086a0090f9a/out/xmr_generator_dual_set-c15ae086a0090f9a)
+  Executable tests/xmr_generator_second_sign.rs (target/debug/build/shlosilo/3e64fe543d6dd730/out/xmr_generator_second_sign-3e64fe543d6dd730)
+  Executable tests/xmr_generator_storage.rs (target/debug/build/shlosilo/60583eee696a4415/out/xmr_generator_storage-60583eee696a4415)
+  Executable tests/xmr_keyimage_cross.rs (target/debug/build/shlosilo/180a3905dd59f262/out/xmr_keyimage_cross-180a3905dd59f262)
+  Executable tests/xmr_keystone_cross_validation.rs (target/debug/build/shlosilo/e903232b05e94a18/out/xmr_keystone_cross_validation-e903232b05e94a18)
+  Executable tests/xmr_leg3_keyed_sign.rs (target/debug/build/shlosilo/b2d353c6930041f5/out/xmr_leg3_keyed_sign-b2d353c6930041f5)
+  Executable tests/xmr_leg3_transfers.rs (target/debug/build/shlosilo/57ba9404e1a99333/out/xmr_leg3_transfers-57ba9404e1a99333)
+  Executable tests/xmr_pairing_zero_alloc.rs (target/debug/build/shlosilo/272f78303073d031/out/xmr_pairing_zero_alloc-272f78303073d031)
+  Executable tests/xmr_review_page.rs (target/debug/build/shlosilo/dffa8e3be9cb4bd9/out/xmr_review_page-dffa8e3be9cb4bd9)
+  Executable tests/xmr_review_real_cake.rs (target/debug/build/shlosilo/90c196ebd7698122/out/xmr_review_real_cake-90c196ebd7698122)
+  Executable tests/xmr_review_style.rs (target/debug/build/shlosilo/bcf303168919543d/out/xmr_review_style-bcf303168919543d)
+  Executable tests/xmr_sign_reuse_determinism.rs (target/debug/build/shlosilo/a9e47c9bd38a09b9/out/xmr_sign_reuse_determinism-a9e47c9bd38a09b9)
+  Executable tests/xmr_sign_zero_alloc.rs (target/debug/build/shlosilo/e29fad278341a13a/out/xmr_sign_zero_alloc-e29fad278341a13a)
+  Executable tests/xmr_subaddr_sign_roundtrip.rs (target/debug/build/shlosilo/676bd6ef8689b101/out/xmr_subaddr_sign_roundtrip-676bd6ef8689b101)
+  Executable tests/xmr_wallet2_owned_ecdh_parity.rs (target/debug/build/shlosilo/6ad1a9af2f59c2bc/out/xmr_wallet2_owned_ecdh_parity-6ad1a9af2f59c2bc)
+  Executable unittests examples/bp_loop_bench.rs (target/debug/build/shlosilo/01948c8a2e08e978/out/bp_loop_bench-01948c8a2e08e978)
+  Executable unittests examples/diag_pbkdf2_host.rs (target/debug/build/shlosilo/73aaf55a0bce8673/out/diag_pbkdf2_host-73aaf55a0bce8673)
+  Executable unittests examples/limits_report.rs (target/debug/build/shlosilo/7f05b142107f81d9/out/limits_report-7f05b142107f81d9)
+RC=0

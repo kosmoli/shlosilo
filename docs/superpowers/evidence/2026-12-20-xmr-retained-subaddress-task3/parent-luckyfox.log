@@ -1,0 +1,1678 @@
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/scratch.rs:129:40
+    |
+129 |         debug_assert_eq!(bytes.len() % core::mem::size_of::<T>(), 0);
+    |                                        ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+note: the lint level is defined here
+   --> vendor/curve25519-dalek/src/lib.rs:43:5
+    |
+ 43 |     unused_qualifications
+    |     ^^^^^^^^^^^^^^^^^^^^^
+help: remove the unnecessary path segments
+    |
+129 -         debug_assert_eq!(bytes.len() % core::mem::size_of::<T>(), 0);
+129 +         debug_assert_eq!(bytes.len() % size_of::<T>(), 0);
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/scratch.rs:130:85
+    |
+130 |         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / core::mem::size_of::<T>())
+    |                                                                                     ^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+130 -         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / core::mem::size_of::<T>())
+130 +         core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut T, bytes.len() / size_of::<T>())
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:194:39
+    |
+194 |         scratch: &mut crate::scratch::StrausScratch,
+    |                       ----------------^^^^^^^^^^^^^
+    |                       |
+    |                       expected lifetime parameter
+    |
+note: the lint level is defined here
+   --> vendor/curve25519-dalek/src/lib.rs:41:5
+    |
+ 41 |     rust_2018_idioms,
+    |     ^^^^^^^^^^^^^^^^
+    = note: `#[warn(elided_lifetimes_in_paths)]` implied by `#[warn(rust_2018_idioms)]`
+help: indicate the anonymous lifetime
+    |
+194 |         scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                    ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:213:26
+    |
+213 |         let table_size = core::mem::size_of::<LookupTable<ProjectiveNielsPoint>>();
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+213 -         let table_size = core::mem::size_of::<LookupTable<ProjectiveNielsPoint>>();
+213 +         let table_size = size_of::<LookupTable<ProjectiveNielsPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:214:27
+    |
+214 |         let digits_size = core::mem::size_of::<[i8; 64]>();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+214 -         let digits_size = core::mem::size_of::<[i8; 64]>();
+214 +         let digits_size = size_of::<[i8; 64]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:249:39
+    |
+249 |         scratch: &mut crate::scratch::StrausScratch,
+    |                       ----------------^^^^^^^^^^^^^
+    |                       |
+    |                       expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+249 |         scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                    ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:269:26
+    |
+269 |         let table_size = core::mem::size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+    |                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+269 -         let table_size = core::mem::size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+269 +         let table_size = size_of::<NafLookupTable5<ProjectiveNielsPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:270:27
+    |
+270 |         let digits_size = core::mem::size_of::<[i8; 256]>();
+    |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+270 -         let digits_size = core::mem::size_of::<[i8; 256]>();
+270 +         let digits_size = size_of::<[i8; 256]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:127:43
+    |
+127 |             scratch: &mut crate::scratch::StrausScratch,
+    |                           ----------------^^^^^^^^^^^^^
+    |                           |
+    |                           expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+127 |             scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                        ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:145:30
+    |
+145 |             let table_size = core::mem::size_of::<LookupTable<CachedPoint>>();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+145 -             let table_size = core::mem::size_of::<LookupTable<CachedPoint>>();
+145 +             let table_size = size_of::<LookupTable<CachedPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:146:31
+    |
+146 |             let digits_size = core::mem::size_of::<[i8; 64]>();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+146 -             let digits_size = core::mem::size_of::<[i8; 64]>();
+146 +             let digits_size = size_of::<[i8; 64]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:192:43
+    |
+192 |             scratch: &mut crate::scratch::StrausScratch,
+    |                           ----------------^^^^^^^^^^^^^
+    |                           |
+    |                           expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+192 |             scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                        ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:209:30
+    |
+209 |             let table_size = core::mem::size_of::<NafLookupTable5<CachedPoint>>();
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+209 -             let table_size = core::mem::size_of::<NafLookupTable5<CachedPoint>>();
+209 +             let table_size = size_of::<NafLookupTable5<CachedPoint>>();
+    |
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:210:31
+    |
+210 |             let digits_size = core::mem::size_of::<[i8; 256]>();
+    |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+210 -             let digits_size = core::mem::size_of::<[i8; 256]>();
+210 +             let digits_size = size_of::<[i8; 256]>();
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/mod.rs:201:35
+    |
+201 |     scratch: &mut crate::scratch::StrausScratch,
+    |                   ----------------^^^^^^^^^^^^^
+    |                   |
+    |                   expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+201 |     scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                ++++
+
+warning: unnecessary qualification
+   --> vendor/curve25519-dalek/src/backend/mod.rs:237:28
+    |
+237 |     J: IntoIterator<Item = core::option::Option<EdwardsPoint>>,
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+help: remove the unnecessary path segments
+    |
+237 -     J: IntoIterator<Item = core::option::Option<EdwardsPoint>>,
+237 +     J: IntoIterator<Item = Option<EdwardsPoint>>,
+    |
+
+warning: hidden lifetime parameters in types are deprecated
+   --> vendor/curve25519-dalek/src/backend/mod.rs:232:35
+    |
+232 |     scratch: &mut crate::scratch::StrausScratch,
+    |                   ----------------^^^^^^^^^^^^^
+    |                   |
+    |                   expected lifetime parameter
+    |
+help: indicate the anonymous lifetime
+    |
+232 |     scratch: &mut crate::scratch::StrausScratch<'_>,
+    |                                                ++++
+
+warning: use of deprecated associated function `core::num::<impl u8>::max_value`: replaced by the `MAX` associated constant on this type
+  --> vendor/curve25519-dalek/src/backend/mod.rs:67:9
+   |
+67 |         cpufeatures::new!(cpuid_avx2, "avx2");
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+   = note: this warning originates in the macro `cpufeatures::new` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:206:13
+    |
+206 |         let mut scalars = scalars.into_iter();
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:207:13
+    |
+207 |         let mut points = points.into_iter();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:262:13
+    |
+262 |         let mut scalars = scalars.into_iter();
+    |             ----^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/serial/scalar_mul/straus.rs:263:13
+    |
+263 |         let mut points = points.into_iter();
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:51:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 51 |                   unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+    |
+    = note: `#[warn(unused_unsafe)]` (part of `#[warn(unused)]`) on by default
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:86:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 86 |                   unsafe { core::arch::x86_64::$add_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:105:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+105 |                   unsafe { core::arch::x86_64::$sub_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:115:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+115 |                   unsafe { core::arch::x86_64::_mm256_and_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:125:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+125 |                   unsafe { core::arch::x86_64::_mm256_xor_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:152:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+152 |                   unsafe { core::arch::x86_64::$shl_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:157:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+157 |                   unsafe { core::arch::x86_64::$shr_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:162:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+162 |                   unsafe { core::arch::x86_64::$extract_intrinsic(self.0, N) as $lane_ty }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+213 | / impl_shared!(
+214 | |     u64x4,
+215 | |     u64,
+216 | |     _mm256_add_epi64,
+...   |
+220 | |     _mm256_extract_epi64
+221 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:51:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 51 |                   unsafe {
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:86:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+ 86 |                   unsafe { core::arch::x86_64::$add_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:105:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+105 |                   unsafe { core::arch::x86_64::$sub_intrinsic(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:115:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+115 |                   unsafe { core::arch::x86_64::_mm256_and_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:125:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+125 |                   unsafe { core::arch::x86_64::_mm256_xor_si256(self.0, rhs.0).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:152:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+152 |                   unsafe { core::arch::x86_64::$shl_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:157:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+157 |                   unsafe { core::arch::x86_64::$shr_intrinsic(self.0, N).into() }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:162:17
+    |
+ 16 |   macro_rules! impl_shared {
+...
+162 |                   unsafe { core::arch::x86_64::$extract_intrinsic(self.0, N) as $lane_ty }
+    |                   ^^^^^^ unnecessary `unsafe` block
+...
+222 | / impl_shared!(
+223 | |     u32x8,
+224 | |     u32,
+225 | |     _mm256_add_epi32,
+...   |
+229 | |     _mm256_extract_epi32
+230 | | );
+    | |_- in this macro invocation
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:258:9
+    |
+258 |         unsafe {
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:270:9
+    |
+270 |         unsafe { u64x4(core::arch::x86_64::_mm256_set1_epi64x(x as i64)) }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:309:9
+    |
+309 |         unsafe {
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:322:9
+    |
+322 |         unsafe { u32x8(core::arch::x86_64::_mm256_set1_epi32(x as i32)) }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/packed_simd.rs:335:9
+    |
+335 |         unsafe { core::arch::x86_64::_mm256_mul_epu32(self.0, rhs.0).into() }
+    |         ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:68:5
+   |
+68 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+  --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:89:5
+   |
+89 |     unsafe {
+   |     ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:432:13
+    |
+432 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:456:13
+    |
+456 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:479:28
+    |
+479 |         let c9_19: u32x8 = unsafe {
+    |                            ^^^^^^ unnecessary `unsafe` block
+
+warning: unnecessary `unsafe` block
+   --> vendor/curve25519-dalek/src/backend/vector/avx2/field.rs:663:13
+    |
+663 |             unsafe {
+    |             ^^^^^^ unnecessary `unsafe` block
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:137:17
+    |
+137 |             let mut scalars = scalars.into_iter();
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:138:17
+    |
+138 |             let mut points = points.into_iter();
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:201:17
+    |
+201 |             let mut scalars = scalars.into_iter();
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> vendor/curve25519-dalek/src/backend/vector/scalar_mul/straus.rs:202:17
+    |
+202 |             let mut points = points.into_iter();
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: use of deprecated method `digest::generic_array::GenericArray::<T, N>::as_slice`: please upgrade to generic-array 1.x
+   --> vendor/curve25519-dalek/src/scalar.rs:676:48
+    |
+676 |         output.copy_from_slice(hash.finalize().as_slice());
+    |                                                ^^^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `digest::generic_array::GenericArray::<T, N>::as_slice`: please upgrade to generic-array 1.x
+   --> vendor/curve25519-dalek/src/ristretto.rs:771:45
+    |
+771 |         output_bytes.copy_from_slice(output.as_slice());
+    |                                             ^^^^^^^^
+
+warning: use of deprecated associated function `core::num::<impl u8>::max_value`: replaced by the `MAX` associated constant on this type
+  --> vendor/curve25519-dalek/src/backend/mod.rs:67:9
+   |
+67 |         cpufeatures::new!(cpuid_avx2, "avx2");
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this warning originates in the macro `cpufeatures::new` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+warning: `curve25519-dalek` (lib) generated 53 warnings (run `cargo fix --lib -p curve25519-dalek` to apply 19 suggestions)
+warning: `curve25519-dalek` (lib) generated 55 warnings (52 duplicates)
+warning: shlosilo-flux-luckyfox@0.5.0: qr profile: cake-d2d3 sha256=a1560abeb5ec8c475d7468a0de875d2ff352a55f3724aaa8ef8ce20059dd3433 mode=Byte default=D3/S2
+warning: unused import: `alloc::vec::Vec`
+ --> vendor/cryptonight/src/slow_hash.rs:2:5
+  |
+2 | use alloc::vec::Vec;
+  |     ^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `subarray_mut`
+  --> vendor/cryptonight/src/slow_hash.rs:15:37
+   |
+15 |     util::{subarray, subarray_copy, subarray_mut},
+   |                                     ^^^^^^^^^^^^
+
+warning: unused import: `noop_probe::PhaseProbe`
+  --> vendor/cryptonight/src/slow_hash.rs:32:5
+   |
+32 | use noop_probe::PhaseProbe;
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: struct `PhaseProbe` is never constructed
+  --> vendor/cryptonight/src/slow_hash.rs:23:23
+   |
+23 |     pub(crate) struct PhaseProbe;
+   |                       ^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated items `start` and `end` are never used
+  --> vendor/cryptonight/src/slow_hash.rs:25:23
+   |
+24 |     impl PhaseProbe {
+   |     --------------- associated items in this implementation
+25 |         pub(crate) fn start(_phase: u8) -> Option<Self> {
+   |                       ^^^^^
+...
+28 |         pub(crate) fn end(&mut self) {}
+   |                       ^^^
+
+warning: function `subarray_mut` is never used
+  --> vendor/cryptonight/src/util.rs:54:15
+   |
+54 | pub(crate) fn subarray_mut<T: AsMut<[U]> + ?Sized, U, const LEN: usize>(
+   |               ^^^^^^^^^^^^
+
+warning: `cuprate-cryptonight` (lib) generated 6 warnings (run `cargo fix --lib -p cuprate-cryptonight` to apply 3 suggestions)
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-clsag/src/decoys.rs:217:10
+    |
+217 |     impl<'a> io::Write for SliceWriter<'a> {
+    |          ^^ this lifetime...           -- ...is used only here
+    |
+    = note: requested on the command line with `-W single-use-lifetimes`
+help: elide the single-use lifetime
+    |
+217 -     impl<'a> io::Write for SliceWriter<'a> {
+217 +     impl io::Write for SliceWriter<'_> {
+    |
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-clsag/src/lib.rs:582:10
+    |
+582 |     impl<'a> Write for SliceWriter<'a> {
+    |          ^^ this lifetime...       -- ...is used only here
+    |
+help: elide the single-use lifetime
+    |
+582 -     impl<'a> Write for SliceWriter<'a> {
+582 +     impl Write for SliceWriter<'_> {
+    |
+
+   Compiling shlosilo v0.5.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1)
+warning: `monero-clsag` (lib) generated 2 warnings (run `cargo fix --lib -p monero-clsag` to apply 2 suggestions)
+warning: unused import: `edwards::EdwardsPoint`
+  --> vendor/monero-bulletproofs/src/scalar_vector.rs:10:24
+   |
+10 | use curve25519_dalek::{edwards::EdwardsPoint, scalar::Scalar};
+   |                        ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `crate::core::multiexp`
+  --> vendor/monero-bulletproofs/src/scalar_vector.rs:12:5
+   |
+12 | use crate::core::multiexp;
+   |     ^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `AtomicUsize` and `Ordering`
+ --> vendor/monero-bulletproofs/src/core.rs:1:26
+  |
+1 | use core::sync::atomic::{AtomicUsize, Ordering};
+  |                          ^^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `multiexp`
+  --> vendor/monero-bulletproofs/src/original/mod.rs:16:12
+   |
+16 |     core::{multiexp, MAX_COMMITMENTS},
+   |            ^^^^^^^^
+
+warning: unused import: `IpProof`
+  --> vendor/monero-bulletproofs/src/lib.rs:85:47
+   |
+85 |     AggregateRangeWitness as OriginalWitness, IpProof,
+   |                                               ^^^^^^^
+
+warning: unused import: `std_shims::vec::Vec`
+ --> vendor/monero-bulletproofs/src/plus/transcript.rs:3:5
+  |
+3 | use std_shims::vec::Vec;
+  |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `vec`
+ --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:2:17
+  |
+2 | use std_shims::{vec, vec::Vec};
+  |                 ^^^
+
+warning: unused import: `ZeroizeOnDrop`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:154:24
+    |
+154 | use zeroize::{Zeroize, ZeroizeOnDrop};
+    |                        ^^^^^^^^^^^^^
+
+warning: unused import: `multiexp_vartime`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:163:22
+    |
+163 |     core::{multiexp, multiexp_vartime, multiexp_vartime_small},
+    |                      ^^^^^^^^^^^^^^^^
+
+warning: unused import: `Zeroizing`
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:30:24
+   |
+30 | use zeroize::{Zeroize, Zeroizing};
+   |                        ^^^^^^^^^
+
+warning: unused imports: `PointVector` and `u64_decompose`
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:40:19
+   |
+40 | use crate::plus::{u64_decompose, PointVector, ScalarVector};
+   |                   ^^^^^^^^^^^^^  ^^^^^^^^^^^
+
+warning: unexpected `cfg` condition value: `alloc`
+   --> vendor/monero-bulletproofs/src/lib.rs:531:11
+    |
+531 |     #[cfg(feature = "alloc")]
+    |           ^^^^^^^^^^^^^^^^^
+    |
+    = note: expected values for `feature` are: `alloc-fallback`, `compile-time-generators`, `default`, `prove-timing`, and `std`
+    = help: consider adding `alloc` as a feature in `Cargo.toml`
+    = note: see <https://doc.rust-lang.org/nightly/rustc/check-cfg/cargo-specifics.html> for more information about checking conditional configuration
+    = note: `#[warn(unexpected_cfgs)]` on by default
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-bulletproofs/src/lib.rs:448:14
+    |
+448 |         impl<'a> Write for SliceWriter<'a> {
+    |              ^^ this lifetime...       -- ...is used only here
+    |
+    = note: requested on the command line with `-W single-use-lifetimes`
+help: elide the single-use lifetime
+    |
+448 -         impl<'a> Write for SliceWriter<'a> {
+448 +         impl Write for SliceWriter<'_> {
+    |
+
+warning: lifetime parameter `'a` only used once
+   --> vendor/monero-bulletproofs/src/lib.rs:488:14
+    |
+488 |         impl<'a> Write for SliceWriter<'a> {
+    |              ^^ this lifetime...       -- ...is used only here
+    |
+help: elide the single-use lifetime
+    |
+488 -         impl<'a> Write for SliceWriter<'a> {
+488 +         impl Write for SliceWriter<'_> {
+    |
+
+warning: unused variable: `straus`
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:277:9
+    |
+277 |         straus: &mut curve25519_dalek::scratch::StrausScratch,
+    |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_straus`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:328:13
+    |
+328 |             mut y,
+    |             ----^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `y_len` is never read
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:347:25
+    |
+347 |         let mut y_len = n_gen;
+    |                         ^^^^^ this value is reassigned later and never used
+...
+444 |             y_len = n_hat;
+    |             ------------- `y_len` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `weighted_inner_product` is never used
+   --> vendor/monero-bulletproofs/src/scalar_vector.rs:121:19
+    |
+ 90 | impl ScalarVector {
+    | ----------------- method in this implementation
+...
+121 |     pub(crate) fn weighted_inner_product(self, vector: &Self, y: &Self) -> Scalar {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `multiexp_terms` is never used
+   --> vendor/monero-bulletproofs/src/core.rs:104:4
+    |
+104 | fn multiexp_terms(pairs: &[(Scalar, EdwardsPoint)]) -> EdwardsPoint {
+    |    ^^^^^^^^^^^^^^
+
+warning: function `u64_decompose` is never used
+  --> vendor/monero-bulletproofs/src/plus/mod.rs:84:4
+   |
+84 | fn u64_decompose(value: u64) -> ScalarVector {
+   |    ^^^^^^^^^^^^^
+
+warning: associated function `next_G_H` is never used
+   --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:268:8
+    |
+227 | impl WipStatement {
+    | ----------------- associated function in this implementation
+...
+268 |     fn next_G_H(
+    |        ^^^^^^^^
+
+warning: fields `0` and `1` are never read
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:13:34
+   |
+13 |     pub(crate) struct PhaseProbe(pub(crate) u8, pub(crate) u32);
+   |                       ---------- ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^
+   |                       |
+   |                       fields in this struct
+   |
+   = help: consider removing these fields
+
+warning: associated function `d_j` is never used
+   --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:119:8
+    |
+ 95 | impl<'a> AggregateRangeStatement<'a> {
+    | ------------------------------------ associated function in this implementation
+...
+119 |     fn d_j(j: usize, m: usize) -> ScalarVector {
+    |        ^^^
+
+warning: fields `0` and `1` are never read
+  --> vendor/monero-bulletproofs/src/plus/aggregate_range_proof.rs:12:34
+   |
+12 |     pub(crate) struct PhaseProbe(pub(crate) u8, pub(crate) u32);
+   |                       ---------- ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^
+   |                       |
+   |                       fields in this struct
+   |
+   = help: consider removing these fields
+
+warning: missing documentation for a constant
+  --> vendor/monero-bulletproofs/src/lib.rs:44:1
+   |
+44 | pub const MAX_COMMITMENTS: usize = 16;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `-W missing-docs`
+
+warning: missing documentation for a module
+  --> vendor/monero-bulletproofs/src/lib.rs:88:1
+   |
+88 | pub mod plus;
+   | ^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/generator_cache_hook.rs:93:5
+   |
+93 |     pub G: &'a [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/generator_cache_hook.rs:94:5
+   |
+94 |     pub H: &'a [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a module
+  --> vendor/monero-bulletproofs/src/plus/mod.rs:10:1
+   |
+10 | pub mod weighted_inner_product;
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:92:5
+   |
+92 |     pub a: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:93:5
+   |
+93 |     pub b: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:94:5
+   |
+94 |     pub g: &'a mut [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:95:5
+   |
+95 |     pub h: &'a mut [EdwardsPoint],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:96:5
+   |
+96 |     pub p_y: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: missing documentation for a struct field
+  --> vendor/monero-bulletproofs/src/plus/weighted_inner_product.rs:97:5
+   |
+97 |     pub p_zp: &'a mut [Scalar],
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `monero-bulletproofs` (lib) generated 35 warnings (run `cargo fix --lib -p monero-bulletproofs` to apply 15 suggestions)
+warning: shlosilo@0.5.0: shlosilo identity is dirty; git saw: M flux/keysource/src/keysource/ffi.rs;  M flux/keysource/src/keysource/qr.rs;  M flux/keysource/src/keysource/se.rs;  D flux/keysource/tests/qr_cache.rs;  M flux/keysource/tests/se_ffi.rs;  M flux/luckyfox/src/product.rs;  M flux/luckyfox/src/scan.rs;  M flux/pico2/src/console.rs;  M flux/pico2/src/console_session.rs;  M flux/pico2/src/sign_pool.rs;  M flux/pico2/src/xmr_job.rs;  M forms/business/sign.rs;  M forms/chain/xmr/subaddress.rs;  M forms/ffi/rng_source.rs;  M forms/types/key_session.rs;  M forms/types/mod.rs;  M forms/types/sign_input.rs;  D forms/types/subaddress_cache.rs;  M tests/xmr_wallet2_owned_ecdh_parity.rs; ?? docs/superpowers/evidence/2026-12-20-xmr-retained-subaddress-task3/; ?? tests/xmr_full_window_cache_retired.rs
+warning: shlosilo@0.5.0: build identity: limits profile luckyfox, qr profile none, chains [btc,eth,xmr], role unspecified, BUILD_FINGERPRINT 99e83a171f02d790
+   Compiling shlosilo-flux-shell v0.5.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/shell)
+   Compiling shlosilo-flux-luckyfox v0.5.0 (/home/komo/works/shlosilo-poc4-xmr-ownership-o1/flux/luckyfox)
+    Finished `test` profile [optimized + debuginfo] target(s) in 1.38s
+     Running unittests src/main.rs (target/debug/build/shlosilo-flux-luckyfox/7f9e073a399cbf1d/out/shlosilo_flux_luckyfox-7f9e073a399cbf1d)
+
+running 470 tests
+test camera::tests::a_960x540_frame_is_777600_bytes_with_a_518400_byte_y_plane ... ok
+test camera::tests::a_missing_sensor_node_is_one_line_of_error ... ok
+test camera::tests::a_missing_device_is_one_line_of_error ... ok
+test camera::tests::an_out_of_range_control_value_is_refused_by_name ... ok
+test camera::tests::a_zero_sized_frame_is_refused_by_name ... ok
+test camera::tests::bounded_drain_stops_at_buffer_count_and_requeues_in_order ... ok
+test camera::tests::drain_requeues_collected_buffers_after_a_dequeue_error ... ok
+test camera::tests::drain_requeues_every_buffer_and_keeps_the_first_requeue_error ... ok
+test camera::tests::kernel_strings_stop_at_the_first_nul ... ok
+test camera::tests::nonblocking_mode_only_adds_the_nonblocking_status_bit ... ok
+test camera::tests::nv12_is_the_fourcc_the_kernel_expects ... ok
+test camera::tests::the_boards_caps_are_accepted ... ok
+test camera::tests::the_control_ids_are_the_ones_the_header_defines ... ok
+test camera::tests::the_control_ioctls_are_the_ones_the_header_defines ... ok
+test camera::tests::the_default_capture_keeps_the_sensors_native_16_by_9 ... ok
+test camera::tests::the_ioctl_numbers_are_the_32_bit_kernels ... ok
+test camera::tests::the_multiplanar_type_and_capability_are_their_own_values ... ok
+test camera::tests::the_wrong_shapes_are_refused_by_name ... ok
+test camera::tests::with_nonblocking_restores_original_flags_after_an_error ... ok
+test camera::tests::with_nonblocking_restores_original_flags_after_success ... ok
+test carousel::tests::a_payload_forms_cannot_frame_is_a_report_not_a_panic ... ok
+test carrier::tests::a_scan_failure_is_sticky ... ok
+test carrier::tests::account_exports_use_the_deliberate_chord_policy ... ok
+PAGE 1/3 (rows=6)
+000|a
+001|b
+FOOT1|K1 BACK K2 NEXT
+FOOT2|HOLD K1 HOME      1/3
+
+PAGE 3/3 (rows=6)
+000|a
+001|b
+FOOT1|K1 BACK BOTH SIGN
+FOOT2|HOLD K1 HOME      3/3
+
+test carrier::tests::a_dump_carrier_pages_forward_and_never_signs ... ok
+test carrier::tests::a_full_page_keeps_the_outer_ring_dark ... ok
+test carrier::tests::carousel_exit_pins_chord_and_cancel_for_each_policy ... ok
+PAGE 1/1 (rows=6)
+000|a
+001|b
+FOOT1|                  1/1
+FOOT2|HOLD K1 HOME
+
+test carrier::tests::a_fitting_page_after_overflow_keeps_normal_headless_confirmation ... ok
+test carrier::tests::carousel_policy_uses_pairing_only_for_keyimages ... ok
+test carrier::tests::decode_idle_requires_two_consecutive_no_symbol_decodes ... ok
+test carrier::tests::carousel_exit_pins_single_key_behavior_for_each_policy ... ok
+test carrier::tests::a_selected_body_row_is_filled_without_touching_the_outer_ring ... ok
+test carrier::tests::decode_idle_symbol_resets_misses_and_clears_idle ... ok
+test carrier::tests::an_overflowing_board_page_shows_only_the_fixed_failure_screen ... ok
+test carrier::tests::default_decode_cadence_visits_every_feather_frame ... ok
+test carrier::tests::deferred_flush_unsettled_start_reports_failure_without_drawing ... ok
+test carrier::tests::dev_staging_does_not_mark_staged_ready ... ok
+test carrier::tests::an_overflowing_board_page_cancels_every_semantic_action ... ok
+test carrier::tests::discard_clears_deferred_without_presenting ... ok
+test carrier::tests::dry_run_product_inputs_are_fifo_and_exhaustion_finishes ... ok
+test carrier::tests::detached_static_text_draw_uses_the_requested_scaled_density ... ok
+test carrier::tests::a_failed_sign_discard_does_not_defer_the_next_pairing_emit ... ok
+test carousel::tests::drawing_a_frame_reports_the_numbers_the_log_prints ... ok
+PAGE 1/1 (rows=6)
+000|SCAN QR
+001|WRONG QR: SEED PLATE
+002|FRAMES 0
+003|DECODED 0 DUP 0
+004|
+FOOT|HOLD K1=HOME      1/1
+
+PAGE 1/2 (rows=6)
+000|a
+001|b
+FOOT1|K1 BACK K2 NEXT
+FOOT2|HOLD K1 HOME      1/2
+
+PAGE 2/2 (rows=6)
+000|a
+001|b
+FOOT1|K1 BACK BOTH SIGN
+FOOT2|HOLD K1 HOME      2/2
+
+test carrier::tests::dry_run_request_without_session_uses_wrong_plate ... ok
+test carrier::tests::dry_run_review_actions_advance_then_confirm_only_the_last_page ... ok
+PAGE 1/1 (rows=6)
+000|SCAN QR
+001|SEED PLATE UNREADABLE
+002|FRAMES 0
+003|DECODED 0 DUP 0
+004|KEY SESSION ALIVE
+FOOT|HOLD K1=HOME      1/1
+
+test carrier::tests::dry_run_scan_exhaustion_finishes_without_failure_or_notice ... ok
+test carrier::tests::dry_run_invalid_plate_keeps_the_session_and_does_not_signal_a_stop ... ok
+test carrier::tests::dump_static_text_refuses_because_it_has_no_panel ... ok
+test carousel::tests::legacy_carousels_refuse_density_changes_without_panicking ... ok
+PAGE 1/1 (rows=6)
+000|SCAN QR
+001|KEY LOADED
+002|FRAMES 0
+003|DECODED 0 DUP 0
+004|KEY SESSION ALIVE
+FOOT|HOLD K1=HOME      1/1
+
+test carrier::tests::dry_run_plate_scan_replaces_session_without_latching_a_request ... ok
+test carrier::tests::fixed_scan_and_review_vocabulary_is_exact_uppercase ... ok
+test carrier::tests::headless_overflow_cancels_before_paging_or_confirming ... ok
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+frames: 1
+test carrier::tests::dump_frames_static_text_reports_one_frame_and_refuses_an_undrawable_one ... ok
+ur:crypto-psbt/hkaodijojkidjyzmadaejsaoaeaeaeadronncxdschdstlclvyimrehnpehyuyzemklthfwzhtvdghglvadpjykehlcpinmsaeaeaeaeaezczmzmzmaowkadaeaeaeaeaeaecmaebbtnwpihcsrldlkkdwrhgynndpgwcaatlorylawztkesvdasaeaeaeaeaecmaebbnnmeckhgadwtnbiepthdisoemuosiahkmhnyndnsiaamahaegwadaaeclttkaxwpoynstllaaeaeaemtjerktkgtdadtynfzmkamwlfncnashsrelutedstajybkmnvejnmnosmkeodpfmaxuobwheloingupywlqdgabgjzetlekotycaludwynsgbgbsgugaaofmioaaqdahrkbewfrhmtbdghaeaelaadaeaelaaeaeaelaaeadadctjkwlasaeaeaeaeaecmaebbeymtgyayhedsvyjnbnsrmdrlhhclvsgdtliheocpadaxaaadaeaeaecpamaosnhtnssngwgofhvlvatphfoxeyhyrezohgktpkwybknteckpssmooyfzsaeclkyncswfrhmtbdghaeaelaadaeaelaaeaeaelaaeaeaeaeaxaeaeaecpaoaosnhtnssngwgofhvlvatphfoxeyhyrezohgktpkwybknteckpssmooyfzsaeclkynfddyfeaoclaenygdjklrcpdmahtigeeskioyjsmtdlteascponnecannhesfyaieglisgtqddlcyaocxgyhhzegaeodksazeytfwospdwdrnfhbyfxgtdnytwmjyltkgzecwbztbjychpystadaecpaoaoamntmodkosvdjthylygezcdskepsfgyndlhpfzfmmwfxbsuoemcxpmsnbdiybbpycswfrhmtbdghaeaelaadaeaelaaeaeaelaaeaeaeaeaaaeaeaeaecpaoaopegldwnnatvlmssthewzveknamcmtikejtaefrkklrvobnlyndntckditdtktifdcswfrhmtbdghaeaelaadaeaelaaeaeaelaadaeaeaeadaeaeaeaemuhdrybw
+frames: 1
+PAGE 1/1 (rows=6)
+000|SCAN QR
+001|WRONG QR: UNSIGNED TX
+002|FRAMES 0
+003|DECODED 0 DUP 0
+004|KEY SESSION ALIVE
+FOOT|HOLD K1=HOME      1/1
+
+PAGE 1/1 (rows=6)
+000|SIGN FAILED
+001|REQUEST CONTAINER
+002|DAMAGED
+003|RE-SCAN THE REQUEST
+FOOT|ANY KEY=HOME      1/1
+
+test carousel::tests::a_full_fragment_frame_still_fits_the_glass ... PAGE 1/1 (rows=6)
+000|SCAN QR
+001|COMPUTING
+002|FRAMES 2/2
+003|DECODED 2 DUP 0
+004|KEY SESSION ALIVE
+FOOT|HOLD K1=HOME      1/1
+
+ok
+PAGE 1/1 (rows=6)
+000|SCAN QR
+001|CANCELLED
+002|FRAMES 0
+003|DECODED 0 DUP 0
+004|KEY SESSION ALIVE
+FOOT|HOLD K1=HOME      1/1
+
+test carousel::tests::changing_product_density_rebuilds_the_set_and_restarts_at_frame_one ... ok
+test carrier::tests::invalid_plate_preserves_the_old_session_and_sets_unreadable ... ok
+test carrier::tests::dry_run_request_after_pairing_rejects_output_without_staging ... ok
+test carrier::tests::dry_run_request_failure_sets_scan_failed_without_staging ... ok
+test carrier::tests::dry_run_request_scan_stages_one_message_and_cancel_has_no_notice ... ok
+test carrier::tests::multi_page_review_footer_keeps_action_and_moves_page_number_to_home_row ... ok
+test carrier::tests::one_long_line_cannot_deny_the_whole_page ... ok
+test carousel::tests::product_ur_always_uses_multipart_shape ... ok
+test carousel::tests::a_frame_text_round_trips_through_forms_decoder ... ok
+test carousel::tests::the_frame_count_is_consistent_with_the_fragment_length_and_payload_size ... ok
+test carrier::tests::product_camera_rejects_a_different_type_after_the_first_accepted_frame ... ok
+ur:xmr-txsigned/gwjkiniojtihiecxhsjpjyiniyhsiajynturtnpe
+frames: 1
+test carrier::tests::latched_plate_notice_survives_scan_restart ... ok
+ur:eth-signature/oeadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohdfpzmnbvwaymodaenfljluthnrngttpvdctdstamydeonsbdyjolkztchflfxuecsqzgtfgfhmopffwlpinfddltatejltecktecydirshdlrpsrdiyimhtplvtloguhdnsadlklbroay
+frames: 1
+ur:crypto-psbt/hkaodijojkidjyzmadaejsaoaeaeaeadronncxdschdstlclvyimrehnpehyuyzemklthfwzhtvdghglvadpjykehlcpinmsaeaeaeaeaezczmzmzmaowkadaeaeaeaeaeaecmaebbtnwpihcsrldlkkdwrhgynndpgwcaatlorylawztkesvdasaeaeaeaeaecmaebbnnmeckhgadwtnbiepthdisoemuosiahkmhnyndnsiaamahaegwadaaeclttkaxwpoynstllaaeaeaemtjerktkgtdadtynfzmkamwlfncnashsrelutedstajybkmnvejnmnosmkeodpfmaxuobwheloingupywlqdgabgjzetlekotycaludwynsgbgbsgugaaofmioaaqdahrkbewfrhmtbdghaeaelaadaeaelaaeaeaelaaeadadctjkwlasaeaeaeaeaecmaebbeymtgyayhedsvyjnbnsrmdrlhhclvsgdtliheocpadaxaaadaeaeaecpamaosnhtnssngwgofhvlvatphfoxeyhyrezohgktpkwybknteckpssmooyfzsaeclkyncswfrhmtbdghaeaelaadaeaelaaeaeaelaaeaeaeaeaxaeaeaecpaoaosnhtnssngwgofhvlvatphfoxeyhyrezohgktpkwybknteckpssmooyfzsaeclkynfddyfeaoclaenygdjklrcpdmahtigeeskioyjsmtdlteascponnecannhesfyaieglisgtqddlcyaocxgyhhzegaeodksazeytfwospdwdrnfhbyfxgtdnytwmjyltkgzecwbztbjychpystadaecpaoaoamntmodkosvdjthylygezcdskepsfgyndlhpfzfmmwfxbsuoemcxpmsnbdiybbpycswfrhmtbdghaeaelaadaeaelaaeaeaelaaeaeaeaeaaaeaeaeaecpaoaopegldwnnatvlmssthewzveknamcmtikejtaefrkklrvobnlyndntckditdtktifdcswfrhmtbdghaeaelaadaeaelaaeaeaelaadaeaeaeadaeaeaeaemuhdrybw
+frames: 1
+test carousel::tests::an_artifact_that_fits_one_fragment_goes_out_single_frame ... ok
+test carrier::tests::latched_plate_notice_clears_after_two_no_symbol_captures ... ok
+test carousel::tests::one_draw_is_one_frame_and_the_set_runs_in_order ... ok
+test carrier::tests::non_product_sign_finished_never_defers_a_one_shot_emit ... ok
+test carrier::tests::legacy_static_text_draw_keeps_the_diagnostic_encoding ... ok
+test carrier::tests::btc_and_eth_artifacts_are_pinned_before_the_session_refactor ... ok
+test carousel::tests::a_second_pass_shows_the_frames_of_the_first_one ... ok
+test carrier::tests::interactive_carousel_ignores_previous_page_confirm_chord ... ok
+test carrier::tests::one_session_signs_one_request_even_when_the_file_holds_two ... ok
+test carrier::tests::product_exit_settle_downgrades_next_when_keys_do_not_settle ... ok
+test carrier::tests::product_export_footer_survives_the_multi_page_review_context ... ok
+test carrier::tests::product_carousel_unsettled_start_fails_closed_without_drawing ... ok
+test carrier::tests::product_export_ur_unsettled_start_reports_failure_without_drawing ... ok
+ur:xmr-txsigned/1-1/lpadadbecynturtnpegdgwjkiniojtihiecxhsjpjyiniyhsiajyrscldthf
+frames: 1
+test carrier::tests::product_dump_frames_flush_reports_a_successful_presentation ... ok
+test carrier::tests::product_input_requires_a_board ... ok
+test carrier::tests::product_key_settle_drains_stale_press_and_release ... ok
+ur:xmr-keyimage/hkadaagtjljtihjpjlcxjeihkkcxinjnhsioihcxihksjojljpjyaxfshhpdkgfywnmhgrtbpytelnyaotkewkbwonntbynysklszeenvwsrfzeeqzptcalyhettztjpzmetyafhfwaaknfhylldlpghoxlfcmoekgmogrtemtcpinjzoxkgsgptkpwnvwylztttmwcsjkoldtlopespwfceylmhsfyamtjkmnytspcfwlyntbleeclrembzaaqzaenlrsftmtoyoxmnesbkuowmfgrnytvanleyfrwzcewldkhnwfdymkwywzglimltkitsnbltpsbajkqdbwdsaolbcpghmdmuetyltdjzvlktsnprkorslepmfpdyhfehkntyemnemtgovohebkwsyltplomkesmwdtkiamtplpbaplyameaohygtsgvdlrmhttrdlycajopybstygmrkwpnbzsgtwflresnbwmkgbaprbwieprfsyarebyludrzoryhtplplbnenbnhyvotncf
+frames: 1
+test carrier::tests::product_export_ur_feedback_show_failure_reports_no_presentation ... ok
+ur:xmr-keyimage/1-1/lpadadaacyaocsjsrtfyfxadaoaxfykimkio
+frames: 1
+test carrier::tests::product_dwell_speed_change_does_not_rebuild_the_carousel ... ur:xmr-keyimage/hkadaagtjljtihjpjlcxjeihkkcxinjnhsioihcxihksjojljpjyaxzsnsflmwlyckjthsiektolztplpefybdpmwntoytbzcfeygrmyfgdwjsgokehhlnlddiiodmfnkesorkamcypdrfrthebsoezcinvspltymurdvevwpsamwdeemnpsoebwbnehynnslapsvlksetneosknftprfdjppfnlcajpecleemldaxbabsbglopkfhketowpghdysasbtlehlbzoaehhndneayjzbgessfgypavyntlyjzpfbebyeenyrdfhemjebazmkgloglweiymutlckcfetfrgrlfdmgabenddygdsptohkdlltkgzchefsaejzbghftshegltegozegmongwsfnnbzoldatlvdcerywzolvytbnnbbfhattatatlhflsasctamgmnywfbgaeisrngdfpjnaoflclroasgoqdbwgevskknbadlysoaeamkkylwttllresgafxonbawnbsndcm
+frames: 1
+ur:xmr-txsigned/1-1/lpadadaacyfryattiafyfxaaahamoxztuyao
+frames: 1
+ok
+test carrier::tests::product_mode_counts_every_artifact_but_retains_only_the_latest ... ok
+test carrier::tests::product_qr_screen_dispatch_and_key_table_match_d5 ... ok
+test carrier::tests::product_review_footer_is_contextual_and_explicit_statuses_are_preserved ... ok
+test carrier::tests::product_scan_active_collection_keeps_scanning_through_idle_gap ... ok
+test carrier::tests::product_scan_cancel_requires_a_hold_but_diagnostic_scan_accepts_a_tap ... ok
+PAGE 1/1 (rows=6)
+000|SCAN QR
+001|CANCELLED
+002|FRAMES 0
+003|DECODED 0 DUP 0
+004|
+FOOT|HOLD K1=HOME      1/1
+
+test carrier::tests::product_scan_entry_clears_the_active_type ... ok
+test carrier::tests::product_scan_notice_and_computing_only_change_the_status_pixel_band ... ok
+test carrier::tests::product_scan_notice_overrides_the_default_hint_without_a_session ... ok
+test carrier::tests::product_scan_page_keeps_the_live_view_and_changes_only_product_text ... ok
+test carrier::tests::product_scan_status_fits_above_bottom_footer ... ok
+test carrier::tests::product_pre_ur_repaint_keeps_the_assemblers_solved_count ... ok
+test carrier::tests::product_scan_wrong_notice_overrides_scanning_until_a_valid_frame ... ok
+ur:eth-signature/oeadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohdfpbzbbpttpuegwwtbbahtpcemtcponndollkbyfzdkcattlrmnwzrdwlneiytttydykgwdhgckjllfwsotinflmyhldajedaimgdihfzldknamidbytsntcnctdilysfdwadnyndfdch
+frames: 1
+test carrier::tests::production_carrier_constructors_use_generated_qr_defaults ... ok
+test carrier::tests::product_text_action_imports_a_plate_and_reports_loaded ... ok
+test carrier::tests::a_session_answers_the_exchange_leg_and_then_signs_the_next_request ... ok
+test carrier::tests::qr_feedback_lines_match_the_fixed_labels ... ok
+test carrier::tests::render_failure_screen_is_uppercase_for_an_edge_overflow ... ok
+test carrier::tests::render_failure_screen_is_uppercase_for_an_io_failure ... ok
+test carrier::tests::scan_diagnostic_content_is_not_uppercased ... ok
+test carrier::tests::scan_repaint_force_paints_first_and_final_frames ... ok
+test carrier::tests::scan_repaint_throttle_waits_for_the_interval ... ok
+test carrier::tests::scan_failed_is_false_in_host_constructors_and_resets_at_scan_start ... ok
+test carrier::tests::single_page_non_review_and_explicit_status_footers_are_unchanged ... ok
+test carrier::tests::skipped_decode_cadence_does_not_change_idle_state ... ok
+test carrier::tests::staged_ready_is_consumed_exactly_once_without_rescanning ... ok
+test carrier::tests::show_qr_feedback_replaces_the_qr_with_a_full_screen_text_frame ... ok
+test carrier::tests::sign_finished_defers_emit_until_flush_and_then_presents_once ... ok
+test carousel::tests::no_frame_lands_on_the_version_that_measured_unreadable ... ok
+ur:xmr-keyimage/hkadaagtjljtihjpjlcxjeihkkcxinjnhsioihcxihksjojljpjyaxfshhpdkgfywnmhgrtbpytelnyaotkewkbwonntbynysklszeenvwsrfzeeqzptcalyhettztjpzmetyafhfwaaknfhylldlpghoxlfcmoekgmogrtemtcpinjzoxkgsgptkpwnvwylztttmwcsjkoldtlopespwfceylmhsfyamtjkmnytspcfwlyntbleeclrembzaaqzaenlrsftmtoyoxmnesbkuowmfgrnytvanleyfrwzcewldkhnwfdymkwywzglimltkitsnbltpsbajkqdbwdsaolbcpghmdmuetyltdjzvlktsnprkorslepmfpdyhfehkntyemnemtgovohebkwsyltplomkesmwdtkiamtplpbaplyameaohygtsgvdlrmhttrdlycajopybstygmrkwpnbzsgtwflresnbwmkgbaprbwieprfsyarebyludrzoryhtplplbnenbnhyvotncf
+frames: 1
+test carrier::tests::static_qr_wait_ignores_previous_page_confirm_chord ... ok
+test carrier::tests::static_text_board_default_d3_uses_generated_geometry ... ok
+test carrier::tests::static_text_board_density_change_redraws_the_static_frame ... ok
+test carrier::tests::static_text_board_selected_l2_falls_back_to_l3 ... ok
+test carrier::tests::static_text_board_unsettled_start_fails_without_drawing ... ok
+test carrier::tests::product_export_ur_uses_multipart_shape ... ok
+ur:xmr-keyimage/hkadaagtjljtihjpjlcxjeihkkcxinjnhsioihcxihksjojljpjyaxfshhpdkgfywnmhgrtbpytelnyaotkewkbwonntbynysklszeenvwsrfzeeqzptcalyhettztjpzmetyafhfwaaknfhylldlpghoxlfcmoekgmogrtemtcpinjzoxkgsgptkpwnvwylztttmwcsjkoldtlopespwfceylmhsfyamtjkmnytspcfwlyntbleeclrembzaaqzaenlrsftmtoyoxmnesbkuowmfgrnytvanleyfrwzcewldkhnwfdymkwywzglimltkitsnbltpsbajkqdbwdsaolbcpghmdmuetyltdjzvlktsnprkorslepmfpdyhfehkntyemnemtgovohebkwsyltplomkesmwdtkiamtplpbaplyameaohygtsgvdlrmhttrdlycajopybstygmrkwpnbzsgtwflresnbwmkgbaprbwieprfsyarebyludrzoryhtplplbnenbnhyvotncf
+frames: 1
+test carrier::tests::a_pairing_retains_one_record_per_key_image_and_a_second_pairing_starts_over ... ok
+test carrier::tests::static_text_fallback_matrix_uses_the_first_fitting_higher_density ... ok
+test carrier::tests::static_text_l2_request_falls_forward_to_l3 ... ok
+test carrier::tests::static_text_real_export_bytes_and_stdout_are_unchanged ... ok
+PAGE 3/3 (rows=6)
+000|a
+001|b
+FOOT1|K1 BACK BOTH SIGN
+FOOT2|HOLD K1 HOME      3/3
+
+test carrier::tests::the_frame_dump_confirms_where_the_page_dump_cancels ... ok
+test carousel::tests::product_frames_reassemble_through_forms_in_both_text_modes ... ok
+test carrier::tests::the_product_scan_footer_changes_after_failure ... ok
+test carrier::tests::the_scan_log_line_carries_the_fields_a_scan_is_read_by ... ok
+test carrier::tests::the_scan_page_has_a_view_and_the_failure_page_does_not ... ok
+test carrier::tests::the_scan_page_keeps_the_outer_ring_dark_and_the_footer_clear ... ok
+test carrier::tests::the_scan_page_paints_the_camera_picture ... ok
+test carrier::tests::the_scan_page_says_only_counts_and_forms_words ... ok
+test carrier::tests::the_scan_page_shows_the_same_aim_frame_as_preview ... ok
+test carrier::tests::the_scan_status_shows_solved_and_declared_total ... ok
+test carrier::tests::the_scan_status_uses_solved_not_accepted_for_progress ... ok
+test carrier::tests::the_view_cadence_decodes_one_capture_in_n ... ok
+ur:xmr-keyimage/hkadaagtjljtihjpjlcxjeihkkcxinjnhsioihcxihksjojljpjyaxvtescyeehllrgmcwmedktbdsldsomustvtidlrkehfjsbeoyeywkgdidmdmklketluihlduyiagmlfcsosrdndkppdfmykoyttpsisldkbsttbchpettgulbtstavshkweyabefdrseouoyajnpmimgwfwsfltahsosnwmmulujyswdwsajphlmhbgkptdrlcagslgoytokejscedwzsutwmihmotytbgmcedsckksgychcwqddageykhnzmutfylrlumucwiotydeztfdtijnonuofgwevaftimfdhgmtgaiomefglylyknfrcmfrgrldfmsrmtwtkoehhgadfwrowpneftwkgrzcfwhdkoosmeoljeimfpgwgugetljtskimdnspfxtnjelabnltamgsadiosstlasghzttehykimsfgcluovekgnbztndecvydevehtclimhscygllpsavwaajsndgahy
+frames: 1
+test carrier::tests::immediate_emit_uses_multipart_only_in_product_mode ... ok
+test carrier::tests::ur_with_session_passes_and_clears_notice ... ok
+test carrier::tests::ur_without_session_uses_wrong_plate ... ok
+test carrier::tests::wrong_stage_notice_clears_after_two_no_symbol_captures ... ok
+test carrier::tests::xmr_pairing_then_xmr_signing_in_one_session ... ignored, needs a pairing export and an unsigned container from the same wallet state
+test decode_worker::tests::a_symbol_in_a_frame_decodes_back_to_its_text ... ok
+ur:xmr-txsigned/1-8/lpadaycfbsttcycwyaaopshkadzohkbstogtjljtihjpjlcxjkiniojtihiecxjykscxjkihjyahnsjkskvwzsltmniabnclvlskcysouomsghlsflpmcfiafsrylbkbnentwlaxdrhkosnyhlaakstytthldybwflonynbshsrsknhffpgubtwflarhrpzcoxdelurtgwrdtiroehntfwnyoyntdlgdtonlsowsttiacmurkedpkgaofsvatsbsnthtpkvorsfwcewpylgynlbgclwzayuodrfnsowejzverpkkrllfsrcycmnljltihsgypfievdflmsjybzmkcersgyaooydptsfyhhtshlfxnndplgiyvljzvydijyisjlsguoehsriemdhyykrtsslknelgzsbzwflrdrbbdnpedadrbdvehfnesslsollgnyzmglmegmlyytbstduybsjtdywdynmuwfjoemjseycelpgeckkbmnceosdyzokkbbdiolvsaohlasmdadtndsveseishfbkbalkhyhyyksessbsaeeocnlyfwpfwzdivsfrjsrheoveltonfwlgyltswpmsbbhstifzrpclaxiorocwlypyossesriyjpflditsttwehlstplfpntfwclcyjtseglhkaetdclahpdwkbgwzrhyneoheuetyjlvebkgyzmayknclpmreaaonzslsascaghlbaxfnkkyazmenwtsbpychieckgwrfkkvdehgudegtnystwdykiahglnlnfrbgampktpfrsojkgaiymwcyldetfmwskgdreynylftdrhlkmopljkwyeyflwsuekkjslbfhosuerofhzooxgoktlbjoplkpdydlkktdiasgrtfzcpwtktzebgfxoxvlytbdhefpzeyttopeutlntniackwtlrfmfrjpceayasdmnebnsbpainlrvychtytphehgwyqdiscnosdkgoftcfhykspdceskaxrhmhkboldlhteoahhprycldsrhbebwcx
+ur:xmr-txsigned/2-8/lpaoaycfbsttcycwyaaopshkadzoglbblgdyspsnoxvetbgepfgaltlgskrhzcmdwklytkjnkpgdvsfygyfshesfgyvsmwjssocprppktaayfthshejkfltnyknyhdemtnmhgtluckatpacnesrnwluoimgustsfwtfzgmvsuertrhdkoyprkbvahstydlkbchcklsylbtlaimjzztlbdsrnfmvawpcnhlpftbhdbkbwcsqdfnnnprptnnsgwtcnsbueqzsfihdyfzldzogyknnbrhutwfhdhedlzcbtrebavolswmpyrddmpybyzcolftsghnsfbadehsztyastplmsahksdafxfhfnvaaosbinglfzoeeszciahsecpfcwfdwnhshffpveztjktthemkskjzetsknbzedirtrprepmcwdrmsgdjepfghlapsfetnmywswkrsyllrzemwvobsfzrtwetiismycndmqdfhbewnrdcmtlmyhediuykpdsjkqdvansvwctjeploymujymkinaabamhetaobygwtiztbavtfdeyasahotrslulgpfecrkvontzeutrtvagttpcwkgcssbemtbmkiettnlstjnfwadrocpmsbkwedakkghpefdloecfwsscxnncmdwhhfxdeehprmtpassknbechcpehidsrfleoaolfjkgsinkodldsrfwpjlgofygmveeytpzthfwmimrltppktbtepddwgroxwkaystonyagwdwyajootidahldrlhllyguoyjyzerpvscmhgfsuokgweflbtasplwzbdenpdfscsayaymuzsrspkhswmcpenrndwtszepmztdsjpvekturecjlmesgnyjtfxlkkpbarkynvszefztlvoemzolshyospmdwjerltevlmoykdndrmykowpvoiebtwzghtptpmkrtkodmroateygavspeleecwkjotbsplriolrdrwtcxldollodlrsnsstkeghpswlcfrnstdybeguwnvofsuefxvymt
+ur:xmr-txsigned/3-8/lpaxaycfbsttcycwyaaopshkadzobassaehgjpecndmepabnynwlteoxwpqdbwosuyssdpqdldnelateyktthtkpfrmouylpjecnqdgmgrvozmpffdnbfdmodkftptmegowpmsaxsphtjorohfhdtbkpsglptodnfsrkkelyiejpwsembkfdcfdtkowkgewshkbbeectlofhpytdrlmuwlonjyoelakpfsjsnsvevsmepmkirpdildlghesazmstfxahcaihlasasejthheojlfgimintopefzehlasnnednkkkbvoistntdktgueypdonrnghadgamykgbycacxredtmosadnlfhykkpsplwplemyfnoyrsbbcysbsseeldtevyrpkoemtppebysestmkqdttoewtiehkhksobzbkqdadghgwdwoyehkbdrlelflrrfwetyltwthyrywsadaspdfsgtwndmgldphypflesgtljntbsgwkjzaodlbagweoiehfcltdadrfhftegemnwfwmwppsonhdctamdlhnhdreihwzheuerhfrdpkojsytfrynkeltmdgejofpneoemesorypagtoywestghwkemeopyrpknwdtdayfgatstfrhkykzonelsmymdlrhnmdtbwkfyrnkgcaincmftcatyssmeguehwssnahfdoyaopdurcwpfayetjztnmkdkkiyadigatozsgebtvssnrnoebgchdkveaoaxbnbtbzchwzcyehdwlffxtyfdtitkecmnlpttpesegyckvokbzoaoiaehwppsveloldzsfgcepyptsnvahnihihcemtbktlhdsocwzstyfsetlelscnaevebntacfuylnrynthdztdicnwffzwsecfekkdnterfcmvevwfmmnsswdgyetdpidlgwfsgcsjltkasbddkbbsbnyctsrndkeheisrkgefsdmsbpsgdnnnbdkbddertvtlrecvabkbyqzlsglhdlfglwmuejntyetdkrkdrtkfyhtcm
+ur:xmr-txsigned/4-8/lpaaaycfbsttcycwyaaopshkadzourtkwzfwkevaylsadylektrlpycpoetbcynnuoyamhdwcmclrepdhtluinmytywdzmhytyolztlpjttdrlveldeevdtkwnlrwdosaxtydwoxmhfxksrlkndrtolkfebzqzvssnidlrknlgsrgluebnrfoxckcnpfynganlievltojtgucluoroflwpjnlsspihwkgsdtecwzbgiadeprztcacmsohnmhetnbsgykcywdbaktlsotsehkdwmtprbbbdwnlrpttsfnftmnbtfyjsgsiabzjkrlyarsehwznbhylolbjtpamohhgrjldiihrtmdoelnjztivwhnecaezmenmyiomkutmnrnimjkldfsaofdgauewngdoyfnytdmksstsarftiahtkwecfgtaetitbvydahghegwnnzodmytsaclvdmniyhplphymdbgwkcffglomooxamontopyfxdyiofryakoaerdhnasahcxhylnreflvwcerkfthpdtpdhsihdyhywsdlftbsbkbdbgtihkssjevsehonfrbbsprlseiesgmnfhdeesgdiovsqdkiaykigtjnnloxnyietymwhtnyessovalbksaejppkgerdwsmktijttimerychamjkmkisgeiogholpkeekgzmkkmnglwzhffppdcelkflzmutenssgtztecjsgsinoeghsfzcwtnliedrwdnbotktjyihvswdkeknlksarhenmhvwhgetjoaxgwmugriodtuykndwnetasrleghlgttbbkouehhrdrtzccyotisnbtdlssnbkltdrbgluptaaheonsflgpatnhtftkkwlsplomoctotwzjywzdrlueoyajlfxhdndatwmgstpqdgllntnlsqdatdnlrtnpfknpdzmsnwmgwiakgldiagthtbzfzbndschlfvttsincpcpgrcmmefnfresktbwdsbsctehytskhspdgmztkkytcsjzuyplhnglstjlmejt
+ur:xmr-txsigned/5-8/lpahaycfbsttcycwyaaopshkadzoceltylcfeyhgwlrpnltaeessssdimwgeimpfzskgwnrfwfehbtahpmcazchpasbbhldpaaahosrfinlpfdtykenewlmncxgmveluieeystecnlwpdkckbgdanltdbycljndesniodlwmidcevautcwsevolnfrykislgutfgmkptrdoxcatnpeftdkfmdlasuyuedtchgomkvamhtegaaxsboylacpjsihkpmepstndkfenbrdolhycmlfolkessmodpweahkkfgvytslutyvyjlcwynpkcfctryqzfgcetnkteyosamcldijoztwejerppljpcldrsfdkpesnlpeowdbbsfkiprehgyamkkgoprwlbyctdspmtoenplmnftbybezozogugydsoeimtpbkrtltlgsfvdjscyuoqdmnlpfmmosayntblnlffhhnmwbapaksnlryfsteldssltlnkgdpntjyynhdmtgsmeksbglpclhygaadmwadlaaeurjpehbtbbnshnfhtifrsnrndsntcwahferpyltogygdonaaprheaxbtpdrejsbzdemsckcehpdaaespbzyakpfxhsfmgobandgdjelgpkflbsechsadeewdtiaarkioflchgseopenthkptjkhtmsgsoslyhddnhnmychtskgayreurehcpnbgmbkoxutjegljsstuofnswononrywfsfeywshtrhsgwzpkdrmnfdspfscfidynnbrosghlpdkbcmbefldtuyzmwsglspjldmtalnpydrzojnhlrfeodnplntiakiaadrzekidtpdlunywspeaopdzowmnyfhgacmsghpsfgoticwchfljyenreaetarkmevyzssejefmmoeslfhflekttbknpeetathsbakiuorlmwimjoiyvlplaadsmygtrszsfmfphngdkpensrvefgdpecreptfwcpmkwllkknwymhnnkpmkhhutgrcxmebdmsgesbcneesrbd
+ur:xmr-txsigned/6-8/lpamaycfbsttcycwyaaopshkadzojnfltywdfmprmutychrflgjthtlbfrwyuoynnbkirdswhygupskpfhsegttydikohtweptlgtsckzochztwpbngabytbksuynymyztlsetveioueuthkbdkoenluayjeaeiniyttdrnnvofhvtkgnepkvwurrytdfrtdcyhebgkoamnbrkuemtcwgobzcldyfwmhykfxlyioadspinsfnytdhlbspkrsplgamsyllywkkphhryjelstndsatvlpmqdaalduebwihvdtyetjkjzidwkcaoemumhhprklslflkcxidwfjzrotpdlmybbpegrmufevesofsfxftutlfwfmoimqzpfchnbjklejsbdhhtsskueahgdkeessgstpdprcsrpwdtacnsemdjofglflaeojoaaveiamhkkpdwebbkkjypmntsrvemefzndcsmdiawzdkrdylfnvdrsytvynylopklpoehhgonlftwpfmgrutghmodmlkvohdkoguamolgsurgevlnlamsgidfdjofgmykswfsbamcaleaagamdaokecsdknebzkpvahswywfdmprpdfzatskkoaxjewedpknpfrpvypykniheoflssbgmnpmcwhdlajefxehpdgdwzfdykcmgyrtlfhsiazsgylfdkwtreendlnbwsfwgowpflcxgypetbbwmhiatswkkbhnvsidasidbzspolcprhclrnkbzthllgjklufnzemyuedtckdsgttdiaiebzgltabkhddmwnsrhhsfskplgtuoiadabzjlrphtseuogsylrecmdpwnisqdgojzaxlgsbtsioperseegumhckntgudweofmhgjygurpplfgioadiewphscekelfgmiacacnwylspefdkgprdrdsoycmnbkgnbhgimwfoecxdscllbttmotbtslovssbfllnlbkiketdwzfzgughfwpfuypautcnlkdynefxnyrfzokgdneyiapkcfldfecnrf
+ur:xmr-txsigned/7-8/lpataycfbsttcycwyaaopshkadzozcspfdaejtcxhpemaospyarpcxenlysnceotchwytigswyeedlehoewdckyacljlcseehdrnwsbwbshnkpcxtnamksgevsasvegwwdrhpyghludnftkgoxsrnsgdrffezsksbkswcnehdifefthgmnclrlluqdoykitlwpwscycnvetnrniejnesdavwrptieowflfvakbbnchzehlhybthtidswrpislpiarlhlcnurpdceemlylkvalnutbklfvotsssbarfmhvehhiofprdclmkdigdwfkkrhmsrertaxkodmgapdckchetrpkekottsrmhtprobycloxhllgwzhkbgtorlfrlaiobnkpvdcsyadkeehehnghaxdsottbaojegaryqdqdtlldgogysawlidjyrtztskkgbacetkrlaobafweeiapsrsprhffhfxiatevolopktlaotpihpmyknnmeinuototbhdtijnhfueghlrmwldloursrvwcxlfnluehtksathstlhpmetpcwbzfmhtfttahpfevtwpptimidgsiolnqzasstbetihgmutybevlmtdaaoflmupddpvejkqdnbettbbkbzfzzmbbempfjzurlojkjnpklozttsrdltdwwlwpaxfmhsfgmkzebssotnynesotcaioknaaiarkdajehhpahfvtaokoeybbwzvabtldgawmsrbnfgrpbabalrtddagmpabkinrlzegocnldgwctfesggraepkfydllpdmntvlwyolsthszozclnkecykpisnemozocmlaynltgalbfpkepfcepdbevoehbniortdazmmscsrltlfeskdwaetktlpabaoevahgcwnlfhcmrhltdlkgjskovotpfhdioystlnaxutmkiadmoldkwthshyhsnnrfptsevogtptcptiqdlggmiaaymddmdewsjyjlrysnfmmeluwylpwechtymslrnluyjovagsethpclbseezc
+ur:xmr-txsigned/8-8/lpayaycfbsttcycwyaaopshkadzotshnoxkoltostojenyjshyfechttectklyctseotimlumddsdsgyjljysbmswlvlgmtafhsnotattpwywdrtatwpswiackpffzfsfgvtzoadbacycpfddldnvykblejlknmycturfwyaynroaacajoemgocelkhhoeglaeykjevwutwttewkdkyazcgsmuieihhelrlbmwktmuyaqzyawlwncwgrnbcaeyeowtiavwlnghktdlvwuyeclnsnkpuogajtgtckhsfyrysgjeadltswcnrswsptfttsfeurhkmuckropklyvopltbfyglrtrssrbwmhsgsemudelabghpotjzvouertpanlvdbyhlhshproflrlnyptinuoayoxcehlnbmujpmhkizofxcwaxylsbcafmwtnnwzdnvotsfmspckbwbtgdlpidfwuekbsbievwvweocnayvddwhsaxrkkigmutdasovajkfnwlpmgoktsnwfdtuobyfpkkptvwployztieisykyncejziddnsrecfwwslbclwsgdzmresfutestdoebtvtmwsfdesazechhnfzjoeyrnmetpnysggmlnvdzmeyweseckemfxvlhkievwsagsbwvwfdnejlvwwegdfyrfoymytintkisskosgcmaecnynbdmtgrielecxlsahiymkgmbzkncnjylffgutjpgendemehbgfhbwespsluhhnsjpgswmfmnyfzverlhslugrecoxfhbbftnnclfpkikibnmdincwhkjnidspnlpelsadtpmhfxldndkkbecffnhllbhffnfrkbkshtvlfewziahefmwzuoeoptskpsprzsvybehgsabkplldbzzmjessfypywswspfiszteochfwnespsoaaesrltbplaecmrprhntatytlaurenftismsrpdliafewnsksnfrrndmkepflurehswlrtneryfgamihtdahbsaeaeaeaeaeaeaeamhffguy
+frames: 8
+test decode_worker::tests::decode_ms_includes_job_preprocess_time ... ok
+ur:xmr-keyimage/hkadaagtjljtihjpjlcxjeihkkcxinjnhsioihcxihksjojljpjyaxvtescyeehllrgmcwmedktbdsldsomustvtidlrkehfjsbeoyeywkgdidmdmklketluihlduyiagmlfcsosrdndkppdfmykoyttpsisldkbsttbchpettgulbtstavshkweyabefdrseouoyajnpmimgwfwsfltahsosnwmmulujyswdwsajphlmhbgkptdrlcagslgoytokejscedwzsutwmihmotytbgmcedsckksgychcwqddageykhnzmutfylrlumucwiotydeztfdtijnonuofgwevaftimfdhgmtgaiomefglylyknfrcmfrgrldfmsrmtwtkoehhgadfwrowpneftwkgrzcfwhdkoosmeoljeimfpgwgugetljtskimdnspfxtnjelabnltamgsadiosstlasghzttehykimsfgcluovekgnbztndecvydevehtclimhscygllpsavwaajsndgahy
+frames: 1
+test decode_worker::tests::decode_symbol_at_geometry_does_not_downsample_again_or_touch_scratch ... ok
+test decode_worker::tests::decode_symbol_keeps_the_bottom_right_camera_field_of_view ... ok
+test decode_worker::tests::decode_symbol_keeps_the_full_camera_field_of_view ... ok
+test decode_worker::tests::decode_symbol_reads_a_real_phone_frame_with_local_thresholding ... ok
+test decode_worker::tests::decode_symbol_rejects_truncated_large_plane_without_touching_scratch ... ok
+test decode_worker::tests::decode_symbol_round_trips_binary_compact_seed_qr_bytes ... ok
+test decode_worker::tests::decode_symbol_skips_downsample_for_odd_frame_dimensions ... ok
+test decode_worker::tests::downsample2_average_matches_known_answers_and_reuses_scratch ... ok
+ur:xmr-keyimage/hkadaagtjljtihjpjlcxjeihkkcxinjnhsioihcxihksjojljpjyaxhddmlpbbbkbgnytejziysaaeftfxhdlofrztryfrwscfosnyuyfnwdurhlgomtrnlaglmopmvtcxfgsbsptidndsletksnglsppejpjtgrlkjlswndftdsiyaechiykscarlkeoxfdvdahtpiyylwpuyisfzcwberocfcpiersgacmmkjnspwlfnlgwlhsdaadhglstlrooybkfzeysotndsdschgrjnpyfswfeydkrkaslndprhylrkwfeebncxamylutgdhfmylndszmztgrykntwkytbwtdtefdpmlkdpuyihkphdbwfnrsdldpqdfwgdgakttssapetanntatnbkrydadttsbedmcsjssbkguybzecinfzpraeuychlgvtcprthhndkpfreeyakglkbafgnskslgureolnskrfsefddklupkvolfladiykvylrrfzemtmnwmwfckjzsnhsbnbzssnykt
+frames: 1
+test carrier::tests::the_pairing_reply_is_derived_from_the_callers_entropy ... ok
+test carrier::tests::the_xmr_review_page_does_not_change_the_signed_artifact ... ok
+test decode_worker::tests::submit_latest_downsamples_large_even_frames_into_the_reused_decode_buffer ... ok
+test decode_worker::tests::drop_disconnects_and_joins_after_inflight_decode_finishes ... ok
+test decode_worker::tests::poll_returns_none_while_busy_then_the_outcome_with_frame_timing_and_payload ... ok
+test decode_worker::tests::submit_latest_rejects_wrong_large_plane_length_without_consuming_buffer ... ok
+test decode_worker::tests::submit_latest_rejects_wrong_plane_length_without_consuming_buffer ... ok
+test decode_worker::tests::submit_latest_returns_false_while_busy_and_preserves_the_only_buffer ... ok
+test decode_worker::tests::worker_allocates_the_existing_decode_geometry_for_large_even_frames ... ok
+test decode_worker::tests::submit_latest_reuses_returned_plane_without_allocating_in_capture_path ... ok
+test decode_worker::tests::worker_new_decodes_a_synthetic_qr_and_reuses_the_snapshot ... ok
+test decode_worker::tests::submit_latest_preserves_small_and_odd_frame_geometry_and_bytes ... ok
+test carrier::tests::product_carousel_mode_feedback_restores_the_next_qr_frame ... ok
+test decode_worker::tests::worker_panic_is_observed_as_worker_stopped ... ok
+test dry_run::tests::parser_accepts_every_input_action ... ok
+test dry_run::tests::parser_errors_name_only_the_line_and_a_generic_reason ... ok
+test dry_run::tests::parser_ignores_comments_before_enforcing_ascii_commands ... ok
+test dry_run::tests::parser_separates_fifo_queues_and_keeps_text_remainders ... ok
+test dry_run::tests::plate_events_keep_the_complete_standard_phrase ... ok
+test entropy::tests::a_missing_node_is_an_error_not_zeros ... ok
+test carrier::tests::product_carousel_real_keys_ignore_stale_chord_and_restart_density_at_frame_one ... ok
+test entropy::tests::source_failures_do_not_latch_and_are_retryable ... ok
+test decode_worker::tests::worker_new_keeps_the_real_phone_decode_result_at_the_same_effective_geometry ... ok
+test entropy::tests::two_source_calls_return_different_nonzero_roots ... ok
+test entropy::tests::source_receipt_is_one_line_on_success_and_silent_on_failure ... ok
+test entropy::tests::short_and_all_zero_reads_fail_closed ... ok
+test export::tests::export_list_matches_forms_labels_and_count ... ok
+test export::tests::invalid_utf8_text_payload_returns_none_without_panicking ... ok
+test export::tests::btc_export_formats_do_not_inherit_the_monero_product_network ... ok
+test export::tests::monero_label_changes_only_the_envelope_not_the_account_material ... ok
+test export::tests::zero_length_payload_is_rejected ... ok
+test keys::tests::a_chord_is_reported_and_its_releases_are_swallowed ... ok
+test keys::tests::a_chord_owns_k2_hold_and_both_releases ... ok
+test keys::tests::a_chord_owns_partial_releases_and_represses_until_both_up ... ok
+test keys::tests::a_held_k2_just_under_the_threshold_stays_a_tap ... ok
+test keys::tests::a_new_k2_press_does_not_inherit_the_previous_hold_flag ... ok
+test keys::tests::a_short_k1_tap_is_a_prev_gesture_with_its_duration ... ok
+test keys::tests::a_short_k2_tap_is_still_a_next_gesture ... ok
+test keys::tests::active_low_and_the_pin_numbers_are_the_documented_ones ... ok
+test keys::tests::k1_held_past_the_threshold_reports_cancel_before_the_release ... ok
+test keys::tests::k1_release_resets_hold_latch_while_k2_remains_down ... ok
+test keys::tests::k2_hold_describe_is_fixed_ascii ... ok
+test keys::tests::k2_hold_fires_at_the_threshold_before_release ... ok
+test keys::tests::k2_hold_swallows_release_and_does_not_repeat_while_held ... ok
+test keys::tests::k2_release_resets_hold_latch_while_k1_remains_down ... ok
+test keys::tests::presses_further_apart_than_the_window_are_two_taps_not_a_chord ... ok
+test keys::tests::preview_tap_plus_stall_can_become_a_hold_without_a_shot ... ok
+test keys::tests::production_hold_sequences_map_to_preview_without_synthetic_releases ... ok
+test keys::tests::scripted_key_reader_fails_closed_when_samples_run_out ... ok
+test export::tests::ur_type_mapping_and_text_helpers_match_the_shapes ... ok
+test export::tests::every_format_matches_the_direct_payload_oracle ... ok
+test decode_worker::tests::worker_new_downsamples_2560_and_3840_frames_exactly_once ... ok
+test carrier::tests::product_carousel_speed_feedback_restores_the_next_qr_frame ... ok
+test ladder::tests::density_rungs_fill_the_exact_encoder_capacity ... ok
+test ladder::tests::a_rung_names_its_version_and_fills_it ... ok
+test decode_worker::tests::worker_fixed_geometry_decoder_gets_one_downsample_and_empty_scratch ... ok
+test layout::tests::a_default_six_line_eth_page_with_long_calldata_fails_closed ... ok
+test layout::tests::a_page_of_long_lines_reports_its_overflow_instead_of_clipping_silently ... ok
+test layout::tests::a_page_that_fits_reports_no_overflow ... ok
+test layout::tests::a_status_shares_the_footer_row_without_hiding_the_page_number ... ok
+test layout::tests::a_two_hundred_character_line_wraps_to_ten_rows_and_loses_nothing ... ok
+test layout::tests::a_word_wider_than_a_row_is_the_only_thing_that_gets_cut ... ok
+test layout::tests::a_wrap_never_cuts_a_word_that_would_fit_on_the_next_row ... ok
+test layout::tests::an_unsplittable_token_is_packed_into_the_row_not_pushed_to_the_next_one ... ok
+test layout::tests::compose_can_mark_one_body_row_as_selected ... ok
+test layout::tests::compose_marks_every_wrapped_row_of_the_selected_line ... ok
+test layout::tests::explicit_title_is_the_only_2x_row_on_every_page ... ok
+test layout::tests::explicit_title_plus_ten_body_rows_fits_but_eleven_overflows ... ok
+test layout::tests::footer_has_context_and_home_rows ... ok
+test layout::tests::footer_status_helper_combines_home_hint_with_right_aligned_page_number ... ok
+test layout::tests::footer_text_reuses_the_status_helper_and_keeps_empty_status_layout ... ok
+test layout::tests::home_footer_text_maps_status_to_home_hint ... ok
+test layout::tests::later_review_pages_never_promote_a_short_body_line_to_title ... ok
+test layout::tests::review_row_cost_matches_wrapping_for_edges_and_real_fixture_lines ... ok
+test layout::tests::standard_and_compact_permits_use_unified_physical_body_rows ... ok
+test layout::tests::the_footer_is_right_aligned_n_of_m ... ok
+test layout::tests::the_layout_numbers_add_up_to_the_glass ... ok
+test layout::tests::the_title_keeps_the_2x_row_only_when_it_fits_there ... ok
+test layout::tests::twelve_body_rows_overflow_with_eleven_row_capacity ... ok
+test layout::tests::twenty_one_characters_is_one_row_and_twenty_two_is_two ... ok
+test layout::tests::wrapping_keeps_a_multibyte_line_intact ... ok
+test main::tests::a_duplicate_staged_exchange_keeps_the_session ... ok
+test main::tests::export_list_page_composes_the_shared_list_for_every_selection ... ok
+test main::tests::export_list_shows_all_five_formats_on_one_page ... ok
+test main::tests::export_selection_reports_a_redraw_only_when_the_clamped_index_changes ... ok
+test main::tests::product_dry_run_selects_its_script_and_rejects_hardware_inputs ... ok
+test main::tests::product_is_the_default_and_keeps_camera_and_flow_flags ... ok
+test main::tests::product_rejects_a_seed_or_file_input ... ok
+test main::tests::product_result_classification_covers_every_teardown_boundary ... ok
+test main::tests::static_product_pages_use_exact_uppercase_labels ... ok
+test memory::tests::clearing_pairing_ki_erases_records_without_releasing_spans ... ok
+test memory::tests::the_owner_covers_the_layout_the_flow_carves ... ok
+test panel::tests::a_frame_is_8192_bytes_of_64_byte_rows ... ok
+test panel::tests::a_normal_text_page_keeps_the_outer_ring_dark ... ok
+test panel::tests::a_page_that_touches_the_edge_is_reported ... ok
+test panel::tests::a_row_is_twenty_one_characters_wide_and_a_title_ten ... ok
+test panel::tests::clipping_never_splits_a_character ... ok
+test panel::tests::detached_show_history_records_success_and_injects_failure ... ok
+test panel::tests::inverse_row_fills_the_background_and_keeps_glyphs_dark ... ok
+test panel::tests::nibble_order_matches_the_panel ... ok
+test panel::tests::show_chunks_rejects_zero_before_touching_hardware ... ok
+test panel::tests::unknown_characters_are_blank_but_advance ... ok
+test preview::tests::a_black_block_on_a_white_field_is_marked ... ok
+test preview::tests::a_capture_too_small_for_the_view_is_refused ... ok
+test ladder::tests::density_rungs_have_distinct_payload_lengths_as_secondary_anchor ... ok
+test preview::tests::a_failed_shot_keeps_its_slot_and_the_file_that_was_there ... ok
+test preview::tests::a_receipt_is_drawn_into_the_status_rows_and_the_picture_is_untouched ... ok
+test preview::tests::a_reversal_takes_half_a_step ... ok
+test preview::tests::a_flat_frame_has_no_focus_energy ... ok
+test preview::tests::a_shot_path_is_the_directory_and_a_four_digit_slot ... ok
+test ladder::tests::density_rungs_name_their_density_version_and_numeric_id ... ok
+test carrier::tests::product_carousel_logs_every_frame_of_the_initial_multi_frame_pass ... ok
+test preview::tests::a_uniform_image_marks_nothing ... ok
+test preview::tests::an_adjustment_is_followed_by_two_silent_frames ... ok
+test preview::tests::binarize_adaptive_separates_both_halves_where_a_global_threshold_cannot ... ok
+test preview::tests::brightening_spends_the_exposure_up_to_its_ceiling_before_the_gain ... ok
+test preview::tests::darkening_spends_the_gain_down_to_one_x_before_the_exposure ... ok
+test preview::tests::draw_view_at_with_aim_frame_preserves_the_binarized_view ... ok
+test preview::tests::every_setting_it_hands_out_is_inside_the_sensor_ranges ... ok
+test preview::tests::external_exposure_control_never_asks_for_a_sensor_write ... ok
+test preview::tests::a_square_in_the_field_stays_square_in_the_view ... ok
+test preview::tests::frame_stats_matches_stride_one_for_an_all_clipped_plane ... ok
+test preview::tests::frame_stats_matches_stride_one_for_every_short_length ... ok
+test preview::tests::high_clipping_darkens_even_inside_the_lowered_deadband ... ok
+test preview::tests::high_clipping_does_not_settle_inside_the_lowered_deadband ... ok
+test preview::tests::a_shot_round_trips_through_the_filesystem ... ok
+test preview::tests::the_aim_frame_is_a_centred_square_of_seventy_percent_of_the_short_side ... ok
+test preview::tests::the_aim_frame_is_four_inverted_corners_and_nothing_else ... ok
+test preview::tests::the_binarizer_refuses_an_image_past_its_scratch ... ok
+test preview::tests::the_bitmap_packs_leftmost_pixel_into_the_top_bit ... ok
+test preview::tests::the_box_table_tiles_each_axis_with_the_ratio_it_claims ... ok
+test preview::tests::the_clip_limit_lowers_the_aim_monotonically ... ok
+test preview::tests::the_deadband_is_the_band_it_claims ... ok
+test preview::tests::the_default_shot_directory_does_not_fit_in_the_boards_tmp ... ok
+test ladder::tests::density_rungs_match_the_production_geometry ... ok
+test preview::tests::the_downsample_refuses_what_it_cannot_do ... ok
+test preview::tests::the_focus_score_falls_monotonically_as_the_frame_is_blurred ... ok
+test preview::tests::frame_stats_matches_stride_one_for_a_large_noise_plane ... ok
+test preview::tests::the_focus_score_reads_only_the_centre_of_the_frame ... ok
+test preview::tests::the_focus_window_at_the_default_capture_is_a_centred_quarter ... ok
+test preview::tests::the_frame_statistics_are_the_mean_and_the_clipped_share ... ok
+test preview::tests::the_loop_converges_against_a_sensor_that_lags_two_frames ... ok
+test preview::tests::the_loop_converges_and_stops ... ok
+test preview::tests::the_frame_reaches_the_glass_centred_with_the_status_line_under_it ... ok
+test preview::tests::the_pipeline_holds_two_frames_after_it_asks_for_a_write ... ok
+test preview::tests::the_receipt_holds_the_line_for_two_seconds_and_then_the_exposure_returns ... ok
+test preview::tests::the_reciprocal_reproduces_exact_division ... ok
+test preview::tests::proportional_downsample_matches_reference_for_non_integer_ratios ... ok
+test preview::tests::the_shot_notice_is_the_slot_and_the_verdict ... ok
+test preview::tests::the_shutter_number_wraps_through_eight_slots_and_holds_still_without_a_landed_write ... ok
+test preview::tests::the_pipeline_reports_the_focus_of_the_raw_plane ... ok
+test preview::tests::the_status_line_is_cut_by_importance_and_never_loses_the_focus ... ok
+test preview::tests::the_sampled_meter_agrees_with_the_full_one ... ok
+test preview::tests::the_strided_view_frames_the_field_like_the_measured_one ... ok
+test preview::tests::a_shot_of_the_default_capture_is_exactly_the_y_plane ... ok
+test preview::tests::the_view_is_the_whole_field_at_the_frames_aspect_ratio ... ok
+test product::tests::active_type_keeps_the_first_accepted_bytes_and_compares_case_insensitively ... ok
+test product::tests::begin_scan_preserves_latched_notice_but_clears_active_type ... ok
+test preview::tests::the_downsample_is_the_box_average_of_the_whole_field ... ok
+test product::tests::a_valid_unsigned_frame_clears_the_wrong_leg_notice ... ok
+test product::tests::clear_notice_clears_plate_latch ... ok
+test preview::tests::uniform_box_downsample_matches_reference_for_integer_ratios ... ok
+test product::tests::a_different_known_type_is_consumed_without_changing_the_active_set ... ok
+test product::tests::bip39_plate_with_a_bad_checksum_keeps_the_old_session ... ok
+test product::tests::compact_plate_creates_session_and_stays_on_scan ... ok
+test product::tests::emit_transitions_select_the_export_and_signed_pages ... ok
+test product::tests::error_key_mapping_goes_home_on_supported_keys ... ok
+test product::tests::export_list_key_mapping_navigates_selects_and_goes_home ... ok
+test product::tests::export_selection_clamps_and_resets_on_entry ... ok
+test product::tests::clearing_the_active_type_re_allows_a_different_known_type ... ok
+test product::tests::compact_plate_replaces_existing_session ... ok
+test product::tests::home_and_camera_reset_the_post_pairing_filter ... ok
+test product::tests::home_clears_export_pending_and_notice ... ok
+test carrier::tests::static_text_board_k2_increase_redraws_at_d3 ... ok
+test product::tests::export_without_session_import_keeps_notice_unlatched ... ok
+test carrier::tests::static_text_board_fallback_feedback_uses_effective_l3_and_restores_qr ... ok
+test product::tests::main_key_mapping_opens_export_and_camera_only_on_taps ... ok
+test product::tests::new_scan_and_invalidating_transitions_clear_the_active_type ... ok
+test product::tests::different_plate_replaces_even_while_notice_is_active ... ok
+test product::tests::ordinary_page_transitions_clear_notice ... ok
+test product::tests::other_pages_ignore_product_keys ... ok
+test product::tests::keyimage_frames_cannot_poison_the_post_pairing_unsigned_scan ... ok
+test product::tests::page_transitions_cover_the_product_flow ... ok
+test product::tests::bip39_plate_creates_and_replaces_a_session ... ok
+test product::tests::non_plate_symbol_clears_plate_latch ... ok
+test product::tests::export_without_session_plate_returns_to_export_list ... ok
+test ladder::tests::a_version_too_big_for_the_glass_is_dropped ... ok
+test product::tests::invalid_standard_plate_preserves_old_session ... ok
+test product::tests::plate_indices_use_a_zeroizing_owner ... ok
+test product::tests::request_type_allowed_distinguishes_stage_and_known_types ... ok
+test product::tests::request_type_allowed_rejects_empty_and_overlong_type_names ... ok
+test product::tests::output_frames_cannot_poison_the_post_pairing_unsigned_scan ... ok
+test product::tests::signed_path_marks_sign_done_then_signed_tx_then_main ... ok
+test product::tests::paired_stage_accepts_unsigned_after_rejected_plate ... ok
+test product::tests::paired_stage_rejects_malformed_plate_without_changing_stage ... ok
+test product::tests::paired_stage_rejects_same_plate_without_changing_session ... ok
+test product::tests::standard_plate_creates_session ... ok
+test product::tests::unrelated_qr_without_session_uses_wrong_plate ... ok
+test product::tests::known_pairing_ur_still_passes ... ok
+test product::tests::the_active_type_itself_passes_and_clears_the_prior_notice ... ok
+test product::tests::ur_type_name_extracts_the_ascii_folded_prefix_and_type_token ... ok
+test product::tests::paired_stage_rejects_different_plate_without_replacing_session ... ok
+test product::tests::ur_without_session_uses_wrong_plate ... ok
+test product::tests::wire_view_toggle_flips_only_the_selected_view ... ok
+test qr::tests::a_frame_is_2048_bytes_of_16_byte_rows ... ok
+test product::tests::paired_stage_rejects_pairing_ur_without_staging ... ok
+test qr::tests::a_payload_over_version_40_is_a_message_not_a_panic ... ok
+test product::tests::unknown_ur_with_session_uses_wrong_qr ... ok
+test qr::tests::frame_owner_zeroizes_on_drop ... ok
+test qr::tests::legacy_encode_version_too_long_message_is_byte_exact ... ok
+test product::tests::unrelated_qr_with_session_uses_wrong_qr ... ok
+test product::tests::unsigned_frames_pass_after_pairing_even_when_upper_case ... ok
+test product::tests::unsupported_ur_with_session_uses_wrong_qr ... ok
+test product::tests::ur_with_session_passes_and_clears_the_prior_notice ... ok
+test qr::tests::scaled_encoding_rejects_invalid_version_and_scale_with_fixed_messages ... ok
+test qr::tests::a_mid_sized_payload_lands_on_the_working_version ... ok
+test qr::tests::legacy_too_big_message_is_byte_exact ... ok
+test qr::tests::scaled_text_uses_alphanumeric_mode_only_for_uppercase_text ... ok
+test product::tests::same_plate_reports_loaded_without_replacing_session ... ok
+test qr_controls::tests::density_and_speed_labels_match_the_frozen_names ... ok
+test qr_controls::tests::density_specs_match_the_generated_profile_tiers ... ok
+test qr_controls::tests::physical_input_mapping_covers_chord_and_both_holds ... ok
+test qr_controls::tests::physical_input_mapping_uses_only_short_releases_for_density_taps ... ok
+test qr::tests::a_payload_that_cannot_fit_the_glass_is_reported_not_squeezed ... ok
+test qr_controls::tests::speed_levels_map_to_the_generated_dwell_times ... ok
+test qr_controls::tests::text_mode_and_defaults_match_the_generated_profile ... ok
+test qr_profile::tests::qr_profile_files_match_the_approved_schema_and_values ... ok
+test qr_profile::tests::qr_profile_geometry_enforces_caps_and_glass ... ok
+test qr_profile::tests::qr_profile_parses_cake_and_alphanumeric_values ... ok
+test qr_profile::tests::qr_profile_rejects_duplicate_fields_and_malformed_lines ... ok
+test qr_profile::tests::qr_profile_rejects_invalid_defaults_and_enums ... ok
+test qr_profile::tests::qr_profile_rejects_missing_density_and_speed_entries ... ok
+test qr_profile::tests::qr_profile_rejects_non_ascii_control_and_leading_zero ... ok
+test qr_profile::tests::qr_profile_rejects_unknown_keys_and_sections ... ok
+test qr_profile::tests::qr_profile_rejects_zero_values ... ok
+test qr_profile::tests::qr_profile_selection_defaults_only_when_absent ... ok
+test qr_profile::tests::qr_profile_sha256_matches_known_vectors ... ok
+test qr_profile_identity_tests::qr_profile_generated_identity_matches_environment ... ok
+test qr_profile_identity_tests::qr_profile_root_identity_matches_generated_identity ... ok
+test request::tests::a_transport_with_no_file_hands_over_nothing ... ok
+test request::tests::progress_tracks_each_assembled_message_and_resets_per_take ... ok
+test request::tests::shapes_are_routed_by_the_second_slash ... ok
+test request::tests::single_frame_supersession_does_not_skip_the_next_multipart_set ... ok
+test request::tests::the_file_transport_reads_the_recorded_set_in_full ... ok
+test rkaiq::tests::dead_pid_is_rejected ... ok
+test rkaiq::tests::live_matching_pid_is_ready ... ok
+test qr::tests::the_finder_patterns_sit_where_the_standard_puts_them ... ok
+test qr::tests::scaled_modules_are_native_square_blocks_without_resampling ... ok
+test rkaiq::tests::malformed_pid_is_rejected ... ok
+test rkaiq::tests::missing_pidfile_is_rejected ... ok
+test qr::tests::the_quiet_zone_is_lit_on_every_side_and_the_outer_ring_is_lit ... ok
+test rkaiq::tests::wrong_executable_is_rejected ... ok
+test scan::tests::a_camera_that_sees_no_symbol_keeps_scanning_and_never_completes_by_accident ... ok
+test scan::tests::a_single_frame_message_reports_one_total_frame ... ok
+test scan::tests::a_single_frame_message_completes_on_the_frame_that_carries_it ... ok
+test scan::tests::a_stop_action_returns_stopped_without_parsing_text ... ok
+test scan::tests::a_single_frame_message_supersedes_an_incomplete_multipart_set ... ok
+test scan::tests::an_upper_cased_type_name_arrives_lowercase ... ok
+test scan::tests::consumed_text_never_reaches_ur_parsing ... ok
+test scan::tests::display_solved_ignores_accepted_and_clamps_to_total ... ok
+test scan::tests::cancelling_mid_set_leaves_no_session_behind ... ok
+test scan::tests::consumed_with_text_reports_progress_and_continues ... ok
+test scan::tests::ignored_ur_diagnostics_trace_first_and_every_64th ... ok
+test scan::tests::every_text_reaches_the_pre_ur_hook_in_order ... ok
+test scan::tests::invalid_part_cbor_between_valid_frames_is_ignored ... ok
+test scan::tests::pool_layout_bytes_match_an_allocated_pool ... ok
+test scan::tests::one_recorded_set_assembles_to_the_same_bytes_in_any_order ... ok
+test scan::tests::garbage_between_frames_does_not_cost_the_session ... ok
+test scan::tests::pre_ur_hook_receives_the_current_solved_count ... ok
+test scan::tests::progress_counts_what_the_scan_page_shows ... ok
+test scan::tests::sign_failure_fallback_is_exact_uppercase ... ok
+test scan::tests::single_frame_capacity_error_stops_before_a_following_set ... ok
+test scan::tests::the_pools_are_big_enough_for_forms_layout ... ok
+test scan::tests::the_two_shapes_are_told_apart_by_the_second_slash ... ok
+test scan::tests::ur_ignore_trace_bounds_type_and_decimal_fields ... ok
+test scan::tests::ur_ignore_trace_redacts_non_decimal_header_fields ... ok
+test scan::tests::ur_ignore_trace_reports_header_without_payload ... ok
+test scan::tests::ur_ignore_trace_sanitizes_control_characters_in_type ... ok
+test tests::a_tap_is_the_shutter_and_k1_hold_or_the_chord_stops_the_preview ... ok
+test tests::ae_flag_defaults_to_rkaiq_and_accepts_only_the_two_named_owners ... ok
+test qr::tests::scaled_encoding_refuses_exact_version_overflow_and_quiet_zone_violations ... ok
+test qr::tests::the_quiet_zone_floor_is_the_specification_and_v26_is_therefore_refused ... ok
+test qr::tests::scaled_product_tiers_have_exact_version_scale_and_quiet_zone ... ok
+test scan::tests::product_accepted_type_callback_rejects_a_different_type_without_changing_the_session ... ok
+test scan::tests::product_rejected_first_frame_does_not_latch_the_active_type ... ok
+test tests::qr_controls_demo_reuses_ladder_timing_flags_with_video_defaults ... ok
+test tests::qr_controls_demo_wait_key_ignores_startup_press_until_idle ... ok
+test tests::product_teardown_drops_the_session_and_clears_retention ... ok
+test tests::review_takes_exactly_one_of_the_file_and_the_camera ... ok
+test tests::rows_above_the_glass_is_rejected_by_name ... ok
+test tests::the_bring_up_modes_still_work_with_no_arguments ... ok
+test tests::the_capture_mode_takes_a_path_and_defaults_to_the_board_camera ... ok
+test tests::the_flow_modes_require_their_inputs ... ok
+test tests::the_frame_dump_needs_an_input_and_a_seed ... ok
+test tests::the_network_and_fingerprint_flags_reach_the_shell_config ... ok
+test tests::the_playback_flags_carry_the_defaults_and_refuse_a_zero_dwell ... ok
+test tests::the_preview_mode_takes_the_camera_and_the_sensor_node ... ok
+test tests::the_shutter_directory_defaults_to_the_bring_up_tree_and_can_be_overridden ... ok
+test tests::wire_view_flag_defaults_to_indexed_and_accepts_only_named_views ... ok
+test scan::tests::assemble_preserves_binary_compact_plate_bytes_through_the_product_hook ... ok
+test tests::clear_product_session_releases_shell_memory_and_resets_retention ... ok
+test tests::qr_controls_demo_rejects_cycles_overflow_before_opening_panel ... ok
+test tests::qr_controls_demo_show_failure_does_not_log_done ... ok
+test tests::qr_controls_demo_plays_density_rungs_with_blank_cuts_and_keeps_last_frame ... ok
+test ladder::tests::every_rung_lands_on_the_version_it_claims_and_fits_the_glass ... ok
+test carrier::tests::product_carousel_single_frame_logs_only_initial_pass_and_idle_does_not_repaint ... ok
+test tests::qr_ladder_rejects_cycles_overflow_before_opening_panel ... ok
+test carrier::tests::product_carousel_k1_hold_cancels_and_settles_keys ... ok
+test carrier::tests::product_carousel_keyimages_k2_hold_continues_and_settles_keys ... ok
+test carrier::tests::product_carousel_signedtx_k2_hold_is_noop_until_script_exhaustion ... ok
+test carrier::tests::static_text_dwell_k1_hold_exits_before_the_sentinel_k2_tap ... ok
+test carrier::tests::product_carousel_settles_stale_k1_release_before_fresh_tap ... ok
+test carrier::tests::product_carousel_settles_stale_k2_hold_before_fresh_tap ... ok
+test carrier::tests::product_key_settle_times_out_on_a_stuck_key ... ok
+test qr_controls::tests::real_key_hold_never_produces_a_tap_before_home ... ok
+test carrier::tests::interactive_carousel_pairing_ignores_confirm_chord_held_past_settle ... ok
+test carrier::tests::interactive_carousel_ignores_confirm_chord_held_past_settle ... ok
+test carrier::tests::static_qr_wait_ignores_confirm_chord_held_past_settle ... ok
+test carousel::tests::product_density_matrix_pins_every_frame_for_all_outbound_types ... ok
+test carrier::tests::static_text_dwell_chord_and_k2_hold_do_not_exit_before_a_fresh_k1_tap ... ok
+test carousel::tests::d3_boundary_payloads_fit_the_profile_buffer_and_exact_version ... ok
+test carousel::tests::legacy_boundary_payloads_stay_within_the_drawable_byte_mode_ceiling ... ok
+
+test result: ok. 469 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 10.60s
+
+     Running tests/product_dry_run.rs (target/debug/build/shlosilo-flux-luckyfox/e0a07bcc111e2f76/out/product_dry_run-e0a07bcc111e2f76)
+
+running 19 tests
+test product_dry_run_request_without_session_is_consumed_before_the_next_plate ... ok
+test product_dry_run_wrong_seed_pairing_reports_seed_mismatch ... ok
+test product_dry_run_marks_cake_after_a_wrapped_export_row ... ok
+test product_dry_run_marks_psbt_change_from_the_live_key_session ... ok
+test product_dry_run_monero_labelled_static_text_is_byte_exact ... ok
+test product_dry_run_repeated_plate_reports_loaded_without_replacing_session ... ok
+test product_dry_run_marks_the_next_export_selection_before_select ... ok
+test product_dry_run_rejected_request_clears_plate_notice_before_repeat ... ok
+test product_dry_run_marks_both_wrapped_feather_rows_as_selected ... ok
+test product_dry_run_invalid_plate_is_consumed_and_the_request_keeps_the_session ... ok
+test product_dry_run_monero_unlabelled_static_text_is_byte_exact ... ok
+test product_dry_run_one_plate_request_reports_real_progress_and_keeps_the_session ... ok
+test export_success_clears_the_session_before_the_next_export ... ok
+test product_dry_run_bitcoin_xpub_static_text_is_byte_exact ... ok
+test product_dry_run_runs_the_shared_loop_through_signing_and_export ... ok
+test product_dry_run_wrong_seed_unsigned_reports_seed_mismatch ... ok
+test product_dry_run_paired_stage_rejects_plate_and_repeated_pairing ... ok
+test product_dry_run_keyed_view_signs_real_leg3_without_pairing ... ok
+test product_dry_run_two_distinct_randomized_requests_read_entropy_twice ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+     Running tests/review_overflow.rs (target/debug/build/shlosilo-flux-luckyfox/7a4fd32673a8d1f7/out/review_overflow-7a4fd32673a8d1f7)
+
+running 7 tests
+test physical_paginator_leaves_an_over_budget_line_visible_for_fail_closed_draw ... ok
+test over_budget_review_cancels_without_signing_or_emitting ... ok
+test dump_pages_large_value_uses_three_complete_physical_pages ... ok
+test in_budget_review_signs_once_with_the_same_carrier ... ok
+test former_eip712_capacity_counterexamples_use_measured_physical_pages ... ok
+test dump_frames_large_value_signs_once_after_complete_review ... ok
+test product_dry_run_large_value_uses_three_complete_physical_pages ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/ui_unification.rs (target/debug/build/shlosilo-flux-luckyfox/293d7496895f0b77/out/ui_unification-293d7496895f0b77)
+
+running 9 tests
+test luckyfox_shell_config_constructors_all_select_unified ... ok
+test luckyfox_dump_pages_uses_unified_eth_review_and_two_footers ... ok
+test luckyfox_dump_pages_typed_data_boundary_without_domain_details_fits ... ok
+test luckyfox_dump_pages_typed_data_two_field_20_90_bytes_fits ... ok
+test luckyfox_dump_pages_typed_data_boundary_with_domain_details_80_bytes_fits ... ok
+test luckyfox_dump_pages_rejects_non_six_unified_row_budgets_before_review ... ok
+test luckyfox_dump_pages_typed_data_boundary_with_domain_details_60_bytes_fits ... ok
+test luckyfox_dump_pages_typed_data_permit_fits ... ok
+test luckyfox_dump_pages_uses_unified_btc_review_and_two_footers ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/xmr_review_pages.rs (target/debug/build/shlosilo-flux-luckyfox/a36c14901f6c3ba6/out/xmr_review_pages-a36c14901f6c3ba6)
+
+running 2 tests
+test dump_pages_prints_the_lab_review_page ... ok
+test a_wrong_seed_refuses_without_printing_a_review ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s

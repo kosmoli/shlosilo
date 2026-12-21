@@ -311,7 +311,11 @@ pub fn layout_bytes() -> usize {
 /// instrument is looking at nothing" (the A4-15 blindness class).
 ///
 /// Pool failures map to `BufferTooSmall` (the workspace is unavailable), the same code the FFI
-/// carve path uses when a caller's buffer is short.
+/// carve path uses when the caller's buffer is short.
+#[cfg(test)]
+pub(crate) static LAST_SIGN_INPUT_SESSION: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
 #[inline(never)]
 pub(crate) fn sign_stretch(
     input: shlosilo::business::sign::SignInput<'_>,
@@ -321,6 +325,11 @@ pub(crate) fn sign_stretch(
     entropy: Option<&[u8]>,
     out: &mut [u8],
 ) -> Result<usize, shlosilo::error::ShlosiloError> {
+    #[cfg(test)]
+    {
+        let is_session = matches!(&input, shlosilo::business::sign::SignInput::Session(_));
+        LAST_SIGN_INPUT_SESSION.store(is_session, core::sync::atomic::Ordering::Release);
+    }
     let err =
         || shlosilo::error::ShlosiloError::new(shlosilo::error::ShlosiloErrorKind::BufferTooSmall);
     let Some(mut arena) = take_sign() else {

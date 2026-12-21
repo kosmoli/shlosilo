@@ -226,8 +226,7 @@ pub unsafe extern "C" fn shlosilo_keysource_qr_open_ffi(
         Ok(s) => s,
         Err(e) => return to_ffi_code(&e),
     };
-    // Staged plaintext dies before the session goes live (SecretBytes
-    // hygiene: only the KeySession's own ZeroizeOnDrop fields persist).
+    // Staged plaintext dies before the session is published.
     drop(entropy);
     // SAFETY: `ws` is non-null with `ws_len >= ws_len()` (checked above) — the
     // documented caller-workspace contract; exclusive single-context use.
