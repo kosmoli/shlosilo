@@ -1,11 +1,9 @@
 #![allow(dead_code)]
 
-#[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
-pub mod eth_lab;
+include!("eth_consts.rs");
 
 #[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
-#[allow(unused_imports)]
-pub use eth_lab::{ETH_SIGN_REQUEST_URI, USDC};
+pub mod eth_lab;
 
 pub mod rng_ffi;
 

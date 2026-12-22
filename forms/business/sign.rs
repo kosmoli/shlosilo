@@ -3271,6 +3271,8 @@ mod tests {
         ur_payload: &[u8],
         output_buf: &mut [u8],
     ) -> Result<usize> {
+        let mut backing = alloc::vec![0u8; SignWsLayout::compute().total];
+        let mut ws = carve_sign_ws(&mut backing).expect("test sign workspace fits");
         sign_with_entropy_ws_views(
             TailView::CAKE,
             sign_input,
@@ -3278,7 +3280,7 @@ mod tests {
             ur_payload,
             &[],
             &[],
-            None,
+            Some(&mut ws),
             None,
             output_buf,
         )
@@ -3642,8 +3644,14 @@ mod tests {
         )
         .expect("real Sparrow fixture signs");
         assert!(n > 0 && output[..n] != before[..n]);
-        let signed = crate::chain::btc::psbt::parse_psbt_any(&output[..n], None, None)
-            .expect("signed Sparrow PSBT parses");
+        let mut arena = [0u8; 64 * 1024];
+        let mut recs = [crate::chain::btc::psbt::KvRec::EMPTY; 256];
+        let signed = crate::chain::btc::psbt::parse_psbt_any(
+            &output[..n],
+            Some(&mut arena),
+            Some(&mut recs),
+        )
+        .expect("signed Sparrow PSBT parses");
         assert_eq!(signed.unsigned_tx.inputs.len(), 1);
         assert_eq!(signed.unsigned_tx.outputs.len(), 2);
     }
@@ -3654,6 +3662,8 @@ mod tests {
         const PSBT: &[u8] =
             include_bytes!("../../tests/fixtures/sparrow_signet_b3_p2tr_2in2out.psbt");
         let seed = sparrow_seed();
+        let mut backing = alloc::vec![0u8; SignWsLayout::compute().total];
+        let mut ws = carve_sign_ws(&mut backing).expect("test sign workspace fits");
         for value in [0x00u8, 0x01] {
             let payload = rewrite_raw_psbt(PSBT, |parsed| {
                 parsed.set_input_kv(0, &[0x03], &u32::from(value).to_le_bytes())
@@ -3667,14 +3677,20 @@ mod tests {
                 &payload,
                 &[],
                 &[0x42; 32],
-                None,
+                Some(&mut ws),
                 None,
                 &mut output,
             )
             .expect("real Taproot fixture signs");
             assert!(n > 0 && output[..n] != before[..n]);
-            let signed = crate::chain::btc::psbt::parse_psbt_any(&output[..n], None, None)
-                .expect("signed Taproot PSBT parses");
+            let mut arena = [0u8; 64 * 1024];
+            let mut recs = [crate::chain::btc::psbt::KvRec::EMPTY; 256];
+            let signed = crate::chain::btc::psbt::parse_psbt_any(
+                &output[..n],
+                Some(&mut arena),
+                Some(&mut recs),
+            )
+            .expect("signed Taproot PSBT parses");
             assert!(signed.input_map(0).get(&[0x13]).is_some());
         }
     }
