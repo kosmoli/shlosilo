@@ -3370,7 +3370,7 @@ mod tests {
                     use_rct: 1,
                     rct_config: RctConfig {
                         version: 0,
-                        range_proof_type: 0,
+                        range_proof_type: 3,
                         bp_version: 4,
                     },
                     dests,

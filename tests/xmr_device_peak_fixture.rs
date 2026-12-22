@@ -150,7 +150,7 @@ fn build_fixture(seed: &[u8; 64]) -> (String, zeroize::Zeroizing<Vec<u8>>) {
             use_rct: 1,
             rct_config: RctConfig {
                 version: 0,
-                range_proof_type: 0,
+                range_proof_type: 3,
                 bp_version: 4,
             },
             dests: shlosilo::types::SliceVec::new(&mut f_dests),

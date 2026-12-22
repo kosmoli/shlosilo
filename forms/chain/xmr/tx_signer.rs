@@ -209,12 +209,14 @@ use crate::tx_phase_hook::PhaseProbe;
 // monero-ed25519 Pedersen commitment (same type as tx_builder)
 type MonCommitment = monero_ed25519::Commitment;
 
-/// RingCT wire type: aligned with monero genRctSimple, bp_version∈{0,4} → BulletproofPlus(6),
-/// 3 → CLSAG/Bulletproof(5). keystone construct_tx likewise uses prove_plus at bp4.
+/// RingCT wire type for the only range-proof form this signer emits.
+///
+/// The prover always emits Bulletproof+, so only `bp_version == 4` may be
+/// labeled `RCTTypeBulletproofPlus` (wire type 6). Other versions, including
+/// 0 and 3, are rejected rather than attaching another RCT type to a BP+ body.
 pub fn resolve_rct_type(bp_version: u64) -> Result<u8> {
     match bp_version {
-        0 | 4 => Ok(6), // RCTTypeBulletproofPlus
-        3 => Ok(5),     // RCTTypeCLSAG
+        4 => Ok(6), // RCTTypeBulletproofPlus
         _ => Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
     }
 }
@@ -1420,6 +1422,20 @@ fn build_official_wire<S: crate::types::push::Sink>(
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn rct_type_resolver_accepts_only_bp4_bulletproof_plus() {
+        assert_eq!(resolve_rct_type(4).expect("BP+ version 4"), 6);
+        for bp_version in [0, 1, 2, 3, 5, u64::MAX] {
+            let error = resolve_rct_type(bp_version)
+                .expect_err("only bp_version 4 has a matching prover and wire type");
+            assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::EncodingInvalidFormat,
+                "bp_version={bp_version} must fail closed"
+            );
+        }
+    }
 
     /// Drop zeroization observability: read guard.masks directly in the same module — all zeros after drop.
     /// (GPT re-review Gate1 #5: fault-injection anchors must test the owner's Drop path,

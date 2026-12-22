@@ -587,6 +587,105 @@ fn sign_reviewed_lab(payload: &[u8], view: &review::ReviewView) -> Vec<u8> {
     output
 }
 
+fn assert_rct_config_refused(payload: &[u8], case: &str) {
+    let mut ws = review_span();
+    let review_error =
+        review::build_xmr_request(&lab_view_sk(), payload, Network::MoneroStagenet, &mut ws)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: review must refuse the unsupported RCT config"));
+    assert_eq!(
+        review_error.kind,
+        ShlosiloErrorKind::EncodingInvalidFormat,
+        "{case}: review must fail with EncodingInvalidFormat"
+    );
+
+    let seed = lab_seed();
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let mut output = vec![0xa5; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let before = output.clone();
+    let sign_error = capability_sign::sign_with_options(
+        SignInput::Seed { seed: &seed },
+        UrTypeTag::XmrTxUnsigned,
+        payload,
+        &[0x77; 32],
+        options,
+        &mut output,
+    )
+    .expect_err("{case}: capability signing must refuse the unsupported RCT config");
+    assert_eq!(
+        sign_error.kind,
+        ShlosiloErrorKind::EncodingInvalidFormat,
+        "{case}: signing must fail with EncodingInvalidFormat"
+    );
+    assert_eq!(
+        output, before,
+        "{case}: refusal must leave the output sentinel unchanged"
+    );
+}
+
+#[test]
+fn rct_config_missing_rct_bit_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| tx.use_rct = 2);
+    assert_rct_config_refused(&mutated, "use_rct=2");
+}
+
+#[test]
+fn rct_config_borromean_range_proof_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| tx.rct_config.range_proof_type = 0);
+    assert_rct_config_refused(&mutated, "range_proof_type=0");
+}
+
+#[test]
+fn rct_config_unknown_range_proof_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| tx.rct_config.range_proof_type = 4);
+    assert_rct_config_refused(&mutated, "range_proof_type=4");
+}
+
+#[test]
+fn rct_config_bp_version_3_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| tx.rct_config.bp_version = 3);
+    assert_rct_config_refused(&mutated, "bp_version=3");
+}
+
+#[test]
+fn rct_config_bp_version_0_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| tx.rct_config.bp_version = 0);
+    assert_rct_config_refused(&mutated, "bp_version=0");
+}
+
+#[test]
+fn rct_config_nonzero_version_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| tx.rct_config.version = 1);
+    assert_rct_config_refused(&mutated, "version=1");
+}
+
+#[test]
+fn review_accepts_supported_range_proof_types_and_rct_flag_bits() {
+    for use_rct in [1, 3] {
+        for range_proof_type in [1, 2, 3] {
+            let mutated = encrypted_lab_with(|tx| {
+                tx.use_rct = use_rct;
+                tx.rct_config.range_proof_type = range_proof_type;
+            });
+            let mut ws = review_span();
+            review::build_xmr_request(
+                &lab_view_sk(),
+                &mutated,
+                Network::MoneroStagenet,
+                &mut ws,
+            )
+            .unwrap_or_else(|error| {
+                panic!(
+                    "use_rct={use_rct}, range_proof_type={range_proof_type}: supported RCT config must review, got {error:?}"
+                )
+            });
+        }
+    }
+}
+
 fn assert_unlock_time_review_and_sign(
     payload: &[u8],
     expected_unlock_time: u64,

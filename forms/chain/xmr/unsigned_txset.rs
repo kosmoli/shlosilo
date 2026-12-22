@@ -291,11 +291,21 @@ pub struct TxDestinationEntry {
     pub is_integrated: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RctConfig {
     pub version: u64,
     pub range_proof_type: u64,
     pub bp_version: u64,
+}
+
+impl Default for RctConfig {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            range_proof_type: 3,
+            bp_version: 4,
+        }
+    }
 }
 
 /// P1-03: TxSourceEntry holds a non-Clone secret (mask) → this struct no longer derives Clone.
@@ -569,10 +579,27 @@ fn validate_destination_text(
     Ok(decoded)
 }
 
+/// Reject RCT construction forms this Bulletproof+ signer cannot produce.
+///
+/// `use_rct` is wallet2's serialized `construction_flags`: bit 0 enables
+/// RingCT and bit 1 enables view tags. The wire model has no separate grouping
+/// field, so only the carried flags and RCT config are checked here.
+fn validate_rct_config(tx: &TxConstructionData<'_>) -> Result<()> {
+    if tx.use_rct & 1 == 0
+        || tx.rct_config.version != 0
+        || !(1..=3).contains(&tx.rct_config.range_proof_type)
+        || tx.rct_config.bp_version != 4
+    {
+        return Err(err());
+    }
+    Ok(())
+}
+
 fn validate_tx_semantics_inner(
     tx: &TxConstructionData<'_>,
     network: Option<Network>,
 ) -> Result<()> {
+    validate_rct_config(tx)?;
     validate_and_sum_tx(tx)?;
     if tx.change_dts.amount > 0 {
         if tx.change_dts.is_integrated {
@@ -675,9 +702,10 @@ fn validate_tx_semantics_inner(
 }
 
 /// Validate every semantic fact the signer relies on, without a network
-/// selector: economics, output ceiling, curve points, address text/type
-/// binding when text is present, integrated-address payment-id binding, and
-/// wallet2's single-recipient rule for encrypted payment ids. When a
+/// selector: RCT construction flags/config, economics, output ceiling, curve
+/// points, address text/type binding when text is present, integrated-address
+/// payment-id binding, and wallet2's single-recipient rule for encrypted
+/// payment ids. When a
 /// positive-residual recipient is a subaddress, every non-change output must
 /// be that same subaddress; change outputs may coexist. Same-address outputs
 /// consume the claimed change in wire order, and any positive residual at the
@@ -2536,7 +2564,7 @@ mod tests {
                 use_rct: 1,
                 rct_config: RctConfig {
                     version: 0,
-                    range_proof_type: 0,
+                    range_proof_type: 3,
                     bp_version: 4,
                 },
                 dests: crate::types::SliceVec::new(&mut u_dests),
@@ -2653,7 +2681,7 @@ mod tests {
                 use_rct: 1,
                 rct_config: RctConfig {
                     version: 0,
-                    range_proof_type: 0,
+                    range_proof_type: 3,
                     bp_version: 4,
                 },
                 dests: crate::types::SliceVec::new(&mut u_dests),
