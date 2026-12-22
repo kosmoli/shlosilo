@@ -1310,10 +1310,11 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
         // CLSAG signing private key = one-time input sk (spend + key_offset) — already derived into the
         // ZeroizingMaskGuard in the collection loop; read-only borrow here (audit #7 Gate1 #4)
         let input_sk_bytes: &[u8; 32] = input_sks.get(i).ok_or_else(err)?;
+        let real_output = u8::try_from(src.real_output).map_err(|_| err())?;
         let (clsag_proof, _ki, pseudo_out_bytes) = clsag_mod::sign(
             input_sk_bytes,
             ring,
-            src.real_output as u8,
+            real_output,
             real_mask_bytes,
             src.amount,
             pseudo_mask_bytes,

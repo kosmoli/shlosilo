@@ -758,6 +758,27 @@ pub fn derive_key_image_with_offset(
     Ok(image)
 }
 
+/// Select an additional tx public key, preserving wallet2's single-key
+/// compression shortcut while rejecting invalid indices for multi-key tables.
+fn select_additional_tx_key(
+    additional: &[zeroize::Zeroizing<[u8; 32]>],
+    index: u64,
+) -> Result<Option<&[u8; 32]>> {
+    match additional.len() {
+        0 => Ok(None),
+        1 => Ok(Some(&*additional[0])),
+        _ => {
+            let index = usize::try_from(index)
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+            additional
+                .get(index)
+                .map(|key| &**key)
+                .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))
+                .map(Some)
+        }
+    }
+}
+
 /// Derive a full input from a source entry (key_image + key_offset) — the real signing path
 ///
 /// Aligned with keystone `calc_key_image_by_index` + `try_to_generate_image`:
@@ -770,9 +791,11 @@ pub fn derive_input_from_source_owned(
     subaddr_account: u32,
     subaddr_indices: &[u32],
 ) -> Result<([u8; 32], crate::types::SecretBytes<32>)> {
+    let real_output = usize::try_from(source.real_output)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
     let real = source
         .outputs
-        .get(source.real_output as usize)
+        .get(real_output)
         .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
     let output_pubkey = real.dest;
     let idx = source.real_output_in_tx_index;
@@ -789,14 +812,7 @@ pub fn derive_input_from_source_owned(
     // reproduces `output_pubkey` (x·B == P) under a searched (account, minor)
     // base wins; nothing reproduces it → error.
     let add = &source.real_out_additional_tx_keys;
-    let keyed: Option<&[u8; 32]> = if add.is_empty() {
-        None
-    } else if add.len() == 1 {
-        Some(&*add[0])
-    } else {
-        add.get(source.real_output_in_tx_index as usize)
-            .map(|k| &**k)
-    };
+    let keyed = select_additional_tx_key(add, idx)?;
     let candidates = [Some(&*source.real_out_tx_key), keyed];
 
     for key in candidates.iter().flatten() {
@@ -846,6 +862,23 @@ pub fn derive_key_image_main(spend_sec: &[u8; 32]) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests2 {
     use super::*;
+
+    #[test]
+    fn additional_tx_key_selection_is_checked_and_preserves_single_key_shortcut() {
+        let additional = [
+            zeroize::Zeroizing::new([0x11; 32]),
+            zeroize::Zeroizing::new([0x22; 32]),
+        ];
+        let error = select_additional_tx_key(&additional, 2)
+            .expect_err("an out-of-range additional-key index must fail closed");
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+
+        let single = [zeroize::Zeroizing::new([0x33; 32])];
+        let selected = select_additional_tx_key(&single, 7)
+            .expect("one additional key keeps the compression shortcut");
+        assert_eq!(selected.copied(), Some([0x33; 32]));
+        assert_eq!(select_additional_tx_key(&[], 0).expect("no keys"), None);
+    }
 
     #[test]
     fn zeroizing_hash_drop_clears_real_storage() {

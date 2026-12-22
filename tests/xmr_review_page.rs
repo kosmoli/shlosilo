@@ -626,6 +626,107 @@ fn assert_rct_config_refused(payload: &[u8], case: &str) {
     );
 }
 
+fn assert_source_index_refused(payload: &[u8], case: &str) {
+    let mut ws = review_span();
+    let review_error =
+        review::build_xmr_request(&lab_view_sk(), payload, Network::MoneroStagenet, &mut ws)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: review must refuse the invalid source index"));
+    assert_eq!(
+        review_error.kind,
+        ShlosiloErrorKind::EncodingInvalidFormat,
+        "{case}: review must fail with EncodingInvalidFormat"
+    );
+
+    let seed = lab_seed();
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let mut output = vec![0xa5; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let before = output.clone();
+    let sign_error = capability_sign::sign_with_options(
+        SignInput::Seed { seed: &seed },
+        UrTypeTag::XmrTxUnsigned,
+        payload,
+        &[0x77; 32],
+        options,
+        &mut output,
+    )
+    .expect_err(&format!(
+        "{case}: capability signing must refuse the invalid source index"
+    ));
+    assert_eq!(
+        sign_error.kind,
+        ShlosiloErrorKind::EncodingInvalidFormat,
+        "{case}: signing must fail with EncodingInvalidFormat"
+    );
+    assert_eq!(
+        output, before,
+        "{case}: refusal must leave the output sentinel unchanged"
+    );
+}
+
+#[test]
+fn source_index_real_output_equal_outputs_len_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| {
+        let source = tx.sources[0].as_mut().expect("one lab source");
+        source.real_output = source.outputs.len() as u64;
+    });
+    assert_source_index_refused(&mutated, "real_output == outputs.len()");
+}
+
+#[test]
+fn source_index_real_output_256_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| {
+        tx.sources[0].as_mut().expect("one lab source").real_output = 256;
+    });
+    assert_source_index_refused(&mutated, "real_output == 256");
+}
+
+#[test]
+fn source_index_real_output_u64_max_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| {
+        tx.sources[0].as_mut().expect("one lab source").real_output = u64::MAX;
+    });
+    assert_source_index_refused(&mutated, "real_output == u64::MAX");
+}
+
+#[test]
+fn source_index_additional_key_index_equal_len_is_refused_by_review_and_signing() {
+    let mutated = encrypted_lab_with(|tx| {
+        let source = tx.sources[0].as_mut().expect("one lab source");
+        source
+            .real_out_additional_tx_keys
+            .push(zeroize::Zeroizing::new([0x11; 32]))
+            .expect("first additional key");
+        source
+            .real_out_additional_tx_keys
+            .push(zeroize::Zeroizing::new([0x22; 32]))
+            .expect("second additional key");
+        source.real_output_in_tx_index = source.real_out_additional_tx_keys.len() as u64;
+    });
+    assert_source_index_refused(
+        &mutated,
+        "real_output_in_tx_index == additional_keys.len() with two keys",
+    );
+}
+
+#[test]
+fn source_index_single_additional_key_with_nonzero_tx_index_remains_accepted() {
+    let mutated = encrypted_lab_with(|tx| {
+        let source = tx.sources[0].as_mut().expect("one lab source");
+        source
+            .real_out_additional_tx_keys
+            .push(zeroize::Zeroizing::new([0x33; 32]))
+            .expect("one compressed additional key");
+        source.real_output_in_tx_index = 7;
+    });
+    let mut ws = review_span();
+    review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+        .expect("one additional key keeps the intentional compression shortcut");
+}
+
 #[test]
 fn rct_config_missing_rct_bit_is_refused_by_review_and_signing() {
     let mutated = encrypted_lab_with(|tx| tx.use_rct = 2);

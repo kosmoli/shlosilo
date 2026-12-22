@@ -595,11 +595,34 @@ fn validate_rct_config(tx: &TxConstructionData<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Reject source indices that would narrow or select outside their wire tables.
+/// A single additional tx key is an intentional compression shortcut: its
+/// `real_output_in_tx_index` is not used to select an element.
+fn validate_source_indices(tx: &TxConstructionData<'_>) -> Result<()> {
+    for source in tx.sources.iter().flatten() {
+        let real_output = usize::try_from(source.real_output).map_err(|_| err())?;
+        if real_output >= source.outputs.len() {
+            return Err(err());
+        }
+        u8::try_from(source.real_output).map_err(|_| err())?;
+
+        if source.real_out_additional_tx_keys.len() > 1 {
+            let additional_index =
+                usize::try_from(source.real_output_in_tx_index).map_err(|_| err())?;
+            if additional_index >= source.real_out_additional_tx_keys.len() {
+                return Err(err());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_tx_semantics_inner(
     tx: &TxConstructionData<'_>,
     network: Option<Network>,
 ) -> Result<()> {
     validate_rct_config(tx)?;
+    validate_source_indices(tx)?;
     validate_and_sum_tx(tx)?;
     if tx.change_dts.amount > 0 {
         if tx.change_dts.is_integrated {
