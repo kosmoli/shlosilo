@@ -78,7 +78,7 @@ Approved examples:
 BITCOIN
 IN 1 / OUT 2
 SEND 1000 SATS
-FEE >= 70 SATS
+FEE 70 SATS
 TO:
 tb1q0s9...v6kr9fm
 CHANGE 650087 SATS

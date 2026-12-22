@@ -499,7 +499,7 @@ Use the existing BTC fixture and assert the first Unified page contains, in orde
 BITCOIN
 IN 1 / OUT 2
 SEND 1000 SATS
-FEE >= 70 SATS
+FEE 70 SATS
 TO:
 <wrapped destination>
 CHANGE 650087 SATS
@@ -695,7 +695,7 @@ fn luckyfox_product_dump_uses_unified_btc_review_and_two_footers() {
     // Encode tests/fixtures/sparrow_signet_12k.psbt as crypto-psbt multipart UR frames.
     // Run --dump-pages --rows 6 --network testnet --mfp f3b9960b.
     // Assert PAGE 1 starts with BITCOIN and contains IN 1 / OUT 2, SEND 1000 SATS,
-    // FEE >= 70 SATS, TO:, the real destination, CHANGE 650087 SATS, DETAILS FOLLOW.
+    // FEE 70 SATS, TO:, the real destination, CHANGE 650087 SATS, DETAILS FOLLOW.
     // Assert every composed body uses at most 11 wrapped rows.
     // Assert FOOT1|K1 BACK K2 NEXT and FOOT2|HOLD K1 HOME are present.
 }

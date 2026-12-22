@@ -28,6 +28,8 @@ const ROWS_PER_PAGE: usize = 6;
 const BODY_ROWS_MAX: usize = 11;
 const UNIFIED_REVIEW_ROWS_ERROR: &str = "misconfigured: Unified review requires --rows 6";
 const SPARROW_PSBT: &[u8] = include_bytes!("../../../tests/fixtures/sparrow_signet_12k.psbt");
+/// BIP-39 seed for entropy `f284fb6c…b22916`, empty passphrase; master fingerprint `f3b9960b`.
+const SPARROW_SEED_HEX: &str = "d25e113e8f7be9936d67de81eb4d4bb94788b48b39f815f48f79dc029feddc918d07f5ac8ffbfb86514c4a0824ad187c5f6fc8b7c43b29356380aaeabc0267dc";
 
 /// Destination in the shared `ETH_SIGN_REQUEST_URI` EIP-1559 transfer fixture.
 const ETH_DESTINATION: &str = "0x2222222222222222222222222222222222222222";
@@ -142,7 +144,7 @@ fn run_dump_pages_with_rows(
         .arg("--network")
         .arg(network)
         .arg("--seed-hex")
-        .arg("07".repeat(64));
+        .arg(SPARROW_SEED_HEX);
     if let Some(mfp) = mfp {
         command.arg("--mfp").arg(mfp);
     }
@@ -373,7 +375,7 @@ fn luckyfox_dump_pages_uses_unified_btc_review_and_two_footers() {
     let summary = first_page_body(&pages);
     assert_eq!(summary[0], "IN 1 / OUT 2", "summary: {summary:#?}");
     assert_eq!(summary[1], "SEND 1000 SATS", "summary: {summary:#?}");
-    assert_eq!(summary[2], "FEE >= 70 SATS", "summary: {summary:#?}");
+    assert_eq!(summary[2], "FEE 70 SATS", "summary: {summary:#?}");
     assert_eq!(summary[3], "TO:", "summary: {summary:#?}");
     let destination_rows = take_wrapped_value(&summary[4..], SPARROW_FOREIGN_ADDRESS);
     let after_destination = &summary[4 + destination_rows..];
