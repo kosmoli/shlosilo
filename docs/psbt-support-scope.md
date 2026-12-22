@@ -18,19 +18,24 @@
 
 ### UTXO 来源策略
 
-- **WITNESS_UTXO(0x02)**:首选。CTxOut 格式解析(P0-01 加固后对恶意
-  CompactSize 稳定拒绝)。
-- **NON_WITNESS_UTXO(0x01)**:`get_non_witness_utxo_bound()`(审计 #5 开-01)
-  解析 full tx → 校验 `txid = dsha256(serialized)` 与 OutPoint 绑定 → 按 vout
-  索引取 CTxOut,任一步失败即拒绝。
-  **序列化格式边界(审计 #6 复审 工程7)**:full tx 必须为 **legacy 序列化
-  (无 marker/flag/witness segment)**。这是 BIP-174 的规范要求——即使
-  previous transaction 本身是 segwit 交易,NON_WITNESS_UTXO 字段也应存储
-  不含 witness data 的序列化形式("without any witness data",BIP-174 原文)。
-  含 witness segment 的输入会在 `deserialize_unsigned_tx` 的 exact-consumption
-  检查处以 `EncodingInvalidFormat` 拒绝。Sparrow/keystone 等主流协调器均按
-  此规范生成该字段。
-- 两者皆缺 → 签名入口返回 `EncodingInvalidFormat`,稳定拒绝。
+共享 resolver 在 review 与签名边界同时使用，不按“witness 优先”回退：
+
+- **WITNESS_UTXO(0x01)**：仅解析协调器声明的 CTxOut；单独存在时记为
+  `DeclaredWitness`，金额可信度保持未验证。
+- **NON_WITNESS_UTXO(0x00)**：解析 full tx，按 BIP-174 网络序列化规则
+  跳过 marker/flag 与 witness stacks，以无 witness 的 txid preimage 计算
+  `dsha256`，校验 `txid` 与 OutPoint 绑定，并按 vout 取 CTxOut；成功绑定后
+  记为 `VerifiedNonWitness`。
+- **两者同时存在**：两者都必须成功解析，且 amount 与 scriptPubKey 逐字节
+  一致才升级为 `VerifiedNonWitness`；任一 malformed 或不一致均为
+  `Conflict`，返回 `EncodingInvalidFormat`，不回退到 witness 声明。
+- **两者皆缺或唯一字段不可用**：记为 `Missing`，返回 `PrevoutMissing`。
+- **方言策略**：tagged legacy `psbt` 要求 `VerifiedNonWitness`，仅有
+  `DeclaredWitness` 时在秘密派生前返回 `PrevoutMissing`；兼容
+  `crypto-psbt` 可接受 `DeclaredWitness`，但 fee 必须保留
+  `FEE_UNVERIFIED` 与下界语义，不得把声明金额当成已证明的 inputs>outputs。
+- **序列化格式边界**：接受 BIP-144 marker/flag 与 witness stacks，但 txid
+  preimage 必须剔除 witness 数据；截断、畸形或无法精确消费的序列化稳定拒绝。
 
 ### 所有权绑定(P1-B,已关闭)
 
@@ -59,8 +64,9 @@
 
 ## 已知限制(非拒绝路径)
 
-- 单 P2TR input 的 scriptpath 依赖 `get_utxo_any` 的 NON_WITNESS_UTXO
-  fallback(keystone fixture 兼容行为,见上)。
+- 单 P2TR input 的 scriptpath 通过共享 UTXO resolver 获取 UTXO；strict
+  `psbt` 方言保证 `VerifiedNonWitness`，兼容 `crypto-psbt` 也可能只有
+  `DeclaredWitness`，此时金额保持未验证。不再使用 witness-first fallback。
 - 多 derivation per key(BIP-174 允许同一 key 多路径)取第一个;
   不做全路径枚举。
 - mixed input 类型(一个 PSBT 里同时有 P2WPKH 和 P2TR 输入):

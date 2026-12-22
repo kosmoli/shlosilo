@@ -5,16 +5,13 @@
 //! key at the recorded path and reconstruct the exact output scriptPubKey before
 //! labelling an output as ours.
 
-#![cfg(all(
-    feature = "chain-btc",
-    feature = "alloc-fallback",
-    feature = "prim-scalar-reduce"
-))]
+#![cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
 
 use shlosilo::business::review::{self, ReviewKeys, ReviewView, ReviewWorkspace};
 use shlosilo::chain::btc::psbt::{self, KvRec};
 use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
 use shlosilo::network::Network;
+#[cfg(feature = "prim-scalar-reduce")]
 use shlosilo::types::key_session::KeySession;
 use shlosilo::types::wire_bytes::wire_slice;
 use shlosilo::ur::ur_encode::UrTypeTag;
@@ -22,12 +19,22 @@ use shlosilo::ur::ur_encode::UrTypeTag;
 const SPARROW_SIGNET: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
 const SPARROW_SIGNET_P2TR: &[u8] = include_bytes!("fixtures/sparrow_signet_b3_p2tr_2in2out.psbt");
 const OUR_FP: [u8; 4] = [0xf3, 0xb9, 0x96, 0x0b];
+/// Published Sparrow BIP-39 seed (entropy f284fb6c…b22916, empty passphrase;
+/// master fingerprint f3b9960b).
+const SPARROW_SEED: [u8; 64] = [
+    0xd2, 0x5e, 0x11, 0x3e, 0x8f, 0x7b, 0xe9, 0x93, 0x6d, 0x67, 0xde, 0x81, 0xeb, 0x4d, 0x4b, 0xb9,
+    0x47, 0x88, 0xb4, 0x8b, 0x39, 0xf8, 0x15, 0xf4, 0x8f, 0x79, 0xdc, 0x02, 0x9f, 0xed, 0xdc, 0x91,
+    0x8d, 0x07, 0xf5, 0xac, 0x8f, 0xfb, 0xfb, 0x86, 0x51, 0x4c, 0x4a, 0x08, 0x24, 0xad, 0x18, 0x7c,
+    0x5f, 0x6f, 0xc8, 0xb7, 0xc4, 0x3b, 0x29, 0x35, 0x63, 0x80, 0xaa, 0xea, 0xbc, 0x02, 0x67, 0xdc,
+];
+#[cfg(feature = "prim-scalar-reduce")]
 const ENTROPY: [u8; 16] = [
     0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2, 0x29, 0x16,
 ];
 const ARENA: usize = 64 * 1024;
 const RECS: usize = 128;
 
+#[cfg(feature = "prim-scalar-reduce")]
 fn session() -> KeySession {
     KeySession::from_entropy(&ENTROPY, b"").expect("valid Sparrow session")
 }
@@ -59,9 +66,8 @@ fn review_psbt_with(
 }
 
 fn review_psbt(bytes: &[u8], supplied_fp: Option<[u8; 4]>) -> Result<ReviewView, ShlosiloError> {
-    let session = session();
     review_psbt_with(
-        ReviewKeys::Session(&session),
+        ReviewKeys::Seed(&SPARROW_SEED),
         UrTypeTag::CryptoPsbt,
         review::ReviewStyle::Legacy,
         bytes,
@@ -177,16 +183,25 @@ fn output_derivation_record(bytes: &[u8], output: usize) -> Option<psbt::OutputD
     psbt::get_output_derivation(parsed.output_map(output)).expect("canonical record lookup")
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn keyed_review_marks_the_real_sparrow_change_output() {
-    assert_change(&review_psbt(SPARROW_SIGNET, Some(OUR_FP)).expect("keyed review builds"));
+    let session = session();
+    let view = review_psbt_with(
+        ReviewKeys::Session(&session),
+        UrTypeTag::CryptoPsbt,
+        review::ReviewStyle::Legacy,
+        SPARROW_SIGNET,
+        Some(OUR_FP),
+    )
+    .expect("keyed Legacy review builds");
+    assert_change(&view);
 }
 
 #[test]
 fn seed_keyed_review_marks_the_real_sparrow_change_output() {
-    let session = session();
     let view = review_psbt_with(
-        ReviewKeys::Seed(session.seed().expose()),
+        ReviewKeys::Seed(&SPARROW_SEED),
         UrTypeTag::CryptoPsbt,
         review::ReviewStyle::Legacy,
         SPARROW_SIGNET,
@@ -196,6 +211,7 @@ fn seed_keyed_review_marks_the_real_sparrow_change_output() {
     assert_change(&view);
 }
 
+#[cfg(feature = "prim-scalar-reduce")]
 #[test]
 fn keyed_unified_review_marks_the_real_sparrow_change_output() {
     let session = session();

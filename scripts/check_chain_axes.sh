@@ -426,6 +426,25 @@ for combo in "${COMBOS[@]}"; do
                 bad "tests $combo: suite failed (log: $log)"
                 grep -E '^(test .* FAILED|failures:|error\[)' "$log" | head -6 | sed 's/^/      /'
             fi
+            if [ "$combo" = "btc" ]; then
+                # BTC-only must exercise ownership itself, not merely compile a
+                # crate-gated binary that can report a vacuous zero-test pass.
+                ownership_log="$TMP_DIR/test-btc-output-ownership.log"
+                if cargo test $CARGO_FLAGS --no-default-features --features "$feats" \
+                        --test btc_output_ownership > "$ownership_log" 2>&1; then
+                    ownership_passed=$(grep -E '^test result:' "$ownership_log" \
+                        | sed -n 's/.* \([0-9]\+\) passed.*/\1/p' | awk '{s+=$1} END{print s+0}')
+                    if [ "${ownership_passed:-0}" -eq 0 ]; then
+                        bad "tests btc: btc_output_ownership executed zero tests — a vacuous pass"
+                    else
+                        note "   btc: btc_output_ownership: ${ownership_passed} tests passed"
+                    fi
+                else
+                    bad "tests btc: btc_output_ownership failed (log: $ownership_log)"
+                    grep -E '^(test .* FAILED|failures:|error\[)' "$ownership_log" \
+                        | head -6 | sed 's/^/      /'
+                fi
+            fi
             ;;
     esac
 done

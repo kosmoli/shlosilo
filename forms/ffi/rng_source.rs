@@ -762,18 +762,8 @@ unsafe fn build_review_handle<'a>(
         let scratch =
             unsafe { core::slice::from_raw_parts_mut(base.add(scratch_offset), scratch_len) };
         let needs_key = crate::ur::type_table::review_needs_key(type_text);
-        // BTC change classification needs the wallet fingerprint. The handle
-        // context deliberately stays C-ABI-compatible, so derive it from the
-        // bound session exactly as the legacy session review did.
-        let master_fingerprint = if matches!(tag, UrTypeTag::CryptoPsbt | UrTypeTag::Psbt) {
-            Some(
-                crate::derivation::bip32_secp256k1::master_fingerprint_from_seed(
-                    &session.seed().expose()[..],
-                )?,
-            )
-        } else {
-            None
-        };
+        // Keyed forms review owns BTC master-fingerprint derivation after it
+        // parses and validates the request; the FFI must not derive it early.
         let view = if needs_key {
             let mut arena = [];
             let mut recs = [];
@@ -783,7 +773,7 @@ unsafe fn build_review_handle<'a>(
                 tag,
                 request,
                 network,
-                master_fingerprint,
+                None,
                 ReviewWorkspace {
                     arena: &mut arena,
                     recs: &mut recs,
@@ -800,7 +790,7 @@ unsafe fn build_review_handle<'a>(
                 tag,
                 request,
                 network,
-                master_fingerprint,
+                None,
                 review_ws,
             )?
         };
@@ -1912,9 +1902,222 @@ pub unsafe extern "C" fn shlosilo_xmr_pairing_prepared_ffi(
 mod tests {
     use super::*;
     use crate::rng::identity::{RequestIdentity, ReviewDigest};
+    use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
     use core::mem::{align_of, offset_of, size_of};
+
+    fn rust_code_only(source: &str) -> String {
+        let bytes = source.as_bytes();
+        let mut masked = bytes.to_vec();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i..].starts_with(b"//") {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    masked[i] = b' ';
+                    i += 1;
+                }
+            } else if bytes[i..].starts_with(b"/*") {
+                let mut depth = 1usize;
+                masked[i] = b' ';
+                masked[i + 1] = b' ';
+                i += 2;
+                while i < bytes.len() && depth != 0 {
+                    if bytes[i..].starts_with(b"/*") {
+                        masked[i] = b' ';
+                        masked[i + 1] = b' ';
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i..].starts_with(b"*/") {
+                        masked[i] = b' ';
+                        masked[i + 1] = b' ';
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        if bytes[i] != b'\n' {
+                            masked[i] = b' ';
+                        }
+                        i += 1;
+                    }
+                }
+            } else if bytes[i] == b'r' {
+                let mut quote = i + 1;
+                while bytes.get(quote) == Some(&b'#') {
+                    quote += 1;
+                }
+                if bytes.get(quote) == Some(&b'"') {
+                    let hashes = quote - i - 1;
+                    while i <= quote {
+                        masked[i] = b' ';
+                        i += 1;
+                    }
+                    while i < bytes.len() {
+                        if bytes[i] == b'"' {
+                            let mut end = i + 1;
+                            let mut found = 0usize;
+                            while found < hashes && bytes.get(end) == Some(&b'#') {
+                                end += 1;
+                                found += 1;
+                            }
+                            if found == hashes {
+                                while i < end {
+                                    masked[i] = b' ';
+                                    i += 1;
+                                }
+                                break;
+                            }
+                        }
+                        if bytes[i] != b'\n' {
+                            masked[i] = b' ';
+                        }
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            } else if bytes[i] == b'"' {
+                masked[i] = b' ';
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        masked[i] = b' ';
+                        i += 1;
+                        if i < bytes.len() {
+                            if bytes[i] != b'\n' {
+                                masked[i] = b' ';
+                            }
+                            i += 1;
+                        }
+                    } else if bytes[i] == b'"' {
+                        masked[i] = b' ';
+                        i += 1;
+                        break;
+                    } else {
+                        if bytes[i] != b'\n' {
+                            masked[i] = b' ';
+                        }
+                        i += 1;
+                    }
+                }
+            } else if bytes[i] == b'\''
+                && ((bytes.get(i + 1) == Some(&b'\\')) || bytes.get(i + 2) == Some(&b'\''))
+            {
+                masked[i] = b' ';
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        masked[i] = b' ';
+                        i += 1;
+                        if i < bytes.len() {
+                            masked[i] = b' ';
+                            i += 1;
+                        }
+                    } else if bytes[i] == b'\'' {
+                        masked[i] = b' ';
+                        i += 1;
+                        break;
+                    } else {
+                        masked[i] = b' ';
+                        i += 1;
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        String::from_utf8(masked).expect("source masking preserves UTF-8")
+    }
+
+    fn top_level_arguments(arguments: &str) -> Vec<&str> {
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        let mut result = Vec::new();
+        for (index, byte) in arguments.bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b',' if depth == 0 => {
+                    result.push(&arguments[start..index]);
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        if !arguments[start..].trim().is_empty() {
+            result.push(&arguments[start..]);
+        }
+        result
+    }
+
+    #[test]
+    fn review_ffi_defers_fingerprint_derivation_to_keyed_review() {
+        let source = rust_code_only(include_str!("rng_source.rs"));
+        let function = source
+            .find("unsafe fn build_review_handle")
+            .expect("review FFI builder exists");
+        let body_start = source[function..].find('{').expect("function body") + function + 1;
+        let mut depth = 1usize;
+        let mut body_end = source.len();
+        for (relative, byte) in source[body_start..].bytes().enumerate() {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        body_end = body_start + relative;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(depth, 0, "review FFI builder body must be closed");
+        let body = &source[body_start..body_end];
+        assert!(
+            !body.contains("master_fingerprint_from_seed"),
+            "the FFI must not derive a BTC fingerprint before review validation"
+        );
+
+        let mut rest = body;
+        let mut calls = 0usize;
+        while let Some(call) = rest.find("review::build_request") {
+            let open = rest[call..].find('(').expect("review call arguments") + call + 1;
+            let mut depth = 1usize;
+            let mut close = source.len();
+            for (relative, byte) in rest[open..].bytes().enumerate() {
+                match byte {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = open + relative;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert!(close < rest.len(), "review call must be closed");
+            let arguments = top_level_arguments(&rest[open..close]);
+            assert_eq!(
+                arguments.len(),
+                6,
+                "review call keeps its frozen argument shape: {arguments:?}"
+            );
+            assert_eq!(arguments[0].trim(), "ReviewKeys::Session(session)");
+            assert_eq!(
+                arguments[4].trim(),
+                "None",
+                "keyed forms review owns post-validation fingerprint derivation"
+            );
+            calls += 1;
+            rest = &rest[close + 1..];
+        }
+        assert_eq!(
+            calls, 2,
+            "both review workspace paths must defer derivation"
+        );
+    }
 
     fn simple_reviewed<'a>(
         request: &'a [u8],
