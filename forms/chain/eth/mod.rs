@@ -20,6 +20,7 @@ pub mod scheme;
 // E-3 P1: the zero-heap twin of `eip712` (fixed-capacity pool + read-only views).
 // Not feature-gated: this is the module the device face is supposed to use.
 pub mod eip712_pool;
+pub(crate) mod eip712_type;
 pub mod from_rlp;
 pub mod personal_sign;
 pub mod rlp;

@@ -61,6 +61,7 @@
 //! must too, and the content check moves to [`signing_hash_pool`], where a declared
 //! field must have a usable value (audit A3c-F16).
 
+use super::eip712_type::{parse_array_type, ArrayTypeParse};
 use crate::encoding::keccak256::{self, KeccakSink};
 use crate::error::{ErrorContext, Result, ShlosiloError, ShlosiloErrorKind};
 
@@ -1074,8 +1075,11 @@ enum Class {
     /// An atom, carrying its node kind.
     Atom(u8),
     /// An array; `elem_len` is the byte length of the element type inside the same
-    /// type string (the array suffix `[…]` is dropped, exactly as `eip712.rs` does).
-    Array { elem_len: u32 },
+    /// type string. `fixed_len` is the declared length, or `None` for `T[]`.
+    Array {
+        elem_len: u32,
+        fixed_len: Option<usize>,
+    },
     /// A user type, carrying its index in the type table.
     Struct(u16),
 }
@@ -1121,12 +1125,12 @@ fn atom_kind(ty: &str) -> Option<u8> {
     None
 }
 
-/// The element type of a declared type string (`"Person[2]"` → `"Person"`), the same
-/// split at the first `[` that `eip712.rs::atom_type` makes.
-fn strip_array_suffix(ty: &str) -> &str {
-    match ty.find('[') {
-        Some(at) => ty.get(..at).unwrap_or(ty),
-        None => ty,
+/// The element type of a declared type string (`"Person[2]"` → `"Person"`).
+fn strip_array_suffix(ty: &str) -> Result<&str> {
+    match parse_array_type(ty) {
+        ArrayTypeParse::Array(array) => Ok(array.element),
+        ArrayTypeParse::Scalar => Ok(ty),
+        ArrayTypeParse::Invalid => Err(fmt_err()),
     }
 }
 
@@ -1499,6 +1503,12 @@ impl<'a> Eip712Pool<'a> {
             }
             let name_placed = self.place_name(name)?;
             let ty_placed = self.place_name(ty)?;
+            // Validate every declaration, including types the message never reaches.
+            // `place_name` has already decoded JSON escapes, matching the alloc parser.
+            let declared_ty = self.str_at(ty_placed.0 as u32, ty_placed.1 as u32)?;
+            if matches!(parse_array_type(declared_ty), ArrayTypeParse::Invalid) {
+                return Err(fmt_err());
+            }
             self.push_field(name_placed, ty_placed)?;
             count += 1;
             sc.skip_ws();
@@ -1583,19 +1593,23 @@ impl<'a> Eip712Pool<'a> {
     fn classify(&self, ty: Span) -> Result<Class> {
         let bytes = self.bytes_at(ty.off, ty.len)?;
         let text = core::str::from_utf8(bytes).map_err(|_| fmt_err())?;
-        // Array suffix first: `eip712.rs` splits at the first `[` before it looks at
-        // atoms, so `uint256[]` is an array of `uint256` and `A[2]` an array of `A`.
-        if let Some(at) = text.find('[') {
-            return Ok(Class::Array {
-                elem_len: at as u32,
-            });
-        }
-        if let Some(kind) = atom_kind(text) {
-            return Ok(Class::Atom(kind));
-        }
-        match self.type_index_bytes(bytes)? {
-            Some(idx) => Ok(Class::Struct(idx)),
-            None => Err(fmt_err()),
+        // Array suffix first, through the same no-alloc parser as the alloc face.
+        match parse_array_type(text) {
+            ArrayTypeParse::Invalid => Err(fmt_err()),
+            ArrayTypeParse::Array(array) => Ok(Class::Array {
+                elem_len: array.element.len() as u32,
+                fixed_len: array.fixed_len,
+            }),
+            ArrayTypeParse::Scalar => {
+                if let Some(kind) = atom_kind(text) {
+                    Ok(Class::Atom(kind))
+                } else {
+                    match self.type_index_bytes(bytes)? {
+                        Some(idx) => Ok(Class::Struct(idx)),
+                        None => Err(fmt_err()),
+                    }
+                }
+            }
         }
     }
 
@@ -1664,7 +1678,10 @@ impl<'a> Eip712Pool<'a> {
         }
         let (val, tag) = value;
         match self.classify(ty)? {
-            Class::Array { elem_len } => {
+            Class::Array {
+                elem_len,
+                fixed_len,
+            } => {
                 if tag != TAG_ARRAY {
                     return Err(fmt_err());
                 }
@@ -1674,6 +1691,9 @@ impl<'a> Eip712Pool<'a> {
                 let mut count = 0usize;
                 while walker.next()?.is_some() {
                     count += 1;
+                }
+                if fixed_len.is_some_and(|expected| expected != count) {
+                    return Err(fmt_err());
                 }
                 let first = self.alloc_block(count)?;
                 self.set_node(
@@ -2121,12 +2141,12 @@ fn next_subtype(pool: &Eip712Pool<'_>, frame: &TypeFrame, seen: u64) -> Result<O
         NO_FIELD => None,
         last => {
             let field = fields.get(last as usize).ok_or_else(fmt_err)?;
-            Some(strip_array_suffix(pool.field_type(field)?))
+            Some(strip_array_suffix(pool.field_type(field)?)?)
         }
     };
     let mut best: Option<(u16, u16, &str)> = None;
     for (i, field) in fields.iter().enumerate() {
-        let name = strip_array_suffix(pool.field_type(field)?);
+        let name = strip_array_suffix(pool.field_type(field)?)?;
         // Atoms are part of the string that is already written; only user types get a
         // definition of their own.
         if atom_kind(name).is_some() {
@@ -2253,22 +2273,31 @@ fn encode_value_pool(
     hashes: &NodeHashes<'_>,
     sink: &mut KeccakSink,
 ) -> Result<()> {
-    if let Some(at) = ty.find('[') {
-        // An array hashes the concatenation of its element encodings, so it is one
-        // nested keccak: the sink streams, which is why no concat buffer exists here.
-        let elem = ty.get(..at).ok_or_else(fmt_err)?;
-        if node.kind != KIND_ARRAY {
-            return Err(fmt_err());
+    match parse_array_type(ty) {
+        ArrayTypeParse::Invalid => return Err(fmt_err()),
+        ArrayTypeParse::Array(array) => {
+            // An array hashes the concatenation of its element encodings, so it is one
+            // nested keccak: the sink streams, which is why no concat buffer exists here.
+            if node.kind != KIND_ARRAY {
+                return Err(fmt_err());
+            }
+            if array
+                .fixed_len
+                .is_some_and(|expected| expected != node.n_children as usize)
+            {
+                return Err(fmt_err());
+            }
+            let mut inner = KeccakSink::new();
+            let first = node.first_child as usize;
+            for j in 0..node.n_children as usize {
+                let child_idx = first.checked_add(j).ok_or_else(fmt_err)?;
+                let child = *pool.node(child_idx).ok_or_else(fmt_err)?;
+                encode_value_pool(pool, array.element, child_idx, &child, hashes, &mut inner)?;
+            }
+            sink.absorb(&inner.finalize());
+            return Ok(());
         }
-        let mut inner = KeccakSink::new();
-        let first = node.first_child as usize;
-        for j in 0..node.n_children as usize {
-            let child_idx = first.checked_add(j).ok_or_else(fmt_err)?;
-            let child = *pool.node(child_idx).ok_or_else(fmt_err)?;
-            encode_value_pool(pool, elem, child_idx, &child, hashes, &mut inner)?;
-        }
-        sink.absorb(&inner.finalize());
-        return Ok(());
+        ArrayTypeParse::Scalar => {}
     }
     match node.kind {
         KIND_STRUCT => {
@@ -2944,8 +2973,7 @@ mod budget_pins {
 
     /// A chain of `levels` types: `A{i}` holds one field of type `A{i+1}`, the last one an
     /// atom — so the value tree nests `levels` structs plus the closing atom. Nested array
-    /// types cannot express this: both parsers split a type at its FIRST `[`, so
-    /// `uint256[1][1]` reads as a one-dimensional array (parity with the alloc face).
+    /// suffixes such as `uint256[1][1]` are rejected; this chain uses nested structs.
     fn doc_chain(levels: usize) -> String {
         let mut types = String::from("{");
         for i in 0..levels {
@@ -3206,5 +3234,63 @@ mod ws_pins {
             domain_chain_id(repeated).unwrap_err().kind,
             ShlosiloErrorKind::EncodingInvalidFormat
         );
+    }
+}
+
+#[cfg(test)]
+mod fixed_array_hash_pins {
+    //! The hash layer's fixed-length check is defensive: `parse` already rejects a
+    //! mismatch, so this pin corrupts a successfully parsed node count directly.
+    use super::*;
+
+    #[test]
+    fn hash_layer_refuses_fixed_array_count_mismatch() {
+        let doc = br#"{"types":{"EIP712Domain":[],"FixedArrayTest":[{"name":"values","type":"uint256[2]"}]},"primaryType":"FixedArrayTest","domain":{},"message":{"values":[1,2]}}"#;
+        for corrupted_count in [0u16, 1] {
+            let mut arena = alloc::vec![0u8; ARENA_BYTES];
+            let mut nodes = alloc::vec![Eip712Node::default(); NODES_MAX];
+            let mut types = alloc::vec![Eip712Type::default(); TYPES_MAX];
+            let mut fields = alloc::vec![Eip712Field::default(); TYPES_MAX * TYPE_FIELDS_MAX];
+            let pool = parse(doc, &mut arena, &mut nodes, &mut types, &mut fields)
+                .expect("valid fixed array parses");
+            let root = pool.message_root().expect("message root");
+            let array_idx = pool.node(root as usize).expect("root node").first_child as usize;
+            pool.nodes[array_idx].n_children = corrupted_count;
+            let err = hash_struct_pool(&pool, root).expect_err("hash layer must recheck length");
+            assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+        }
+    }
+}
+
+#[cfg(test)]
+mod fixed_array_type_pins {
+    //! `encode_type_pool` must propagate a malformed suffix even if a caller corrupts
+    //! a previously valid pool record directly.
+    use super::*;
+
+    #[test]
+    fn encode_type_pool_refuses_corrupted_malformed_suffix() {
+        let doc = br#"{"types":{"EIP712Domain":[],"FixedArrayTest":[{"name":"values","type":"uint256[2]"}]},"primaryType":"FixedArrayTest","domain":{},"message":{"values":[1,2]}}"#;
+        let mut arena = alloc::vec![0u8; ARENA_BYTES];
+        let mut nodes = alloc::vec![Eip712Node::default(); NODES_MAX];
+        let mut types = alloc::vec![Eip712Type::default(); TYPES_MAX];
+        let mut fields = alloc::vec![Eip712Field::default(); TYPES_MAX * TYPE_FIELDS_MAX];
+        let mut pool = parse(doc, &mut arena, &mut nodes, &mut types, &mut fields)
+            .expect("valid fixed array parses");
+
+        let type_idx = pool.type_index("FixedArrayTest").expect("type exists");
+        let ty = *pool.type_at(type_idx as usize).expect("type record");
+        let field_idx = ty.first_field as usize;
+        let (off, len) = pool
+            .place_arena(b"uint256[0]")
+            .expect("malformed suffix fits");
+        let field = pool.fields.get_mut(field_idx).expect("field record");
+        field.type_off = off as u16;
+        field.type_len = len as u8;
+
+        let mut out = [0u8; 1024];
+        let err = encode_type_pool(&pool, "FixedArrayTest", &mut out)
+            .expect_err("encode_type_pool accepted corrupted malformed suffix");
+        assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
     }
 }

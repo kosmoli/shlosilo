@@ -28,6 +28,7 @@
 
 #[cfg(any(feature = "alloc-fallback", test))]
 extern crate alloc;
+use super::eip712_type::{parse_array_type, ArrayTypeParse};
 use crate::chain::eth::sign;
 use crate::encoding::keccak256;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
@@ -136,7 +137,7 @@ fn add_subtypes(
     let mut sub_types: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
     for (_, ty) in fields {
         // Parse the atom type (e.g. "Person" from "Person", "Mail[2]" from "Mail[]")
-        let atom = atom_type(ty);
+        let atom = atom_type(ty)?;
         if !is_atom(atom) {
             // A struct type; check whether recursion is needed
             if !visited.contains(atom) {
@@ -179,11 +180,13 @@ fn add_subtypes(
 }
 
 /// Strip array suffix: "Person[2]" -> "Person", "uint256[]" -> "uint256"
-fn atom_type(ty: &str) -> &str {
-    if let Some(pos) = ty.find('[') {
-        &ty[..pos]
-    } else {
-        ty
+fn atom_type(ty: &str) -> Result<&str> {
+    match parse_array_type(ty) {
+        ArrayTypeParse::Array(array) => Ok(array.element),
+        ArrayTypeParse::Scalar => Ok(ty),
+        ArrayTypeParse::Invalid => {
+            Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))
+        }
     }
 }
 
@@ -290,24 +293,33 @@ fn encode_data(primary_type: &str, value: &Eip712Value, types: &Types) -> Result
 }
 
 fn encode_value(ty: &str, value: &Eip712Value, types: &Types) -> Result<Vec<u8>> {
-    // Handle the array suffix
-    if let Some(bracket_pos) = ty.find('[') {
-        let elem_ty = &ty[..bracket_pos];
-        let array_values = match value {
-            Eip712Value::Array(vs) => vs,
-            _ => {
-                return Err(ShlosiloError::with_context(
-                    ShlosiloErrorKind::EncodingInvalidFormat,
-                    crate::error::ErrorContext::None, /* was format */
-                ));
-            }
-        };
-        // keccak256(concat(encodeData(t1), encodeData(t2), ...))
-        let mut encoded_items = Vec::with_capacity(32 * array_values.len());
-        for item in array_values {
-            encoded_items.extend_from_slice(&encode_value(elem_ty, item, types)?);
+    // Handle the array suffix through the shared parser. The length check lives
+    // here as well as in JSON conversion because callers can construct values directly.
+    match parse_array_type(ty) {
+        ArrayTypeParse::Invalid => {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
         }
-        return Ok(keccak256::hash(&encoded_items)?.to_vec());
+        ArrayTypeParse::Array(array) => {
+            let array_values = match value {
+                Eip712Value::Array(vs) => vs,
+                _ => {
+                    return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+                }
+            };
+            if array
+                .fixed_len
+                .is_some_and(|expected| expected != array_values.len())
+            {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+            }
+            // keccak256(concat(encodeData(t1), encodeData(t2), ...))
+            let mut encoded_items = Vec::with_capacity(32 * array_values.len());
+            for item in array_values {
+                encoded_items.extend_from_slice(&encode_value(array.element, item, types)?);
+            }
+            return Ok(keccak256::hash(&encoded_items)?.to_vec());
+        }
+        ArrayTypeParse::Scalar => {}
     }
 
     // atom type / struct
@@ -962,6 +974,9 @@ pub fn parse_typed_data_v4(json: &str) -> core::result::Result<TypedData, JsonEr
                             Some(JsonValue::String_(s)) => s.clone(),
                             _ => return Err(JsonError::ExpectedKey),
                         };
+                        if matches!(parse_array_type(&ty), ArrayTypeParse::Invalid) {
+                            return Err(JsonError::UnexpectedChar('?', 0));
+                        }
                         fields.push((name, ty));
                     } else {
                         return Err(JsonError::UnexpectedChar('?', self_pos(f)));
@@ -1041,18 +1056,28 @@ fn json_to_eip712_value(
     type_name: &str,
     types: &Types,
 ) -> core::result::Result<Eip712Value, JsonError> {
-    // Handle the array suffix
-    if let Some(bracket_pos) = type_name.find('[') {
-        let elem_ty = &type_name[..bracket_pos];
-        if let JsonValue::Array(arr) = json {
-            let mut items = Vec::with_capacity(arr.len());
-            for item in arr {
-                items.push(json_to_eip712_value(item, elem_ty, types)?);
+    // Handle the array suffix through the shared parser. JSON conversion is the
+    // first alloc-face boundary, so reject a bad declaration or count here.
+    match parse_array_type(type_name) {
+        ArrayTypeParse::Invalid => return Err(JsonError::UnexpectedChar('?', 0)),
+        ArrayTypeParse::Array(array) => {
+            if let JsonValue::Array(arr) = json {
+                if array
+                    .fixed_len
+                    .is_some_and(|expected| expected != arr.len())
+                {
+                    return Err(JsonError::UnexpectedChar('?', 0));
+                }
+                let mut items = Vec::with_capacity(arr.len());
+                for item in arr {
+                    items.push(json_to_eip712_value(item, array.element, types)?);
+                }
+                return Ok(Eip712Value::Array(items));
+            } else {
+                return Err(JsonError::UnexpectedChar('?', 0));
             }
-            return Ok(Eip712Value::Array(items));
-        } else {
-            return Err(JsonError::UnexpectedChar('?', 0));
         }
+        ArrayTypeParse::Scalar => {}
     }
 
     // bytes32 / uint256 / int256 / address / bool / string / bytes
