@@ -224,35 +224,60 @@ fn xmr_with_the_wrong_seed_is_a_seed_mismatch() {
 #[test]
 fn btc_session_matches_keyless_build_and_forwards_the_mfp() {
     let session = sparrow_session();
-    for tag in [UrTypeTag::CryptoPsbt, UrTypeTag::Psbt] {
-        let mut ws = Workspace::new();
-        let expected = review::build(
-            tag,
-            BTC_SPARROW_P2TR,
-            Network::BitcoinTestnet,
-            Some(&SPARROW_MFP),
-            &mut ws.arena,
-            &mut ws.recs,
-            &mut ws.typed_data,
-        )
-        .expect("the keyless BTC review builds");
-        assert!(
-            lines(&expected)
-                .iter()
-                .any(|line| line.starts_with("CHANGE ")),
-            "the fixture fingerprint must label the change output"
-        );
-        let actual = review::build_request(
-            ReviewKeys::Session(&session),
-            tag,
-            BTC_SPARROW_P2TR,
-            Network::BitcoinTestnet,
-            Some(SPARROW_MFP),
-            ws.as_review(),
-        )
-        .expect("the session BTC review builds");
-        assert_same_view(&actual, &expected);
-    }
+    let mut ws = Workspace::new();
+    let expected = review::build(
+        UrTypeTag::CryptoPsbt,
+        BTC_SPARROW_P2TR,
+        Network::BitcoinTestnet,
+        Some(&SPARROW_MFP),
+        &mut ws.arena,
+        &mut ws.recs,
+        &mut ws.typed_data,
+    )
+    .expect("the compatible keyless BTC review builds");
+    assert!(
+        lines(&expected)
+            .iter()
+            .any(|line| line.starts_with("CHANGE ")),
+        "the fixture fingerprint must label the change output"
+    );
+    let actual = review::build_request(
+        ReviewKeys::Session(&session),
+        UrTypeTag::CryptoPsbt,
+        BTC_SPARROW_P2TR,
+        Network::BitcoinTestnet,
+        Some(SPARROW_MFP),
+        ws.as_review(),
+    )
+    .expect("the compatible session BTC review builds");
+    assert_same_view(&actual, &expected);
+
+    let mut ws = Workspace::new();
+    let keyless_error = review::build(
+        UrTypeTag::Psbt,
+        BTC_SPARROW_P2TR,
+        Network::BitcoinTestnet,
+        Some(&SPARROW_MFP),
+        &mut ws.arena,
+        &mut ws.recs,
+        &mut ws.typed_data,
+    )
+    .err()
+    .expect("strict keyless legacy review must refuse witness-only evidence");
+    assert_eq!(keyless_error.kind, ShlosiloErrorKind::PrevoutMissing);
+
+    let mut ws = Workspace::new();
+    let session_error = review::build_request(
+        ReviewKeys::Session(&session),
+        UrTypeTag::Psbt,
+        BTC_SPARROW_P2TR,
+        Network::BitcoinTestnet,
+        Some(SPARROW_MFP),
+        ws.as_review(),
+    )
+    .err()
+    .expect("strict session legacy review must refuse witness-only evidence");
+    assert_eq!(session_error.kind, ShlosiloErrorKind::PrevoutMissing);
 }
 
 #[test]
@@ -535,13 +560,6 @@ fn review_open_ffi_derives_btc_mfp_and_matches_legacy_change_labels() {
             Some(session_mfp),
         ),
         (
-            "psbt",
-            btc_payload,
-            Network::BitcoinTestnet,
-            UrTypeTag::Psbt,
-            Some(session_mfp),
-        ),
-        (
             "eth-sign-request",
             eth_transaction_payload(),
             Network::EthereumMainnet,
@@ -587,6 +605,17 @@ fn review_open_ffi_derives_btc_mfp_and_matches_legacy_change_labels() {
         assert_ffi_matches(&call.out, &expected);
         assert_eq!(call.close(), 0, "{name} review handle closes");
     }
+
+    let context = ReviewContext::new("psbt", Network::BitcoinTestnet as u8, 255, 1, None);
+    let (rc, call) = call_review_open_ffi(
+        Some(&session),
+        BTC_SPARROW_P2TR,
+        context,
+        None,
+        c_abi::REVIEW_LINES_BUF,
+    );
+    assert_eq!(rc, ShlosiloErrorCode::PrevoutMissing as i32);
+    assert_failed_closed(&call.out);
 }
 
 #[test]

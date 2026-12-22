@@ -100,7 +100,8 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 #define HIGH_FEE_SATS 1000000
 
 /**
- * At least one input carries no UTXO we can price → fee is a lower bound.
+ * Legacy reserved risk bit. It is not emitted: missing UTXO evidence now
+ * hard-fails with `PrevoutMissing`.
  */
 #define FEE_UNKNOWN (1 << 0)
 

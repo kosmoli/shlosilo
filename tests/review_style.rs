@@ -13,6 +13,7 @@ use shlosilo::business::sign::SignWsLayout;
 #[cfg(feature = "alloc-fallback")]
 use shlosilo::chain::btc::psbt;
 use shlosilo::chain::btc::psbt::KvRec;
+use shlosilo::chain::btc::summary::MAX_MONEY_SATS;
 use shlosilo::network::Network;
 #[cfg(feature = "chain-xmr")]
 use shlosilo::types::key_session::KeySession;
@@ -21,7 +22,7 @@ use shlosilo::ur::ur_encode::UrTypeTag;
 const SPARROW_PSBT: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
 const ARENA: usize = 16 * 1024;
 const RECS: usize = 128;
-const BASELINE_LEGACY_FLAGS: u16 = 520;
+const BASELINE_LEGACY_FLAGS: u16 = review::flag::RBF;
 const BASELINE_CHANGE_ADDRESS: &str = "tb1q3sumufg45npqhjzs5mjlrknzx8fcw7xhysd52m";
 
 fn typed_data_ws() -> Vec<u8> {
@@ -117,7 +118,7 @@ fn bitcoin_unified_summary_and_details() {
             "BITCOIN",
             "IN 1 / OUT 2",
             "SEND 1000 SATS",
-            "FEE >= 70 SATS",
+            "FEE 70 SATS",
             "TO:",
             address.as_str(),
             "CHANGE 650087 SATS",
@@ -318,8 +319,14 @@ fn expanded_sparrow(unsafe_sighash: bool) -> Vec<u8> {
 
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
-    let psbt = psbt::parse_psbt_any(&patched, Some(&mut arena), Some(&mut recs))
+    let mut psbt = psbt::parse_psbt_any(&patched, Some(&mut arena), Some(&mut recs))
         .expect("the patched Sparrow fixture parses");
+    // The style regression is about output expansion and fee warnings, not the
+    // dual-UTXO consistency rule. Keep the raised witness declaration as the
+    // sole evidence so the fixture does not intentionally conflict with the
+    // checked-in full transaction's original amount.
+    psbt.remove_input_kv(0, &[0x00])
+        .expect("drop the full transaction for the witness-only style fixture");
     let mut unsigned_tx = psbt.unsigned_tx.clone();
     for _ in 0..3 {
         unsigned_tx
@@ -366,11 +373,11 @@ fn foreign_outputs_sparrow(values: &[u64]) -> Vec<u8> {
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
-fn bitcoin_unified_foreign_total_exceeds_u64_exactly() {
-    let payload = foreign_outputs_sparrow(&[u64::MAX, 1]);
+fn bitcoin_unified_refuses_output_above_max_money() {
+    let payload = foreign_outputs_sparrow(&[MAX_MONEY_SATS + 1, 1]);
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
-    let unified = review::build_btc_with_style(
+    let error = review::build_btc_with_style(
         &payload,
         Network::BitcoinTestnet,
         Some(&SPARROW_MFP),
@@ -378,43 +385,18 @@ fn bitcoin_unified_foreign_total_exceeds_u64_exactly() {
         &mut recs,
         ReviewStyle::Unified,
     )
-    .expect("the exact-total Unified BTC review builds");
-    let rendered = lines(&unified);
-    assert_no_details_pointers(&rendered);
+    .err()
+    .expect("an output above MAX_MONEY_SATS must be refused before rendering");
     assert_eq!(
-        rendered
-            .iter()
-            .find(|line| line.starts_with("SEND "))
-            .copied(),
-        Some("SEND 18446744073709551616 SATS"),
-        "Unified must print the exact u128 sum, not the saturated u64: {rendered:?}"
-    );
-
-    let mut legacy_arena = [0u8; ARENA];
-    let mut legacy_recs = [KvRec::EMPTY; RECS];
-    let legacy = review::build_btc(
-        &payload,
-        Network::BitcoinTestnet,
-        Some(&SPARROW_MFP),
-        &mut legacy_arena,
-        &mut legacy_recs,
-    )
-    .expect("Legacy still renders the same real PSBT");
-    assert_eq!(
-        lines(&legacy)
-            .iter()
-            .filter(|line| line.starts_with("SEND "))
-            .copied()
-            .collect::<Vec<_>>(),
-        ["SEND 18446744073709551615 SATS", "SEND 1 SATS"],
-        "Legacy must keep its per-output detail bytes unchanged"
+        error.kind,
+        shlosilo::error::ShlosiloErrorKind::EncodingInvalidFormat
     );
 }
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
-fn bitcoin_unified_two_max_foreign_outputs_keep_exact_total() {
-    let payload = foreign_outputs_sparrow(&[u64::MAX, u64::MAX]);
+fn bitcoin_unified_two_max_money_outputs_keep_exact_total() {
+    let payload = foreign_outputs_sparrow(&[MAX_MONEY_SATS, MAX_MONEY_SATS]);
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let unified = review::build_btc_with_style(
@@ -425,7 +407,7 @@ fn bitcoin_unified_two_max_foreign_outputs_keep_exact_total() {
         &mut recs,
         ReviewStyle::Unified,
     )
-    .expect("the two-max Unified BTC review builds");
+    .expect("two MAX_MONEY_SATS outputs remain valid monetary values");
     let rendered = lines(&unified);
     assert_no_details_pointers(&rendered);
     assert_eq!(
@@ -433,8 +415,8 @@ fn bitcoin_unified_two_max_foreign_outputs_keep_exact_total() {
             .iter()
             .find(|line| line.starts_with("SEND "))
             .copied(),
-        Some("SEND 36893488147419103230 SATS"),
-        "two u64::MAX outputs fit in u128 and must not be treated as overflow"
+        Some("SEND 4200000000000000 SATS"),
+        "two maximum monetary values must sum exactly: {rendered:?}"
     );
 
     let mut legacy_arena = [0u8; ARENA];
@@ -446,7 +428,7 @@ fn bitcoin_unified_two_max_foreign_outputs_keep_exact_total() {
         &mut legacy_arena,
         &mut legacy_recs,
     )
-    .expect("Legacy still renders two u64::MAX foreign outputs");
+    .expect("Legacy still renders two MAX_MONEY_SATS foreign outputs");
 }
 
 #[cfg(feature = "alloc-fallback")]
@@ -491,7 +473,7 @@ fn bitcoin_unified_change_only_summary_has_no_details_pointer() {
         [
             "BITCOIN",
             "IN 1 / OUT 1",
-            "FEE >= 1070 SATS",
+            "FEE 1070 SATS",
             "CHANGE 650087 SATS",
         ],
         "the change-only summary must retain its header and facts: {rendered:?}"
@@ -746,7 +728,7 @@ fn legacy_build_with_style_matches_the_wrapper() {
         lines(&expected),
         [
             "IN 1 / OUT 2",
-            "FEE >= 70 SATS",
+            "FEE 70 SATS",
             "FEE RATE ~0.50 SAT/VB",
             "LOCKTIME 319336 HEIGHT",
             "REPLACEABLE YES",
@@ -759,7 +741,7 @@ fn legacy_build_with_style_matches_the_wrapper() {
     );
     assert_eq!(
         expected.flags, BASELINE_LEGACY_FLAGS,
-        "Legacy BTC flags must match the independent clean-worktree baseline"
+        "Legacy BTC flags must retain RBF only for matching dual UTXO evidence"
     );
     assert_eq!(expected.break_mask(), 0, "Legacy BTC glue mask changed");
 

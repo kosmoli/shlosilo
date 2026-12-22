@@ -288,8 +288,10 @@ fn fallback_eth_network(fallback: Network) -> Network {
 ///
 /// Both [`preflight`] and [`review_and_classify`] call this helper, so the
 /// algorithm ID and entropy requirement cannot drift between the two faces.
+#[allow(clippy::too_many_arguments)] // type tag selects the BTC UTXO dialect policy
 fn classify_template<'a>(
     template: &tx_normalize::TxTemplate<'_>,
+    type_tag: UrTypeTag,
     tail: TailView,
     fallback_network: Network,
     identity_tail: Option<u8>,
@@ -323,6 +325,8 @@ fn classify_template<'a>(
                 _ => template.payload,
             };
             let psbt = psbt_mod::parse_psbt_any(psbt_bytes, psbt_arena, psbt_recs)?;
+            let policy = crate::business::review::btc_utxo_policy(type_tag);
+            crate::business::review::validate_btc_utxo_policy_and_amounts(&psbt, policy)?;
             let network = crate::business::review::infer_network(&psbt).unwrap_or_else(|| {
                 if fallback_network.chain_kind() == crate::types::chain_kind::ChainKind::Btc {
                     fallback_network
@@ -431,6 +435,7 @@ pub fn preflight<'a>(
         .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
     let classification = classify_template(
         &template,
+        reviewed.type_tag(),
         reviewed.tail(),
         network,
         Some(reviewed.identity().tail_view),
@@ -481,6 +486,7 @@ pub fn review_and_classify<'a>(
     let template = tx_normalize::to_template(context.type_tag, request)?;
     let classification = classify_template(
         &template,
+        context.type_tag,
         context.tail,
         context.network,
         None,
@@ -2624,6 +2630,16 @@ fn sign_btc<'a>(
 
     let mut psbt = psbt_mod::parse_psbt_any(psbt_bytes, arena, recs)?;
 
+    // Validate every amount and the dialect's UTXO policy before deriving the
+    // master fingerprint or any input key. `finalize` is the legacy `psbt`
+    // dialect discriminator already carried by this entry.
+    let policy = if finalize {
+        crate::business::review::UtxoPolicy::RequireNonWitness
+    } else {
+        crate::business::review::UtxoPolicy::Compatible
+    };
+    crate::business::review::validate_btc_utxo_policy_and_amounts(&psbt, policy)?;
+
     // P1-02: our master fingerprint (BIP-32 serialization field 5..9); the fingerprint
     // fingerprint mismatch = this PSBT is not from our wallet (wrong seed/wrong wallet); refuse to sign
     let local_fp = crate::derivation::bip32_secp256k1::master_fingerprint_from_seed(seed)?;
@@ -2743,8 +2759,10 @@ fn sign_btc<'a>(
         // (the prevout txid points to that script on-chain, indirectly anchoring the signed input to this key).
         // BIP-174: a non-witness input carries NON_WITNESS_UTXO (0x00) — the whole
         // previous transaction — because the legacy sighash needs the spent script
-        // and the txid binding. `get_utxo_any` reads 0x01 first and falls back to
-        // 0x00 with full txid/vout verification, so both wallet shapes work.
+        // and the txid binding. `get_utxo_any` now uses the shared four-state
+        // resolver: it parses both fields when present, binds the full transaction
+        // to this prevout, and requires exact amount/script agreement. There is no
+        // witness-field preference.
         let utxo = psbt.input_map_checked(idx).and_then(|m| {
             let prev_out = psbt.unsigned_tx.inputs[idx].prev_out.clone();
             psbt_mod::get_utxo_any(m, &prev_out)
@@ -2755,8 +2773,9 @@ fn sign_btc<'a>(
             // dedicated code: the wallet failed to fetch the previous transaction
             // (a failing upstream node is the observed cause), and guessing a
             // template on its behalf would be signing something we cannot describe.
-            // The review page shows `warn: prevout not supplied`, and the failure
-            // word table maps this code to "request input data missing".
+            // Review and signing both refuse with PrevoutMissing when no usable
+            // evidence is available; the failure word table maps this code to
+            // "request input data missing".
             return Err(err(ShlosiloErrorKind::PrevoutMissing));
         };
 
@@ -3245,6 +3264,107 @@ mod tests {
             None,
             output_buf,
         )
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn witness_only_sparrow_raw() -> Vec<u8> {
+        const PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
+        let mut arena = [0u8; 64 * 1024];
+        let mut recs = [crate::chain::btc::psbt::KvRec::EMPTY; 256];
+        let mut parsed =
+            crate::chain::btc::psbt::parse_psbt_any(PSBT, Some(&mut arena), Some(&mut recs))
+                .expect("raw Sparrow fixture parses");
+        parsed
+            .remove_input_kv(0, &[0x00])
+            .expect("raw Sparrow fixture carries NON_WITNESS_UTXO");
+        crate::chain::btc::psbt::serialize_psbt(&parsed)
+            .expect("raw witness-only Sparrow fixture serializes")
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn rewrite_raw_psbt<R>(
+        bytes: &[u8],
+        mutate: impl FnOnce(&mut crate::chain::btc::psbt::Psbt<'_>) -> Result<R>,
+    ) -> Vec<u8> {
+        let mut arena = [0u8; 64 * 1024];
+        let mut recs = [crate::chain::btc::psbt::KvRec::EMPTY; 256];
+        let mut parsed =
+            crate::chain::btc::psbt::parse_psbt_any(bytes, Some(&mut arena), Some(&mut recs))
+                .expect("raw fixture parses before mutation");
+        mutate(&mut parsed).expect("raw fixture mutation applies");
+        crate::chain::btc::psbt::serialize_psbt(&parsed).expect("mutated raw fixture serializes")
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn raw_psbt_with_input_amount(amount: u64) -> Vec<u8> {
+        rewrite_raw_psbt(&witness_only_sparrow_raw(), |parsed| {
+            let mut value = parsed
+                .input_map(0)
+                .get(&[0x01])
+                .expect("raw fixture carries WITNESS_UTXO")
+                .to_vec();
+            value[..8].copy_from_slice(&amount.to_le_bytes());
+            parsed.set_input_kv(0, &[0x01], &value)
+        })
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn raw_psbt_with_output_amount(amount: u64) -> Vec<u8> {
+        rewrite_raw_psbt(&witness_only_sparrow_raw(), |parsed| {
+            parsed.unsigned_tx.outputs[0].value = amount;
+            Ok(())
+        })
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn assert_raw_sign_refuses(
+        type_tag: UrTypeTag,
+        psbt_bytes: &[u8],
+        expected: ShlosiloErrorKind,
+    ) {
+        let seed = [0x5au8; 64];
+        let payload = crate::encoding::cbor::encode_bytes(psbt_bytes);
+        let mut output = alloc::vec![0xa5; psbt_bytes.len() + 4096];
+        let before = output.clone();
+        let error = sign_raw_for_test(
+            SignInput::Seed { seed: &seed },
+            type_tag,
+            &payload,
+            &mut output,
+        )
+        .expect_err("raw signer must refuse before writing an artifact");
+        assert_eq!(error.kind, expected);
+        assert_eq!(output, before, "raw refusal must leave output untouched");
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_strict_legacy_witness_only() {
+        assert_raw_sign_refuses(
+            UrTypeTag::Psbt,
+            &witness_only_sparrow_raw(),
+            ShlosiloErrorKind::PrevoutMissing,
+        );
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_compatible_input_above_max_money() {
+        assert_raw_sign_refuses(
+            UrTypeTag::CryptoPsbt,
+            &raw_psbt_with_input_amount(crate::chain::btc::summary::MAX_MONEY_SATS + 1),
+            ShlosiloErrorKind::EncodingInvalidFormat,
+        );
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_compatible_output_above_max_money() {
+        assert_raw_sign_refuses(
+            UrTypeTag::CryptoPsbt,
+            &raw_psbt_with_output_amount(crate::chain::btc::summary::MAX_MONEY_SATS + 1),
+            ShlosiloErrorKind::EncodingInvalidFormat,
+        );
     }
 
     #[cfg(feature = "chain-xmr")]

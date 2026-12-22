@@ -193,6 +193,15 @@ fn sparrow_mnemonic() -> Mnemonic {
 
 #[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
 fn synthetic_psbt(spent_scripts: &[Option<Vec<u8>>]) -> Vec<u8> {
+    synthetic_psbt_with_amounts(spent_scripts, 100_000, 90_000)
+}
+
+#[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
+fn synthetic_psbt_with_amounts(
+    spent_scripts: &[Option<Vec<u8>>],
+    input_amount: u64,
+    output_amount: u64,
+) -> Vec<u8> {
     use shlosilo::bt_vec;
     use shlosilo::chain::btc::p2wpkh::{OutPoint, Transaction, TxIn, TxOut};
     use shlosilo::chain::btc::psbt::{self, KeyValue};
@@ -217,7 +226,7 @@ fn synthetic_psbt(spent_scripts: &[Option<Vec<u8>>]) -> Vec<u8> {
         let mut map = Vec::new();
         if let Some(script) = script {
             let mut witness_utxo = Vec::new();
-            witness_utxo.extend_from_slice(&100_000u64.to_le_bytes());
+            witness_utxo.extend_from_slice(&input_amount.to_le_bytes());
             witness_utxo.push(script.len() as u8);
             witness_utxo.extend_from_slice(script);
             map.push(KeyValue {
@@ -233,7 +242,7 @@ fn synthetic_psbt(spent_scripts: &[Option<Vec<u8>>]) -> Vec<u8> {
         version: 2,
         inputs,
         outputs: bt_vec![TxOut {
-            value: 90_000,
+            value: output_amount,
             script_pubkey: output_script.into(),
         }],
         lock_time: 0,
@@ -322,10 +331,18 @@ fn preflight_synthetic(
     spent_scripts: &[Option<Vec<u8>>],
     algorithm_id: u16,
 ) -> Result<EntropyRequirement, shlosilo::error::ShlosiloError> {
-    let payload = synthetic_psbt(spent_scripts);
+    preflight_psbt(&synthetic_psbt(spent_scripts), b"crypto-psbt", algorithm_id)
+}
+
+#[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
+fn preflight_psbt(
+    payload: &[u8],
+    type_tag: &[u8],
+    algorithm_id: u16,
+) -> Result<EntropyRequirement, shlosilo::error::ShlosiloError> {
     let reviewed = review_btc_with_algorithm(
-        &payload,
-        b"crypto-psbt",
+        payload,
+        type_tag,
         algorithm_id,
         registry::TAIL_VIEW_NOT_APPLICABLE,
         TailView::CAKE,
@@ -367,6 +384,41 @@ fn btc_p2tr_first_missing_prevout_second_is_rejected() {
     let error = preflight_synthetic(&[Some(p2tr_script()), None], registry::ALGORITHM_ID_BIP340)
         .expect_err("full scan must reach the missing second prevout");
     assert_eq!(error.kind, ShlosiloErrorKind::PrevoutMissing);
+}
+
+#[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
+#[test]
+fn btc_strict_legacy_witness_only_is_rejected_by_preflight() {
+    let payload = synthetic_psbt(&[Some(p2wpkh_script())]);
+    let error = preflight_psbt(&payload, b"psbt", registry::ALGORITHM_ID_ECDSA)
+        .expect_err("strict legacy preflight must refuse witness-only evidence");
+    assert_eq!(error.kind, ShlosiloErrorKind::PrevoutMissing);
+}
+
+#[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
+#[test]
+fn btc_output_above_max_money_is_rejected_by_preflight() {
+    let payload = synthetic_psbt_with_amounts(
+        &[Some(p2wpkh_script())],
+        100_000,
+        shlosilo::chain::btc::summary::MAX_MONEY_SATS + 1,
+    );
+    let error = preflight_psbt(&payload, b"crypto-psbt", registry::ALGORITHM_ID_ECDSA)
+        .expect_err("preflight must refuse an output above MAX_MONEY_SATS");
+    assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+}
+
+#[cfg(all(feature = "chain-btc", feature = "alloc-fallback"))]
+#[test]
+fn btc_input_above_max_money_is_rejected_by_preflight() {
+    let payload = synthetic_psbt_with_amounts(
+        &[Some(p2wpkh_script())],
+        shlosilo::chain::btc::summary::MAX_MONEY_SATS + 1,
+        90_000,
+    );
+    let error = preflight_psbt(&payload, b"crypto-psbt", registry::ALGORITHM_ID_ECDSA)
+        .expect_err("preflight must refuse an input above MAX_MONEY_SATS");
+    assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
 }
 
 #[cfg(feature = "chain-eth")]

@@ -30,6 +30,7 @@ const FINAL_SCRIPTWITNESS: u8 = 0x08;
 const PARTIAL_SIG: u8 = 0x02;
 use shlosilo::encoding::cbor;
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
 #[allow(dead_code)]
@@ -135,29 +136,24 @@ fn the_crypto_psbt_dialect_stays_partial() {
         .any(|kv| kv.key.first() == Some(&PARTIAL_SIG)));
 }
 
-/// A taproot keypath spend finalizes to a one-item witness: the Schnorr
-/// signature and no pubkey (the key is recoverable from the signature).
+/// The legacy dialect now requires full-transaction evidence. This real
+/// witness-only taproot fixture must be refused before any signature is made.
 #[test]
-fn the_psbt_dialect_finalizes_a_taproot_input() {
-    let out = signed(PSBT_P2TR, UrTypeTag::Psbt);
-    let parsed = psbt::parse_psbt(&out).expect("re-parse");
-    assert_eq!(parsed.unsigned_tx.inputs.len(), 2, "2-in fixture");
-    for i in 0..2 {
-        let w = final_witness(&parsed, i).expect("every taproot input must be finalized");
-        assert_eq!(w[0], 0x01, "one witness item, got {w:02x?}");
-        let len = w[1] as usize;
-        assert!(len == 64 || len == 65, "Schnorr sig, got {len}");
-        assert_eq!(w.len(), 2 + len);
-        // BIP-341: SIGHASH_DEFAULT is expressed by OMITTING the byte, never by a
-        // trailing 0x00 - a 65-byte signature ending in 0x00 is invalid.
-        if len == 65 {
-            assert_ne!(
-                w[2 + 64],
-                0x00,
-                "65-byte sig must not end with SIGHASH_DEFAULT"
-            );
-        }
-    }
+fn the_psbt_dialect_refuses_witness_only_taproot_input() {
+    let payload = cbor::encode_bytes(PSBT_P2TR);
+    let mut out = vec![0u8; PSBT_P2TR.len() + 4096];
+    let error = capability_sign::sign(
+        SignInput::Mnemonic {
+            mnemonic: mnemonic(),
+            passphrase: b"",
+        },
+        UrTypeTag::Psbt,
+        &payload,
+        &[0u8; 32],
+        &mut out,
+    )
+    .expect_err("strict legacy signing must refuse witness-only evidence");
+    assert_eq!(error.kind, ShlosiloErrorKind::PrevoutMissing);
 }
 
 /// Completeness is per script type, not "any final field present".

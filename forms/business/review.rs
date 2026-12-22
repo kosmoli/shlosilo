@@ -95,7 +95,8 @@ pub const REVIEW_OUTPUTS_MAX: usize = 4;
 /// Risk flags — every one of them must be rendered as a fixed word by the
 /// platform layer; none of them may be silently dropped.
 pub mod flag {
-    /// At least one input carries no UTXO we can price → fee is a lower bound.
+    /// Legacy reserved risk bit. It is not emitted: missing UTXO evidence now
+    /// hard-fails with `PrevoutMissing`.
     pub const FEE_UNKNOWN: u16 = 1 << 0;
     /// Fee above the "clearly too much" threshold (see `HIGH_FEE_SATS`).
     pub const HIGH_FEE: u16 = 1 << 1;
@@ -600,22 +601,33 @@ pub fn build_request_with_style(
 ) -> Result<ReviewView> {
     #[cfg(feature = "chain-btc")]
     if matches!(type_tag, UrTypeTag::CryptoPsbt | UrTypeTag::Psbt) {
+        let policy = btc_utxo_policy(type_tag);
         let seed: Option<&[u8; 64]> = match &keys {
             ReviewKeys::Seed(seed) => Some(seed),
             ReviewKeys::Session(session) => Some(session.seed().expose()),
             ReviewKeys::None => None,
         };
-        if let Some(seed) = seed {
-            return build_btc_keyed_with_style(
+        return match seed {
+            Some(seed) => build_btc_keyed_with_style(
                 payload,
                 network,
                 seed,
                 master_fingerprint,
                 style,
+                policy,
                 ws.arena,
                 ws.recs,
-            );
-        }
+            ),
+            None => build_btc_with_policy(
+                payload,
+                network,
+                master_fingerprint.as_ref(),
+                style,
+                policy,
+                ws.arena,
+                ws.recs,
+            ),
+        };
     }
 
     #[cfg(feature = "chain-xmr")]
@@ -660,7 +672,9 @@ pub fn build_request_with_style(
 
 /// Build the review view for a decoded sign request.
 ///
-/// This is the Legacy wrapper around [`build_with_style`].
+/// This is the Legacy wrapper around [`build_with_style`]. BTC follows the
+/// dialect policy selected by `type_tag`; use [`build_btc`] for the tagless
+/// compatible default.
 ///
 /// `master_fingerprint` (optional) is used to mark outputs that come back to
 /// this wallet (change). Without it every output renders as a payment.
@@ -695,6 +709,9 @@ pub fn build(
 
 /// Build the review view for a decoded sign request with an explicit style.
 ///
+/// BTC selects the UTXO policy from the type tag: `crypto-psbt` is compatible,
+/// while legacy `psbt` requires non-witness evidence. Use [`build_btc`] or
+/// [`build_btc_with_style`] when the historical compatible default is required.
 /// `style` selects the BTC and ETH presentations here. XMR needs key material
 /// and is styled by [`build_request_with_style`] instead.
 ///
@@ -725,9 +742,15 @@ pub fn build_with_style(
     let _ = style;
     match type_tag {
         #[cfg(feature = "chain-btc")]
-        UrTypeTag::CryptoPsbt | UrTypeTag::Psbt => {
-            build_btc_with_style(payload, network, master_fingerprint, arena, recs, style)
-        }
+        UrTypeTag::CryptoPsbt | UrTypeTag::Psbt => build_btc_with_policy(
+            payload,
+            network,
+            master_fingerprint,
+            style,
+            btc_utxo_policy(type_tag),
+            arena,
+            recs,
+        ),
         // EIP-712 re-parses the request into the same zero-heap container the sign path
         // uses, so what the page can show and what the signer can sign are decided by one
         // container.
@@ -772,6 +795,9 @@ pub fn build_btc(
 }
 
 /// Build a PSBT review with an explicit presentation style.
+///
+/// This tagless low-level wrapper keeps the historical compatible UTXO default;
+/// tagged review entries select the dialect policy.
 #[cfg(feature = "chain-btc")]
 #[allow(clippy::too_many_arguments)] // style extends the existing five-argument BTC face
 pub fn build_btc_with_style(
@@ -782,12 +808,35 @@ pub fn build_btc_with_style(
     recs: &mut [KvRec],
     style: ReviewStyle,
 ) -> Result<ReviewView> {
+    build_btc_with_policy(
+        payload,
+        network,
+        master_fingerprint,
+        style,
+        UtxoPolicy::Compatible,
+        arena,
+        recs,
+    )
+}
+
+#[cfg(feature = "chain-btc")]
+#[allow(clippy::too_many_arguments)]
+fn build_btc_with_policy(
+    payload: &[u8],
+    network: Network,
+    master_fingerprint: Option<&[u8; 4]>,
+    style: ReviewStyle,
+    policy: UtxoPolicy,
+    arena: &mut [u8],
+    recs: &mut [KvRec],
+) -> Result<ReviewView> {
     use crate::encoding::cbor;
     let psbt_bytes: &[u8] = match cbor::decode(payload) {
         Ok(cbor::Cbor::Bytes(b)) => b,
         _ => payload,
     };
     let psbt = psbt::parse_psbt_any(psbt_bytes, Some(arena), Some(recs))?;
+    validate_btc_utxo_policy_and_amounts(&psbt, policy)?;
     // The PSBT is authoritative about its own network: the derivation coin type
     // (BIP-44 second component, 1 = testnet/signet) decides the address prefix,
     // so a signet wallet's recipients never render as `bc1…`. With no derivation,
@@ -800,7 +849,7 @@ pub fn build_btc_with_style(
             Network::BitcoinMainnet
         }
     });
-    let facts = collect_btc_facts(&psbt, network, master_fingerprint)?;
+    let facts = collect_btc_facts_impl(&psbt, network, master_fingerprint, None, policy)?;
     match style {
         ReviewStyle::Legacy => render_btc_legacy(&facts),
         ReviewStyle::Unified => render_btc_unified(&facts),
@@ -811,12 +860,13 @@ pub fn build_btc_with_style(
 /// seed-derived public key plus exact scriptPubKey reconstruction.
 #[cfg(feature = "chain-btc")]
 #[allow(clippy::too_many_arguments)] // keyed proof extends the existing BTC review face
-pub(crate) fn build_btc_keyed_with_style(
+fn build_btc_keyed_with_style(
     payload: &[u8],
     network: Network,
     seed: &[u8; 64],
     supplied_fingerprint: Option<[u8; 4]>,
     style: ReviewStyle,
+    policy: UtxoPolicy,
     arena: &mut [u8],
     recs: &mut [KvRec],
 ) -> Result<ReviewView> {
@@ -826,6 +876,7 @@ pub(crate) fn build_btc_keyed_with_style(
         _ => payload,
     };
     let psbt = psbt::parse_psbt_any(psbt_bytes, Some(arena), Some(recs))?;
+    validate_btc_utxo_policy_and_amounts(&psbt, policy)?;
     let network = infer_network(&psbt).unwrap_or_else(|| {
         if network.chain_kind() == crate::types::chain_kind::ChainKind::Btc {
             network
@@ -840,10 +891,25 @@ pub(crate) fn build_btc_keyed_with_style(
             return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
         }
     }
-    let facts = collect_btc_facts_keyed(&psbt, network, seed, master_fingerprint)?;
+    let facts = collect_btc_facts_keyed(&psbt, network, seed, master_fingerprint, policy)?;
     match style {
         ReviewStyle::Legacy => render_btc_legacy(&facts),
         ReviewStyle::Unified => render_btc_unified(&facts),
+    }
+}
+
+#[cfg(feature = "chain-btc")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UtxoPolicy {
+    Compatible,
+    RequireNonWitness,
+}
+
+#[cfg(feature = "chain-btc")]
+pub(crate) fn btc_utxo_policy(type_tag: UrTypeTag) -> UtxoPolicy {
+    match type_tag {
+        UrTypeTag::Psbt => UtxoPolicy::RequireNonWitness,
+        _ => UtxoPolicy::Compatible,
     }
 }
 
@@ -860,7 +926,6 @@ enum BtcFee {
     Verified(u64),
     LowerBound(u64),
     OutputsExceedInputs,
-    Unknown,
 }
 
 #[cfg(feature = "chain-btc")]
@@ -912,12 +977,67 @@ struct BtcReviewFacts {
 }
 
 #[cfg(feature = "chain-btc")]
+fn resolve_review_utxo(
+    input_map: psbt::KvMap<'_>,
+    prev_out: &crate::chain::btc::p2wpkh::OutPoint,
+    policy: UtxoPolicy,
+) -> Result<(u64, psbt::UtxoEvidence)> {
+    let (evidence, utxo) = psbt::resolve_utxo(input_map, prev_out);
+    match evidence {
+        psbt::UtxoEvidence::Conflict => {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))
+        }
+        psbt::UtxoEvidence::Missing => {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::PrevoutMissing))
+        }
+        psbt::UtxoEvidence::DeclaredWitness if policy == UtxoPolicy::RequireNonWitness => {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::PrevoutMissing))
+        }
+        psbt::UtxoEvidence::VerifiedNonWitness | psbt::UtxoEvidence::DeclaredWitness => {}
+    }
+    let (amount, _script) =
+        utxo.ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::PrevoutMissing))?;
+    if amount > psbt::MAX_MONEY_SATS {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+    Ok((amount, evidence))
+}
+
+/// Validate every input/output before review classification or key derivation.
+#[cfg(feature = "chain-btc")]
+pub(crate) fn validate_btc_utxo_policy_and_amounts(
+    psbt: &Psbt<'_>,
+    policy: UtxoPolicy,
+) -> Result<()> {
+    for idx in 0..psbt.unsigned_tx.inputs.len() {
+        let map = psbt
+            .input_map_checked(idx)
+            .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        let prev_out = psbt.unsigned_tx.inputs[idx].prev_out.clone();
+        resolve_review_utxo(map, &prev_out, policy)?;
+    }
+    for out in psbt.unsigned_tx.outputs.iter() {
+        if out.value > psbt::MAX_MONEY_SATS {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "chain-btc")]
+#[cfg(test)]
 fn collect_btc_facts(
     psbt: &Psbt<'_>,
     network: Network,
     master_fingerprint: Option<&[u8; 4]>,
 ) -> Result<BtcReviewFacts> {
-    collect_btc_facts_impl(psbt, network, master_fingerprint, None)
+    collect_btc_facts_impl(
+        psbt,
+        network,
+        master_fingerprint,
+        None,
+        UtxoPolicy::Compatible,
+    )
 }
 
 #[cfg(feature = "chain-btc")]
@@ -926,6 +1046,7 @@ fn collect_btc_facts_keyed(
     network: Network,
     seed: &[u8; 64],
     master_fingerprint: [u8; 4],
+    policy: UtxoPolicy,
 ) -> Result<BtcReviewFacts> {
     collect_btc_facts_impl(
         psbt,
@@ -935,6 +1056,7 @@ fn collect_btc_facts_keyed(
             seed,
             master_fingerprint,
         }),
+        policy,
     )
 }
 
@@ -944,13 +1066,20 @@ fn collect_btc_facts_impl(
     network: Network,
     master_fingerprint: Option<&[u8; 4]>,
     ownership_proof: Option<BtcOwnershipProof<'_>>,
+    policy: UtxoPolicy,
 ) -> Result<BtcReviewFacts> {
     let in_count = psbt.unsigned_tx.inputs.len();
     let out_count = psbt.unsigned_tx.outputs.len();
     let mut flags = 0u16;
 
     // Inputs: total value, declared-amount tracking, RBF and sighash safety.
-    let mut total_in: Option<u64> = Some(0);
+    // Each input is bounded by MAX_MONEY_SATS and the vector by BT_TX_INPUTS_MAX,
+    // so the maximum possible sum fits u64 under every current profile. Keep the
+    // runtime checked refusal as defense in depth for future cap changes.
+    const _: () = assert!(
+        psbt::MAX_MONEY_SATS <= u64::MAX / crate::chain::btc::p2wpkh::BT_TX_INPUTS_MAX as u64
+    );
+    let mut total_in = 0u64;
     let mut any_amount_declared = false;
     let mut rbf = false;
     for i in 0..in_count {
@@ -958,17 +1087,15 @@ fn collect_btc_facts_impl(
             .input_map_checked(i)
             .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
         let prev_out = psbt.unsigned_tx.inputs[i].prev_out.clone();
-        // Covers legacy NON_WITNESS_UTXO as well as witness UTXO inputs.
-        match psbt::get_utxo_any_bound(map, &prev_out) {
-            Some((amount, _spk, binding)) => {
-                if binding == psbt::AmountBinding::Declared {
-                    // Declared amounts can only understate the input total, so the fee is a lower bound.
-                    any_amount_declared = true;
-                }
-                total_in = total_in.and_then(|acc| acc.checked_add(amount));
-            }
-            None => return Err(ShlosiloError::new(ShlosiloErrorKind::PrevoutMissing)),
+        // One resolver decides both provenance and dual-field consistency.
+        let (amount, evidence) = resolve_review_utxo(map, &prev_out, policy)?;
+        if evidence == psbt::UtxoEvidence::DeclaredWitness {
+            // Declared amounts can only understate the input total, so the fee is a lower bound.
+            any_amount_declared = true;
         }
+        total_in = total_in
+            .checked_add(amount)
+            .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
         if psbt.unsigned_tx.inputs[i].sequence < 0xffff_fffe {
             rbf = true;
         }
@@ -1004,7 +1131,12 @@ fn collect_btc_facts_impl(
     let mut unclassified_count = 0usize;
     let mut totals_overflow = false;
     for (i, out) in psbt.unsigned_tx.outputs.iter().enumerate() {
-        total_out = total_out.saturating_add(out.value);
+        if out.value > psbt::MAX_MONEY_SATS {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
+        total_out = total_out
+            .checked_add(out.value)
+            .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
         let spk = crate::types::wire_bytes::wire_slice(&out.script_pubkey);
         let owner = match ownership_proof {
             Some(proof) => {
@@ -1095,24 +1227,23 @@ fn collect_btc_facts_impl(
         flags |= flag::MANY_OUTPUTS;
     }
 
-    let fee = match total_in {
-        Some(ti) if ti >= total_out => {
-            let fee = ti - total_out;
-            if any_amount_declared {
-                flags |= flag::FEE_UNVERIFIED;
-                BtcFee::LowerBound(fee)
-            } else {
-                BtcFee::Verified(fee)
-            }
+    let fee = if total_in >= total_out {
+        let fee = total_in - total_out;
+        if any_amount_declared {
+            flags |= flag::FEE_UNVERIFIED;
+            BtcFee::LowerBound(fee)
+        } else {
+            BtcFee::Verified(fee)
         }
-        Some(_) => {
-            flags |= flag::FEE_GT_AMOUNT;
-            BtcFee::OutputsExceedInputs
-        }
-        None => {
-            flags |= flag::FEE_UNKNOWN;
-            BtcFee::Unknown
-        }
+    } else if any_amount_declared {
+        // A witness declaration may understate the real input value. Zero is
+        // the only sound lower bound when the declared total is below outputs;
+        // do not claim that the transaction itself is overspent.
+        flags |= flag::FEE_UNVERIFIED;
+        BtcFee::LowerBound(0)
+    } else {
+        flags |= flag::FEE_GT_AMOUNT;
+        BtcFee::OutputsExceedInputs
     };
     if let BtcFee::Verified(fee) | BtcFee::LowerBound(fee) = fee {
         if fee > HIGH_FEE_SATS {
@@ -1128,7 +1259,7 @@ fn collect_btc_facts_impl(
             let vb = wu.div_ceil(4);
             (vb > 0).then(|| fee_rate_hundredths(fee, wu))
         }),
-        BtcFee::OutputsExceedInputs | BtcFee::Unknown => None,
+        BtcFee::OutputsExceedInputs => None,
     };
     // RBF is operational, not a security warning.
     if rbf {
@@ -1184,7 +1315,6 @@ fn push_btc_fee_line(view: &mut ReviewView, fee: BtcFee) -> Result<()> {
         BtcFee::Verified(amount) => view.push_fmt(format_args!("fee {} sats", amount)),
         BtcFee::LowerBound(amount) => view.push_fmt(format_args!("fee >= {} sats", amount)),
         BtcFee::OutputsExceedInputs => view.push_str("fee: outputs exceed inputs"),
-        BtcFee::Unknown => view.push_str("fee unknown (input value missing)"),
     }
 }
 
@@ -1338,18 +1468,20 @@ fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
 /// and the operator compares our line against theirs: `1.4` next to their `1.45`
 /// reads as a disagreement when it is only rounding.
 ///
-/// Integer arithmetic on purpose (no_std, no floats, deterministic): `fee * 100` is
-/// carried in weight units so the division rounds exactly once. Calibrated against
+/// Integer arithmetic on purpose (no_std, no floats, deterministic): `fee * 400` is
+/// carried in `u128` so the division rounds exactly once and the final conversion
+/// saturates at `u64::MAX`. Calibrated against
 /// real transactions on chain: (105 sat, 860 WU) -> 12 = 0.12? no: 100ths,
 /// (55 sat, 446 WU) -> 49 = 0.49 (chain 0.495), (218 sat, 664 WU) -> 131 = 1.31
 /// (chain 1.317), (225 sat, ~155 vB) -> 145 = 1.45 (operator's mainnet run).
 pub fn fee_rate_hundredths(fee: u64, wu: u32) -> u64 {
-    let wu = u64::from(wu);
+    let wu = u128::from(wu);
     if wu == 0 {
         return 0;
     }
     // fee / (wu/4) * 100 = fee * 400 / wu
-    (fee * 400 + wu / 2) / wu
+    let hundredths = (u128::from(fee) * 400 + wu / 2) / wu;
+    u64::try_from(hundredths).unwrap_or(u64::MAX)
 }
 
 /// Estimated transaction weight from the script types the PSBT discloses.
@@ -3352,6 +3484,25 @@ mod btc_total_overflow_pins {
     use super::*;
 
     const SPARROW_PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
+
+    #[test]
+    fn unified_prints_an_exact_u128_foreign_total_above_u64() {
+        let mut arena = [0u8; 16 * 1024];
+        let mut recs = [psbt::KvRec::EMPTY; 128];
+        let psbt = psbt::parse_psbt_any(SPARROW_PSBT, Some(&mut arena), Some(&mut recs))
+            .expect("the real Sparrow PSBT parses");
+        let mut facts = collect_btc_facts(&psbt, Network::BitcoinTestnet, None)
+            .expect("the real Sparrow facts collect");
+        facts.foreign = u128::from(u64::MAX) + 1;
+        facts.foreign_count = 2;
+
+        let view = render_btc_unified(&facts)
+            .expect("an exact u128 aggregate above u64 must remain renderable");
+        assert!(view
+            .lines()
+            .iter()
+            .any(|line| { line.as_str() == "SEND 18446744073709551616 SATS" }));
+    }
 
     #[test]
     fn unified_refuses_an_overflowed_foreign_total() {

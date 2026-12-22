@@ -63,6 +63,10 @@ use crate::types::SecretBytes;
 /// PSBT magic bytes: "psbt" + 0xff
 pub const PSBT_MAGIC: [u8; 5] = [0x70, 0x73, 0x62, 0x74, 0xff];
 
+/// Maximum Bitcoin monetary value in satoshis (21 million BTC).
+pub(crate) const MAX_MONEY_SATS: u64 = 2_100_000_000_000_000;
+const _: () = assert!(MAX_MONEY_SATS == crate::chain::btc::summary::MAX_MONEY_SATS);
+
 /// Global map types (BIP-174)
 pub mod global_type {
     pub const UNSIGNED_TX: u8 = 0x00;
@@ -2430,12 +2434,77 @@ pub fn get_witness_utxo<'a>(
     decode_witness_utxo(value).ok()
 }
 
-/// Get the spent output from WITNESS_UTXO (0x02, preferred) or NON_WITNESS_UTXO (0x01).
+/// The provenance and consistency of the spent-output evidence for one input.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UtxoEvidence {
+    /// A full NON_WITNESS_UTXO was parsed and bound to the input's outpoint.
+    VerifiedNonWitness,
+    /// Only a decodable WITNESS_UTXO declaration is available.
+    DeclaredWitness,
+    /// Both fields are present but malformed or disagree on amount/script.
+    Conflict,
+    /// No usable UTXO evidence is available.
+    Missing,
+}
+
+/// Resolve the spent output and classify the evidence behind it.
 ///
-/// Audit #5 open-01: the NON_WITNESS_UTXO path follows BIP-174 semantics — full tx
-/// parsing + txid binding + vout indexing, no longer blindly trusting a bare CTxOut as fallback.
-/// (The non-standard CTxOut-in-0x01 form from the keystone fixture is no longer supported; affected tests
-///   now use the standard WITNESS_UTXO form.)
+/// When both UTXO fields are present, both are parsed and the full transaction
+/// is bound to `prev_out`; the amount and script must then match exactly. A
+/// malformed or disagreeing pair is a conflict, never a reason to prefer the
+/// witness declaration. The resolver is allocation-free and is shared by
+/// review and signing so the two boundaries cannot drift.
+pub(crate) fn resolve_utxo<'a>(
+    input_map: KvMap<'a>,
+    prev_out: &OutPoint,
+) -> (
+    UtxoEvidence,
+    Option<(u64, crate::types::wire_bytes::WireBytes<'a>)>,
+) {
+    let full_tx = input_map.get(&[input_type::NON_WITNESS_UTXO]);
+    let witness_utxo = input_map.get(&[input_type::WITNESS_UTXO]);
+    match (full_tx, witness_utxo) {
+        (Some(full_tx), Some(witness_utxo)) => {
+            let (Some((full_amount, full_script)), Ok((witness_amount, witness_script))) = (
+                non_witness_utxo_out(full_tx, prev_out),
+                decode_witness_utxo(witness_utxo),
+            ) else {
+                return (UtxoEvidence::Conflict, None);
+            };
+            if full_amount == witness_amount
+                && full_script == crate::types::wire_bytes::wire_slice(&witness_script)
+            {
+                (
+                    UtxoEvidence::VerifiedNonWitness,
+                    Some((
+                        full_amount,
+                        crate::types::wire_bytes::wire_from(full_script),
+                    )),
+                )
+            } else {
+                (UtxoEvidence::Conflict, None)
+            }
+        }
+        (Some(full_tx), None) => match non_witness_utxo_out(full_tx, prev_out) {
+            Some((amount, script)) => (
+                UtxoEvidence::VerifiedNonWitness,
+                Some((amount, crate::types::wire_bytes::wire_from(script))),
+            ),
+            None => (UtxoEvidence::Missing, None),
+        },
+        (None, Some(witness_utxo)) => match decode_witness_utxo(witness_utxo) {
+            Ok((amount, script)) => (UtxoEvidence::DeclaredWitness, Some((amount, script))),
+            Err(_) => (UtxoEvidence::Missing, None),
+        },
+        (None, None) => (UtxoEvidence::Missing, None),
+    }
+}
+
+/// Classify the spent-output evidence for one input without allocating.
+pub fn utxo_evidence(input_map: KvMap<'_>, prev_out: &OutPoint) -> UtxoEvidence {
+    resolve_utxo(input_map, prev_out).0
+}
+
 /// Where the signer got an input's amount from, and whether anything ties that amount to the
 /// outpoint it is supposed to describe.
 ///
@@ -2457,20 +2526,13 @@ pub fn get_utxo_any_bound<'a>(
     input_map: KvMap<'a>,
     prev_out: &OutPoint,
 ) -> Option<(u64, crate::types::wire_bytes::WireBytes<'a>, AmountBinding)> {
-    // Preferred: WITNESS_UTXO (standard path, CTxOut stored directly) — and unverifiable by nature.
-    if let Some((value, script)) = get_witness_utxo(input_map) {
-        return Some((value, script, AmountBinding::Declared));
-    }
-    // NON_WITNESS_UTXO: full-tx walker + txid binding + vout indexing. This is the shape a compliant
-    // wallet sends for a legacy input (BIP-174 forbids reading the amount anywhere else for a
-    // non-witness input), so the device face needs it too — the walker is zero-heap.
-    let full_tx = input_map.get(&[input_type::NON_WITNESS_UTXO])?;
-    let (value, script) = non_witness_utxo_out(full_tx, prev_out)?;
-    Some((
-        value,
-        crate::types::wire_bytes::wire_from(script),
-        AmountBinding::Verified,
-    ))
+    let (evidence, utxo) = resolve_utxo(input_map, prev_out);
+    let binding = match evidence {
+        UtxoEvidence::VerifiedNonWitness => AmountBinding::Verified,
+        UtxoEvidence::DeclaredWitness => AmountBinding::Declared,
+        UtxoEvidence::Conflict | UtxoEvidence::Missing => return None,
+    };
+    utxo.map(|(amount, script)| (amount, script, binding))
 }
 
 pub fn get_utxo_any<'a>(

@@ -91,15 +91,15 @@ fn btc_psbt_review_summarizes_real_sparrow_fixture() {
     // Fixture oracle (comment in tests/p63_btc_psbt.rs): 1 input of 651157 sat,
     // outputs 1000 + 650087 sat -> fee 70 sat
     //
-    // BTC-1 follow-up (external audit 2026-11-19): this input's amount comes from WITNESS_UTXO,
-    // which BIP-174 makes the coordinator's declaration - nothing binds it to the outpoint, so the
-    // true input total can only be LARGER and the fee can only be higher. The line says so (`>=`)
-    // and the risk bit records it, instead of printing an exact-looking number.
-    assert_eq!(l[1], "FEE >= 70 SATS", "lines = {l:?}");
-    assert_ne!(
+    // BTC-1 follow-up (external audit 2026-11-19): this fixture carries BOTH
+    // NON_WITNESS_UTXO and WITNESS_UTXO. The full transaction binds to the
+    // outpoint and both fields agree on amount/script, so the fee is verified
+    // and must not be marked unverified.
+    assert_eq!(l[1], "FEE 70 SATS", "lines = {l:?}");
+    assert_eq!(
         view.flags & review::flag::FEE_UNVERIFIED,
         0,
-        "a fee built from declared amounts must set FEE_UNVERIFIED"
+        "matching full and witness evidence must produce an exact fee"
     );
     // Layout constraints from the first on-device run (2026-11-05): every line must
     // be self-explanatory -- amounts carry units, the whole view fits on one page, and
