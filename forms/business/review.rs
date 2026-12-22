@@ -25,8 +25,8 @@
 //! shown on purpose: the destination is exactly what the operator must verify,
 //! and it is safe to show *because* it is canonically re-encoded (charset and
 //! length constrained by base58check / bech32 / hex rules), not because the
-//! payload said so. Anything that cannot be canonically rendered degrades to
-//! the fixed words `UNKNOWN SCRIPT` / `ADDRESS UNAVAILABLE`.
+//! payload said so. Anything that cannot be canonically rendered is refused by
+//! the shared BTC request gate before a review view is built.
 //!
 //! ## Scope
 //!
@@ -88,9 +88,11 @@ pub const REVIEW_LINES_MAX: usize = crate::limits::REVIEW_LINES_MAX;
 /// that read like separate entries. A buffer smaller than one semantic line cannot keep a
 /// semantic line one line.
 pub const REVIEW_LINE_MAX: usize = 104;
-/// Maximum outputs itemized in Unified details; Legacy renders only the first
-/// two. Totals still aggregate every output, and larger transactions warn.
-pub const REVIEW_OUTPUTS_MAX: usize = 4;
+/// Maximum BTC outputs accepted and itemized by every review style. Both
+/// Legacy and Unified render all accepted outputs. Requests above this cap are
+/// refused with `BufferTooSmall` before rendering; P0 has no pagination and
+/// totals never silently omit outputs.
+pub const REVIEW_OUTPUTS_MAX: usize = 2;
 
 /// Risk flags — every one of them must be rendered as a fixed word by the
 /// platform layer; none of them may be silently dropped.
@@ -104,11 +106,14 @@ pub mod flag {
     pub const FEE_GT_AMOUNT: u16 = 1 << 2;
     /// RBF-signalling input (nSequence < 0xfffffffe).
     pub const RBF: u16 = 1 << 3;
-    /// An output script we cannot render as an address.
+    /// Legacy reserved risk bit. It is not emitted: unsupported output scripts
+    /// now hard-fail with `EncodingInvalidFormat`.
     pub const UNKNOWN_SCRIPT: u16 = 1 << 5;
-    /// A sighash other than ALL / DEFAULT (NONE, SINGLE, ANYONECANPAY).
+    /// Legacy reserved risk bit. It is not emitted: unsupported input sighash
+    /// declarations now hard-fail with `EncodingInvalidFormat`.
     pub const SIGHASH_UNSAFE: u16 = 1 << 6;
-    /// More outputs than we can itemize.
+    /// Legacy reserved risk bit. It is not emitted: more than
+    /// `REVIEW_OUTPUTS_MAX` outputs now hard-fail with `BufferTooSmall`.
     pub const MANY_OUTPUTS: u16 = 1 << 7;
     /// EVM: the destination is a contract (calldata present) we cannot decode.
     pub const UNKNOWN_CALLDATA: u16 = 1 << 8;
@@ -123,9 +128,8 @@ pub const HIGH_FEE_SATS: u64 = 1_000_000;
 /// Presentation style selected by a carrier for the sign-request review.
 ///
 /// The existing entry points remain Legacy wrappers. Unified selects the
-/// summary-first chain presentation without changing parsed values. It may
-/// surface additional summary-only risk flags, such as an unknown script
-/// shown in the summary. Continuation is owned by the carrier's paginator.
+/// summary-first chain presentation without changing parsed values. Continuation
+/// is owned by the carrier's paginator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewStyle {
     Legacy,
@@ -836,7 +840,7 @@ fn build_btc_with_policy(
         _ => payload,
     };
     let psbt = psbt::parse_psbt_any(psbt_bytes, Some(arena), Some(recs))?;
-    validate_btc_utxo_policy_and_amounts(&psbt, policy)?;
+    validate_btc_request(&psbt, policy)?;
     // The PSBT is authoritative about its own network: the derivation coin type
     // (BIP-44 second component, 1 = testnet/signet) decides the address prefix,
     // so a signet wallet's recipients never render as `bc1…`. With no derivation,
@@ -876,7 +880,7 @@ fn build_btc_keyed_with_style(
         _ => payload,
     };
     let psbt = psbt::parse_psbt_any(psbt_bytes, Some(arena), Some(recs))?;
-    validate_btc_utxo_policy_and_amounts(&psbt, policy)?;
+    validate_btc_request(&psbt, policy)?;
     let network = infer_network(&psbt).unwrap_or_else(|| {
         if network.chain_kind() == crate::types::chain_kind::ChainKind::Btc {
             network
@@ -944,11 +948,10 @@ struct BtcOutputFact {
     address: heapless::String<REVIEW_LINE_MAX>,
 }
 
-/// Legacy's detail budget is expressed in lines: two outputs consume four
-/// rows. The shared vector retains four outputs for Unified; Legacy renders
-/// only this prefix.
+/// Limit per-output detail rows to the same global cap enforced before fact
+/// collection, so every accepted output is itemized by both Legacy and Unified.
 #[cfg(feature = "chain-btc")]
-const BTC_DETAIL_OUTPUTS_MAX: usize = REVIEW_OUTPUTS_MAX / 2;
+const BTC_DETAIL_OUTPUTS_MAX: usize = REVIEW_OUTPUTS_MAX;
 
 /// One semantic fact set for both BTC presentations. Parsing, ownership,
 /// address rendering, fee/risk calculation and metadata live here exactly once;
@@ -964,8 +967,6 @@ struct BtcReviewFacts {
     locktime: Option<BtcLocktime>,
     outputs: heapless::Vec<BtcOutputFact, REVIEW_OUTPUTS_MAX>,
     first_foreign: heapless::String<REVIEW_LINE_MAX>,
-    first_foreign_unknown: bool,
-    details_unknown: bool,
     foreign: u128,
     foreign_count: usize,
     change: u128,
@@ -977,11 +978,15 @@ struct BtcReviewFacts {
 }
 
 #[cfg(feature = "chain-btc")]
-fn resolve_review_utxo(
-    input_map: psbt::KvMap<'_>,
+fn resolve_review_utxo<'a>(
+    input_map: psbt::KvMap<'a>,
     prev_out: &crate::chain::btc::p2wpkh::OutPoint,
     policy: UtxoPolicy,
-) -> Result<(u64, psbt::UtxoEvidence)> {
+) -> Result<(
+    u64,
+    psbt::UtxoEvidence,
+    crate::types::wire_bytes::WireBytes<'a>,
+)> {
     let (evidence, utxo) = psbt::resolve_utxo(input_map, prev_out);
     match evidence {
         psbt::UtxoEvidence::Conflict => {
@@ -995,30 +1000,62 @@ fn resolve_review_utxo(
         }
         psbt::UtxoEvidence::VerifiedNonWitness | psbt::UtxoEvidence::DeclaredWitness => {}
     }
-    let (amount, _script) =
+    let (amount, script) =
         utxo.ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::PrevoutMissing))?;
     if amount > psbt::MAX_MONEY_SATS {
         return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
     }
-    Ok((amount, evidence))
+    Ok((amount, evidence, script))
 }
 
-/// Validate every input/output before review classification or key derivation.
+/// Shared fail-closed BTC request gate.
+///
+/// Every review, classification/preflight, and direct-signing entry calls this
+/// immediately after PSBT parsing, before network/account/key derivation and
+/// before any output write. UTXO evidence and amount policy remain exactly as
+/// Task 1B.2 defined them; the structural checks added here make unsupported
+/// requests impossible to render or sign.
 #[cfg(feature = "chain-btc")]
-pub(crate) fn validate_btc_utxo_policy_and_amounts(
-    psbt: &Psbt<'_>,
-    policy: UtxoPolicy,
-) -> Result<()> {
-    for idx in 0..psbt.unsigned_tx.inputs.len() {
-        let map = psbt
-            .input_map_checked(idx)
-            .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-        let prev_out = psbt.unsigned_tx.inputs[idx].prev_out.clone();
-        resolve_review_utxo(map, &prev_out, policy)?;
+pub(crate) fn validate_btc_request(psbt: &Psbt<'_>, policy: UtxoPolicy) -> Result<()> {
+    if psbt.unsigned_tx.inputs.is_empty() || psbt.unsigned_tx.outputs.is_empty() {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
     }
+    if psbt.unsigned_tx.outputs.len() > REVIEW_OUTPUTS_MAX {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
+    }
+
+    // Duplicate outpoints are ambiguous spend authority. Compare both txid and
+    // vout against every prior input without allocating a second collection.
+    for (index, input) in psbt.unsigned_tx.inputs.iter().enumerate() {
+        for prior in psbt.unsigned_tx.inputs[..index].iter() {
+            if prior.prev_out.txid == input.prev_out.txid
+                && prior.prev_out.vout == input.prev_out.vout
+            {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+            }
+        }
+    }
+
     for out in psbt.unsigned_tx.outputs.iter() {
+        let script = crate::types::wire_bytes::wire_slice(&out.script_pubkey);
+        btc_script::parse_shape(script)?;
         if out.value > psbt::MAX_MONEY_SATS {
             return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
+    }
+
+    for index in 0..psbt.unsigned_tx.inputs.len() {
+        let map = psbt
+            .input_map_checked(index)
+            .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        let prev_out = psbt.unsigned_tx.inputs[index].prev_out.clone();
+        let (_amount, _evidence, spent_script) = resolve_review_utxo(map, &prev_out, policy)?;
+        let sighash = psbt::input_sighash_type(map)?;
+        let taproot =
+            crate::chain::btc::spent::is_p2tr(crate::types::wire_bytes::wire_slice(&spent_script));
+        match (taproot, sighash) {
+            (true, None | Some(0x00 | 0x01)) | (false, None | Some(0x01)) => {}
+            _ => return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
         }
     }
     Ok(())
@@ -1072,7 +1109,7 @@ fn collect_btc_facts_impl(
     let out_count = psbt.unsigned_tx.outputs.len();
     let mut flags = 0u16;
 
-    // Inputs: total value, declared-amount tracking, RBF and sighash safety.
+    // Inputs: total value, declared-amount tracking, and RBF signalling.
     // Each input is bounded by MAX_MONEY_SATS and the vector by BT_TX_INPUTS_MAX,
     // so the maximum possible sum fits u64 under every current profile. Keep the
     // runtime checked refusal as defense in depth for future cap changes.
@@ -1088,7 +1125,7 @@ fn collect_btc_facts_impl(
             .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
         let prev_out = psbt.unsigned_tx.inputs[i].prev_out.clone();
         // One resolver decides both provenance and dual-field consistency.
-        let (amount, evidence) = resolve_review_utxo(map, &prev_out, policy)?;
+        let (amount, evidence, _spent_script) = resolve_review_utxo(map, &prev_out, policy)?;
         if evidence == psbt::UtxoEvidence::DeclaredWitness {
             // Declared amounts can only understate the input total, so the fee is a lower bound.
             any_amount_declared = true;
@@ -1099,29 +1136,13 @@ fn collect_btc_facts_impl(
         if psbt.unsigned_tx.inputs[i].sequence < 0xffff_fffe {
             rbf = true;
         }
-        let taproot = map
-            .iter()
-            .any(|kv| kv.key.first() == Some(&psbt::input_type::TAP_INTERNAL_KEY));
-        // Non-ALL sighash is unsafe; taproot 0x00 is SIGHASH_DEFAULT. Malformed records fail closed as unsafe.
-        match psbt::input_sighash_type(map) {
-            Ok(Some(v)) => {
-                let all = v == 0x01 || (taproot && v == 0x00);
-                if !all {
-                    flags |= flag::SIGHASH_UNSAFE;
-                }
-            }
-            Ok(None) => {}
-            Err(_) => flags |= flag::SIGHASH_UNSAFE,
-        }
     }
 
-    // Outputs: aggregate every output, retain the first four for Unified, and
-    // keep the first foreign address for the summary.
+    // Outputs: aggregate every accepted output, retain all of them for both
+    // review styles, and keep the first foreign address for the summary.
     let mut total_out = 0u64;
     let mut outputs: heapless::Vec<BtcOutputFact, REVIEW_OUTPUTS_MAX> = heapless::Vec::new();
     let mut first_foreign = heapless::String::<REVIEW_LINE_MAX>::new();
-    let mut first_foreign_unknown = false;
-    let mut details_unknown = false;
     let mut foreign = 0u128;
     let mut foreign_count = 0usize;
     let mut change = 0u128;
@@ -1180,53 +1201,25 @@ fn collect_btc_facts_impl(
 
         let first_foreign_row = owner == Ownership::Foreign && foreign_count == 1;
         let detail_row = outputs.len() < REVIEW_OUTPUTS_MAX;
-        let legacy_detail_row = outputs.len() < BTC_DETAIL_OUTPUTS_MAX;
         if detail_row || first_foreign_row {
-            let address = match btc_script::render(spk, network) {
-                Ok(address) => {
-                    let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
-                    text.push_str(<_ as AsRef<str>>::as_ref(&address))
-                        .map_err(|_| {
-                            ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow)
-                        })?;
-                    text
-                }
-                Err(_) => {
-                    if legacy_detail_row {
-                        flags |= flag::UNKNOWN_SCRIPT;
-                    }
-                    if detail_row {
-                        details_unknown = true;
-                    }
-                    if first_foreign_row {
-                        first_foreign_unknown = true;
-                    }
-                    // Unknown scripts use neutral fixed words, never raw bytes.
-                    let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
-                    text.push_str("ADDRESS UNKNOWN").map_err(|_| {
-                        ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow)
-                    })?;
-                    text
-                }
-            };
+            let address = btc_script::render(spk, network)?;
+            let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
+            text.push_str(<_ as AsRef<str>>::as_ref(&address))
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
             if first_foreign_row {
-                first_foreign = address.clone();
+                first_foreign = text.clone();
             }
             if detail_row {
                 outputs
                     .push(BtcOutputFact {
                         value: out.value,
                         owner,
-                        address,
+                        address: text,
                     })
                     .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
             }
         }
     }
-    if out_count > REVIEW_OUTPUTS_MAX {
-        flags |= flag::MANY_OUTPUTS;
-    }
-
     let fee = if total_in >= total_out {
         let fee = total_in - total_out;
         if any_amount_declared {
@@ -1282,8 +1275,6 @@ fn collect_btc_facts_impl(
         locktime,
         outputs,
         first_foreign,
-        first_foreign_unknown,
-        details_unknown,
         foreign,
         foreign_count,
         change,
@@ -1298,15 +1289,6 @@ fn collect_btc_facts_impl(
 #[cfg(feature = "chain-btc")]
 fn push_btc_warnings(view: &mut ReviewView, flags: u16) -> Result<()> {
     push_warnings(view, flags)
-}
-
-#[cfg(feature = "chain-btc")]
-fn push_btc_unified_warnings(view: &mut ReviewView, flags: u16) -> Result<()> {
-    push_btc_warnings(view, flags)?;
-    if flags & flag::UNKNOWN_SCRIPT != 0 {
-        view.push_str("WARN: UNKNOWN SCRIPT")?;
-    }
-    Ok(())
 }
 
 #[cfg(feature = "chain-btc")]
@@ -1402,7 +1384,7 @@ fn render_btc_legacy(facts: &BtcReviewFacts) -> Result<ReviewView> {
 fn render_btc_summary(facts: &BtcReviewFacts, unified_flags: u16) -> Result<ReviewView> {
     let mut summary = ReviewView::new();
     summary.push_str("BITCOIN")?;
-    push_btc_unified_warnings(&mut summary, unified_flags)?;
+    push_btc_warnings(&mut summary, unified_flags)?;
     summary.push_fmt(format_args!(
         "in {} / out {}",
         facts.in_count, facts.out_count
@@ -1438,13 +1420,7 @@ fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
     if facts.totals_overflow {
         return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
     }
-    let unified_flags = facts.flags
-        | if facts.first_foreign_unknown || facts.details_unknown {
-            flag::UNKNOWN_SCRIPT
-        } else {
-            0
-        };
-    let summary = render_btc_summary(facts, unified_flags)?;
+    let summary = render_btc_summary(facts, facts.flags)?;
 
     let mut view = ReviewView::new();
     for line in summary.lines() {
@@ -1456,7 +1432,7 @@ fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
     push_btc_locktime(&mut view, facts.locktime)?;
     push_btc_replaceable(&mut view, facts.rbf)?;
     push_btc_output_details(&mut view, facts, REVIEW_OUTPUTS_MAX)?;
-    view.flags = unified_flags;
+    view.flags = facts.flags;
     view.input_count = facts.in_count as u8;
     view.output_count = facts.out_count as u8;
     Ok(view)
@@ -3519,6 +3495,32 @@ mod btc_total_overflow_pins {
         let error = render_btc_unified(&facts)
             .err()
             .expect("Unified must refuse an overflowed aggregate");
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "chain-btc")]
+mod btc_fact_refusal_pins {
+    use super::*;
+
+    const SPARROW_PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
+
+    #[test]
+    fn fact_collection_refuses_unsupported_output_script() {
+        let mut arena = [0u8; 16 * 1024];
+        let mut recs = [psbt::KvRec::EMPTY; 128];
+        let mut parsed = psbt::parse_psbt_any(SPARROW_PSBT, Some(&mut arena), Some(&mut recs))
+            .expect("the real Sparrow PSBT parses");
+        parsed.unsigned_tx.outputs[0].script_pubkey = alloc::vec![0x6a, 0x01, 0x00].into();
+        assert_eq!(
+            crate::types::wire_bytes::wire_slice(&parsed.unsigned_tx.outputs[0].script_pubkey),
+            &[0x6a, 0x01, 0x00]
+        );
+
+        let error = collect_btc_facts(&parsed, Network::BitcoinTestnet, None)
+            .err()
+            .expect("fact collection must refuse an unsupported output script");
         assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
     }
 }

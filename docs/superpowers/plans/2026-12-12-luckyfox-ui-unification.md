@@ -520,7 +520,7 @@ Expected: FAIL because `Unified` currently falls back to Legacy ordering.
 
 **Step 3: Implement the minimal change**
 
-Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. The summary aggregates foreign outputs as `SEND`, shows the first foreign address after `TO:`, points additional destinations to details, and aggregates change; own-receive/unclassified outputs stay explicit. Omit `SEND` entirely when there are no foreign outputs. Unified details itemize up to four outputs; Legacy keeps its historical two-output/four-line window, and outputs beyond four remain covered by `WARN: OUTPUTS NOT LISTED`. The `+N MORE IN DETAILS` count includes only additional foreign outputs actually itemized in that four-output window. Use `DETAILS ON PAGE 2` only when the summary has exactly six semantic lines (LuckyFox's supported `rows_per_page == 6` Unified contract) and at most eleven wrapped rows; otherwise emit `DETAILS FOLLOW` rather than a false page number and cover both cases with regression tests. The shell must reject `ReviewStyle::Unified` with any other row budget before review/sign. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values or flags.
+Add `build_btc_with_style(..., style)`; keep `build_btc` as the Legacy wrapper. For `Unified`, emit the summary lines first, then a details pointer, then the existing detail/risk lines. The summary aggregates foreign outputs as `SEND`, shows the first foreign address after `TO:`, points additional destinations to details, and aggregates change; own-receive/unclassified outputs stay explicit. Omit `SEND` entirely when there are no foreign outputs. Unified details itemize every accepted output, up to the global two-output cap; Legacy uses the same cap. Requests with more than two outputs are refused with `BufferTooSmall` before either style renders; P0 adds no pagination and `MANY_OUTPUTS` is legacy reserved and is not emitted. The `+N MORE IN DETAILS` count includes only additional foreign outputs actually itemized within that cap. Use `DETAILS ON PAGE 2` only when the summary has exactly six semantic lines (LuckyFox's supported `rows_per_page == 6` Unified contract) and at most eleven wrapped rows; otherwise emit `DETAILS FOLLOW` rather than a false page number and cover both cases with regression tests. The shell must reject `ReviewStyle::Unified` with any other row budget before review/sign. Preserve `Line::no_break_before` glue around labels and values. Do not change parsed values; the legacy reserved BTC flags named above are not emitted.
 
 **Step 4: Run the review tests**
 
@@ -753,8 +753,10 @@ git commit -m "feat(luckyfox): render unified product review pages"
 3. **LuckyFox row-budget preflight** — Unified review requires `rows_per_page == 6`, but the CLI
    accepts 1..=11 and the runtime error says only “at least 1”. Add an early, accurate LuckyFox
    validation for review modes, update the README, and test `--rows 5` / `--rows 11`.
-4. **Spec flag exception** — document that Unified may add summary-only flags such as
-   `UNKNOWN_SCRIPT`; parsed values and refusal behavior remain unchanged.
+4. **Legacy reserved flags** — `UNKNOWN_SCRIPT`, `SIGHASH_UNSAFE`, and
+   `MANY_OUTPUTS` are no longer emitted. Unsupported scripts/sighash declarations
+   fail closed with `EncodingInvalidFormat`, and more than two outputs fail with
+   `BufferTooSmall`, before either presentation style renders.
 
 **Files:** `forms/business/review.rs`, `tests/review_style.rs`, `tests/eth_review_style.rs`,
 `flux/luckyfox/src/main.rs`, `flux/luckyfox/README.md`, `flux/luckyfox/tests/ui_unification.rs`,

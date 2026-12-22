@@ -1,9 +1,9 @@
 //! Data-layer pins for the sign-request review view.
 //!
 //! Covers BTC PSBT (real Sparrow fixture: fee / input and output counts / recipient
-//! address rendering / unknown-script degradation / fee-unknown branch when UTXO data
-//! is missing) and EVM (real eth-sign-request fixture: chain / destination (EIP-55) /
-//! value, plus fixed word-table degradation of typed data).
+//! address rendering / unsupported-script refusal / missing-UTXO refusal) and EVM
+//! (real eth-sign-request fixture: chain / destination (EIP-55) / value, plus fixed
+//! word-table degradation of typed data).
 //!
 //! Copy discipline: every asserted line is either a fixed word-table entry or an
 //! address/amount re-encoded from the decoded structure -- never raw payload text.
@@ -186,10 +186,10 @@ fn btc_psbt_review_summarizes_real_sparrow_fixture() {
     assert_eq!(view.output_count, 2);
 }
 
-/// Unknown scripts must degrade to fixed words; script bytes must never be shown as
-/// an address.
+/// Unsupported output scripts must be refused before a review view exists;
+/// script bytes must never be shown as an address.
 #[test]
-fn btc_unknown_output_script_degrades_to_fixed_words() {
+fn btc_unknown_output_script_is_refused() {
     let mut psbt = SPARROW_PSBT.to_vec();
     // Replace the first output script in place with an equal-length OP_RETURN
     // (6a14 + 20 bytes = 22 bytes): the length is unchanged, so the PSBT stays
@@ -204,7 +204,7 @@ fn btc_unknown_output_script_degrades_to_fixed_words() {
 
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
-    let view = review::build(
+    let error = review::build(
         UrTypeTag::CryptoPsbt,
         &psbt,
         Network::BitcoinTestnet,
@@ -213,17 +213,9 @@ fn btc_unknown_output_script_degrades_to_fixed_words() {
         &mut recs,
         &mut typed_data_ws(),
     )
-    .expect("review still builds");
-
-    let l = lines(&view);
-    assert!(
-        l.iter().any(|s| s == "ADDRESS UNKNOWN"),
-        "OP_RETURN output should degrade to a fixed word: {l:?}"
-    );
-    assert!(
-        view.flags & flag::UNKNOWN_SCRIPT != 0,
-        "UNKNOWN_SCRIPT not flagged"
-    );
+    .err()
+    .expect("unsupported output script must fail closed");
+    assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
 }
 
 /// Without witness_utxo the fee is only a lower bound -- it must say unknown
@@ -653,11 +645,10 @@ fn taproot_outputs_are_labelled_from_the_output_tap_derivation() {
     );
 }
 
-/// Taproot's 0x00 sighash byte is SIGHASH_DEFAULT, i.e. ALL. Flagging it would put
-/// `warn: sighash not all` on every taproot PSBT - a false alarm that costs the
-/// operator's attention for nothing.
+/// Taproot's 0x00 sighash byte is SIGHASH_DEFAULT, i.e. ALL. It must remain
+/// accepted, while a genuine non-ALL sighash is refused before review.
 #[test]
-fn taproot_default_sighash_is_not_a_warning() {
+fn taproot_default_sighash_is_accepted_and_unsafe_is_refused() {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let view = review::build(
@@ -676,7 +667,7 @@ fn taproot_default_sighash_is_not_a_warning() {
         "SIGHASH_DEFAULT must not be flagged: {l:?}"
     );
 
-    // ... but a genuine non-ALL sighash still warns: flip both inputs' 0x03 record
+    // ... but a genuine non-ALL sighash is refused: flip both inputs' 0x03 record
     // to SIGHASH_NONE (0x02) in a copy of the same real fixture.
     let mut patched = SPARROW_P2TR_2IN2OUT.to_vec();
     let mut hits = 0;
@@ -689,7 +680,7 @@ fn taproot_default_sighash_is_not_a_warning() {
     assert_eq!(hits, 2, "expected to patch both inputs' sighash records");
     let mut arena2 = [0u8; ARENA];
     let mut recs2 = [KvRec::EMPTY; RECS];
-    let view2 = review::build(
+    let error = review::build(
         UrTypeTag::CryptoPsbt,
         &patched,
         Network::BitcoinTestnet,
@@ -698,12 +689,9 @@ fn taproot_default_sighash_is_not_a_warning() {
         &mut recs2,
         &mut typed_data_ws(),
     )
-    .expect("review builds for the patched copy");
-    assert!(
-        lines(&view2).iter().any(|s| s.contains("SIGHASH")),
-        "SIGHASH_NONE must still be flagged: {:?}",
-        lines(&view2)
-    );
+    .err()
+    .expect("SIGHASH_NONE must be refused before review");
+    assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
 }
 
 /// A taproot-only PSBT puts its derivation paths under 0x16, so network inference

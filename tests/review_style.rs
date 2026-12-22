@@ -14,6 +14,7 @@ use shlosilo::business::sign::SignWsLayout;
 use shlosilo::chain::btc::psbt;
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::chain::btc::summary::MAX_MONEY_SATS;
+use shlosilo::error::ShlosiloErrorKind;
 use shlosilo::network::Network;
 #[cfg(feature = "chain-xmr")]
 use shlosilo::types::key_session::KeySession;
@@ -164,11 +165,12 @@ fn bitcoin_unified_summary_and_details() {
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
-fn bitcoin_unified_overflow_preserves_detail_window_without_pointers() {
-    let payload = expanded_sparrow(true);
+fn bitcoin_unified_refuses_more_than_two_outputs() {
+    let payload = expanded_sparrow(review::REVIEW_OUTPUTS_MAX + 1, false);
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
-    let unified = review::build_with_style(
+    let mut typed_data = typed_data_ws();
+    let error = review::build_with_style(
         UrTypeTag::CryptoPsbt,
         &payload,
         Network::BitcoinTestnet,
@@ -176,57 +178,29 @@ fn bitcoin_unified_overflow_preserves_detail_window_without_pointers() {
         Some(&SPARROW_MFP),
         &mut arena,
         &mut recs,
-        &mut typed_data_ws(),
+        &mut typed_data,
     )
-    .expect("the expanded unified BTC review builds");
+    .err()
+    .expect("more than two outputs must fail closed before rendering");
+    assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall);
+}
 
-    let rendered = lines(&unified);
-    assert_no_details_pointers(&rendered);
-    for expected in [
-        "WARN: SIGHASH NOT ALL",
-        "WARN: FEE OVER AMOUNT",
-        "WARN: HIGH FEE",
-        "WARN: OUTPUTS NOT LISTED",
-    ] {
-        assert_eq!(
-            rendered.iter().filter(|line| **line == expected).count(),
-            1,
-            "risk line {expected:?} must appear exactly once: {rendered:?}"
-        );
-    }
-    let first_warn = rendered
-        .iter()
-        .position(|line| line.starts_with("WARN:"))
-        .unwrap();
-    let first_send = rendered
-        .iter()
-        .position(|line| line.starts_with("SEND "))
-        .unwrap();
-    assert!(
-        first_warn < first_send,
-        "risk lines precede amounts: {rendered:?}"
-    );
-    let details_start = rendered
-        .iter()
-        .position(|line| line.starts_with("FEE RATE "))
-        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
-    let details = &rendered[details_start..];
-    assert_eq!(
-        details
-            .iter()
-            .filter(|line| line.starts_with("SEND "))
-            .count(),
-        3,
-        "the Unified detail window must contain exactly three foreign outputs: {details:?}"
-    );
-    assert_eq!(
-        details
-            .iter()
-            .filter(|line| line.starts_with("CHANGE "))
-            .count(),
-        1,
-        "the Unified detail window must contain exactly one change output: {details:?}"
-    );
+#[cfg(feature = "alloc-fallback")]
+#[test]
+fn bitcoin_legacy_refuses_more_than_two_outputs() {
+    let payload = expanded_sparrow(review::REVIEW_OUTPUTS_MAX + 1, false);
+    let mut arena = [0u8; ARENA];
+    let mut recs = [KvRec::EMPTY; RECS];
+    let error = review::build_btc(
+        &payload,
+        Network::BitcoinTestnet,
+        Some(&SPARROW_MFP),
+        &mut arena,
+        &mut recs,
+    )
+    .err()
+    .expect("Legacy must refuse a three-output PSBT before rendering");
+    assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall);
 }
 
 #[cfg(feature = "alloc-fallback")]
@@ -234,7 +208,7 @@ fn bitcoin_unified_overflow_preserves_detail_window_without_pointers() {
 fn bitcoin_unified_wrapped_summary_preserves_details_without_pointers() {
     // Keep a long summary in the regression: continuation must come from pagination,
     // never from pointer text, even when the summary wraps past one legacy page.
-    let payload = expanded_sparrow(false);
+    let payload = expanded_sparrow(2, false);
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let unified = review::build_with_style(
@@ -299,10 +273,11 @@ fn owned_map(map: psbt::KvMap<'_>) -> Vec<psbt::KeyValue<'static>> {
         .collect()
 }
 
-/// Expand the real Sparrow fixture to five outputs and raise the declared input
-/// amount so the fee warnings fire. `unsafe_sighash` adds the sighash warning.
+/// Expand the real Sparrow fixture to `output_count` outputs and raise the
+/// declared input amount so the fee warnings fire. `unsafe_sighash` adds an
+/// input sighash declaration that the fail-closed gate rejects.
 #[cfg(feature = "alloc-fallback")]
-fn expanded_sparrow(unsafe_sighash: bool) -> Vec<u8> {
+fn expanded_sparrow(output_count: usize, unsafe_sighash: bool) -> Vec<u8> {
     let mut patched = SPARROW_PSBT.to_vec();
     let mut amount_needle = vec![0x01, 0x01, 0x1f];
     amount_needle.extend_from_slice(&651_157u64.to_le_bytes());
@@ -328,7 +303,7 @@ fn expanded_sparrow(unsafe_sighash: bool) -> Vec<u8> {
     psbt.remove_input_kv(0, &[0x00])
         .expect("drop the full transaction for the witness-only style fixture");
     let mut unsigned_tx = psbt.unsigned_tx.clone();
-    for _ in 0..3 {
+    for _ in 0..output_count.saturating_sub(psbt.unsigned_tx.outputs.len()) {
         unsigned_tx
             .outputs
             .push(unsigned_tx.outputs[0].clone())
@@ -485,10 +460,9 @@ fn bitcoin_unified_change_only_summary_has_no_details_pointer() {
     );
 }
 
-/// Put two change outputs before the first foreign output, and make that
-/// foreign script unrenderable. It is outside Legacy's two-output detail window.
+/// Put the change output first and make the second, foreign script unrenderable.
 #[cfg(feature = "alloc-fallback")]
-fn first_foreign_unknown_after_legacy_details() -> Vec<u8> {
+fn first_foreign_unknown_in_two_output_details() -> Vec<u8> {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let psbt = psbt::parse_psbt_any(SPARROW_PSBT, Some(&mut arena), Some(&mut recs))
@@ -500,54 +474,40 @@ fn first_foreign_unknown_after_legacy_details() -> Vec<u8> {
     unknown_script[0] = 0x6a;
     foreign.script_pubkey = unknown_script.into();
     unsigned_tx.outputs.clear();
-    unsigned_tx.outputs.push(change.clone()).unwrap();
     unsigned_tx.outputs.push(change).unwrap();
     unsigned_tx.outputs.push(foreign).unwrap();
 
     let inputs = (0..unsigned_tx.inputs.len())
         .map(|i| owned_map(psbt.input_map(i)))
         .collect::<Vec<_>>();
-    let outputs = vec![
-        owned_map(psbt.output_map(1)),
-        owned_map(psbt.output_map(1)),
-        owned_map(psbt.output_map(0)),
-    ];
+    let outputs = vec![owned_map(psbt.output_map(1)), owned_map(psbt.output_map(0))];
     let expanded = psbt::psbt_from_maps_leaky(unsigned_tx, &inputs, &outputs);
     let mut bytes = vec![0u8; psbt::serialize_psbt_len(&expanded)];
     psbt::serialize_psbt_into(&expanded, &mut bytes).expect("serialize unknown-script PSBT");
     bytes
 }
 
-/// Put two change outputs before two foreign outputs; only the second foreign
-/// script is unrenderable, inside Unified's four-output detail window.
+/// Keep the first foreign output valid and make only the second script unrenderable.
 #[cfg(feature = "alloc-fallback")]
-fn non_first_foreign_unknown_inside_unified_details() -> Vec<u8> {
+fn non_first_foreign_unknown_in_two_output_details() -> Vec<u8> {
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let psbt = psbt::parse_psbt_any(SPARROW_PSBT, Some(&mut arena), Some(&mut recs))
         .expect("the canonical Sparrow fixture parses");
     let mut unsigned_tx = psbt.unsigned_tx.clone();
-    let change = unsigned_tx.outputs[1].clone();
     let foreign = unsigned_tx.outputs[0].clone();
     let mut unknown_foreign = foreign.clone();
     let mut unknown_script = unknown_foreign.script_pubkey.to_vec();
     unknown_script[0] = 0x6a;
     unknown_foreign.script_pubkey = unknown_script.into();
     unsigned_tx.outputs.clear();
-    unsigned_tx.outputs.push(change.clone()).unwrap();
-    unsigned_tx.outputs.push(change).unwrap();
     unsigned_tx.outputs.push(foreign).unwrap();
     unsigned_tx.outputs.push(unknown_foreign).unwrap();
 
     let inputs = (0..unsigned_tx.inputs.len())
         .map(|i| owned_map(psbt.input_map(i)))
         .collect::<Vec<_>>();
-    let outputs = vec![
-        owned_map(psbt.output_map(1)),
-        owned_map(psbt.output_map(1)),
-        owned_map(psbt.output_map(0)),
-        owned_map(psbt.output_map(0)),
-    ];
+    let outputs = vec![owned_map(psbt.output_map(0)), owned_map(psbt.output_map(0))];
     let expanded = psbt::psbt_from_maps_leaky(unsigned_tx, &inputs, &outputs);
     let mut bytes = vec![0u8; psbt::serialize_psbt_len(&expanded)];
     psbt::serialize_psbt_into(&expanded, &mut bytes).expect("serialize unknown-script PSBT");
@@ -556,8 +516,8 @@ fn non_first_foreign_unknown_inside_unified_details() -> Vec<u8> {
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
-fn bitcoin_unified_flags_non_first_foreign_unknown_inside_details() {
-    let payload = non_first_foreign_unknown_inside_unified_details();
+fn bitcoin_refuses_non_first_foreign_unknown_in_two_output_details() {
+    let payload = non_first_foreign_unknown_in_two_output_details();
     let mut legacy_arena = [0u8; ARENA];
     let mut legacy_recs = [KvRec::EMPTY; RECS];
     let legacy = review::build_btc(
@@ -567,13 +527,9 @@ fn bitcoin_unified_flags_non_first_foreign_unknown_inside_details() {
         &mut legacy_arena,
         &mut legacy_recs,
     )
-    .expect("the Legacy unknown-script review builds");
-    assert_eq!(
-        legacy.flags & review::flag::UNKNOWN_SCRIPT,
-        0,
-        "Legacy flags must not inspect outputs outside its two-output window"
-    );
-    assert!(!lines(&legacy).contains(&"ADDRESS UNKNOWN"));
+    .err()
+    .expect("Legacy must refuse an unsupported script in any output");
+    assert_eq!(legacy.kind, ShlosiloErrorKind::EncodingInvalidFormat);
 
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -585,40 +541,15 @@ fn bitcoin_unified_flags_non_first_foreign_unknown_inside_details() {
         &mut recs,
         ReviewStyle::Unified,
     )
-    .expect("the Unified unknown-script review builds");
-    let rendered = lines(&unified);
-    assert_no_details_pointers(&rendered);
-    assert_ne!(
-        unified.flags & review::flag::UNKNOWN_SCRIPT,
-        0,
-        "Unified must flag an unknown script inside its four-output detail window"
-    );
-    assert_eq!(
-        rendered
-            .iter()
-            .filter(|line| **line == "WARN: UNKNOWN SCRIPT")
-            .count(),
-        1,
-        "the summary must carry exactly one unknown-script warning: {rendered:?}"
-    );
-    let details_start = rendered
-        .iter()
-        .position(|line| line.starts_with("LOCKTIME "))
-        .unwrap_or_else(|| panic!("missing semantic details anchor: {rendered:?}"));
-    assert_eq!(
-        rendered[details_start..]
-            .iter()
-            .filter(|line| **line == "ADDRESS UNKNOWN")
-            .count(),
-        1,
-        "the unknown fourth output must appear in Unified details: {rendered:?}"
-    );
+    .err()
+    .expect("Unified must refuse an unsupported script in any output");
+    assert_eq!(unified.kind, ShlosiloErrorKind::EncodingInvalidFormat);
 }
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
-fn bitcoin_unified_flags_first_foreign_unknown_outside_legacy_details() {
-    let payload = first_foreign_unknown_after_legacy_details();
+fn bitcoin_refuses_first_foreign_unknown_in_two_output_details() {
+    let payload = first_foreign_unknown_in_two_output_details();
     let mut legacy_arena = [0u8; ARENA];
     let mut legacy_recs = [KvRec::EMPTY; RECS];
     let legacy = review::build_btc(
@@ -628,12 +559,9 @@ fn bitcoin_unified_flags_first_foreign_unknown_outside_legacy_details() {
         &mut legacy_arena,
         &mut legacy_recs,
     )
-    .expect("the Legacy unknown-script review builds");
-    assert_eq!(
-        legacy.flags & review::flag::UNKNOWN_SCRIPT,
-        0,
-        "Legacy flags must not inspect outputs outside its detail window"
-    );
+    .err()
+    .expect("Legacy must refuse an unsupported script in the two-output detail window");
+    assert_eq!(legacy.kind, ShlosiloErrorKind::EncodingInvalidFormat);
 
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
@@ -645,44 +573,15 @@ fn bitcoin_unified_flags_first_foreign_unknown_outside_legacy_details() {
         &mut recs,
         ReviewStyle::Unified,
     )
-    .expect("the Unified unknown-script review builds");
-    let rendered = lines(&unified);
-    assert_no_details_pointers(&rendered);
-    assert!(
-        rendered.contains(&"ADDRESS UNKNOWN"),
-        "the summary must show the neutral unknown-script words: {rendered:?}"
-    );
-    assert_eq!(
-        rendered
-            .iter()
-            .filter(|line| **line == "WARN: UNKNOWN SCRIPT")
-            .count(),
-        1,
-        "the summary must carry exactly one unknown-script warning: {rendered:?}"
-    );
-    let warning = rendered
-        .iter()
-        .position(|line| *line == "WARN: UNKNOWN SCRIPT")
-        .unwrap();
-    let send = rendered
-        .iter()
-        .position(|line| line.starts_with("SEND "))
-        .unwrap();
-    assert!(
-        warning < send,
-        "the unknown-script warning must precede amounts: {rendered:?}"
-    );
-    assert_ne!(
-        unified.flags & review::flag::UNKNOWN_SCRIPT,
-        0,
-        "Unified must flag the unknown script it shows in the summary"
-    );
+    .err()
+    .expect("Unified must refuse an unsupported script in the two-output detail window");
+    assert_eq!(unified.kind, ShlosiloErrorKind::EncodingInvalidFormat);
 }
 
 #[cfg(feature = "alloc-fallback")]
 #[test]
 fn legacy_btc_details_window_stays_two_outputs() {
-    let payload = expanded_sparrow(true);
+    let payload = expanded_sparrow(2, false);
     let mut arena = [0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let legacy = review::build_btc(

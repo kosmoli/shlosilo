@@ -28,6 +28,38 @@ fn err() -> ShlosiloError {
     ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)
 }
 
+/// Canonical output script shapes understood by both address rendering and the
+/// BTC request gate. The payload borrows the input script; no allocation or
+/// second shape predicate is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BtcScriptShape<'a> {
+    P2pkh(&'a [u8]),
+    P2sh(&'a [u8]),
+    P2wpkh(&'a [u8]),
+    P2wsh(&'a [u8]),
+    P2tr(&'a [u8]),
+}
+
+/// Parse one supported scriptPubKey shape. This is the single semantic shape
+/// parser used by `render` and the fail-closed BTC request validator.
+pub(crate) fn parse_shape(script_pubkey: &[u8]) -> Result<BtcScriptShape<'_>> {
+    match script_pubkey {
+        // P2PKH: OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG
+        [0x76, 0xa9, 0x14, hash @ .., 0x88, 0xac] if hash.len() == 20 => {
+            Ok(BtcScriptShape::P2pkh(hash))
+        }
+        // P2SH: OP_HASH160 <20> OP_EQUAL
+        [0xa9, 0x14, hash @ .., 0x87] if hash.len() == 20 => Ok(BtcScriptShape::P2sh(hash)),
+        // Witness v0 20-byte program (P2WPKH).
+        [0x00, 0x14, program @ ..] if program.len() == 20 => Ok(BtcScriptShape::P2wpkh(program)),
+        // Witness v0 32-byte program (P2WSH).
+        [0x00, 0x20, program @ ..] if program.len() == 32 => Ok(BtcScriptShape::P2wsh(program)),
+        // Witness v1 32-byte program (P2TR).
+        [0x51, 0x20, program @ ..] if program.len() == 32 => Ok(BtcScriptShape::P2tr(program)),
+        _ => Err(err()),
+    }
+}
+
 /// bech32 human-readable part for the two networks we can render.
 fn hrp(network: Network) -> Result<&'static str> {
     match network {
@@ -57,54 +89,47 @@ fn p2sh_version(network: Network) -> Result<u8> {
 
 /// Render a scriptPubKey as an address string.
 pub fn render(script_pubkey: &[u8], network: Network) -> Result<BtcAddress> {
-    match script_pubkey {
-        // P2PKH: OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG
-        [0x76, 0xa9, 0x14, h @ .., 0x88, 0xac] if h.len() == 20 => {
+    match parse_shape(script_pubkey)? {
+        BtcScriptShape::P2pkh(hash) => {
             let mut payload = [0u8; 21];
             payload[0] = p2pkh_version(network)?;
-            payload[1..].copy_from_slice(h);
+            payload[1..].copy_from_slice(hash);
             let mut out = [0u8; BTC_ADDRESS_MAX_LEN];
             let n = base58::encode_check_into(&payload, &mut out)?;
             let s = core::str::from_utf8(&out[..n]).map_err(|_| err())?;
             BtcAddress::from_encoder_output(s)
         }
-        // P2SH: OP_HASH160 <20> OP_EQUAL
-        [0xa9, 0x14, h @ .., 0x87] if h.len() == 20 => {
+        BtcScriptShape::P2sh(hash) => {
             let mut payload = [0u8; 21];
             payload[0] = p2sh_version(network)?;
-            payload[1..].copy_from_slice(h);
+            payload[1..].copy_from_slice(hash);
             let mut out = [0u8; BTC_ADDRESS_MAX_LEN];
             let n = base58::encode_check_into(&payload, &mut out)?;
             let s = core::str::from_utf8(&out[..n]).map_err(|_| err())?;
             BtcAddress::from_encoder_output(s)
         }
-        // Witness programs: <version opcode> <push len> <program>
-        [version_op, len, program @ ..] if program.len() == usize::from(*len) => {
-            let version = match version_op {
-                0x00 => 0u8,
-                b @ 0x51..=0x60 => b - 0x50,
-                _ => return Err(err()),
-            };
-            // Only the three defined shapes are renderable: v0 20/32, v1 32.
-            // A v1/20 or v2 program has no agreed address form — refuse rather
-            // than emit a well-formed string for a script nobody can spend.
-            if !matches!((version, program.len()), (0, 20) | (0, 32) | (1, 32)) {
-                return Err(err());
-            }
+        BtcScriptShape::P2wpkh(program) | BtcScriptShape::P2wsh(program) => {
+            let version = 0u8;
             let bits = bech32::convertbits(program, 8, 5, true)?;
             let mut data: heapless::Vec<u8, 64> = heapless::Vec::new();
             data.push(version).map_err(|_| err())?;
             for b in bits.iter() {
                 data.push(*b).map_err(|_| err())?;
             }
-            let encoded = if version == 0 {
-                bech32::encode(hrp(network)?, &data)?
-            } else {
-                bech32::encode_m(hrp(network)?, &data)?
-            };
+            let encoded = bech32::encode(hrp(network)?, &data)?;
             BtcAddress::from_encoder_output(encoded.as_ref())
         }
-        _ => Err(err()),
+        BtcScriptShape::P2tr(program) => {
+            let version = 1u8;
+            let bits = bech32::convertbits(program, 8, 5, true)?;
+            let mut data: heapless::Vec<u8, 64> = heapless::Vec::new();
+            data.push(version).map_err(|_| err())?;
+            for b in bits.iter() {
+                data.push(*b).map_err(|_| err())?;
+            }
+            let encoded = bech32::encode_m(hrp(network)?, &data)?;
+            BtcAddress::from_encoder_output(encoded.as_ref())
+        }
     }
 }
 

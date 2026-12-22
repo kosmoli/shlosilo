@@ -326,7 +326,7 @@ fn classify_template<'a>(
             };
             let psbt = psbt_mod::parse_psbt_any(psbt_bytes, psbt_arena, psbt_recs)?;
             let policy = crate::business::review::btc_utxo_policy(type_tag);
-            crate::business::review::validate_btc_utxo_policy_and_amounts(&psbt, policy)?;
+            crate::business::review::validate_btc_request(&psbt, policy)?;
             let network = crate::business::review::infer_network(&psbt).unwrap_or_else(|| {
                 if fallback_network.chain_kind() == crate::types::chain_kind::ChainKind::Btc {
                     fallback_network
@@ -2638,7 +2638,7 @@ fn sign_btc<'a>(
     } else {
         crate::business::review::UtxoPolicy::Compatible
     };
-    crate::business::review::validate_btc_utxo_policy_and_amounts(&psbt, policy)?;
+    crate::business::review::validate_btc_request(&psbt, policy)?;
 
     // P1-02: our master fingerprint (BIP-32 serialization field 5..9); the fingerprint
     // fingerprint mismatch = this PSBT is not from our wallet (wrong seed/wrong wallet); refuse to sign
@@ -3365,6 +3365,297 @@ mod tests {
             &raw_psbt_with_output_amount(crate::chain::btc::summary::MAX_MONEY_SATS + 1),
             ShlosiloErrorKind::EncodingInvalidFormat,
         );
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[derive(Clone, Copy, Debug)]
+    enum RawInvalidCase {
+        EmptyVin,
+        EmptyVout,
+        DuplicateOutpoint,
+        OpReturn,
+        UnknownScript,
+        TooManyOutputs,
+        TaprootSighash(u8),
+        EcdsaSighash(u8),
+    }
+
+    #[cfg(feature = "chain-btc")]
+    impl RawInvalidCase {
+        fn fixture(self) -> &'static [u8] {
+            match self {
+                Self::TaprootSighash(_) => {
+                    include_bytes!("../../tests/fixtures/sparrow_signet_b3_p2tr_2in2out.psbt")
+                }
+                _ => include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt"),
+            }
+        }
+
+        fn expected(self) -> ShlosiloErrorKind {
+            match self {
+                Self::TooManyOutputs => ShlosiloErrorKind::BufferTooSmall,
+                _ => ShlosiloErrorKind::EncodingInvalidFormat,
+            }
+        }
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn raw_owned_map(
+        map: crate::chain::btc::psbt::KvMap<'_>,
+    ) -> Vec<crate::chain::btc::psbt::KeyValue<'static>> {
+        map.iter()
+            .map(|kv| crate::chain::btc::psbt::KeyValue {
+                key: kv.key.to_vec().into(),
+                value: kv.value.to_vec().into(),
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn raw_serialize_maps(
+        unsigned_tx: crate::chain::btc::p2wpkh::Transaction<'_>,
+        inputs: &[Vec<crate::chain::btc::psbt::KeyValue<'_>>],
+        outputs: &[Vec<crate::chain::btc::psbt::KeyValue<'_>>],
+    ) -> Vec<u8> {
+        let expanded = psbt_from_maps_leaky(unsigned_tx, inputs, outputs);
+        crate::chain::btc::psbt::serialize_psbt(&expanded).expect("raw invalid PSBT serializes")
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn raw_invalid_psbt(case: RawInvalidCase) -> Vec<u8> {
+        use crate::chain::btc::psbt as psbt_mod;
+        match case {
+            RawInvalidCase::EmptyVin => {
+                let mut arena = [0u8; 64 * 1024];
+                let mut recs = [psbt_mod::KvRec::EMPTY; 256];
+                let parsed =
+                    psbt_mod::parse_psbt_any(case.fixture(), Some(&mut arena), Some(&mut recs))
+                        .expect("raw fixture parses");
+                let mut tx = parsed.unsigned_tx.clone();
+                let inputs = Vec::new();
+                let outputs = (0..tx.outputs.len())
+                    .map(|i| raw_owned_map(parsed.output_map(i)))
+                    .collect::<Vec<_>>();
+                tx.inputs.clear();
+                raw_serialize_maps(tx, &inputs, &outputs)
+            }
+            RawInvalidCase::EmptyVout => {
+                let mut arena = [0u8; 64 * 1024];
+                let mut recs = [psbt_mod::KvRec::EMPTY; 256];
+                let parsed =
+                    psbt_mod::parse_psbt_any(case.fixture(), Some(&mut arena), Some(&mut recs))
+                        .expect("raw fixture parses");
+                let mut tx = parsed.unsigned_tx.clone();
+                let inputs = (0..tx.inputs.len())
+                    .map(|i| raw_owned_map(parsed.input_map(i)))
+                    .collect::<Vec<_>>();
+                let outputs = Vec::new();
+                tx.outputs.clear();
+                raw_serialize_maps(tx, &inputs, &outputs)
+            }
+            RawInvalidCase::DuplicateOutpoint => {
+                let mut arena = [0u8; 64 * 1024];
+                let mut recs = [psbt_mod::KvRec::EMPTY; 256];
+                let parsed =
+                    psbt_mod::parse_psbt_any(case.fixture(), Some(&mut arena), Some(&mut recs))
+                        .expect("raw fixture parses");
+                let mut tx = parsed.unsigned_tx.clone();
+                let mut inputs = (0..tx.inputs.len())
+                    .map(|i| raw_owned_map(parsed.input_map(i)))
+                    .collect::<Vec<_>>();
+                let outputs = (0..tx.outputs.len())
+                    .map(|i| raw_owned_map(parsed.output_map(i)))
+                    .collect::<Vec<_>>();
+                tx.inputs
+                    .push(tx.inputs[0].clone())
+                    .expect("input capacity");
+                inputs.push(inputs[0].clone());
+                raw_serialize_maps(tx, &inputs, &outputs)
+            }
+            RawInvalidCase::OpReturn => rewrite_raw_psbt(case.fixture(), |parsed| {
+                parsed.unsigned_tx.outputs[0].script_pubkey = alloc::vec![0x6a, 0x01, 0x00].into();
+                Ok(())
+            }),
+            RawInvalidCase::UnknownScript => rewrite_raw_psbt(case.fixture(), |parsed| {
+                parsed.unsigned_tx.outputs[0].script_pubkey = alloc::vec![0x51, 0x51].into();
+                Ok(())
+            }),
+            RawInvalidCase::TooManyOutputs => {
+                let mut arena = [0u8; 64 * 1024];
+                let mut recs = [psbt_mod::KvRec::EMPTY; 256];
+                let parsed =
+                    psbt_mod::parse_psbt_any(case.fixture(), Some(&mut arena), Some(&mut recs))
+                        .expect("raw fixture parses");
+                let mut tx = parsed.unsigned_tx.clone();
+                let inputs = (0..tx.inputs.len())
+                    .map(|i| raw_owned_map(parsed.input_map(i)))
+                    .collect::<Vec<_>>();
+                let mut outputs = (0..tx.outputs.len())
+                    .map(|i| raw_owned_map(parsed.output_map(i)))
+                    .collect::<Vec<_>>();
+                while tx.outputs.len() <= crate::business::review::REVIEW_OUTPUTS_MAX {
+                    tx.outputs
+                        .push(tx.outputs[0].clone())
+                        .expect("output capacity");
+                    outputs.push(outputs[0].clone());
+                }
+                raw_serialize_maps(tx, &inputs, &outputs)
+            }
+            RawInvalidCase::TaprootSighash(value) | RawInvalidCase::EcdsaSighash(value) => {
+                rewrite_raw_psbt(case.fixture(), |parsed| {
+                    parsed.set_input_kv(0, &[0x03], &u32::from(value).to_le_bytes())
+                })
+            }
+        }
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn assert_raw_invalid_observed(case: RawInvalidCase, bytes: &[u8]) {
+        use crate::chain::btc::psbt as psbt_mod;
+        let mut arena = [0u8; 64 * 1024];
+        let mut recs = [psbt_mod::KvRec::EMPTY; 256];
+        let parsed = psbt_mod::parse_psbt_any(bytes, Some(&mut arena), Some(&mut recs))
+            .expect("raw invalid variant parses");
+        match case {
+            RawInvalidCase::EmptyVin => assert!(parsed.unsigned_tx.inputs.is_empty()),
+            RawInvalidCase::EmptyVout => assert!(parsed.unsigned_tx.outputs.is_empty()),
+            RawInvalidCase::DuplicateOutpoint => assert_eq!(
+                parsed.unsigned_tx.inputs[0].prev_out,
+                parsed.unsigned_tx.inputs[1].prev_out
+            ),
+            RawInvalidCase::OpReturn => assert_eq!(
+                crate::types::wire_bytes::wire_slice(&parsed.unsigned_tx.outputs[0].script_pubkey),
+                &[0x6a, 0x01, 0x00]
+            ),
+            RawInvalidCase::UnknownScript => assert_eq!(
+                crate::types::wire_bytes::wire_slice(&parsed.unsigned_tx.outputs[0].script_pubkey),
+                &[0x51, 0x51]
+            ),
+            RawInvalidCase::TooManyOutputs => assert_eq!(
+                parsed.unsigned_tx.outputs.len(),
+                crate::business::review::REVIEW_OUTPUTS_MAX + 1
+            ),
+            RawInvalidCase::TaprootSighash(value) | RawInvalidCase::EcdsaSighash(value) => {
+                assert_eq!(
+                    psbt_mod::input_sighash_type(parsed.input_map(0)).expect("sighash accessor"),
+                    Some(value)
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn assert_raw_invalid_refusal(case: RawInvalidCase) {
+        let bytes = raw_invalid_psbt(case);
+        assert_raw_invalid_observed(case, &bytes);
+        assert_raw_sign_refuses(UrTypeTag::CryptoPsbt, &bytes, case.expected());
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_empty_vin() {
+        assert_raw_invalid_refusal(RawInvalidCase::EmptyVin);
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_empty_vout() {
+        assert_raw_invalid_refusal(RawInvalidCase::EmptyVout);
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_duplicate_outpoint() {
+        assert_raw_invalid_refusal(RawInvalidCase::DuplicateOutpoint);
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_unsupported_output_script() {
+        for case in [RawInvalidCase::OpReturn, RawInvalidCase::UnknownScript] {
+            assert_raw_invalid_refusal(case);
+        }
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_more_than_two_outputs() {
+        assert_raw_invalid_refusal(RawInvalidCase::TooManyOutputs);
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_taproot_unsafe_sighash() {
+        for value in [0x02, 0x03, 0x81, 0x82, 0x83] {
+            assert_raw_invalid_refusal(RawInvalidCase::TaprootSighash(value));
+        }
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_refuses_ecdsa_unsafe_sighash() {
+        assert_raw_invalid_refusal(RawInvalidCase::EcdsaSighash(0x02));
+    }
+
+    #[cfg(feature = "chain-btc")]
+    fn sparrow_session() -> crate::types::key_session::KeySession {
+        const ENTROPY: [u8; 16] = [
+            0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2,
+            0x29, 0x16,
+        ];
+        crate::types::key_session::KeySession::from_entropy(&ENTROPY, b"").expect("Sparrow session")
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_accepts_real_sparrow_fixture() {
+        const PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
+        let session = sparrow_session();
+        let mut output = alloc::vec![0xa5; 16 * 1024];
+        let before = output.clone();
+        let n = sign_raw_for_test(
+            SignInput::Session(&session),
+            UrTypeTag::CryptoPsbt,
+            PSBT,
+            &mut output,
+        )
+        .expect("real Sparrow fixture signs");
+        assert!(n > 0 && output[..n] != before[..n]);
+        let signed = crate::chain::btc::psbt::parse_psbt_any(&output[..n], None, None)
+            .expect("signed Sparrow PSBT parses");
+        assert_eq!(signed.unsigned_tx.inputs.len(), 1);
+        assert_eq!(signed.unsigned_tx.outputs.len(), 2);
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn raw_signer_accepts_real_taproot_fixture_default_and_all() {
+        const PSBT: &[u8] =
+            include_bytes!("../../tests/fixtures/sparrow_signet_b3_p2tr_2in2out.psbt");
+        let session = sparrow_session();
+        for value in [0x00u8, 0x01] {
+            let payload = rewrite_raw_psbt(PSBT, |parsed| {
+                parsed.set_input_kv(0, &[0x03], &u32::from(value).to_le_bytes())
+            });
+            let mut output = alloc::vec![0xa5; 16 * 1024];
+            let before = output.clone();
+            let n = sign_with_entropy_ws_views(
+                TailView::CAKE,
+                SignInput::Session(&session),
+                UrTypeTag::CryptoPsbt,
+                &payload,
+                &[],
+                &[0x42; 32],
+                None,
+                None,
+                &mut output,
+            )
+            .expect("real Taproot fixture signs");
+            assert!(n > 0 && output[..n] != before[..n]);
+            let signed = crate::chain::btc::psbt::parse_psbt_any(&output[..n], None, None)
+                .expect("signed Taproot PSBT parses");
+            assert!(signed.input_map(0).get(&[0x13]).is_some());
+        }
     }
 
     #[cfg(feature = "chain-xmr")]

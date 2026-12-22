@@ -89,10 +89,12 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 #define REVIEW_LINE_MAX 104
 
 /**
- * Maximum outputs itemized in Unified details; Legacy renders only the first
- * two. Totals still aggregate every output, and larger transactions warn.
+ * Maximum BTC outputs accepted and itemized by every review style. Both
+ * Legacy and Unified render all accepted outputs. Requests above this cap are
+ * refused with `BufferTooSmall` before rendering; P0 has no pagination and
+ * totals never silently omit outputs.
  */
-#define REVIEW_OUTPUTS_MAX 4
+#define REVIEW_OUTPUTS_MAX 2
 
 /**
  * Fee (in sats) above which we always warn: 0.01 BTC.
@@ -121,17 +123,20 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 #define RBF (1 << 3)
 
 /**
- * An output script we cannot render as an address.
+ * Legacy reserved risk bit. It is not emitted: unsupported output scripts
+ * now hard-fail with `EncodingInvalidFormat`.
  */
 #define UNKNOWN_SCRIPT (1 << 5)
 
 /**
- * A sighash other than ALL / DEFAULT (NONE, SINGLE, ANYONECANPAY).
+ * Legacy reserved risk bit. It is not emitted: unsupported input sighash
+ * declarations now hard-fail with `EncodingInvalidFormat`.
  */
 #define SIGHASH_UNSAFE (1 << 6)
 
 /**
- * More outputs than we can itemize.
+ * Legacy reserved risk bit. It is not emitted: more than
+ * `REVIEW_OUTPUTS_MAX` outputs now hard-fail with `BufferTooSmall`.
  */
 #define MANY_OUTPUTS (1 << 7)
 
