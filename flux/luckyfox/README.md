@@ -862,7 +862,9 @@ adb shell "/root/shlosilo-flux-luckyfox --preview --ae self"
 Exit codes: 0 ok, 1 a device was unavailable or an argument value was wrong, 2 unknown
 argument or a second mode, 3 cancelled, 4 forms refused (its fixed words were drawn as the
 page), 5 the flow finished without an artifact, 6 entropy was unavailable for a randomized
-signing or pairing leg. Failures print one ASCII line on stderr
+signing or pairing leg, 7 a review or confirmation page could not be rendered in full.
+Failures print a fixed ASCII diagnostic on stderr and never panic; a carrier may emit a
+preceding diagnostic before the final flow status
 (`panel: /dev/spidev0.0: cannot open: No such file or directory`) — no panic path exists for a
 missing bus or an unexportable pin, because both are normal on a board.
 

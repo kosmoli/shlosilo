@@ -161,8 +161,10 @@
 //! | 4 | forms refused the request (the fixed failure words were drawn as the page) |
 //! | 5 | the flow finished but nothing was signed |
 //! | 6 | entropy was unavailable for a randomized signing or pairing leg |
+//! | 7 | a review or confirmation page could not be rendered in full |
 //!
-//! Failures print exactly one ASCII line on stderr and never panic: the ways a board bites
+//! Failures print a fixed ASCII diagnostic on stderr and never panic; a carrier may
+//! emit a preceding diagnostic before the final flow status. The ways a board bites
 //! here (SPI0 disabled in the device tree, a pin the kernel will not export, a request file
 //! that does not assemble) are messages, not crashes.
 

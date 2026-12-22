@@ -229,6 +229,42 @@ fn direct_encode_type_refuses_malformed_suffix() {
 }
 
 #[test]
+fn direct_encode_type_refuses_unused_malformed_declaration() {
+    for ty in ["uint256[2][3] bad", "uint256[2][3]", "uint256[x]"] {
+        let mut types = BTreeMap::new();
+        types.insert(
+            "T".to_string(),
+            vec![("value".to_string(), "uint256".to_string())],
+        );
+        types.insert(
+            "Unused".to_string(),
+            vec![("bad".to_string(), ty.to_string())],
+        );
+        let err = eip712::encode_type("T", &types)
+            .expect_err("direct encode_type accepted unused malformed declaration");
+        assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat, "{ty}");
+    }
+}
+
+#[test]
+fn type_hash_refuses_unused_malformed_declaration() {
+    for ty in ["uint256[2][3] bad", "uint256[2][3]", "uint256[x]"] {
+        let mut types = BTreeMap::new();
+        types.insert(
+            "T".to_string(),
+            vec![("value".to_string(), "uint256".to_string())],
+        );
+        types.insert(
+            "Unused".to_string(),
+            vec![("bad".to_string(), ty.to_string())],
+        );
+        let err = eip712::type_hash("T", &types)
+            .expect_err("type_hash accepted unused malformed declaration");
+        assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat, "{ty}");
+    }
+}
+
+#[test]
 fn array_typed_field_with_non_array_json_is_refused() {
     for ty in ["uint256[2]", "uint256[]"] {
         let json = document("ArrayShapeTest", "values", ty, "1");

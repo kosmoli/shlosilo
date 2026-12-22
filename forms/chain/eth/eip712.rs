@@ -92,6 +92,17 @@ pub struct Eip712Domain {
 /// Build the EIP-712 type signature: `TypeName(Type1 field1,Type2 field2,...)`
 /// Fields sorted alphabetically (per the EIP-712 spec)
 pub fn encode_type(primary_type: &str, types: &Types) -> Result<String> {
+    // Validate every declaration, including types the primary type never reaches.
+    // Direct encode_type/type_hash callers must not bypass the JSON/pool parsers'
+    // shared array-suffix syntax checks.
+    for fields in types.values() {
+        for (_, ty) in fields {
+            if matches!(parse_array_type(ty), ArrayTypeParse::Invalid) {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+            }
+        }
+    }
+
     // Check the primary_type exists
     let fields = types.get(primary_type).ok_or_else(|| {
         ShlosiloError::with_context(

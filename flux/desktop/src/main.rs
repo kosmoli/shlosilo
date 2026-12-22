@@ -82,6 +82,7 @@
 //! | 4 | forms refused (the fixed failure words were printed as the page) |
 //! | 5 | flow finished but the artifact could not be written or framed |
 //! | 6 | fresh entropy was required but the carrier could not supply it |
+//! | 7 | a review or confirmation page could not be rendered in full |
 //!
 //! A transport-level failure (a frame that does not decode, a set that never completes,
 //! an artifact over the framing ceiling) prints forms' fixed words — the same table the
@@ -464,6 +465,24 @@ impl DesktopCarrier {
     }
 }
 
+/// Write one complete page, propagating every stdout write and flush failure.
+///
+/// `draw` remains the compatibility wrapper for carriers/callers that only need
+/// best-effort output; the shell's review and confirmation paths use
+/// `draw_checked` so a partial page can never authorize a signature.
+fn write_page(mut out: impl Write, page: &Page<'_>) -> Result<(), ShellError> {
+    // The page number is part of the line a human (or a future UI golden) reads: a
+    // review without "1/3" hides that there is more to see.
+    writeln!(out, "[page {}/{}]", page.page, page.pages).map_err(|_| ShellError::RenderFailed)?;
+    for line in page.lines {
+        writeln!(out, "{line}").map_err(|_| ShellError::RenderFailed)?;
+    }
+    if let Some(status) = page.status {
+        writeln!(out, "status: {status}").map_err(|_| ShellError::RenderFailed)?;
+    }
+    out.flush().map_err(|_| ShellError::RenderFailed)
+}
+
 impl Carrier for DesktopCarrier {
     fn next_request(&mut self) -> Option<Request<'_>> {
         if self.taken {
@@ -477,17 +496,12 @@ impl Carrier for DesktopCarrier {
 
     fn draw(&mut self, page: &Page<'_>) {
         let stdout = io::stdout();
-        let mut out = stdout.lock();
-        // The page number is part of the line a human (or a future UI golden) reads: a
-        // review without "1/3" hides that there is more to see.
-        let _ = writeln!(out, "[page {}/{}]", page.page, page.pages);
-        for line in page.lines {
-            let _ = writeln!(out, "{line}");
-        }
-        if let Some(status) = page.status {
-            let _ = writeln!(out, "status: {status}");
-        }
-        let _ = out.flush();
+        let _ = write_page(stdout.lock(), page);
+    }
+
+    fn draw_checked(&mut self, page: &Page<'_>) -> Result<(), ShellError> {
+        let stdout = io::stdout();
+        write_page(stdout.lock(), page)
     }
 
     fn action(&mut self) -> Action {
@@ -530,7 +544,10 @@ impl Carrier for DesktopCarrier {
         match fs::write(&self.out_path, text.as_bytes()) {
             Ok(()) => {
                 let frames = text.lines().count();
-                println!(
+                let stdout = io::stdout();
+                let mut stdout_out = stdout.lock();
+                let _ = writeln!(
+                    stdout_out,
                     "wrote {} (ur:{}, {} bytes, {} frame{})",
                     self.out_path.display(),
                     out.type_name,
@@ -538,6 +555,7 @@ impl Carrier for DesktopCarrier {
                     frames,
                     if frames == 1 { "" } else { "s" }
                 );
+                let _ = stdout_out.flush();
                 self.wrote = Some((out.type_name.to_owned(), out.bytes.len()));
             }
             Err(e) => eprintln!("cannot write {}: {e}", self.out_path.display()),
@@ -704,6 +722,63 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct FailingWriter {
+        fail_write: bool,
+        fail_flush: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+            if self.fail_write {
+                Err(io::Error::other("write failed"))
+            } else {
+                Ok(_bytes.len())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_flush {
+                Err(io::Error::other("flush failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn test_page() -> Page<'static> {
+        Page {
+            title: None,
+            lines: &["review line"],
+            page: 1,
+            pages: 1,
+            status: Some("status line"),
+        }
+    }
+
+    #[test]
+    fn write_page_reports_write_failure() {
+        let writer = FailingWriter {
+            fail_write: true,
+            fail_flush: false,
+        };
+        assert!(matches!(
+            write_page(writer, &test_page()),
+            Err(ShellError::RenderFailed)
+        ));
+    }
+
+    #[test]
+    fn write_page_reports_flush_failure() {
+        let writer = FailingWriter {
+            fail_write: false,
+            fail_flush: true,
+        };
+        assert!(matches!(
+            write_page(writer, &test_page()),
+            Err(ShellError::RenderFailed)
+        ));
+    }
 
     #[test]
     fn desktop_entropy_source_and_carrier_are_unavailable() {

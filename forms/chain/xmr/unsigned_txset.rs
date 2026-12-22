@@ -621,6 +621,9 @@ fn validate_tx_semantics_inner(
     tx: &TxConstructionData<'_>,
     network: Option<Network>,
 ) -> Result<()> {
+    if tx.sources.iter().flatten().next().is_none() || tx.splitted_dsts.is_empty() {
+        return Err(err());
+    }
     validate_rct_config(tx)?;
     validate_source_indices(tx)?;
     validate_and_sum_tx(tx)?;
@@ -1677,6 +1680,51 @@ mod tests {
                 subaddr_indices: crate::types::SliceVec::new(&mut self.sub),
             }
         }
+    }
+
+    fn assert_tx_and_txset_reject(tx: TxConstructionData<'_>) {
+        let err = validate_tx_semantics(&tx).expect_err("empty transaction must be rejected");
+        assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+        let mut txes = [None];
+        let mut slots = crate::types::SliceVec::new(&mut txes);
+        slots.push(Some(tx)).unwrap();
+        let unsigned = UnsignedTx {
+            txes: slots,
+            transfers: None,
+        };
+        let err = validate_txset_semantics(&unsigned)
+            .expect_err("txset containing an empty transaction must be rejected");
+        assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    }
+
+    #[test]
+    fn shared_validators_reject_empty_sources() {
+        let mut storage = TestStorage::new();
+        // Zero amount keeps the economics valid, so only the non-empty guard can refuse it.
+        let tx = storage.tx(None, &[dest(0, 1, 2)], TxDestinationEntry::default());
+        assert_tx_and_txset_reject(tx);
+    }
+
+    #[test]
+    fn shared_validators_reject_unpopulated_source_slots() {
+        let mut storage = TestStorage::new();
+        let mut tx = storage.tx(None, &[dest(0, 1, 2)], TxDestinationEntry::default());
+        tx.sources.push(None).unwrap();
+        assert_tx_and_txset_reject(tx);
+    }
+
+    #[test]
+    fn shared_validators_reject_empty_destinations() {
+        let mut storage = TestStorage::new();
+        let tx = storage.tx(Some(source(0)), &[], TxDestinationEntry::default());
+        assert_tx_and_txset_reject(tx);
+    }
+
+    #[test]
+    fn shared_validators_reject_empty_sources_and_destinations() {
+        let mut storage = TestStorage::new();
+        let tx = storage.tx(None, &[], TxDestinationEntry::default());
+        assert_tx_and_txset_reject(tx);
     }
 
     #[test]
