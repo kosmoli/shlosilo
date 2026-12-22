@@ -39,9 +39,9 @@
 
 use crate::address::xmr::{encode_compressed, XmrAddressKind};
 use crate::chain::xmr::unsigned_txset::{
-    chacha_key_from_view_sk, decrypt_and_parse_unsigned_tx, payment_id_from_extra,
-    recipient_groups, validate_and_sum_tx, validate_unsigned_txset, TxConstructionData,
-    TxDestinationEntry, TxPaymentId, TxSourceEntry, UnsignedTxPools,
+    chacha_key_from_view_sk, decrypt_and_parse_unsigned_tx, integrated_payment_id8,
+    payment_id_from_extra, recipient_groups, validate_and_sum_tx, validate_unsigned_txset,
+    TxConstructionData, TxDestinationEntry, TxPaymentId, TxSourceEntry, UnsignedTxPools,
 };
 use crate::error::{ErrorContext, Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
@@ -475,7 +475,11 @@ fn copy_address_text(
             (true, true) => return Err(invalid()),
         };
         let payment_id = match kind {
-            XmrAddressKind::Integrated => Some(payment_id.ok_or_else(invalid)?.bytes),
+            XmrAddressKind::Integrated => Some(
+                payment_id
+                    .and_then(integrated_payment_id8)
+                    .ok_or_else(invalid)?,
+            ),
             XmrAddressKind::Standard | XmrAddressKind::Subaddress => None,
         };
         let address = encode_compressed(
@@ -505,4 +509,58 @@ fn copy_address_bytes(text: &[u8], addr: &mut [u8], used: usize) -> Result<u16> 
     })?;
     slot.copy_from_slice(text);
     u16::try_from(text.len()).map_err(|_| invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn integrated_dest() -> TxDestinationEntry {
+        TxDestinationEntry {
+            is_integrated: true,
+            ..TxDestinationEntry::default()
+        }
+    }
+
+    #[test]
+    fn copy_address_text_rejects_plain32_for_integrated_address() {
+        let mut addr = [0u8; XMR_REVIEW_ADDR_BYTES];
+        let error = copy_address_text(
+            &integrated_dest(),
+            Network::MoneroMainnet,
+            Some(&TxPaymentId::Plain32([0xa5; 32])),
+            &mut addr,
+            0,
+        )
+        .expect_err("a 32-byte plaintext id cannot be embedded in an integrated address");
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    }
+
+    #[test]
+    fn copy_address_text_preserves_existing_8byte_integrated_shapes() {
+        let payment_id = [0xa5u8; 8];
+        let mut plain_addr = [0u8; XMR_REVIEW_ADDR_BYTES];
+        let mut encrypted_addr = [0u8; XMR_REVIEW_ADDR_BYTES];
+        let plain_len = copy_address_text(
+            &integrated_dest(),
+            Network::MoneroMainnet,
+            Some(&TxPaymentId::Plain8(payment_id)),
+            &mut plain_addr,
+            0,
+        )
+        .unwrap();
+        let encrypted_len = copy_address_text(
+            &integrated_dest(),
+            Network::MoneroMainnet,
+            Some(&TxPaymentId::Encrypted8(payment_id)),
+            &mut encrypted_addr,
+            0,
+        )
+        .unwrap();
+        assert_eq!(plain_len, encrypted_len);
+        assert_eq!(
+            &plain_addr[..usize::from(plain_len)],
+            &encrypted_addr[..usize::from(encrypted_len)]
+        );
+    }
 }
