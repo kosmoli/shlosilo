@@ -785,7 +785,11 @@ fn legacy_build_with_style_matches_the_wrapper() {
 #[cfg(feature = "chain-xmr")]
 #[test]
 fn legacy_build_request_with_style_matches_the_wrapper() {
-    let session = KeySession::from_entropy(&[0x22; 32], b"").expect("the existing lab session");
+    const ENTROPY: [u8; 16] = [
+        0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2, 0x29,
+        0x16,
+    ];
+    let session = KeySession::from_entropy(&ENTROPY, b"").expect("the Sparrow fixture session");
     let mut expected_arena = [0u8; ARENA];
     let mut expected_recs = [KvRec::EMPTY; RECS];
     let mut expected_typed_data = typed_data_ws();

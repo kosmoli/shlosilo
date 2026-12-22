@@ -31,8 +31,9 @@
 //! ## Scope
 //!
 //! v0 covers BTC (PSBT: fee, input/output counts, per-output address + amount,
-//! change marking against our master fingerprint, risk flags) and EVM
-//! (chain id, destination, value, calldata size, decoded ERC-20 selector).
+//! seed-proved output ownership with a legacy unkeyed fingerprint fallback, risk
+//! flags) and EVM (chain id, destination, value, calldata size, decoded ERC-20
+//! selector).
 //! XMR was the third gap: its container is encrypted with `CN(view_sk)`, so a page cannot be
 //! built from the payload alone and [`build`] (which takes no key material, by design) keeps
 //! answering `ChainKindUnsupported` for it. [`build_request`] is the generic key-dispatching
@@ -535,9 +536,11 @@ pub type PsbtRecs<'a> = &'a mut [u8];
 
 /// Key material available to the generic review entry.
 ///
-/// BTC and ETH pages are built entirely from public request bytes, so their
-/// variants ignore the key source. XMR unsigned containers need the Monero view
-/// key and therefore accept only [`ReviewKeys::Seed`] or [`ReviewKeys::Session`].
+/// BTC uses `Seed`/`Session` to prove output ownership by deriving the recorded
+/// public key and reconstructing the output script. `None` keeps the legacy
+/// fingerprint-only compatibility path. ETH pages remain public-data-only; XMR
+/// unsigned containers need the Monero view key and therefore accept only
+/// [`ReviewKeys::Seed`] or [`ReviewKeys::Session`].
 pub enum ReviewKeys<'a> {
     None,
     Seed(&'a [u8; 64]),
@@ -579,11 +582,13 @@ pub fn build_request(
 
 /// Build a review view with an optional seed or live session and an explicit style.
 ///
-/// This is the chain-dispatching forms boundary shared by carriers. XMR borrows
-/// the session's stored view key, or derives it from a seed into a zeroizing
-/// owner, then forwards `style` to [`build_xmr_request_with_style`]. BTC/ETH
-/// delegate to [`build_with_style`] and ignore the key source. With no key, XMR
-/// keeps [`build`]'s existing `ChainKindUnsupported` refusal.
+/// This is the chain-dispatching forms boundary shared by carriers. BTC with a
+/// seed/session proves every ownership claim against the reconstructed output
+/// script; BTC without a key keeps the legacy fingerprint-only compatibility
+/// path. XMR borrows the session's stored view key, or derives it from a seed
+/// into a zeroizing owner, then forwards `style` to
+/// [`build_xmr_request_with_style`]. With no key, XMR keeps [`build`]'s existing
+/// `ChainKindUnsupported` refusal.
 pub fn build_request_with_style(
     keys: ReviewKeys<'_>,
     type_tag: UrTypeTag,
@@ -593,6 +598,26 @@ pub fn build_request_with_style(
     master_fingerprint: Option<[u8; 4]>,
     ws: ReviewWorkspace<'_>,
 ) -> Result<ReviewView> {
+    #[cfg(feature = "chain-btc")]
+    if matches!(type_tag, UrTypeTag::CryptoPsbt | UrTypeTag::Psbt) {
+        let seed: Option<&[u8; 64]> = match &keys {
+            ReviewKeys::Seed(seed) => Some(seed),
+            ReviewKeys::Session(session) => Some(session.seed().expose()),
+            ReviewKeys::None => None,
+        };
+        if let Some(seed) = seed {
+            return build_btc_keyed_with_style(
+                payload,
+                network,
+                seed,
+                master_fingerprint,
+                style,
+                ws.arena,
+                ws.recs,
+            );
+        }
+    }
+
     #[cfg(feature = "chain-xmr")]
     if needs_view_key(type_tag) {
         match keys {
@@ -782,6 +807,53 @@ pub fn build_btc_with_style(
     }
 }
 
+/// Keyed PSBT review: fingerprint is only a hint; ownership is proved by
+/// seed-derived public key plus exact scriptPubKey reconstruction.
+#[cfg(feature = "chain-btc")]
+#[allow(clippy::too_many_arguments)] // keyed proof extends the existing BTC review face
+pub(crate) fn build_btc_keyed_with_style(
+    payload: &[u8],
+    network: Network,
+    seed: &[u8; 64],
+    supplied_fingerprint: Option<[u8; 4]>,
+    style: ReviewStyle,
+    arena: &mut [u8],
+    recs: &mut [KvRec],
+) -> Result<ReviewView> {
+    use crate::encoding::cbor;
+    let psbt_bytes: &[u8] = match cbor::decode(payload) {
+        Ok(cbor::Cbor::Bytes(b)) => b,
+        _ => payload,
+    };
+    let psbt = psbt::parse_psbt_any(psbt_bytes, Some(arena), Some(recs))?;
+    let network = infer_network(&psbt).unwrap_or_else(|| {
+        if network.chain_kind() == crate::types::chain_kind::ChainKind::Btc {
+            network
+        } else {
+            Network::BitcoinMainnet
+        }
+    });
+    let master_fingerprint =
+        crate::derivation::bip32_secp256k1::master_fingerprint_from_seed(seed)?;
+    if let Some(supplied) = supplied_fingerprint {
+        if supplied != master_fingerprint {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
+        }
+    }
+    let facts = collect_btc_facts_keyed(&psbt, network, seed, master_fingerprint)?;
+    match style {
+        ReviewStyle::Legacy => render_btc_legacy(&facts),
+        ReviewStyle::Unified => render_btc_unified(&facts),
+    }
+}
+
+#[cfg(feature = "chain-btc")]
+#[derive(Clone, Copy)]
+struct BtcOwnershipProof<'a> {
+    seed: &'a [u8; 64],
+    master_fingerprint: [u8; 4],
+}
+
 #[cfg(feature = "chain-btc")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BtcFee {
@@ -845,6 +917,34 @@ fn collect_btc_facts(
     network: Network,
     master_fingerprint: Option<&[u8; 4]>,
 ) -> Result<BtcReviewFacts> {
+    collect_btc_facts_impl(psbt, network, master_fingerprint, None)
+}
+
+#[cfg(feature = "chain-btc")]
+fn collect_btc_facts_keyed(
+    psbt: &Psbt<'_>,
+    network: Network,
+    seed: &[u8; 64],
+    master_fingerprint: [u8; 4],
+) -> Result<BtcReviewFacts> {
+    collect_btc_facts_impl(
+        psbt,
+        network,
+        None,
+        Some(BtcOwnershipProof {
+            seed,
+            master_fingerprint,
+        }),
+    )
+}
+
+#[cfg(feature = "chain-btc")]
+fn collect_btc_facts_impl(
+    psbt: &Psbt<'_>,
+    network: Network,
+    master_fingerprint: Option<&[u8; 4]>,
+    ownership_proof: Option<BtcOwnershipProof<'_>>,
+) -> Result<BtcReviewFacts> {
     let in_count = psbt.unsigned_tx.inputs.len();
     let out_count = psbt.unsigned_tx.outputs.len();
     let mut flags = 0u16;
@@ -906,9 +1006,17 @@ fn collect_btc_facts(
     for (i, out) in psbt.unsigned_tx.outputs.iter().enumerate() {
         total_out = total_out.saturating_add(out.value);
         let spk = crate::types::wire_bytes::wire_slice(&out.script_pubkey);
-        let owner = match (master_fingerprint, psbt.output_map_checked(i)) {
-            (Some(ours), Some(map)) => output_ownership(map, ours),
-            _ => Ownership::Foreign,
+        let owner = match ownership_proof {
+            Some(proof) => {
+                let map = psbt
+                    .output_map_checked(i)
+                    .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+                keyed_output_ownership(map, spk, &proof)?
+            }
+            None => match (master_fingerprint, psbt.output_map_checked(i)) {
+                (Some(ours), Some(map)) => legacy_output_ownership(map, ours),
+                _ => Ownership::Foreign,
+            },
         };
         match owner {
             Ownership::Foreign => {
@@ -1485,75 +1593,134 @@ enum Ownership {
     Unreadable,
 }
 
-/// Classify an output by the BIP-32 derivation record in its output map.
+/// Legacy unkeyed compatibility classification by the canonical output
+/// derivation record.
 ///
-/// The chain index (second-to-last path element) is the wallet's own statement
-/// about what the output is for: 0 = receive chain, 1 = change chain. Trusting
-/// "has our fingerprint" alone lumps a self-payment together with change — the
-/// first real-device review (2026-11-05) showed both outputs labelled `CHANGE`
-/// on a payment to our own receive address.
+/// This path intentionally preserves fingerprint/path-only classification for
+/// callers that have no seed or session, but it uses the same canonical record
+/// parser as keyed review. Malformed, ambiguous, or unsupported possibly-owned
+/// records are unreadable; foreign or absent records remain foreign. Production
+/// keyed review must use [`keyed_output_ownership`], which proves the record key
+/// and the exact output script before assigning [`Ownership::OwnChange`] or
+/// [`Ownership::OwnReceive`].
 #[cfg(feature = "chain-btc")]
-fn output_ownership(map: psbt::KvMap<'_>, ours: &[u8; 4]) -> Ownership {
-    // Taproot outputs record their path under 0x16, not 0x02. Without this the
-    // change of a P2TR spend comes back as a fresh payment - the operator sees an
-    // outgoing amount that is really their own money returning.
-    // A malformed/ambiguous record is not evidence about ownership (F-6): the review row says
-    // `UNCLASSIFIED` instead of picking one record by map order.
-    if let Ok(Some((fingerprint, path))) = psbt::get_output_tap_bip32_derivation(map) {
-        if fingerprint == *ours || psbt::fingerprint_is_unspecified(fingerprint) {
-            let depth = path.depth as usize;
-            if depth > path.elements.len() {
-                return Ownership::Unreadable;
-            }
-            return ownership_from_elements(&path.elements[..depth]);
-        }
+fn legacy_output_ownership(map: psbt::KvMap<'_>, ours: &[u8; 4]) -> Ownership {
+    let record = match psbt::get_output_derivation(map) {
+        Ok(Some(record)) => record,
+        Ok(None) => return Ownership::Foreign,
+        Err(_) => return Ownership::Unreadable,
+    };
+    if record.fingerprint != [0u8; 4] && record.fingerprint != *ours {
+        return Ownership::Foreign;
     }
-    for kv in map.iter() {
-        // OUTPUT map: BIP-174 assigns the output-side derivation a different
-        // key byte (0x02) than the input side (0x06). Using the input constant
-        // here silently matched nothing, so change outputs were reported as
-        // payments forever (caught by change_output_is_labelled_…, 2026-11-05).
-        if kv.key.first() != Some(&psbt::output_type::BIP32_DERIVATION) || kv.value.len() < 8 {
-            continue;
-        }
-        // A zeroed fingerprint is "unspecified", not "foreign": without this a
-        // Cake-built PSBT labelled its own change as an outgoing payment.
-        let rec_fp = [kv.value[0], kv.value[1], kv.value[2], kv.value[3]];
-        if rec_fp != *ours && !psbt::fingerprint_is_unspecified(rec_fp) {
-            continue;
-        }
-        // value = fingerprint(4) || path elements as u32 LE each
-        let elems = &kv.value[4..];
-        // The path must be a whole number of u32s: a stray tail means the record is not
-        // what we think it is, and classifying a truncated path would invent a chain index.
-        if elems.len() % 4 != 0 {
-            return Ownership::Unreadable;
-        }
-        let depth = elems.len() / 4;
-        let mut path = [0u32; crate::derivation::path::MAX_DEPTH];
-        if depth > path.len() {
-            return Ownership::Unreadable;
-        }
-        for (i, chunk) in elems.as_chunks::<4>().0.iter().enumerate().take(depth) {
-            path[i] = u32::from_le_bytes(*chunk);
-        }
-        return ownership_from_elements(&path[..depth]);
+    if record.has_taproot_leaf_hashes() || record.has_taproot_script_tree() {
+        return Ownership::Unreadable;
     }
-    Ownership::Foreign
+    ownership_from_path(&record.path)
 }
 
-/// Change vs receive from a derivation path: the **second-to-last** element is
-/// the chain/index component that BIP-44 fixes to 0 = receive, 1 = change.
+/// Prove one output belongs to the seed before classifying its chain.
+///
+/// The fingerprint is only a hint: zero means unspecified and a foreign value
+/// means "not ours". For a possibly-owned record, the public key is derived from
+/// the seed at the exact recorded path, compared with the record key, and the
+/// supported scriptPubKey template is reconstructed and compared byte-for-byte.
 #[cfg(feature = "chain-btc")]
-fn ownership_from_elements(elements: &[u32]) -> Ownership {
-    if elements.len() < 2 {
-        return Ownership::OwnReceive; // too short to tell: assume not change
+fn keyed_output_ownership(
+    map: psbt::KvMap<'_>,
+    script_pubkey: &[u8],
+    proof: &BtcOwnershipProof<'_>,
+) -> Result<Ownership> {
+    let Some(record) = psbt::get_output_derivation(map)? else {
+        return Ok(Ownership::Foreign);
+    };
+    if record.fingerprint != [0u8; 4] && record.fingerprint != proof.master_fingerprint {
+        return Ok(Ownership::Foreign);
     }
-    let chain = elements[elements.len() - 2] & 0x7fff_ffff;
-    if chain == 1 {
-        Ownership::OwnChange
-    } else {
-        Ownership::OwnReceive
+    if record.has_taproot_leaf_hashes() || record.has_taproot_script_tree() {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+
+    let secret = zeroize::Zeroizing::new(crate::derivation::bip32_secp256k1::derive_from_seed(
+        proof.seed,
+        &record.path,
+    )?);
+    let derived = crate::curve_primitive::secp256k1::point_to_compressed(
+        &crate::curve_primitive::secp256k1::base_mul(&secret),
+    );
+    match record.key {
+        psbt::OutputDerivationKeyKind::Compressed(record_key) => {
+            if derived != record_key {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
+            }
+            prove_compressed_output_script(script_pubkey, &derived)?;
+        }
+        psbt::OutputDerivationKeyKind::XOnly(record_key) => {
+            if derived[1..] != record_key {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
+            }
+            let output_key = crate::chain::btc::taproot::compute_output_key(&record_key)?;
+            let output_compressed =
+                crate::curve_primitive::secp256k1::point_to_compressed(&output_key);
+            let mut expected = [0u8; 34];
+            expected[0] = 0x51;
+            expected[1] = 0x20;
+            expected[2..].copy_from_slice(&output_compressed[1..]);
+            if script_pubkey != expected {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
+            }
+        }
+    }
+    Ok(ownership_from_path(&record.path))
+}
+
+/// Reconstruct the single-key script forms supported by keyed BTC review.
+#[cfg(feature = "chain-btc")]
+fn prove_compressed_output_script(script_pubkey: &[u8], pubkey: &[u8; 33]) -> Result<()> {
+    let sha = crate::encoding::sha256::hash(pubkey)?;
+    let ripemd = crate::encoding::ripemd160::hash(&sha)?;
+    let mut pubkey_hash = [0u8; 20];
+    pubkey_hash.copy_from_slice(&ripemd);
+
+    let p2pkh = crate::chain::btc::p2pkh::p2pkh_script_code(&pubkey_hash);
+    if script_pubkey == p2pkh {
+        return Ok(());
+    }
+
+    let mut p2wpkh = [0u8; 22];
+    p2wpkh[0] = 0x00;
+    p2wpkh[1] = 0x14;
+    p2wpkh[2..].copy_from_slice(&pubkey_hash);
+    if script_pubkey == p2wpkh {
+        return Ok(());
+    }
+
+    let redeem = crate::chain::btc::p2sh::p2wpkh_redeem_script(&pubkey_hash);
+    let redeem_sha = crate::encoding::sha256::hash(&redeem)?;
+    let redeem_ripemd = crate::encoding::ripemd160::hash(&redeem_sha)?;
+    let mut p2sh = [0u8; 23];
+    p2sh[0] = 0xa9;
+    p2sh[1] = 0x14;
+    p2sh[2..22].copy_from_slice(&redeem_ripemd);
+    p2sh[22] = 0x87;
+    if script_pubkey == p2sh {
+        return Ok(());
+    }
+
+    Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch))
+}
+
+/// Classify only a proved key, and only on the two standard BIP-44 chains.
+#[cfg(feature = "chain-btc")]
+fn ownership_from_path(path: &crate::derivation::path::DerivationPath) -> Ownership {
+    let elements = path.as_slice();
+    if elements.len() < 2 {
+        return Ownership::Foreign;
+    }
+    match elements[elements.len() - 2].value() {
+        1 => Ownership::OwnChange,
+        0 => Ownership::OwnReceive,
+        _ => Ownership::Foreign,
     }
 }
 
@@ -3116,11 +3283,11 @@ mod output_ownership_pins {
             value[4 + i * 4..8 + i * 4].copy_from_slice(&elem.to_le_bytes());
         }
         let kv = [KeyValue {
-            key: alloc::vec![output_type::BIP32_DERIVATION].into(),
+            key: canonical_key().into(),
             value: value.clone().into(),
         }];
         assert_eq!(
-            output_ownership(psbt::KvMap::from_slice(&kv), &OURS),
+            legacy_output_ownership(psbt::KvMap::from_slice(&kv), &OURS),
             Ownership::OwnChange
         );
     }
@@ -3134,11 +3301,11 @@ mod output_ownership_pins {
         let mut value = value_with(&[0x8000_0000u32]);
         value.extend_from_slice(&[0xaa, 0xbb, 0xcc]);
         let kv = [KeyValue {
-            key: alloc::vec![output_type::BIP32_DERIVATION].into(),
+            key: canonical_key().into(),
             value: value.into(),
         }];
         assert_eq!(
-            output_ownership(psbt::KvMap::from_slice(&kv), &OURS),
+            legacy_output_ownership(psbt::KvMap::from_slice(&kv), &OURS),
             Ownership::Unreadable
         );
     }
@@ -3151,13 +3318,22 @@ mod output_ownership_pins {
         let too_deep = alloc::vec![0u32; crate::derivation::path::MAX_DEPTH + 1];
         let value = value_with(&too_deep);
         let kv = [KeyValue {
-            key: alloc::vec![output_type::BIP32_DERIVATION].into(),
+            key: canonical_key().into(),
             value: value.into(),
         }];
         assert_eq!(
-            output_ownership(psbt::KvMap::from_slice(&kv), &OURS),
+            legacy_output_ownership(psbt::KvMap::from_slice(&kv), &OURS),
             Ownership::Unreadable
         );
+    }
+
+    fn canonical_key() -> alloc::vec::Vec<u8> {
+        let pubkey = crate::curve_primitive::secp256k1::point_to_compressed(
+            &crate::curve_primitive::secp256k1::generator(),
+        );
+        let mut key = alloc::vec![output_type::BIP32_DERIVATION];
+        key.extend_from_slice(&pubkey);
+        key
     }
 
     fn value_with(path: &[u32]) -> alloc::vec::Vec<u8> {

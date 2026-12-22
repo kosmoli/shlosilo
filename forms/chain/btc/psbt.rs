@@ -54,6 +54,8 @@ use crate::chain::btc::p2wpkh::bt_vec;
 use crate::chain::btc::p2wpkh::{
     OutPoint, Transaction, TxIn, TxOut, BT_TX_INPUTS_MAX, BT_TX_OUTPUTS_MAX,
 };
+use crate::curve_primitive::secp256k1 as secp;
+use crate::derivation::path::DerivationPath;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::types::push::{CountSink, Sink, SinkCursor};
 use crate::types::SecretBytes;
@@ -120,11 +122,11 @@ pub(crate) mod output_type {
     /// nothing at all, silently - which is how the first version of this fix shipped.
     pub(crate) const TAP_BIP32_DERIVATION: u8 = 0x07;
 
-    // === BIP-371 Taproot PSBT output fields ===
-    /// 0x65: Taproot internal key (key = [], value = 32-byte x-only internal pubkey)
-    pub(crate) const TAP_INTERNAL_KEY: u8 = 0x65;
-    /// 0x66: Taproot tree (key = [], value = taproot tree encoding)
-    pub(crate) const TAP_TREE: u8 = 0x66;
+    // === BIP-371 Taproot output fields ===
+    /// 0x05: Taproot internal key (key = [], value = 32-byte x-only internal pubkey)
+    pub(crate) const TAP_INTERNAL_KEY: u8 = 0x05;
+    /// 0x06: Taproot tree (key = [], value = taproot tree encoding)
+    pub(crate) const TAP_TREE: u8 = 0x06;
 }
 
 /// Key-value pair in a PSBT map (read view).
@@ -1839,6 +1841,253 @@ pub fn fingerprint_is_unspecified(fp: [u8; 4]) -> bool {
     fp == [0u8; 4]
 }
 
+/// The public-key encoding named by an output derivation record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputDerivationKeyKind {
+    /// BIP-174 `PSBT_OUT_BIP32_DERIVATION`: `0x02 || compressed pubkey`.
+    Compressed([u8; 33]),
+    /// BIP-371 `PSBT_OUT_TAP_BIP32_DERIVATION`: `0x07 || x-only pubkey`.
+    XOnly([u8; 32]),
+}
+
+/// One canonical output derivation record.
+///
+/// The path is fixed-depth and the key encoding is explicit, so callers cannot
+/// accidentally treat a bare type byte or an x-only Taproot key as a compressed
+/// BIP-32 key. Taproot leaf hashes and script trees are retained as unsupported
+/// ownership-proof forms: keypath-only review cannot validate a merkle-dependent
+/// output. Tree shape is validated, but a foreign or absent record remains
+/// unrelated rather than being rejected because of that metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputDerivationRecord {
+    pub fingerprint: [u8; 4],
+    pub path: DerivationPath,
+    pub key: OutputDerivationKeyKind,
+    taproot_leaf_hashes: u32,
+    taproot_script_tree: TaprootTreeState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaprootTreeState {
+    Absent,
+    Valid,
+    Malformed,
+}
+
+impl OutputDerivationRecord {
+    /// Whether this Taproot record names leaf hashes and therefore needs a
+    /// script-tree/merkle proof that output ownership review does not perform.
+    pub const fn has_taproot_leaf_hashes(&self) -> bool {
+        self.taproot_leaf_hashes != 0
+    }
+
+    /// Whether the output map carries a Taproot script tree.
+    pub const fn has_taproot_script_tree(&self) -> bool {
+        !matches!(self.taproot_script_tree, TaprootTreeState::Absent)
+    }
+
+    /// Whether the carried Taproot script tree has a valid BIP-371 tuple shape.
+    pub const fn has_valid_taproot_script_tree(&self) -> bool {
+        matches!(self.taproot_script_tree, TaprootTreeState::Valid)
+    }
+}
+
+fn invalid_output_derivation() -> ShlosiloError {
+    ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)
+}
+
+fn parse_output_derivation_path(bytes: &[u8]) -> Option<DerivationPath> {
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    DerivationPath::from_flat(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| u32::from_le_bytes(*chunk)),
+    )
+    .ok()
+}
+
+fn parse_output_derivation_record(key: &[u8], value: &[u8]) -> Option<OutputDerivationRecord> {
+    match key.first() {
+        Some(&0x02) => {
+            if key.len() != 34 {
+                return None;
+            }
+            let mut compressed = [0u8; 33];
+            compressed.copy_from_slice(&key[1..34]);
+            secp::point_from_compressed(&compressed).ok()?;
+            if value.len() < 4 {
+                return None;
+            }
+            let mut fingerprint = [0u8; 4];
+            fingerprint.copy_from_slice(&value[..4]);
+            let path = parse_output_derivation_path(&value[4..])?;
+            Some(OutputDerivationRecord {
+                fingerprint,
+                path,
+                key: OutputDerivationKeyKind::Compressed(compressed),
+                taproot_leaf_hashes: 0,
+                taproot_script_tree: TaprootTreeState::Absent,
+            })
+        }
+        Some(&0x07) => {
+            if key.len() != 33 {
+                return None;
+            }
+            let mut x_only = [0u8; 32];
+            x_only.copy_from_slice(&key[1..33]);
+            let mut compressed = [0u8; 33];
+            compressed[0] = 0x02;
+            compressed[1..].copy_from_slice(&x_only);
+            secp::point_from_compressed(&compressed).ok()?;
+
+            let mut pos = 0usize;
+            let hashes = decode_compact_size(value, &mut pos).ok()?;
+            let leaf_hashes = u32::try_from(hashes).ok()?;
+            let hash_bytes = usize::try_from(hashes).ok()?.checked_mul(32)?;
+            take_bytes(value, &mut pos, hash_bytes).ok()?;
+            let fingerprint_bytes = take_bytes(value, &mut pos, 4).ok()?;
+            let mut fingerprint = [0u8; 4];
+            fingerprint.copy_from_slice(fingerprint_bytes);
+            let path = parse_output_derivation_path(value.get(pos..)?)?;
+            Some(OutputDerivationRecord {
+                fingerprint,
+                path,
+                key: OutputDerivationKeyKind::XOnly(x_only),
+                taproot_leaf_hashes: leaf_hashes,
+                taproot_script_tree: TaprootTreeState::Absent,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn get_output_tap_internal_key(output_map: KvMap<'_>) -> Result<Option<[u8; 32]>> {
+    let mut chosen = None;
+    for kv in output_map.iter() {
+        if kv.key.first() != Some(&output_type::TAP_INTERNAL_KEY) {
+            continue;
+        }
+        if kv.key.len() != 1 || kv.value.len() != 32 || chosen.is_some() {
+            return Err(invalid_output_derivation());
+        }
+        let mut x = [0u8; 32];
+        x.copy_from_slice(kv.value);
+        chosen = Some(x);
+    }
+    Ok(chosen)
+}
+
+/// Validate the BIP-371 output Taproot tuple shape without reconstructing the
+/// tree: one or more `{depth, leaf_version, script_len, script}` tuples in DFS
+/// order. The fixed depth-slot table follows the deepest pending node and proves
+/// that the depths describe one full binary tree. Ownership review still
+/// refuses every tree because it does not prove the merkle-dependent output key
+/// here.
+fn validate_taproot_script_tree(value: &[u8]) -> Option<()> {
+    const MAX_DEPTH: usize = 128;
+
+    let mut slots = [0usize; MAX_DEPTH];
+    slots[0] = 1;
+    let mut pos = 0usize;
+    let mut leaves = 0usize;
+    while pos < value.len() {
+        let depth = usize::from(*value.get(pos)?);
+        pos += 1;
+        if depth >= slots.len() {
+            return None;
+        }
+        let _leaf_version = *value.get(pos)?;
+        pos += 1;
+        let script_len = decode_compact_size(value, &mut pos).ok()?;
+        let script_len = usize::try_from(script_len).ok()?;
+        take_bytes(value, &mut pos, script_len).ok()?;
+
+        // A leaf may only consume the deepest pending slot. If it is deeper,
+        // expand internal nodes along the way until that depth is reached.
+        let mut pending = (0..slots.len())
+            .rev()
+            .find(|&candidate| slots[candidate] > 0)?;
+        if pending > depth {
+            return None;
+        }
+        while pending < depth {
+            slots[pending] -= 1;
+            slots[pending + 1] = slots[pending + 1].checked_add(2)?;
+            pending += 1;
+        }
+
+        // Every leaf consumes one slot at its own depth.
+        let slot = slots.get_mut(depth)?;
+        if *slot == 0 {
+            return None;
+        }
+        *slot -= 1;
+        leaves += 1;
+    }
+    (leaves > 0 && slots.iter().all(|&pending| pending == 0)).then_some(())
+}
+
+fn get_output_tap_script_tree(output_map: KvMap<'_>) -> TaprootTreeState {
+    let mut state = TaprootTreeState::Absent;
+    for kv in output_map.iter() {
+        if kv.key.first() != Some(&output_type::TAP_TREE) {
+            continue;
+        }
+        let valid = kv.key.len() == 1 && validate_taproot_script_tree(kv.value).is_some();
+        state = match state {
+            TaprootTreeState::Absent if valid => TaprootTreeState::Valid,
+            _ => TaprootTreeState::Malformed,
+        };
+    }
+    state
+}
+
+/// Read the single canonical derivation record that can prove ownership of an
+/// output script.
+///
+/// Normal records must be exactly `0x02 || 33-byte compressed pubkey`; Taproot
+/// records must be exactly `0x07 || 32-byte x-only pubkey`. Every record present
+/// must parse, and more than one record is ambiguous for the single-key script
+/// forms supported by review. A declared Taproot internal key deliberately
+/// selects the keypath record, matching the input-side selection rule. Taproot
+/// tree shape is recorded on the result; callers decide whether an unsupported
+/// tree matters after applying the fingerprint hint, so foreign or absent
+/// records are not rejected because of unrelated tree metadata.
+pub fn get_output_derivation(output_map: KvMap<'_>) -> Result<Option<OutputDerivationRecord>> {
+    let mut chosen: Option<OutputDerivationRecord> = None;
+    for kv in output_map.iter() {
+        if !matches!(kv.key.first(), Some(&0x02) | Some(&0x07)) {
+            continue;
+        }
+        let parsed = parse_output_derivation_record(kv.key, kv.value)
+            .ok_or_else(invalid_output_derivation)?;
+        if chosen.is_some() {
+            return Err(invalid_output_derivation());
+        }
+        chosen = Some(parsed);
+    }
+    let Some(mut record) = chosen else {
+        return Ok(None);
+    };
+
+    let declared_internal = get_output_tap_internal_key(output_map)?;
+    match (record.key, declared_internal) {
+        (OutputDerivationKeyKind::XOnly(x), Some(internal)) if x != internal => {
+            return Err(invalid_output_derivation());
+        }
+        (OutputDerivationKeyKind::Compressed(_), Some(_)) => {
+            return Err(invalid_output_derivation());
+        }
+        _ => {}
+    }
+    record.taproot_script_tree = get_output_tap_script_tree(output_map);
+    Ok(Some(record))
+}
+
 /// Read the taproot derivation (0x16) from an OUTPUT map.
 ///
 /// Same record layout as the input side (the field number is shared), exposed
@@ -2304,6 +2553,56 @@ pub fn is_p2tr_input(input_map: KvMap<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    fn taproot_tree_with_depths(depths: &[u8]) -> alloc::vec::Vec<u8> {
+        let mut value = alloc::vec::Vec::new();
+        for &depth in depths {
+            value.extend_from_slice(&[depth, 0xc0, 0x01, 0x51]);
+        }
+        value
+    }
+
+    #[test]
+    fn taproot_script_tree_accepts_complete_dfs_depth_sequences() {
+        for depths in [&[0u8][..], &[1, 1], &[1, 2, 2], &[2, 2, 1]] {
+            assert!(
+                super::validate_taproot_script_tree(&taproot_tree_with_depths(depths)).is_some(),
+                "complete DFS depth sequence must be valid: {depths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn taproot_script_tree_rejects_impossible_dfs_depth_sequences() {
+        for depths in [&[0u8, 1, 1, 1][..], &[1, 2], &[2, 2, 2, 2, 2, 1], &[1, 0]] {
+            assert!(
+                super::validate_taproot_script_tree(&taproot_tree_with_depths(depths)).is_none(),
+                "impossible DFS depth sequence must be refused: {depths:?}"
+            );
+        }
+        assert!(
+            super::validate_taproot_script_tree(&taproot_tree_with_depths(&[128])).is_none(),
+            "depth at the fixed-slot bound must be refused"
+        );
+    }
+
+    #[test]
+    fn duplicate_output_tap_internal_key_is_refused() {
+        use crate::types::wire_bytes::WireBytes;
+
+        let key = WireBytes::from(&[output_type::TAP_INTERNAL_KEY][..]);
+        let value = WireBytes::from(&[0x11u8; 32][..]);
+        let records = [
+            KeyValue {
+                key: key.clone(),
+                value: value.clone(),
+            },
+            KeyValue { key, value },
+        ];
+        let error = super::get_output_tap_internal_key(KvMap::from_slice(&records))
+            .expect_err("duplicate TAP_INTERNAL_KEY declarations must be ambiguous");
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    }
 
     /// F-6 (external audit 2026-11-19): the taproot derivation lookup used to take the first
     /// shape-matching record. BIP-371 legitimately carries several (keypath key + every leaf

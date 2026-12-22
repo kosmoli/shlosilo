@@ -23,7 +23,6 @@ use shlosilo::business::review::{self, ReviewKeys, ReviewView, ReviewWorkspace};
 use shlosilo::business::sign::SignWsLayout;
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
-use shlosilo::derivation::bip32_secp256k1::master_fingerprint_from_seed;
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::encoding::cbor;
 use shlosilo::error::{ShlosiloErrorCode, ShlosiloErrorKind};
@@ -70,6 +69,14 @@ impl Workspace {
 
 fn lab_session() -> KeySession {
     KeySession::from_entropy(&[0x22; 32], b"").expect("lab session")
+}
+
+fn sparrow_session() -> KeySession {
+    const ENTROPY: [u8; 16] = [
+        0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2, 0x29,
+        0x16,
+    ];
+    KeySession::from_entropy(&ENTROPY, b"").expect("Sparrow fixture session")
 }
 
 fn lines(view: &ReviewView) -> Vec<&str> {
@@ -216,7 +223,7 @@ fn xmr_with_the_wrong_seed_is_a_seed_mismatch() {
 
 #[test]
 fn btc_session_matches_keyless_build_and_forwards_the_mfp() {
-    let session = lab_session();
+    let session = sparrow_session();
     for tag in [UrTypeTag::CryptoPsbt, UrTypeTag::Psbt] {
         let mut ws = Workspace::new();
         let expected = review::build(
@@ -516,22 +523,9 @@ fn review_open_matches_the_rust_xmr_view() {
 
 #[test]
 fn review_open_ffi_derives_btc_mfp_and_matches_legacy_change_labels() {
-    let session = lab_session();
-    let session_mfp =
-        master_fingerprint_from_seed(&session.seed().expose()[..]).expect("session MFP derives");
-    let mut btc_payload = BTC_SPARROW_P2TR.to_vec();
-    let mut patched = 0usize;
-    for offset in 0..=btc_payload.len().saturating_sub(SPARROW_MFP.len()) {
-        let window = &mut btc_payload[offset..offset + SPARROW_MFP.len()];
-        if *window == SPARROW_MFP {
-            window.copy_from_slice(&session_mfp);
-            patched += 1;
-        }
-    }
-    assert_eq!(
-        patched, 5,
-        "fixture must contain exactly five Sparrow fingerprint metadata fields"
-    );
+    let session = sparrow_session();
+    let session_mfp = SPARROW_MFP;
+    let btc_payload = BTC_SPARROW_P2TR.to_vec();
     let cases = vec![
         (
             "crypto-psbt",
