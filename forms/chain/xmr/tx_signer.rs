@@ -1097,7 +1097,7 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     // dead after this point (the wire reuses `prefix_bytes`, per the
     // consensus-critical serialize-once invariant below).
     let prefix = TransactionPrefix::new(
-        0,
+        tx_data.unlock_time,
         &tx_inputs[..tx_inputs_len],
         &tx_outputs[..tx_outputs_len],
         extra,

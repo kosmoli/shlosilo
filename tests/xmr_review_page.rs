@@ -18,13 +18,20 @@
 
 mod common;
 
-use common::xmr_lab::{lab_view_sk, review_span, LAB_ADDRESS, LAB_UNSIGNED};
+#[allow(dead_code)]
+#[path = "common/capability_sign.rs"]
+mod capability_sign;
+
+use common::xmr_lab::{lab_seed, lab_view_sk, review_span, LAB_ADDRESS, LAB_UNSIGNED};
 use shlosilo::address::xmr::XmrAddressKind;
 use shlosilo::business::review;
-use shlosilo::business::sign::SignWsLayout;
+use shlosilo::business::sign::{SignInput, SignWsLayout};
 use shlosilo::chain::xmr::review_facts::{self, XmrDestFact, XmrReviewFacts};
-use shlosilo::chain::xmr::signed_txset::encrypt_unsigned_txset;
-use shlosilo::chain::xmr::transaction::TxExtra;
+use shlosilo::chain::xmr::signed_txset::{
+    decrypt_signed_txset, deserialize_signed_plain, encrypt_unsigned_txset, PendingTx,
+    SignedTxSetPools, TxKeyImageEntry,
+};
+use shlosilo::chain::xmr::transaction::{TransactionPrefix, TxExtra};
 use shlosilo::chain::xmr::unsigned_txset::{
     decrypt_unsigned_txset, deserialize_unsigned_tx, serialize_unsigned_tx, TxConstructionData,
     TxDestinationEntry,
@@ -509,6 +516,106 @@ fn encrypted_lab_with(
     drop(ws);
     encrypt_unsigned_txset(mutated_plain, &view_sk, &mut rand_core::OsRng)
         .expect("re-encrypt the mutated fixture")
+}
+
+fn signed_prefix_unlock_time(signed_artifact: &[u8]) -> u64 {
+    let plain =
+        decrypt_signed_txset(signed_artifact, &lab_view_sk()).expect("decrypt signed fixture");
+    let mut ptx = core::array::from_fn::<Option<PendingTx<'_>>, 2, _>(|_| None);
+    let mut sel = [0u8; 256];
+    let mut ki_str = [0u8; 4096];
+    let mut dests = core::array::from_fn::<_, 16, _>(|_| TxDestinationEntry::default());
+    let mut sources = core::array::from_fn::<_, 32, _>(|_| None);
+    let mut splitted = core::array::from_fn::<_, 64, _>(|_| TxDestinationEntry::default());
+    let mut cons_sel = [0usize; 256];
+    let mut extra = [0u8; 8192];
+    let mut cons_dests = core::array::from_fn::<_, 64, _>(|_| TxDestinationEntry::default());
+    let mut subidx = [0u32; 256];
+    let mut key_images = [[0u8; 32]; 128];
+    let mut tx_key_images =
+        core::array::from_fn::<TxKeyImageEntry, 320, _>(|_| TxKeyImageEntry::default());
+    let signed = deserialize_signed_plain(
+        &plain,
+        &mut SignedTxSetPools {
+            ptx: &mut ptx,
+            sel: &mut sel,
+            ki_str: &mut ki_str,
+            dests: &mut dests,
+            sources: &mut sources,
+            splitted: &mut splitted,
+            cons_sel: &mut cons_sel,
+            extra: &mut extra,
+            cons_dests: &mut cons_dests,
+            subidx: &mut subidx,
+            key_images: &mut key_images,
+            tx_key_images: &mut tx_key_images,
+        },
+    )
+    .expect("parse signed fixture");
+    assert_eq!(signed.ptx.len(), 1, "the lab fixture signs one transaction");
+    let pending = signed.ptx.iter().flatten().next().expect("signed tx");
+    let mut position = 0;
+    let prefix = TransactionPrefix::deserialize(pending.tx_bytes, &mut position)
+        .expect("parse signed transaction prefix");
+    prefix.unlock_time
+}
+
+fn assert_unlock_time_review_and_sign(
+    payload: &[u8],
+    expected_unlock_time: u64,
+    expected_review_row: Option<&str>,
+) {
+    let mut ws = review_span();
+    let view = review::build_xmr_request(&lab_view_sk(), payload, Network::MoneroStagenet, &mut ws)
+        .expect("the fixture reviews");
+    let shown = lines(&view);
+    if let Some(row) = expected_review_row {
+        assert!(
+            shown.iter().any(|line| line == row),
+            "expected exact review row {row:?}, got {shown:#?}"
+        );
+    } else {
+        assert!(
+            !shown.iter().any(|line| line.starts_with("UNLOCK ")),
+            "zero unlock_time must not add a review row: {shown:#?}"
+        );
+    }
+
+    let seed = lab_seed();
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        ki_records: &[],
+        review_digest: review::review_digest(&view),
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let mut output = vec![0u8; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let written = capability_sign::sign_with_options(
+        SignInput::Seed { seed: &seed },
+        UrTypeTag::XmrTxUnsigned,
+        payload,
+        &[0x77; 32],
+        options,
+        &mut output,
+    )
+    .expect("the reviewed fixture signs");
+    let actual = signed_prefix_unlock_time(&output[..written]);
+    assert_eq!(
+        actual, expected_unlock_time,
+        "review rows {shown:#?} must be preserved in the signed transaction prefix"
+    );
+}
+
+/// The reviewed unlock time is part of the signed transaction, not display-only metadata.
+#[test]
+fn nonzero_unlock_time_is_reviewed_and_signed_identically() {
+    let mutated = encrypted_lab_with(|tx| tx.unlock_time = 12_345);
+    assert_unlock_time_review_and_sign(&mutated, 12_345, Some("UNLOCK 12345"));
+}
+
+/// The stock zero/unset path keeps its existing review shape and signed prefix value.
+#[test]
+fn zero_unlock_time_is_reviewed_and_signed_identically() {
+    assert_unlock_time_review_and_sign(LAB_UNSIGNED, 0, None);
 }
 
 fn point(seed: u8) -> [u8; 32] {
