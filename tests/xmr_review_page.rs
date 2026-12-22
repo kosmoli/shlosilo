@@ -837,6 +837,24 @@ fn replace_extra(tx: &mut TxConstructionData<'_>, extra: TxExtra) {
     }
 }
 
+fn set_source_amount(tx: &mut TxConstructionData<'_>, amount: u64) {
+    let source = tx.sources[0].as_mut().expect("one lab source");
+    source.amount = amount;
+    let real_output = usize::try_from(source.real_output).expect("lab real-output index");
+    let commitment = monero_ed25519::Commitment::new(
+        shlosilo::chain::xmr::transaction::bytes_to_monerod_scalar(source.mask.expose()),
+        amount,
+    )
+    .commit()
+    .compress()
+    .to_bytes();
+    source
+        .outputs
+        .get_mut(real_output)
+        .expect("lab real-output ring member")
+        .mask = commitment;
+}
+
 fn uppercase_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut text = String::with_capacity(bytes.len() * 2);
@@ -1128,6 +1146,169 @@ fn encrypted8_single_subaddress_without_additional_keys_is_receiver_decryptable(
     assert_eq!(
         decrypted, payment_id,
         "single-subaddress receiver must decrypt PID from main TxPub and subaddress view secret"
+    );
+}
+
+#[test]
+fn encrypted8_zero_change_same_address_subaddress_is_receiver_decryptable() {
+    const SUBADDRESS_SPEND_SEED: u8 = 0xd1;
+    const SUBADDRESS_VIEW_SEED: u8 = 0xd2;
+    let subaddress_spend_sk = [SUBADDRESS_SPEND_SEED; 32];
+    let subaddress_view_sk = [SUBADDRESS_VIEW_SEED; 32];
+    let subaddress_spend_pub = point_to_compressed(
+        &base_mul_raw(&subaddress_spend_sk).expect("valid zero-change subaddress spend scalar"),
+    );
+    let subaddress_spend_point: curve25519_dalek::EdwardsPoint =
+        monero_ed25519::CompressedPoint::from(subaddress_spend_pub)
+            .decompress()
+            .expect("valid zero-change subaddress spend point")
+            .into();
+    let subaddress_view_pub = (subaddress_spend_point
+        * curve25519_dalek::Scalar::from_bytes_mod_order(subaddress_view_sk))
+    .compress()
+    .to_bytes();
+    let payment_id = [0x71, 0x82, 0x93, 0xa4, 0xb5, 0xc6, 0xd7, 0xe8];
+
+    let mutated = encrypted_lab_with(|tx| {
+        tx.change_dts.original.clear();
+        tx.change_dts.amount = 0;
+        tx.change_dts.spend_public_key = subaddress_spend_pub;
+        tx.change_dts.view_public_key = subaddress_view_pub;
+        tx.change_dts.is_subaddress = true;
+        tx.change_dts.is_integrated = false;
+        set_source_amount(tx, 60);
+        tx.splitted_dsts.clear();
+        tx.splitted_dsts
+            .push(TxDestinationEntry {
+                original: heapless::Vec::new(),
+                amount: 60,
+                spend_public_key: subaddress_spend_pub,
+                view_public_key: subaddress_view_pub,
+                is_subaddress: true,
+                is_integrated: false,
+            })
+            .expect("sole zero-change subaddress recipient");
+        tx.unlock_time = 54_321;
+        replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
+    });
+
+    let mut ws = review_span();
+    let view =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .expect("zero-change same-address subaddress encrypted PID must review");
+    assert_pid_review_row(&mutated, &payment_id, true);
+
+    let signed = sign_reviewed_lab(&mutated, &view);
+    let prefix = signed_prefix(&signed);
+    assert!(
+        prefix.extra.additional_pub_keys.is_empty(),
+        "a sole subaddress recipient must not enable additional pub keys"
+    );
+    assert!(prefix.extra.payment_id.is_none());
+    assert!(prefix.extra.payment_id_32.is_none());
+    let encrypted = prefix
+        .extra
+        .encrypted_payment_id
+        .expect("signed encrypted payment id");
+    let tx_pub = prefix.extra.tx_pub_key.expect("signed tx public key");
+    let xor = receiver_payment_id_xor(tx_pub, &subaddress_view_sk);
+    let decrypted: [u8; 8] = core::array::from_fn(|index| encrypted[index] ^ xor[index]);
+    assert_eq!(
+        decrypted, payment_id,
+        "zero-change subaddress receiver must decrypt PID from main TxPub and its view secret"
+    );
+}
+
+#[test]
+fn encrypted8_zero_change_alias_zero_standard_output_is_refused() {
+    const SUBADDRESS_SPEND_SEED: u8 = 0xe1;
+    const SUBADDRESS_VIEW_SEED: u8 = 0xe2;
+    const ZERO_STANDARD_SPEND_SEED: u8 = 0xe3;
+    const ZERO_STANDARD_VIEW_SEED: u8 = 0xe4;
+    let subaddress_spend_sk = [SUBADDRESS_SPEND_SEED; 32];
+    let subaddress_view_sk = [SUBADDRESS_VIEW_SEED; 32];
+    let subaddress_spend_pub = point_to_compressed(
+        &base_mul_raw(&subaddress_spend_sk).expect("valid zero-change alias spend scalar"),
+    );
+    let subaddress_spend_point: curve25519_dalek::EdwardsPoint =
+        monero_ed25519::CompressedPoint::from(subaddress_spend_pub)
+            .decompress()
+            .expect("valid zero-change alias spend point")
+            .into();
+    let subaddress_view_pub = (subaddress_spend_point
+        * curve25519_dalek::Scalar::from_bytes_mod_order(subaddress_view_sk))
+    .compress()
+    .to_bytes();
+    let zero_standard_spend_pub = point_to_compressed(
+        &base_mul_raw(&[ZERO_STANDARD_SPEND_SEED; 32])
+            .expect("valid zero-change standard spend scalar"),
+    );
+    let zero_standard_view_pub = point_to_compressed(
+        &base_mul_raw(&[ZERO_STANDARD_VIEW_SEED; 32])
+            .expect("valid zero-change standard view scalar"),
+    );
+    let payment_id = [0x91, 0xa2, 0xb3, 0xc4, 0xd5, 0xe6, 0xf7, 0x08];
+
+    let mutated = encrypted_lab_with(|tx| {
+        tx.change_dts.original.clear();
+        tx.change_dts.amount = 0;
+        tx.change_dts.spend_public_key = zero_standard_spend_pub;
+        tx.change_dts.view_public_key = zero_standard_view_pub;
+        tx.change_dts.is_subaddress = false;
+        tx.change_dts.is_integrated = false;
+        set_source_amount(tx, 60);
+        tx.splitted_dsts.clear();
+        tx.splitted_dsts
+            .push(TxDestinationEntry {
+                original: heapless::Vec::new(),
+                amount: 60,
+                spend_public_key: subaddress_spend_pub,
+                view_public_key: subaddress_view_pub,
+                is_subaddress: true,
+                is_integrated: false,
+            })
+            .expect("positive subaddress recipient");
+        tx.splitted_dsts
+            .push(TxDestinationEntry {
+                original: heapless::Vec::new(),
+                amount: 0,
+                spend_public_key: zero_standard_spend_pub,
+                view_public_key: zero_standard_view_pub,
+                is_subaddress: false,
+                is_integrated: false,
+            })
+            .expect("zero standard output aliasing zero change");
+        tx.unlock_time = 54_321;
+        replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
+    });
+
+    let mut ws = review_span();
+    let review_error =
+        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+            .err()
+            .expect("review must refuse a zero standard output aliasing zero change");
+    assert_eq!(review_error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+
+    let seed = lab_seed();
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let mut output = vec![0xa5; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let before = output.clone();
+    let sign_error = capability_sign::sign_with_options(
+        SignInput::Seed { seed: &seed },
+        UrTypeTag::XmrTxUnsigned,
+        &mutated,
+        &[0x77; 32],
+        options,
+        &mut output,
+    )
+    .expect_err("signing must refuse a zero standard output aliasing zero change");
+    assert_eq!(sign_error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    assert_eq!(
+        output, before,
+        "zero-change alias refusal must not emit a partial artifact"
     );
 }
 

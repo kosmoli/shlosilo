@@ -706,9 +706,12 @@ fn validate_tx_semantics_inner(
                 }
             }
             if let Some(subaddress_recipient) = subaddress_recipient {
+                // A zero change entry is wallet2's no-change default, not an
+                // address classification. Aliases remain ordinary outputs and
+                // must still satisfy the same-subaddress rule below.
                 let mut change_remaining = tx.change_dts.amount;
                 for dest in tx.splitted_dsts.iter() {
-                    if same_address(dest, &tx.change_dts) {
+                    if tx.change_dts.amount > 0 && same_address(dest, &tx.change_dts) {
                         let taken = dest.amount.min(change_remaining);
                         change_remaining -= taken;
                         if dest.amount > taken {
@@ -731,14 +734,15 @@ fn validate_tx_semantics_inner(
 /// payment ids. When a
 /// positive-residual recipient is a subaddress, every non-change output must
 /// be that same subaddress; change outputs may coexist. Same-address outputs
-/// consume the claimed change in wire order, and any positive residual at the
-/// change address is refused. Zero-amount subaddress outputs are also
-/// refused before recipient grouping because the planner classifies them
-/// while the review recipient walk drops them. This preserves the
-/// receiver-decryptable single-subaddress shape while refusing zero standard
-/// outputs, other subaddresses, mixed-kind duplicate keys and hidden
-/// self-payment residuals. Programmatic callers may omit recipient display
-/// text; the review face derives it from the output keys.
+/// consume the claimed non-zero change in wire order, and any positive residual
+/// at the change address is refused. A zero change entry is no change: aliases
+/// remain ordinary outputs and must still satisfy the same-subaddress rule.
+/// Zero-amount subaddress outputs are also refused before recipient grouping
+/// because the planner classifies them while the review recipient walk drops
+/// them. This preserves the receiver-decryptable single-subaddress shape while
+/// refusing zero standard outputs, other subaddresses, mixed-kind duplicate
+/// keys and hidden self-payment residuals. Programmatic callers may omit
+/// recipient display text; the review face derives it from the output keys.
 pub fn validate_tx_semantics(tx: &TxConstructionData<'_>) -> Result<()> {
     validate_tx_semantics_inner(tx, None)
 }
