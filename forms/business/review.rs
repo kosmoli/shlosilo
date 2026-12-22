@@ -2872,7 +2872,8 @@ pub fn build_xmr_request_with_style(
 /// | 4 | `CHANGE <amount> XMR` — absent exactly when there is no change |
 /// | 5 | `FEE <amount> XMR` — absent when it cannot be computed |
 /// | 6 | `UNLOCK <N>` — absent when the wallet set no lock |
-/// | 7.. | `TO: <address>` then `amount <n> xmr` (a subaddress adds `sub`) |
+/// | 7 | `PID <HEX>` — absent exactly when no transaction carries a payment id |
+/// | 8.. | `TO: <address>` then `amount <n> xmr` (a subaddress adds `sub`) |
 /// | … | `AND <N> MORE` when there are more destinations than the page itemizes |
 ///
 /// Amounts always carry the `xmr` unit (a bare number was the topic of the 2026-11-05 review
@@ -2891,7 +2892,8 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
 /// Both styles share the same destination walk, exact amount formatter, fold count and
 /// refusal for an over-capacity [`XmrReviewFacts::dests_listed`]. Legacy keeps the table
 /// documented on [`build_xmr`]; Unified emits `MONERO`, counts, send total, optional fee,
-/// the first destination, then change, unlock, every listed destination and the fold count.
+/// the first destination, then change, unlock, optional payment id, every listed destination
+/// and the fold count.
 #[cfg(feature = "chain-xmr")]
 pub fn build_xmr_with_style(
     facts: &XmrReviewFacts,
@@ -2928,8 +2930,31 @@ fn render_xmr_legacy(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewV
     if facts.unlock_time != 0 {
         view.push_fmt(format_args!("UNLOCK {}", facts.unlock_time))?;
     }
+    push_xmr_payment_id(&mut view, facts)?;
     push_xmr_destination_details(&mut view, facts, addr_text)?;
     Ok(view)
+}
+
+#[cfg(feature = "chain-xmr")]
+fn push_xmr_payment_id(view: &mut ReviewView, facts: &XmrReviewFacts) -> Result<()> {
+    let Some(payment_id) = facts.payment_id else {
+        return Ok(());
+    };
+    let len = usize::from(payment_id.len);
+    if (len != 8 && len != 32) || (payment_id.encrypted && len != 8) {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
+    text.push_str("PID ")
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    for &byte in &payment_id.bytes[..len] {
+        text.push(HEX[usize::from(byte >> 4)] as char)
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+        text.push(HEX[usize::from(byte & 0x0f)] as char)
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
+    }
+    view.push_str(text.as_str())
 }
 
 /// Destinations in wire order, shared by Legacy and Unified details. The address texts sit
@@ -3019,6 +3044,7 @@ fn render_xmr_unified(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<Review
     if facts.unlock_time != 0 {
         view.push_fmt(format_args!("UNLOCK {}", facts.unlock_time))?;
     }
+    push_xmr_payment_id(&mut view, facts)?;
     push_xmr_destination_details(&mut view, facts, addr_text)?;
     view.input_count = u8::try_from(facts.in_count).unwrap_or(u8::MAX);
     view.output_count = u8::try_from(facts.out_count).unwrap_or(u8::MAX);
@@ -4563,6 +4589,7 @@ mod case_policy_pins {
             change: 0,
             fee: Some(0),
             unlock_time: 0,
+            payment_id: None,
             dests: [crate::chain::xmr::review_facts::XmrDestFact {
                 amount: 1_000_000,
                 text_len: ADDRESS.len() as u16,
@@ -4577,5 +4604,31 @@ mod case_policy_pins {
             "{}",
             joined(&view)
         );
+    }
+
+    #[cfg(feature = "chain-xmr")]
+    #[test]
+    fn xmr_payment_id_fact_rejects_invalid_width_without_panic() {
+        let mut facts = XmrReviewFacts {
+            payment_id: Some(crate::chain::xmr::review_facts::XmrPaymentIdFact {
+                len: 33,
+                ..crate::chain::xmr::review_facts::XmrPaymentIdFact::default()
+            }),
+            ..XmrReviewFacts::default()
+        };
+        let error = build_xmr(&facts, &[])
+            .err()
+            .expect("an invalid payment-id width must be refused");
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+
+        facts.payment_id = Some(crate::chain::xmr::review_facts::XmrPaymentIdFact {
+            len: 32,
+            encrypted: true,
+            ..crate::chain::xmr::review_facts::XmrPaymentIdFact::default()
+        });
+        let error = build_xmr(&facts, &[])
+            .err()
+            .expect("an encrypted 32-byte payment-id fact must be refused");
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
     }
 }

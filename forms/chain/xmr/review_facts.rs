@@ -40,7 +40,7 @@
 use crate::address::xmr::{encode_compressed, XmrAddressKind};
 use crate::chain::xmr::unsigned_txset::{
     chacha_key_from_view_sk, decrypt_and_parse_unsigned_tx, integrated_payment_id8,
-    payment_id_from_extra, recipient_groups, validate_and_sum_tx, validate_unsigned_txset,
+    recipient_groups, requested_payment_id, validate_and_sum_tx, validate_unsigned_txset,
     TxConstructionData, TxDestinationEntry, TxPaymentId, TxSourceEntry, UnsignedTxPools,
 };
 use crate::error::{ErrorContext, Result, ShlosiloError, ShlosiloErrorKind};
@@ -51,9 +51,10 @@ use crate::types::caps;
 /// truncation: the count of what is hidden is always printed.
 pub const XMR_REVIEW_DESTS_MAX: usize = crate::limits::XMR_REVIEW_DESTS_MAX;
 
-// Unified's worst case is eight rows with no listed destination (no `TO:` row), or
+// Unified's no-PID worst case is eight rows with no listed destination (no `TO:` row), or
 // nine plus two rows per listed destination. Legacy's seven fixed/detail rows fit the
-// same zero-destination bound.
+// same zero-destination bound. A present PID adds one optional row; a profile at its exact
+// bound fails closed rather than dropping the PID or a destination.
 const _: () = assert!(
     crate::limits::REVIEW_LINES_MAX >= 8
         && (XMR_REVIEW_DESTS_MAX == 0
@@ -80,6 +81,17 @@ pub struct XmrDestFact {
     pub is_subaddress: bool,
 }
 
+/// Payment id exactly as reviewed, before any signing-time encryption.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct XmrPaymentIdFact {
+    /// Payload bytes in the low `len` bytes; the remainder is zero.
+    pub bytes: [u8; 32],
+    /// Payload width: 8 for `Plain8`/`Encrypted8`, 32 for `Plain32`.
+    pub len: u8,
+    /// Whether signing must encrypt this 8-byte plaintext for the unique recipient.
+    pub encrypted: bool,
+}
+
 /// Everything the XMR page may show, derived from the parsed unsigned-txset model.
 ///
 /// Amounts are **piconero** (the wire unit) — the renderer converts once, so no rounding
@@ -103,6 +115,8 @@ pub struct XmrReviewFacts {
     pub fee: Option<u64>,
     /// Latest `unlock_time` in the container (0 = no lock).
     pub unlock_time: u64,
+    /// The one payment id shared by every transaction, if present.
+    pub payment_id: Option<XmrPaymentIdFact>,
     /// The first [`XMR_REVIEW_DESTS_MAX`] destinations, in wire order.
     pub dests: [XmrDestFact; XMR_REVIEW_DESTS_MAX],
     /// How many of [`XmrReviewFacts::dests`] are filled.
@@ -120,6 +134,7 @@ impl Default for XmrReviewFacts {
             change: 0,
             fee: Some(0),
             unlock_time: 0,
+            payment_id: None,
             dests: [XmrDestFact::default(); XMR_REVIEW_DESTS_MAX],
             dests_listed: 0,
         }
@@ -397,6 +412,8 @@ pub fn facts_from_unsigned(
 
     let mut facts = XmrReviewFacts::default();
     let mut addr_used = 0usize;
+    let mut review_payment_id: Option<XmrPaymentIdFact> = None;
+    let mut first_tx = true;
     for tx in unsigned.txes.iter().flatten() {
         let amounts = validate_and_sum_tx(tx)?;
         facts.tx_count = facts.tx_count.checked_add(1).ok_or_else(invalid)?;
@@ -411,7 +428,13 @@ pub fn facts_from_unsigned(
             .checked_add(amounts.input_total)
             .ok_or_else(invalid)?;
         let groups = recipient_groups(tx)?;
-        let payment_id = payment_id_from_extra(&tx.extra)?;
+        let payment_id = requested_payment_id(tx)?;
+        let current_payment_id = payment_id.map(payment_id_fact);
+        if !first_tx && review_payment_id != current_payment_id {
+            return Err(invalid());
+        }
+        review_payment_id = current_payment_id;
+        first_tx = false;
         let group_count = u16::try_from(groups.len()).map_err(|_| invalid())?;
         facts.out_count = facts
             .out_count
@@ -444,6 +467,7 @@ pub fn facts_from_unsigned(
     }
     // Honest fee: only when the three totals really add up. `checked_sub` failing is not a
     // number we may show as `0`.
+    facts.payment_id = review_payment_id;
     facts.fee = facts
         .in_total
         .checked_sub(facts.send_total)
@@ -453,6 +477,26 @@ pub fn facts_from_unsigned(
 
 fn invalid() -> ShlosiloError {
     ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)
+}
+
+fn payment_id_fact(payment_id: TxPaymentId) -> XmrPaymentIdFact {
+    let mut fact = XmrPaymentIdFact::default();
+    match payment_id {
+        TxPaymentId::Plain8(bytes) => {
+            fact.bytes[..8].copy_from_slice(&bytes);
+            fact.len = 8;
+        }
+        TxPaymentId::Plain32(bytes) => {
+            fact.bytes.copy_from_slice(&bytes);
+            fact.len = 32;
+        }
+        TxPaymentId::Encrypted8(bytes) => {
+            fact.bytes[..8].copy_from_slice(&bytes);
+            fact.len = 8;
+            fact.encrypted = true;
+        }
+    }
+    fact
 }
 
 /// Copy one already-validated destination's address text into `addr` at
@@ -562,5 +606,26 @@ mod tests {
             &plain_addr[..usize::from(plain_len)],
             &encrypted_addr[..usize::from(encrypted_len)]
         );
+    }
+
+    #[test]
+    fn payment_id_facts_preserve_shape_bytes_and_zero_padding() {
+        let plain8 = payment_id_fact(TxPaymentId::Plain8([0xa5; 8]));
+        assert_eq!(plain8.len, 8);
+        assert!(!plain8.encrypted);
+        assert_eq!(&plain8.bytes[..8], &[0xa5; 8]);
+        assert_eq!(&plain8.bytes[8..], &[0; 24]);
+
+        let plain32_bytes: [u8; 32] = core::array::from_fn(|index| index as u8);
+        let plain32 = payment_id_fact(TxPaymentId::Plain32(plain32_bytes));
+        assert_eq!(plain32.len, 32);
+        assert!(!plain32.encrypted);
+        assert_eq!(plain32.bytes, plain32_bytes);
+
+        let encrypted8 = payment_id_fact(TxPaymentId::Encrypted8([0x5a; 8]));
+        assert_eq!(encrypted8.len, 8);
+        assert!(encrypted8.encrypted);
+        assert_eq!(&encrypted8.bytes[..8], &[0x5a; 8]);
+        assert_eq!(&encrypted8.bytes[8..], &[0; 24]);
     }
 }

@@ -1757,6 +1757,7 @@ fn sign_xmr_with_ws<'a>(
             },
             core::mem::take(&mut ws.transfers),
         )?;
+    crate::chain::xmr::unsigned_txset::validate_txset_semantics(&unsigned_tx)?;
     #[cfg(feature = "tx-phase-timing-ffi")]
     if let Some(p) = px1.as_mut() {
         p.end();

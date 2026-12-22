@@ -441,6 +441,21 @@ pub fn payment_id_from_extra(extra: &[u8]) -> Result<Option<TxPaymentId>> {
     })
 }
 
+/// The payment id the operator actually requested, normalized exactly as
+/// wallet2's unsigned export requires. `cryptonote_tx_utils.cpp:309-334`
+/// adds `Encrypted8(null_hash8)` only when `destinations.size() <= 2`, and
+/// `wallet2.cpp:931-946,7678-7681` preserves that decrypted dummy. It is
+/// therefore no-PID metadata for one/two-output transactions, not a real PID.
+/// Larger transactions keep the zero encrypted value as a real requested PID.
+pub(crate) fn requested_payment_id(tx: &TxConstructionData<'_>) -> Result<Option<TxPaymentId>> {
+    match payment_id_from_extra(&tx.extra)? {
+        Some(TxPaymentId::Encrypted8(bytes)) if bytes == [0; 8] && tx.splitted_dsts.len() <= 2 => {
+            Ok(None)
+        }
+        payment_id => Ok(payment_id),
+    }
+}
+
 /// The 8-byte payload the existing integrated-address path accepts. Plain32
 /// never fits; encrypted 8-byte requests keep their pre-Task-1.3 behavior.
 pub(crate) fn integrated_payment_id8(payment_id: &TxPaymentId) -> Option<[u8; 8]> {
@@ -570,7 +585,17 @@ fn validate_tx_semantics_inner(
         }
     }
 
-    let payment_id = payment_id_from_extra(&tx.extra)?;
+    let payment_id = requested_payment_id(tx)?;
+    if payment_id
+        .as_ref()
+        .is_some_and(|payment_id| payment_id.is_encrypted())
+        && tx
+            .splitted_dsts
+            .iter()
+            .any(|dest| dest.amount == 0 && dest.is_subaddress)
+    {
+        return Err(err());
+    }
     let mut integrated: Option<(&TxDestinationEntry, [u8; 8])> = None;
     for (dest, residual) in recipients(tx) {
         if residual == 0 {
@@ -614,12 +639,35 @@ fn validate_tx_semantics_inner(
     }
     if let Some(payment_id) = payment_id {
         if payment_id.is_encrypted() {
-            let recipient_count = recipient_groups(tx)?.len();
-            if recipient_count > 1 {
+            let groups = recipient_groups(tx)?;
+            if groups.len() != 1 {
                 return Err(err());
             }
-            if recipient_count == 0 && tx.change_dts.amount == 0 {
-                return Err(err());
+            let mut subaddress_recipient: Option<&TxDestinationEntry> = None;
+            for (dest, _) in recipients(tx) {
+                if dest.is_subaddress {
+                    if let Some(previous) = subaddress_recipient {
+                        if !same_address(previous, dest) {
+                            return Err(err());
+                        }
+                    } else {
+                        subaddress_recipient = Some(dest);
+                    }
+                }
+            }
+            if let Some(subaddress_recipient) = subaddress_recipient {
+                let mut change_remaining = tx.change_dts.amount;
+                for dest in tx.splitted_dsts.iter() {
+                    if same_address(dest, &tx.change_dts) {
+                        let taken = dest.amount.min(change_remaining);
+                        change_remaining -= taken;
+                        if dest.amount > taken {
+                            return Err(err());
+                        }
+                    } else if !dest.is_subaddress || !same_address(dest, subaddress_recipient) {
+                        return Err(err());
+                    }
+                }
             }
         }
     }
@@ -629,9 +677,17 @@ fn validate_tx_semantics_inner(
 /// Validate every semantic fact the signer relies on, without a network
 /// selector: economics, output ceiling, curve points, address text/type
 /// binding when text is present, integrated-address payment-id binding, and
-/// wallet2's single-recipient rule for encrypted payment ids. Programmatic
-/// callers may omit recipient display text; the review face derives it from
-/// the output keys.
+/// wallet2's single-recipient rule for encrypted payment ids. When a
+/// positive-residual recipient is a subaddress, every non-change output must
+/// be that same subaddress; change outputs may coexist. Same-address outputs
+/// consume the claimed change in wire order, and any positive residual at the
+/// change address is refused. Zero-amount subaddress outputs are also
+/// refused before recipient grouping because the planner classifies them
+/// while the review recipient walk drops them. This preserves the
+/// receiver-decryptable single-subaddress shape while refusing zero standard
+/// outputs, other subaddresses, mixed-kind duplicate keys and hidden
+/// self-payment residuals. Programmatic callers may omit recipient display
+/// text; the review face derives it from the output keys.
 pub fn validate_tx_semantics(tx: &TxConstructionData<'_>) -> Result<()> {
     validate_tx_semantics_inner(tx, None)
 }
@@ -656,8 +712,16 @@ fn validate_txset_inner(unsigned: &UnsignedTx<'_>, network: Option<Network>) -> 
         return Err(err());
     }
     let mut change: Option<&TxDestinationEntry> = None;
+    let mut payment_id: Option<TxPaymentId> = None;
+    let mut payment_id_seen = false;
     for tx in unsigned.txes.iter().flatten() {
         validate_tx_semantics_inner(tx, network)?;
+        let current_payment_id = requested_payment_id(tx)?;
+        if payment_id_seen && payment_id != current_payment_id {
+            return Err(err());
+        }
+        payment_id = current_payment_id;
+        payment_id_seen = true;
         if tx.change_dts.amount > 0 {
             if let Some(previous) = change {
                 if !same_address(previous, &tx.change_dts)
@@ -674,9 +738,10 @@ fn validate_txset_inner(unsigned: &UnsignedTx<'_>, network: Option<Network>) -> 
     Ok(())
 }
 
-/// Validate all transactions and wallet2's invariant that one unsigned set
-/// uses the same non-zero change address for every transaction. Zero-default
-/// no-change transactions do not participate in the comparison.
+/// Validate all transactions, wallet2's invariant that one unsigned set uses
+/// the same non-zero change address for every transaction, and the invariant
+/// that every transaction carries the same payment id (including absence).
+/// Zero-default no-change transactions do not participate in the change comparison.
 pub fn validate_txset_semantics(unsigned: &UnsignedTx<'_>) -> Result<()> {
     validate_txset_inner(unsigned, None)
 }
@@ -1669,6 +1734,200 @@ mod tests {
             transfers: None,
         };
         assert!(validate_unsigned_txset(&unsigned, Network::MoneroMainnet).is_err());
+    }
+
+    #[test]
+    fn txset_payment_id_consistency_includes_none_and_shape() {
+        fn extra(payment_id: Option<TxPaymentId>) -> Vec<u8> {
+            match payment_id {
+                None => Vec::new(),
+                Some(TxPaymentId::Plain8(bytes)) => {
+                    TxExtra::new().with_payment_id(bytes).serialize()
+                }
+                Some(TxPaymentId::Plain32(bytes)) => {
+                    TxExtra::new().with_payment_id_32(bytes).serialize()
+                }
+                Some(TxPaymentId::Encrypted8(bytes)) => {
+                    TxExtra::new().with_encrypted_payment_id(bytes).serialize()
+                }
+            }
+        }
+
+        fn validate_pair(first: Option<TxPaymentId>, second: Option<TxPaymentId>) -> Result<()> {
+            let change = standard_dest(40, 3, 4);
+            let mut first_storage = TestStorage::new();
+            first_storage.set_extra(&extra(first));
+            let first_tx = first_storage.tx(
+                Some(source(100)),
+                &[standard_dest(60, 5, 6), change.clone()],
+                change.clone(),
+            );
+            let mut second_storage = TestStorage::new();
+            second_storage.set_extra(&extra(second));
+            let second_tx = second_storage.tx(
+                Some(source(100)),
+                &[standard_dest(60, 5, 6), change.clone()],
+                change,
+            );
+            let mut txes = [None, None];
+            let mut slots = crate::types::SliceVec::new(&mut txes);
+            slots.push(Some(first_tx)).unwrap();
+            slots.push(Some(second_tx)).unwrap();
+            validate_txset_semantics(&UnsignedTx {
+                txes: slots,
+                transfers: None,
+            })
+        }
+
+        let plain8 = TxPaymentId::Plain8([0x11; 8]);
+        let other_plain8 = TxPaymentId::Plain8([0x22; 8]);
+        let plain32 = TxPaymentId::Plain32([0x33; 32]);
+        for (first, second) in [
+            (None, Some(plain8)),
+            (Some(plain8), None),
+            (Some(plain8), Some(other_plain8)),
+            (Some(plain8), Some(plain32)),
+        ] {
+            assert!(
+                validate_pair(first, second).is_err(),
+                "mismatched payment-id facts must refuse the whole txset: {first:?} vs {second:?}"
+            );
+        }
+        assert!(validate_pair(None, None).is_ok());
+        assert!(validate_pair(Some(plain8), Some(plain8)).is_ok());
+    }
+
+    #[test]
+    fn requested_payment_id_normalizes_only_the_two_output_zero_dummy() {
+        let zero_dummy = TxExtra::new().with_encrypted_payment_id([0; 8]).serialize();
+
+        let change = standard_dest(40, 3, 4);
+        let mut two_storage = TestStorage::new();
+        two_storage.set_extra(&zero_dummy);
+        let two_outputs = two_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 5, 6), change.clone()],
+            change.clone(),
+        );
+        assert_eq!(requested_payment_id(&two_outputs).unwrap(), None);
+
+        let mut three_storage = TestStorage::new();
+        three_storage.set_extra(&zero_dummy);
+        let three_outputs = three_storage.tx(
+            Some(source(100)),
+            &[standard_dest(30, 5, 6), standard_dest(30, 5, 6), change],
+            standard_dest(40, 3, 4),
+        );
+        assert_eq!(
+            requested_payment_id(&three_outputs).unwrap(),
+            Some(TxPaymentId::Encrypted8([0; 8]))
+        );
+    }
+
+    #[test]
+    fn txset_payment_id_consistency_accepts_mixed_no_pid_output_counts() {
+        let change = standard_dest(40, 3, 4);
+        let mut no_pid_storage = TestStorage::new();
+        let no_pid_three_outputs = no_pid_storage.tx(
+            Some(source(100)),
+            &[
+                standard_dest(30, 5, 6),
+                standard_dest(30, 5, 6),
+                change.clone(),
+            ],
+            change.clone(),
+        );
+        let mut dummy_storage = TestStorage::new();
+        dummy_storage.set_extra(&TxExtra::new().with_encrypted_payment_id([0; 8]).serialize());
+        let dummy_two_outputs = dummy_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 5, 6), change.clone()],
+            change.clone(),
+        );
+        let mut txes = [None, None];
+        let mut slots = crate::types::SliceVec::new(&mut txes);
+        slots.push(Some(no_pid_three_outputs)).unwrap();
+        slots.push(Some(dummy_two_outputs)).unwrap();
+        assert!(validate_txset_semantics(&UnsignedTx {
+            txes: slots,
+            transfers: None,
+        })
+        .is_ok());
+
+        let mut first_storage = TestStorage::new();
+        first_storage.set_extra(
+            &TxExtra::new()
+                .with_encrypted_payment_id([0x11; 8])
+                .serialize(),
+        );
+        let first = first_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 5, 6), change.clone()],
+            change.clone(),
+        );
+        let mut second_storage = TestStorage::new();
+        second_storage.set_extra(
+            &TxExtra::new()
+                .with_encrypted_payment_id([0x22; 8])
+                .serialize(),
+        );
+        let second = second_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 5, 6), change.clone()],
+            change,
+        );
+        let mut txes = [None, None];
+        let mut slots = crate::types::SliceVec::new(&mut txes);
+        slots.push(Some(first)).unwrap();
+        slots.push(Some(second)).unwrap();
+        assert!(validate_txset_semantics(&UnsignedTx {
+            txes: slots,
+            transfers: None,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn encrypted_payment_id_requires_exactly_one_recipient_group() {
+        let payment_id = TxPaymentId::Encrypted8([0xa5; 8]);
+        let encrypted_extra = TxExtra::new()
+            .with_encrypted_payment_id([0xa5; 8])
+            .serialize();
+
+        let change = standard_dest(100, 3, 4);
+        let mut zero_storage = TestStorage::new();
+        zero_storage.set_extra(&encrypted_extra);
+        let outputs = [change.clone()];
+        let zero_recipients = zero_storage.tx(Some(source(100)), &outputs, change);
+        assert!(
+            validate_tx_semantics(&zero_recipients).is_err(),
+            "change alone must not count as the unique encrypted-PID recipient"
+        );
+
+        let change = standard_dest(40, 3, 4);
+        let mut one_storage = TestStorage::new();
+        one_storage.set_extra(&encrypted_extra);
+        let one_recipient = one_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 5, 6), change.clone()],
+            change,
+        );
+        assert!(validate_tx_semantics(&one_recipient).is_ok());
+
+        let change = standard_dest(40, 3, 4);
+        let mut two_storage = TestStorage::new();
+        two_storage.set_extra(&encrypted_extra);
+        let two_recipients = two_storage.tx(
+            Some(source(100)),
+            &[
+                standard_dest(30, 5, 6),
+                standard_dest(30, 7, 8),
+                change.clone(),
+            ],
+            change,
+        );
+        assert!(validate_tx_semantics(&two_recipients).is_err());
+        assert_eq!(payment_id, TxPaymentId::Encrypted8([0xa5; 8]));
     }
 
     #[test]

@@ -755,6 +755,12 @@ fn fixture_entropies_reproduce_public_fixture_keys() {
 /// determinism. The 2026-12-20 true-KI repair changes the `Wallet2Owned`
 /// cold-map values to `(spend + m + hs)·Hp(P)`; the golden was regenerated
 /// through the production signer with unchanged length and vin region.
+/// 2026-12-22 #128 Task 1.3 wallet2 compatibility: the two-output
+/// `Encrypted8([0; 8])` in the unsigned DEV fixture is wallet2's no-PID
+/// dummy (`cryptonote_tx_utils.cpp:309-334`, `wallet2.cpp:931-946,7678-7681`).
+/// It intentionally normalizes to no PID, adds no review row, and keeps the
+/// historical change-ECDH dummy bytes. The regenerated golden therefore
+/// returns to the pre-Task-1.3 SHA-256; nonzero PIDs are unchanged.
 #[test]
 fn golden_resign_dev_1in_fresh_matches_signed_gold() {
     let enc: &[u8] = include_bytes!("fixtures/unsigned_txset_1in_fresh.bin");

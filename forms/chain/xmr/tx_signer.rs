@@ -4,7 +4,8 @@
 //! 1. tx_key = random scalar r; with a subaddress output, tx_pub = r·B_sub (keystone transaction_keys)
 //! 2. per-output: ECDH → shared_key = Hs(8Ra || varint(o))；
 //!    mask = Hs("commitment_mask" || shared_key); amount encryption = Hs("amount"||shared_key)[..8] XOR
-//! 3. extra = txpub (+ r·B_sub if subaddress and no additional keys) + payment_id XOR(change)
+//! 3. extra = txpub (+ r·B_sub if subaddress and no additional keys) + requested payment id
+//!    (encrypted with the unique recipient's 8Ra), or the legacy no-PID dummy
 //! 4. BP+ over output commitments（bp_version=4 → RCTTypeBulletproofPlus, wire type=6）
 //! 5. pseudo_out_i: genRctSimple chain `a[i]=rng (i<last), a[last]=Σout_masks−Σprev`; single input = Σout_masks
 //! 6. assemble prefix → msg_hash = keccak(prefix) → CLSAG → full tx
@@ -198,7 +199,8 @@ use crate::chain::xmr::transaction::{
     bytes_to_monerod_scalar, monerod_scalar_to_bytes, TransactionPrefix, TxExtra, TxInput, TxOutput,
 };
 use crate::chain::xmr::unsigned_txset::{
-    same_address, validate_tx_semantics, TxConstructionData, TxDestinationEntry, XMR_OUTPUTS_MAX,
+    requested_payment_id, same_address, validate_tx_semantics, TxConstructionData,
+    TxDestinationEntry, TxPaymentId, XMR_OUTPUTS_MAX,
 };
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 #[cfg(feature = "tx-phase-timing-ffi")]
@@ -722,13 +724,17 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     straus: &mut curve25519_dalek::scratch::StrausScratch,
     wip: &mut monero_bulletproofs::WipScratch,
 ) -> Result<usize> {
+    if tx_data.splitted_dsts.is_empty() || tx_data.sources.is_empty() {
+        return Err(err());
+    }
+    // Review and signing must agree on the complete semantic transaction
+    // before any key material is used: economics, output ceiling, curve
+    // points, address text/type binding, payment ids and change identity.
+    validate_tx_semantics(tx_data)?;
     // Audit #9 P1-02: r is a transaction secret key — SecretScalar owner
     // (dalek Scalar is Copy with no Drop; plain bindings on `?` paths would never be zeroized);
     // consumption goes through with_scalar borrows; no plain Scalar bindings at the outer layer
     let r = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(**r_bytes);
-    if tx_data.splitted_dsts.is_empty() || tx_data.sources.is_empty() {
-        return Err(err());
-    }
     // Capacity, not corruption (2026-11-15): a request with more sources/outputs
     // than the fixed tables hold is RECOVERABLE - the wallet can re-select fewer
     // coins - so it must come back as BufferTooSmall ("REQUEST TOO LARGE"), never
@@ -742,10 +748,6 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
         tables.rings.len(),
         tables.ring_lens.len(),
     )?;
-    // Review and signing must agree on the complete semantic transaction
-    // before any key material is used: economics, output ceiling, curve
-    // points, address text/type binding, payment ids and change identity.
-    validate_tx_semantics(tx_data)?;
     // Change is always wallet-owned. External recipients use their own view
     // secret, so only the change key pair can be validated against ours here;
     // non-change ownership is filtered by destination_subaddress_index.
@@ -935,17 +937,58 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
             extra = extra.with_additional_pub_key(add)?;
         }
     }
-    // splitted_dsts.len()==2 and has change → encrypted payment_id into extra (keystone extra())
-    // In the fixture the change is the main address; its payment_id_xors come from the 8Ra of view_sec·TxPub XOR an all-zero pid
-    if tx_data.splitted_dsts.len() == 2 {
-        if let Some(o) = outs.iter().find(|o| o.is_change) {
-            let xor = payment_id_xor(o.eight_ra());
-            let zero_pid = [0u8; 8];
-            let mut enc8 = [0u8; 8];
-            for i in 0..8 {
-                enc8[i] = zero_pid[i] ^ xor[i];
+    // Real payment ids come from the reviewed request. wallet2's <=2-output
+    // zero encrypted dummy normalizes to no PID; only that path keeps the
+    // historical two-output change-ECDH dummy bytes.
+    match requested_payment_id(tx_data)? {
+        Some(TxPaymentId::Plain8(payment_id)) => {
+            extra = extra.with_payment_id(payment_id);
+        }
+        Some(TxPaymentId::Plain32(payment_id)) => {
+            extra = extra.with_payment_id_32(payment_id);
+        }
+        Some(TxPaymentId::Encrypted8(payment_id)) => {
+            // Mirror `recipients`: a self-payment may share the change address,
+            // so classify the unique recipient by residual amount rather than
+            // by the signer's address-only change flag.
+            let mut change_remaining = tx_data.change_dts.amount;
+            let recipient = outs[..outs_len]
+                .iter()
+                .find(|output| {
+                    let mut recipient_amount = output.dest.amount;
+                    if change_remaining > 0 && same_address(&output.dest, &tx_data.change_dts) {
+                        let taken = recipient_amount.min(change_remaining);
+                        recipient_amount -= taken;
+                        change_remaining -= taken;
+                    }
+                    recipient_amount > 0
+                })
+                .ok_or_else(err)?;
+            // Monero encrypts PID with the main tx key and destination view
+            // pub. Validation permits standard/integrated recipients, or a
+            // single subaddress recipient only when every non-change output
+            // is that same subaddress and no same-address change output has a
+            // positive recipient residual.
+            let eight_ra = r.mul_point_cofactor(&recipient.dest.view_public_key)?;
+            let xor = crate::chain::xmr::view_tag::payment_id_xor(eight_ra.expose());
+            extra = extra.with_encrypted_payment_id(
+                crate::chain::xmr::view_tag::encrypt_payment_id(&payment_id, &xor),
+            );
+        }
+        None => {
+            // splitted_dsts.len()==2 and has change → encrypted payment_id into extra (keystone extra())
+            // In the fixture the change is the main address; its payment_id_xors come from the 8Ra of view_sec·TxPub XOR an all-zero pid
+            if tx_data.splitted_dsts.len() == 2 {
+                if let Some(o) = outs.iter().find(|o| o.is_change) {
+                    let xor = payment_id_xor(o.eight_ra());
+                    let zero_pid = [0u8; 8];
+                    let mut enc8 = [0u8; 8];
+                    for i in 0..8 {
+                        enc8[i] = zero_pid[i] ^ xor[i];
+                    }
+                    extra = extra.with_encrypted_payment_id(enc8);
+                }
             }
-            extra = extra.with_encrypted_payment_id(enc8);
         }
     }
 

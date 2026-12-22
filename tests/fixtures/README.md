@@ -122,15 +122,18 @@
 
 ## ours_signed_dev_1in_fresh_rngctx.bin
 
-- **来源**: 2026-12-17 由 `golden_wallet2_bytes::dump_ours_signed_dev_1in_fresh_rngctx_gold`
+- **来源**: 2026-12-22 由 `golden_wallet2_bytes::dump_ours_signed_dev_1in_fresh_rngctx_gold`
   从**真实当前 signer** 重生成；wallet 熵 `DEV_WALLET_ENTROPY`、签名固定熵 `0x77×32`、与
-  `golden_resign_dev_1in_fresh_matches_signed_gold` 相同的 0..4 gap-record 形状。
+  `golden_resign_dev_1in_fresh_matches_signed_gold` 相同的 0..4 gap-record 形状。本次重生成记录
+  wallet2 兼容性修复：两输出 `Encrypted8([0;8])` 是 no-PID dummy， intentionally 保留历史 change-ECDH 字节。
 - **网络**: Monero mainnet
 - **大小**: 4,082 bytes
-- **SHA-256**: `697f600798cc09b9fc458e440e0ac223b3fc5cab92486519ff9843a0d0cd0af9`
+- **SHA-256**: `f154568ae4380a8cce7ebfbeeacccd3e386be68921691f6fbf074cf35597c76b`
 - **用途**: `tests/golden_wallet2_bytes.rs` —— DEV 单输入固定熵 re-sign 的**当前全容器逐字节金标**。
-  2026-12-17 RNG-context 安全修复让 TxKey/BP+/CLSAG 流绑定完整 canonical construction digest，
-  signed bytes 有意改变；旧 `signed_txset_1in_fresh.bin` 仅保留外部协议/vin/key-image oracle 职责。
+  2026-12-17 RNG-context 安全修复让 TxKey/BP+/CLSAG 流绑定完整 canonical construction digest；
+  2026-12-22 wallet2 dummy 归一化修复恢复 Task 1.3 前的全容器字节。两输出零 encrypted PID 不显示审阅行，
+  也不进入 recipient-ECDH 分支；三输出及以上零 encrypted PID 仍是真实 PID。外部 `signed_txset_1in_fresh.bin`
+  保持只读协议/vin/key-image oracle 职责。
 - **隐私**: 主网小额测试钱包数据，无真实资金；加密于公开 DEV fixture view key 下。
 - **⚠️ 入库**: `.gitignore` 的 `*.bin` 会吞掉新 fixture，必须 `git add -f` 后用
   `git ls-files` 核实真在索引里。

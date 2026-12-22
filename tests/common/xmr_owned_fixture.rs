@@ -212,6 +212,11 @@ pub fn patched_fixture_with_secrets(
         }
     }
     tx.change_dts.original.clear();
+    // These fixtures exercise output ownership/ECDH, not payment IDs. The
+    // source fixture's encrypted PID targets a subaddress and is now correctly
+    // refused; drop that unrelated field so the ownership assertions reach
+    // their intended production path.
+    tx.extra.clear();
     unsigned.txes[0] = Some(tx);
 
     let patched = serialize_unsigned_tx(&unsigned);

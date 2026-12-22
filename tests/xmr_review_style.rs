@@ -113,6 +113,7 @@ fn facts_with_dests(
         change,
         fee,
         unlock_time,
+        payment_id: None,
         dests: [XmrDestFact::default(); review_facts::XMR_REVIEW_DESTS_MAX],
         dests_listed: dest_count as u16,
     };
@@ -214,6 +215,36 @@ fn legacy_wrappers_and_explicit_style_match() {
     let explicit = direct(ReviewStyle::Legacy, &payload);
     assert_same_view(&explicit, &wrapped);
     assert_eq!(lines(&wrapped)[0], "XMR SEND");
+    let destination = format!("TO: {LAB_ADDRESS}");
+    let rendered = lines(&wrapped);
+    if review_facts::XMR_REVIEW_DESTS_MAX == 0 {
+        assert_eq!(
+            rendered,
+            [
+                "XMR SEND",
+                "IN 1 / OUT 1",
+                "SEND 0.001 XMR",
+                "CHANGE 0.09896958 XMR",
+                "FEE 0.00003042 XMR",
+                "AND 1 MORE",
+            ],
+            "zero-capacity Legacy preserves the no-PID row shape: {rendered:?}"
+        );
+    } else {
+        assert_eq!(
+            rendered,
+            [
+                "XMR SEND",
+                "IN 1 / OUT 1",
+                "SEND 0.001 XMR",
+                "CHANGE 0.09896958 XMR",
+                "FEE 0.00003042 XMR",
+                destination.as_str(),
+                "AMOUNT 0.001 XMR",
+            ],
+            "Legacy preserves the no-PID row shape: {rendered:?}"
+        );
+    }
 
     let seed = lab_seed();
     let dispatched_wrapper =
