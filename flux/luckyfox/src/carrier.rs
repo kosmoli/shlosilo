@@ -2915,15 +2915,14 @@ impl LuckyFoxCarrier {
         }
     }
 
-    /// Settle keys after a product exit, downgrading Continue when the handoff is unsafe.
+    /// Settle keys after a product exit without changing the operator's semantic choice.
+    ///
+    /// A held K2 means "continue" even when its release misses the settle window. The next
+    /// page owns fail-closed handling of a key device that never settles; rewriting Continue
+    /// into Cancel here would tear down the session and discard the pairing records.
     fn settle_product_exit(keys: &mut Keys, exit: CarouselExit) -> CarouselExit {
-        if Self::settle_product_keys(keys) {
-            exit
-        } else if exit == CarouselExit::Next {
-            CarouselExit::Cancel
-        } else {
-            exit
-        }
+        let _ = Self::settle_product_keys(keys);
+        exit
     }
 
     /// The headless answer: turn the page while there is one, then `then`.
@@ -4381,7 +4380,7 @@ mod tests {
     }
 
     #[test]
-    fn product_exit_settle_downgrades_next_when_keys_do_not_settle() {
+    fn product_exit_settle_preserves_continue_when_keys_do_not_settle() {
         let idle = KeyState::default();
         let mut keys = Keys::detached_scripted(vec![idle]);
         assert_eq!(
@@ -4389,10 +4388,22 @@ mod tests {
             CarouselExit::Next
         );
 
+        let held_k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let mut keys = Keys::detached_scripted(vec![held_k2]);
+        assert_eq!(
+            LuckyFoxCarrier::settle_product_exit(&mut keys, CarouselExit::Next),
+            CarouselExit::Next,
+            "a K2 continue must not become MAIN just because the key stayed down"
+        );
+
         let mut keys = Keys::detached_scripted(Vec::new());
         assert_eq!(
             LuckyFoxCarrier::settle_product_exit(&mut keys, CarouselExit::Next),
-            CarouselExit::Cancel
+            CarouselExit::Next,
+            "key-device failure must not rewrite the operator's continue choice"
         );
     }
 
