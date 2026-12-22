@@ -694,6 +694,10 @@ fn main() -> ExitCode {
             eprintln!("entropy unavailable");
             ExitCode::from(6)
         }
+        Err(ShellError::RenderFailed) => {
+            eprintln!("render failed");
+            ExitCode::from(7)
+        }
     }
 }
 

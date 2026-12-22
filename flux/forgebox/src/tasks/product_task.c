@@ -2555,6 +2555,50 @@ static int review_render(void)
     return 1;
 }
 
+/* Sixty seconds at the normal 20 ms review poll cadence. The second review is
+ * bounded so a dead touch surface cannot keep a reviewed handle alive forever. */
+#define REVIEW_CONFIRM_MAX_POLLS 3000u
+
+/* Dedicated blind-calldata confirmation: fixed title plus the complete final
+ * digest line, hard-wrapped into the same static rows as normal review. */
+static int review_confirm_render(void)
+{
+    const char *digest;
+    unsigned chunks;
+    unsigned chunk;
+    unsigned n = 0;
+
+    if (g_review_count == 0u) {
+        UiSetLast("review unavailable - not signed");
+        return 0;
+    }
+    digest = review_line(g_review_count - 1u);
+    if (digest[0] == '\0') {
+        UiSetLast("review unavailable - not signed");
+        return 0;
+    }
+
+    snprintf(g_review_rows[n], sizeof(g_review_rows[n]), "CONFIRM CALLDATA");
+    g_review_row_ptrs[n] = g_review_rows[n];
+    n++;
+    chunks = review_wrap_count(digest, REVIEW_WRAP_COLS);
+    for (chunk = 0; chunk < chunks; chunk++) {
+        if (n >= UI_RV_LINES) {
+            UiSetLast("review unavailable - not signed");
+            return 0;
+        }
+        if (!review_wrap_chunk(digest, REVIEW_WRAP_COLS, chunk,
+                               g_review_rows[n], sizeof(g_review_rows[n]))) {
+            UiSetLast("review unavailable - not signed");
+            return 0;
+        }
+        g_review_row_ptrs[n] = g_review_rows[n];
+        n++;
+    }
+    UiReviewShow(g_review_row_ptrs, n, "wire: confirm");
+    return 1;
+}
+
 /* 1 = operator confirmed (sign now), 0 = drop the request. */
 static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
 {
@@ -2720,6 +2764,50 @@ static int review_gate(const char *type, const uint8_t *payload, unsigned plen)
         UiTouchReset();
         return 0;
     }
+
+    /* Blind calldata needs a second, independent confirmation of the exact
+     * digest line. The first review press cannot authorize this branch. */
+    if (flags & CALLDATA_CONFIRM) {
+        confirmed = 0;
+        g_review_wire_req = 0;
+        g_review_cancel_req = 0;
+        g_touch_prev = 1;               /* the first review press is stale */
+        UiTouchReset();
+        g_review_active = 1;
+        if (!review_confirm_render()) {
+            g_review_active = 0;
+            review_render_wipe();
+            UiTouchReset();
+            review_request_release();
+            return 0;
+        }
+        UiGotoPage(UI_PAGE_REVIEW);
+        for (unsigned confirm_poll = 0;
+             confirm_poll < REVIEW_CONFIRM_MAX_POLLS && g_review_active;
+             confirm_poll++) {
+            product_touch_poll();
+            if (g_review_cancel_req) {
+                break;
+            }
+            if (g_review_wire_req) {
+                g_review_wire_req = 0;
+                confirmed = 1;
+                break;
+            }
+            WDT_ReloadCounter();
+            osDelay(20);
+        }
+        g_review_active = 0;
+        g_review_wire_req = 0;
+        g_review_cancel_req = 0;
+        if (!confirmed) {
+            review_request_release();
+            review_render_wipe();
+            UiTouchReset();
+            return 0;
+        }
+    }
+
     /* The rendered copies die here; the review handle and its workspace remain
      * live for sign_run to classify, prepare, and consume. */
     review_lines_free();

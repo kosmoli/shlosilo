@@ -6,8 +6,9 @@
 //! path may use. Carrying an error code here would invite a carrier to print it, which
 //! is the split-code red line forms' table exists to keep.
 //!
-//! [`ShellError::EntropyUnavailable`] is the one carrier-capability failure rather
-//! than a forms refusal: no signer ran, and the carrier may show its own fixed words.
+//! [`ShellError::EntropyUnavailable`] and [`ShellError::RenderFailed`] are
+//! carrier-capability failures rather than forms refusals: no signer ran, and the
+//! carrier may show its own fixed words.
 
 /// Outcome of one [`crate::run_once`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,9 @@ pub enum ShellError {
     /// The carrier could not provide fresh entropy for a randomized operation.
     /// No signer or pairing RNG was entered and no artifact was emitted.
     EntropyUnavailable,
+    /// The carrier could not render a review or confirmation page in full.
+    /// No action was taken after the failed draw, and no signer or artifact path was entered.
+    RenderFailed,
 }
 
 impl core::fmt::Display for ShellError {
@@ -35,6 +39,7 @@ impl core::fmt::Display for ShellError {
             ShellError::Refused => "refused",
             ShellError::Misconfigured => "misconfigured",
             ShellError::EntropyUnavailable => "entropy unavailable",
+            ShellError::RenderFailed => "render failed",
         };
         f.write_str(text)
     }

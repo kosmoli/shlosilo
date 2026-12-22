@@ -8,7 +8,7 @@
 #[path = "../../../tests/common/mod.rs"]
 mod common;
 #[path = "../../../tests/common/eth_lab.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, clippy::duplicate_mod)]
 mod eth_lab;
 
 use std::fs;
@@ -16,10 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use common::{ETH_SIGN_REQUEST_URI, SPARROW_FOREIGN_ADDRESS, USDC};
+use common::SPARROW_FOREIGN_ADDRESS;
 use eth_lab::{
     typed_data_permit_doc, typed_data_physical_boundary_doc,
     typed_data_physical_boundary_doc_with_value_len, typed_data_request, typed_data_two_field_doc,
+    ETH_SIGN_REQUEST_URI,
 };
 use shlosilo::ur::ur_multipart::UrMultipartEncoder;
 

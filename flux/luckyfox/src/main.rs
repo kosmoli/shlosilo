@@ -1906,9 +1906,12 @@ fn classify_product_result(
         Ok(SingleOutcome::NoRequest) | Err(ShellError::NoRequest | ShellError::Cancelled) => {
             ProductDecision::Main
         }
-        Err(ShellError::Refused | ShellError::Misconfigured | ShellError::EntropyUnavailable) => {
-            ProductDecision::Error
-        }
+        Err(
+            ShellError::Refused
+            | ShellError::Misconfigured
+            | ShellError::EntropyUnavailable
+            | ShellError::RenderFailed,
+        ) => ProductDecision::Error,
     }
 }
 
@@ -2566,6 +2569,10 @@ fn flow_exit_code(
         Err(ShellError::EntropyUnavailable) => {
             eprintln!("entropy unavailable");
             ExitCode::from(6)
+        }
+        Err(ShellError::RenderFailed) => {
+            eprintln!("render failed");
+            ExitCode::from(7)
         }
     }
 }

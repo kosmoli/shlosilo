@@ -120,6 +120,8 @@ pub mod flag {
     /// At least one input amount came from a `WITNESS_UTXO` declaration, so nothing binds it to the
     /// outpoint (BIP-174) and the fee shown is a LOWER BOUND, not an exact figure.
     pub const FEE_UNVERIFIED: u16 = 1 << 9;
+    /// EVM: blind/unfinished calldata was fully rendered and needs independent confirmation.
+    pub const CALLDATA_CONFIRM: u16 = 1 << 10;
 }
 
 /// Fee (in sats) above which we always warn: 0.01 BTC.
@@ -178,6 +180,17 @@ impl ReviewView {
     /// Rendered lines, in display order.
     pub fn lines(&self) -> &[Line] {
         &self.lines
+    }
+
+    /// Final digest line for an independent blind-calldata confirmation.
+    ///
+    /// Returns the last rendered line only when [`flag::CALLDATA_CONFIRM`] is set.
+    pub fn calldata_confirmation_line(&self) -> Option<&str> {
+        if self.flags & flag::CALLDATA_CONFIRM != 0 {
+            self.lines.last().map(Line::as_str)
+        } else {
+            None
+        }
     }
 
     /// The next pushed line belongs with the one above it (label → value).
@@ -2076,6 +2089,30 @@ fn push_calldata(
     push_calldata_style(view, calldata, destination, ReviewStyle::Legacy)
 }
 
+/// Render every blind calldata byte plus its length-prefixed Keccak commitment.
+#[cfg(feature = "chain-eth")]
+fn push_blind_calldata(view: &mut ReviewView, calldata: &[u8]) -> Result<()> {
+    use core::fmt::Write as _;
+
+    for chunk in calldata.chunks(crate::chain::eth::calldata::CALLDATA_REVIEW_HEX_BYTES_PER_LINE) {
+        let mut line = heapless::String::<REVIEW_LINE_MAX>::new();
+        line.push_str("HEX ").map_err(|_| overflow())?;
+        for byte in chunk {
+            write!(&mut line, "{byte:02x}").map_err(|_| overflow())?;
+        }
+        view.push_str_preserve_case(line.as_str())?;
+    }
+
+    let commitment = crate::chain::eth::calldata::calldata_commitment(calldata);
+    let mut line = heapless::String::<REVIEW_LINE_MAX>::new();
+    line.push_str("CALLDATA KECCAK256 ")
+        .map_err(|_| overflow())?;
+    for byte in commitment {
+        write!(&mut line, "{byte:02x}").map_err(|_| overflow())?;
+    }
+    view.push_str_preserve_case(line.as_str())
+}
+
 /// Shared calldata decode with style-only wording/casing differences. Legacy
 /// sets the unknown-call flag on the main view; Unified sets it on the details
 /// view so the summary can render the risk warning exactly once.
@@ -2097,8 +2134,13 @@ fn push_calldata_style(
     if destination.is_none() {
         return view.push_str(deploy_label);
     }
-    match crate::chain::eth::calldata::decode_calldata(calldata) {
-        Ok(decoded) => {
+    match crate::chain::eth::calldata::review_plan(calldata)? {
+        crate::chain::eth::calldata::CalldataReviewPlan::Empty => view.push_str("data: none"),
+        crate::chain::eth::calldata::CalldataReviewPlan::Decoded(decoded) => {
+            push_decoded_calldata_style(view, &decoded, style)
+        }
+        crate::chain::eth::calldata::CalldataReviewPlan::Blind(decoded) => {
+            view.flags |= flag::CALLDATA_CONFIRM;
             if matches!(
                 decoded,
                 crate::chain::eth::calldata::DecodedCalldata::Unknown { .. }
@@ -2107,13 +2149,14 @@ fn push_calldata_style(
                 view.flags |= flag::UNKNOWN_CALLDATA;
             }
             push_decoded_calldata_style(view, &decoded, style)?;
+            push_blind_calldata(view, calldata)
         }
-        Err(_) => {
-            view.flags |= flag::UNKNOWN_CALLDATA;
+        crate::chain::eth::calldata::CalldataReviewPlan::DecodeError => {
+            view.flags |= flag::CALLDATA_CONFIRM | flag::UNKNOWN_CALLDATA;
             view.push_str("call: unknown contract")?;
+            push_blind_calldata(view, calldata)
         }
     }
-    Ok(())
 }
 
 // ─── EIP-712 typed data (E-3 P3) ─────────────────────────────────────────────

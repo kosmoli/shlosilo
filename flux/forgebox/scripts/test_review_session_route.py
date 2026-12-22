@@ -463,6 +463,133 @@ def main() -> int:
         and re.search(r"\breturn\s+confirmed\s*;", after_loop) is not None,
     )
 
+    confirm_match = re.search(
+        r"if\s*\(\s*flags\s*&\s*CALLDATA_CONFIRM\s*\)", gate
+    )
+    confirm_span = block_span(gate, confirm_match.start()) if confirm_match else None
+    confirm_text = gate[confirm_span.start : confirm_span.end] if confirm_span else ""
+    pin(
+        "CALLDATA_CONFIRM branches after the normal review loop",
+        confirm_match is not None
+        and confirm_span is not None
+        and loop is not None
+        and confirm_match.start() > loop.end
+        and not has_call(confirm_text, "sign_run")
+        and not has_call(confirm_text, "shlosilo_attempt_prepare_ffi"),
+    )
+    pin(
+        "blind calldata resets the first confirmation before the second loop",
+        re.search(r"\bconfirmed\s*=\s*0\s*;", confirm_text) is not None
+        and re.search(r"\bg_review_wire_req\s*=\s*0\s*;", confirm_text) is not None
+        and re.search(r"\bg_touch_prev\s*=\s*1\s*;", confirm_text) is not None
+        and has_call(confirm_text, "UiTouchReset"),
+    )
+    confirm_loop_match = re.search(r"for\s*\([^;]*;[^;]*;[^)]*\)", confirm_text)
+    confirm_loop = (
+        block_span(confirm_text, confirm_loop_match.start())
+        if confirm_loop_match
+        else None
+    )
+    confirm_loop_text = (
+        confirm_text[confirm_loop.start : confirm_loop.end] if confirm_loop else ""
+    )
+    pin(
+        "blind calldata uses a bounded second review loop",
+        bool(confirm_loop)
+        and confirm_loop_match is not None
+        and "REVIEW_CONFIRM_MAX_POLLS" in compact(confirm_loop_match.group(0))
+        and "g_review_active" in compact(confirm_loop_match.group(0))
+        and has_call(confirm_loop_text, "product_touch_poll")
+        and has_call(confirm_loop_text, "WDT_ReloadCounter")
+        and has_call(confirm_loop_text, "osDelay"),
+    )
+    pin(
+        "the second loop requires a fresh wire press or cancellation",
+        re.search(r"\bconfirmed\s*=\s*1\s*;", confirm_loop_text) is not None
+        and re.search(r"\bbreak\s*;", confirm_loop_text) is not None
+        and "g_review_wire_req" in compact(confirm_loop_text)
+        and "g_review_cancel_req" in compact(confirm_loop_text),
+    )
+
+    confirm_render = function_body(src, "review_confirm_render")
+    confirm_render_raw = raw_function_body(raw, "review_confirm_render")
+    pin(
+        "review_confirm_render shows the fixed title and final digest line",
+        bool(confirm_render)
+        and "review_line(g_review_count-1u)" in compact(confirm_render)
+        and has_call(confirm_render, "review_wrap_count")
+        and has_call(confirm_render, "review_wrap_chunk")
+        and has_call(confirm_render, "UiReviewShow")
+        and raw_literal_present(
+            confirm_render_raw,
+            mask_comments(confirm_render_raw),
+            '"CONFIRM CALLDATA"',
+        )
+        and raw_literal_present(
+            confirm_render_raw,
+            mask_comments(confirm_render_raw),
+            '"wire: confirm"',
+        ),
+    )
+    confirm_render_guard = re.search(
+        r"if\s*\(\s*!\s*review_confirm_render\s*\(\s*\)\s*\)", confirm_text
+    )
+    confirm_render_failure = (
+        block_span(confirm_text, confirm_render_guard.start())
+        if confirm_render_guard
+        else None
+    )
+    confirm_render_failure_text = (
+        confirm_text[confirm_render_failure.start : confirm_render_failure.end]
+        if confirm_render_failure
+        else ""
+    )
+    confirm_render_failure_scope = expand_local_helpers(src, confirm_render_failure_text)
+    pin(
+        "confirmation render failure closes/wipes/frees and stops before sign",
+        bool(confirm_render_failure)
+        and has_call(confirm_render_failure_scope, "shlosilo_review_close_ffi")
+        and has_call(confirm_render_failure_scope, "wipe_volatile_bytes")
+        and has_call(confirm_render_failure_scope, "ExtFree")
+        and has_call(confirm_render_failure_text, "review_render_wipe")
+        and has_call(confirm_render_failure_text, "UiTouchReset")
+        and re.search(r"\breturn\s+0\s*;", confirm_render_failure_text) is not None,
+    )
+    second_cancel_match = (
+        re.search(r"if\s*\(\s*!\s*confirmed\s*\)", confirm_text[confirm_loop.end :])
+        if confirm_loop is not None
+        else None
+    )
+    second_cancel = (
+        block_span(confirm_text, confirm_loop.end + second_cancel_match.start())
+        if second_cancel_match
+        else None
+    )
+    second_cancel_text = (
+        confirm_text[second_cancel.start : second_cancel.end] if second_cancel else ""
+    )
+    second_cancel_scope = expand_local_helpers(src, second_cancel_text)
+    pin(
+        "cancelling the second confirmation closes/wipes/frees and returns zero",
+        bool(second_cancel)
+        and has_call(second_cancel_scope, "shlosilo_review_close_ffi")
+        and has_call(second_cancel_scope, "wipe_volatile_bytes")
+        and has_call(second_cancel_scope, "ExtFree")
+        and has_call(second_cancel_text, "review_render_wipe")
+        and has_call(second_cancel_text, "UiTouchReset")
+        and re.search(r"\breturn\s+0\s*;", second_cancel_text) is not None,
+    )
+    pin(
+        "only the second confirmation reaches the live-handle return",
+        bool(confirm_span)
+        and bool(confirm_loop)
+        and bool(second_cancel)
+        and confirm_loop.end < second_cancel.start
+        and re.search(
+            r"\breturn\s+confirmed\s*;", gate[confirm_span.end :]
+        ) is not None,
+    )
+
     render_guards = list(re.finditer(r"if\s*\(\s*!review_render\s*\(\s*\)\s*\)", gate))
     guard_blocks = [block_span(gate, match.start()) for match in render_guards]
     render_failure_ok = bool(guard_blocks)

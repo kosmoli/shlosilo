@@ -2839,6 +2839,16 @@ fn sign_btc<'a>(
     psbt_mod::serialize_psbt_into(&psbt, output_buf)
 }
 
+/// Apply the shared blind-calldata cap to transaction calls, never deploy bytecode.
+#[cfg(feature = "chain-eth")]
+fn validate_eth_blind_calldata(destination: Option<[u8; 20]>, calldata: &[u8]) -> Result<()> {
+    if destination.is_some() {
+        crate::chain::eth::calldata::validate_calldata_review(calldata)
+    } else {
+        Ok(())
+    }
+}
+
 /// ETH: eth-sign-request CBOR map → `ur:eth-signature` container (E-1)
 ///
 /// P1-01 (2026-08-26): a real UR's payload is a CBOR map with sign_data / data_type /
@@ -2913,6 +2923,10 @@ fn sign_eth(
                     return Err(err(ShlosiloErrorKind::NetworkUnrecognized));
                 }
             }
+            validate_eth_blind_calldata(
+                tx.destination,
+                crate::types::wire_bytes::wire_slice(&tx.data),
+            )?;
             Scheme::Legacy(tx)
         }
         crate::chain::eth::scheme::EthScheme::FeeMarket => {
@@ -2936,6 +2950,10 @@ fn sign_eth(
                     return Err(err(ShlosiloErrorKind::NetworkUnrecognized));
                 }
             }
+            validate_eth_blind_calldata(
+                tx.destination,
+                crate::types::wire_bytes::wire_slice(&tx.data),
+            )?;
             Scheme::Eip1559(tx)
         }
         // data_type 3 = personal_sign (EIP-191): the payload is the raw message,
@@ -3998,6 +4016,91 @@ mod tests {
             sig.origin, None,
             "no origin in the request, none in the reply"
         );
+    }
+
+    /// The direct raw signer must enforce the same blind-calldata cap as review for
+    /// both transaction schemes, and must leave the caller's output untouched on refusal.
+    #[cfg(feature = "chain-eth")]
+    #[test]
+    fn sign_eth_blind_calldata_cap_and_creation_bypass() {
+        use crate::chain::eth::rlp;
+        use crate::error::ShlosiloErrorKind;
+        use alloc::vec;
+
+        fn request(data: &[u8], fee_market: bool, destination: Option<[u8; 20]>) -> Vec<u8> {
+            let destination = match destination {
+                Some(address) => rlp::encode_bytes(&address),
+                None => rlp::encode_bytes(b""),
+            };
+            let body = if fee_market {
+                let mut body = vec![0x02u8];
+                body.extend_from_slice(&rlp::encode_list(&[
+                    rlp::encode_uint(1),
+                    rlp::encode_uint(7),
+                    rlp::encode_uint(1_000_000_000),
+                    rlp::encode_uint(2_000_000_000),
+                    rlp::encode_uint(60_000),
+                    destination,
+                    rlp::encode_uint(1),
+                    rlp::encode_bytes(data),
+                    rlp::encode_list(&[]),
+                ]));
+                body
+            } else {
+                rlp::encode_list(&[
+                    rlp::encode_uint(7),
+                    rlp::encode_uint(1_000_000_000),
+                    rlp::encode_uint(60_000),
+                    destination,
+                    rlp::encode_uint(1),
+                    rlp::encode_bytes(data),
+                    rlp::encode_uint(1),
+                    rlp::encode_bytes(b""),
+                    rlp::encode_bytes(b""),
+                ])
+            };
+            encode_eth_sign_request_for_test(&body, if fee_market { 4 } else { 1 }, 1)
+        }
+
+        let seed = [7u8; 64];
+        for fee_market in [false, true] {
+            let accepted_data: Vec<u8> = (0..512).map(|index| index as u8).collect();
+            let accepted = request(&accepted_data, fee_market, Some([0x11u8; 20]));
+            let mut accepted_out = [0xa5u8; 512];
+            sign_raw_for_test(
+                SignInput::Seed { seed: &seed },
+                UrTypeTag::EthSignRequest,
+                &accepted,
+                &mut accepted_out,
+            )
+            .expect("512-byte blind calldata remains signable");
+
+            let refused_data: Vec<u8> = (0..513).map(|index| index as u8).collect();
+            let refused = request(&refused_data, fee_market, Some([0x11u8; 20]));
+            let mut refused_out = [0xa5u8; 512];
+            let error = sign_raw_for_test(
+                SignInput::Seed { seed: &seed },
+                UrTypeTag::EthSignRequest,
+                &refused,
+                &mut refused_out,
+            )
+            .expect_err("513-byte blind calldata must be refused before output");
+            assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall);
+            assert_eq!(
+                refused_out, [0xa5u8; 512],
+                "refusal preserves output sentinel"
+            );
+
+            let creation = request(&refused_data, fee_market, None);
+            let mut creation_out = [0u8; 512];
+            sign_raw_for_test(
+                SignInput::Seed { seed: &seed },
+                UrTypeTag::EthSignRequest,
+                &creation,
+                &mut creation_out,
+            )
+            .expect("contract-creation bytecode is not calldata");
+        }
     }
 
     /// E-1 pin: the request id reaches the wire and is the request's, not a

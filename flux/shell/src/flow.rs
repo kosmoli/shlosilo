@@ -65,6 +65,14 @@ use crate::error::ShellError;
 use crate::surface::{Action, Carrier, OutPiece, Page, Request};
 use crate::workspace::Workspaces;
 
+/// Title for the independent blind-calldata confirmation page.
+///
+/// LuckyFox's explicit title slot is ten columns; the longer explanation belongs
+/// in the body where it wraps at the normal 1x geometry.
+pub const CALLDATA_CONFIRM_TITLE: &str = "CONFIRM";
+/// Body label that names the authorization being confirmed.
+pub const CALLDATA_CONFIRM_LABEL: &str = "CONFIRM CALLDATA";
+
 /// How many exchange requests one session remembers having answered.
 ///
 /// A wallet sends one exchange leg per pairing, and a session signs at most once, so this is a
@@ -636,13 +644,13 @@ fn run_loop<C: Carrier>(
                 if let Some(span) = rows.get(start..start + len) {
                     shown = span.len();
                 }
-                carrier.draw(&Page {
+                carrier.draw_checked(&Page {
                     title,
                     lines: &rows[start..start + shown],
                     page: page + 1,
                     pages,
                     status: None,
-                });
+                })?;
                 match carrier.action() {
                     Action::Next => {
                         if page + 1 < pages {
@@ -657,6 +665,24 @@ fn run_loop<C: Carrier>(
                         if page + 1 == pages {
                             break;
                         }
+                    }
+                }
+            }
+
+            if let Some(digest_line) = view.calldata_confirmation_line() {
+                let lines = [CALLDATA_CONFIRM_LABEL, digest_line];
+                loop {
+                    carrier.draw_checked(&Page {
+                        title: Some(CALLDATA_CONFIRM_TITLE),
+                        lines: &lines,
+                        page: 1,
+                        pages: 1,
+                        status: None,
+                    })?;
+                    match carrier.action() {
+                        Action::Confirm => break,
+                        Action::Cancel => return Err(ShellError::Cancelled),
+                        Action::Next | Action::Prev => {}
                     }
                 }
             }

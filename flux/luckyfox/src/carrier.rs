@@ -108,7 +108,7 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use shlosilo_flux_shell::flow::ReviewLayout;
 use shlosilo_flux_shell::qr_controls::AdjustMode;
-use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request};
+use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request, ShellError};
 use zeroize::Zeroizing;
 
 use crate::camera::{Camera, SensorControls};
@@ -2941,7 +2941,18 @@ impl LuckyFoxCarrier {
     /// Draw one page, optionally marking an input line as the current selection.
     ///
     /// Every wrapped row belonging to `selected_line` is rendered as selected.
+    /// This compatibility wrapper preserves the original infallible API; the
+    /// shell's review path uses [`LuckyFoxCarrier::draw_with_selection_checked`].
     pub fn draw_with_selection(&mut self, page: &Page<'_>, selected_line: Option<usize>) {
+        let _ = self.draw_with_selection_checked(page, selected_line);
+    }
+
+    /// Draw one page and fail closed when it cannot be shown in full.
+    pub fn draw_with_selection_checked(
+        &mut self,
+        page: &Page<'_>,
+        selected_line: Option<usize>,
+    ) -> Result<(), ShellError> {
         // Wrapping first: the guard below must see the rows this page actually needs, not the
         // lines the shell paginated.
         let mut composed = layout::compose_with_selection(page, selected_line);
@@ -2960,19 +2971,21 @@ impl LuckyFoxCarrier {
                     panel.draw_block_centred(&OVERFLOW_SCREEN, BODY_SCALE);
                     if let Err(error) = panel.show() {
                         eprintln!("panel: {error}");
+                        return Err(ShellError::RenderFailed);
                     }
                 }
                 // Headless stdout is either the page dump or the artifact frame stream. Neither
                 // may receive a truncated review; the fixed stderr diagnostic above is enough.
                 Platform::Dump { .. } | Platform::DumpFrames | Platform::DryRun { .. } => {}
             }
-            return;
+            return Err(ShellError::RenderFailed);
         }
 
         match &mut self.platform {
             Platform::Dump { rows_per_page } | Platform::DryRun { rows_per_page } => {
                 if let Err(error) = Self::print(*rows_per_page, &composed, page) {
                     eprintln!("dump: {error}");
+                    return Err(ShellError::RenderFailed);
                 }
             }
             Platform::DumpFrames => {
@@ -2999,9 +3012,11 @@ impl LuckyFoxCarrier {
                     if let Err(error) = panel.show() {
                         eprintln!("panel: {error}");
                     }
+                    return Err(ShellError::RenderFailed);
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -3219,6 +3234,10 @@ impl Carrier for LuckyFoxCarrier {
         self.draw_with_selection(page, None);
     }
 
+    fn draw_checked(&mut self, page: &Page<'_>) -> Result<(), ShellError> {
+        self.draw_with_selection_checked(page, None)
+    }
+
     /// Read the next semantic action.
     ///
     /// | operator gesture | action |
@@ -3398,6 +3417,21 @@ mod tests {
     fn scan_repaint_force_paints_first_and_final_frames() {
         assert!(scan_repaint_due(Duration::ZERO, true));
         assert!(scan_repaint_due(Duration::from_millis(1), true));
+    }
+
+    #[test]
+    fn checked_draw_reports_overflow_as_render_failed() {
+        let mut carrier = LuckyFoxCarrier::dump(64, RequestSource::none());
+        let lines = vec!["X"; layout::ROWS_MAX + 1];
+        let page = Page {
+            title: None,
+            lines: &lines,
+            page: 1,
+            pages: 1,
+            status: None,
+        };
+        assert_eq!(carrier.draw_checked(&page), Err(ShellError::RenderFailed));
+        assert!(carrier.page_overflow);
     }
 
     #[test]

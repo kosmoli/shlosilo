@@ -176,6 +176,88 @@ pub fn decode_calldata(input: &[u8]) -> Result<DecodedCalldata> {
     }
 }
 
+/// Maximum blind calldata size that can be rendered and directly signed in phase 1.
+pub const CALLDATA_REVIEW_MAX_BYTES: usize = 512;
+/// Maximum calldata bytes rendered on one `HEX ` review line.
+pub const CALLDATA_REVIEW_HEX_BYTES_PER_LINE: usize = 50;
+
+/// Shared classification used by both review rendering and the direct-sign cap gate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CalldataReviewPlan {
+    /// No calldata: no extra confirmation or raw-byte review is needed.
+    Empty,
+    /// A fully decoded fixed-shape call.
+    Decoded(DecodedCalldata),
+    /// A recognized or unknown call whose complete argument bytes were not decoded.
+    Blind(DecodedCalldata),
+    /// The calldata could not be decoded (for example, fewer than four bytes).
+    DecodeError,
+}
+
+impl CalldataReviewPlan {
+    /// Whether this plan needs the independent blind-calldata confirmation flag.
+    pub const fn requires_confirmation(&self) -> bool {
+        matches!(self, Self::Blind(_) | Self::DecodeError)
+    }
+
+    /// The decoded presentation facts, when decoding produced a named shape.
+    pub fn decoded(&self) -> Option<&DecodedCalldata> {
+        match self {
+            Self::Decoded(decoded) | Self::Blind(decoded) => Some(decoded),
+            Self::Empty | Self::DecodeError => None,
+        }
+    }
+}
+
+fn check_blind_cap(len: usize) -> Result<()> {
+    if len > CALLDATA_REVIEW_MAX_BYTES {
+        Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall))
+    } else {
+        Ok(())
+    }
+}
+
+/// Classify calldata once for review and direct signing.
+///
+/// Empty and fully decoded calls keep their existing behavior. Known selectors with
+/// undecoded arguments, unknown selectors, shape mismatches, and decode errors are
+/// blind/unfinished and are refused above [`CALLDATA_REVIEW_MAX_BYTES`].
+pub fn review_plan(input: &[u8]) -> Result<CalldataReviewPlan> {
+    if input.is_empty() {
+        return Ok(CalldataReviewPlan::Empty);
+    }
+    match decode_calldata(input) {
+        Ok(decoded) => match decoded {
+            DecodedCalldata::KnownSelector { .. }
+            | DecodedCalldata::Unknown { .. }
+            | DecodedCalldata::ShapeMismatch { .. } => {
+                check_blind_cap(input.len())?;
+                Ok(CalldataReviewPlan::Blind(decoded))
+            }
+            decoded => Ok(CalldataReviewPlan::Decoded(decoded)),
+        },
+        Err(_) => {
+            check_blind_cap(input.len())?;
+            Ok(CalldataReviewPlan::DecodeError)
+        }
+    }
+}
+
+/// Validate the shared blind-calldata cap without rendering or allocating.
+pub fn validate_calldata_review(input: &[u8]) -> Result<()> {
+    review_plan(input).map(|_| ())
+}
+
+/// Commit to calldata as `Keccak256(uint256(len) || calldata)` without allocating.
+pub fn calldata_commitment(input: &[u8]) -> [u8; 32] {
+    let mut length = [0u8; 32];
+    length[24..].copy_from_slice(&(input.len() as u64).to_be_bytes());
+    let mut sink = crate::encoding::keccak256::KeccakSink::new();
+    sink.absorb(&length);
+    sink.absorb(input);
+    sink.finalize()
+}
+
 /// Format a 32-byte big-endian amount per token decimals (keystone `parse_amount` behavior)
 #[cfg(any(feature = "alloc-fallback", test))]
 pub fn format_token_amount(amount: &[u8; 32], decimals: u32) -> Result<String> {
@@ -223,6 +305,7 @@ pub fn format_token_amount(amount: &[u8; 32], decimals: u32) -> Result<String> {
 mod tests {
     use super::*;
     use crate::encoding::keccak256;
+    use alloc::vec;
     use alloc::vec::Vec;
 
     fn hex_decode(s: &str) -> Vec<u8> {
@@ -237,6 +320,51 @@ mod tests {
         let mut s = [0u8; 4];
         s.copy_from_slice(&h[..4]);
         s
+    }
+
+    #[test]
+    fn blind_review_plan_classifies_unfinished_calldata() {
+        assert_eq!(review_plan(&[]).unwrap(), CalldataReviewPlan::Empty);
+        assert!(matches!(
+            review_plan(&hex_decode("42842e0e")).unwrap(),
+            CalldataReviewPlan::Blind(DecodedCalldata::KnownSelector { .. })
+        ));
+        assert!(matches!(
+            review_plan(&hex_decode("deadbeef00")).unwrap(),
+            CalldataReviewPlan::Blind(DecodedCalldata::Unknown { .. })
+        ));
+        assert!(matches!(
+            review_plan(&hex_decode("a9059cbb00")).unwrap(),
+            CalldataReviewPlan::Blind(DecodedCalldata::ShapeMismatch { .. })
+        ));
+        assert_eq!(
+            review_plan(&hex_decode("deadbe")).unwrap(),
+            CalldataReviewPlan::DecodeError
+        );
+    }
+
+    #[test]
+    fn blind_review_plan_caps_only_unfinished_calldata() {
+        let accepted = vec![0u8; CALLDATA_REVIEW_MAX_BYTES];
+        assert!(review_plan(&accepted).is_ok());
+        let mut refused = accepted;
+        refused.push(0);
+        assert_eq!(
+            review_plan(&refused).unwrap_err().kind,
+            crate::error::ShlosiloErrorKind::BufferTooSmall
+        );
+    }
+
+    #[test]
+    fn calldata_commitment_uses_uint256_length_prefix() {
+        assert_eq!(
+            crate::encoding::hex::encode(&calldata_commitment(&hex_decode("deadbeef00"))),
+            "ee8733d8516271d7bf174ba28d71ac84174472979cb7731a1e900d76397af602"
+        );
+        assert_eq!(
+            crate::encoding::hex::encode(&calldata_commitment(&hex_decode("deadbeef01"))),
+            "728d0750970dfdb9399186631e80a231cde824d82b1eee163bd8e945808bd605"
+        );
     }
 
     #[test]

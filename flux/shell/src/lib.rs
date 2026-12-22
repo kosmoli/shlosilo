@@ -77,7 +77,8 @@ pub mod workspace;
 pub use error::ShellError;
 pub use flow::{
     run_once, run_once_single, run_once_single_with_history, ExchangeHistory, ShellConfig,
-    ShellKeys, SingleOutcome, WireView, TYPE_NAME_MAX,
+    ShellKeys, SingleOutcome, WireView, CALLDATA_CONFIRM_LABEL, CALLDATA_CONFIRM_TITLE,
+    TYPE_NAME_MAX,
 };
 pub use surface::{Action, Carrier, OutPiece, Page, Request};
 pub use workspace::{workspace_bytes, WorkspaceSizes, Workspaces};

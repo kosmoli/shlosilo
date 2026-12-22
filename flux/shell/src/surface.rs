@@ -7,7 +7,9 @@
 //!
 //! `persist` / `now_ms` / `settings` are still deferred. Entropy is a narrow
 //! carrier call ([`Carrier::fill_entropy`]) made only for a randomized leg; the
-//! shell never caches or reuses the returned bytes.
+//! the shell never caches or reuses the returned bytes.
+
+use crate::ShellError;
 
 /// One decoded request, as the carrier read it off its own transport.
 ///
@@ -102,6 +104,16 @@ pub trait Carrier {
 
     /// Draw one page. The carrier owns every pixel; the shell owns the rows.
     fn draw(&mut self, page: &Page<'_>);
+
+    /// Draw one page and report whether it was shown in full.
+    ///
+    /// The default preserves existing carriers that cannot detect render
+    /// failures. Security-sensitive review and confirmation pages use this
+    /// checked entry so a failed draw cannot be followed by an action or sign.
+    fn draw_checked(&mut self, page: &Page<'_>) -> Result<(), ShellError> {
+        self.draw(page);
+        Ok(())
+    }
 
     /// Read the next semantic action.
     ///

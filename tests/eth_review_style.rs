@@ -265,9 +265,11 @@ fn eth_legacy_outputs_match_clean_baseline() {
             "DATA 4 BYTES",
             "CALL: UNKNOWN CONTRACT",
             "SELECTOR 0Xdeadbeef",
+            "HEX deadbeef",
+            "CALLDATA KECCAK256 faccd9c7455d40bd9de32519eedd561eb2116057d95382e67eb376c4021f96ca",
         ],
         0x8,
-        review::flag::UNKNOWN_CALLDATA,
+        review::flag::UNKNOWN_CALLDATA | review::flag::CALLDATA_CONFIRM,
     );
     assert_legacy_baseline(
         "legacy",

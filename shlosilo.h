@@ -151,6 +151,11 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  */
 #define FEE_UNVERIFIED (1 << 9)
 
+/**
+ * EVM: blind/unfinished calldata was fully rendered and needs independent confirmation.
+ */
+#define CALLDATA_CONFIRM (1 << 10)
+
 #if defined(SHLOSILO_CHAIN_BTC)
 #define UNSIGNED_TX 0
 #endif
@@ -202,6 +207,20 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  * Witness program version (always 1 for P2TR per BIP-86)
  */
 #define P2TR_WITNESS_VERSION 1
+#endif
+
+#if defined(SHLOSILO_CHAIN_ETH)
+/**
+ * Maximum blind calldata size that can be rendered and directly signed in phase 1.
+ */
+#define CALLDATA_REVIEW_MAX_BYTES 512
+#endif
+
+#if defined(SHLOSILO_CHAIN_ETH)
+/**
+ * Maximum calldata bytes rendered on one `HEX ` review line.
+ */
+#define CALLDATA_REVIEW_HEX_BYTES_PER_LINE 50
 #endif
 
 #if defined(SHLOSILO_CHAIN_ETH)

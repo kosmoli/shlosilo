@@ -18,14 +18,10 @@ use shlosilo_flux_shell::{
     WireView, Workspaces,
 };
 
-#[allow(unexpected_cfgs)]
-#[path = "../../../tests/common/mod.rs"]
-mod common;
 #[path = "../../../tests/common/eth_lab.rs"]
 #[allow(dead_code)]
 mod eth_lab;
 
-use common::{ETH_SIGN_REQUEST_URI, USDC};
 use eth_lab::{
     typed_data_permit_doc, typed_data_physical_boundary_doc,
     typed_data_physical_boundary_doc_with_value_len, typed_data_request, typed_data_two_field_doc,

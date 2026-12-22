@@ -358,16 +358,6 @@ pub fn origins(rows: &[Row<'_>]) -> Vec<i32> {
 }
 
 #[cfg(test)]
-mod permit_test_fixtures {
-    // Dependencies of the shared `eth_lab` source used by the permit capacity pin.
-    pub const ETH_SIGN_REQUEST_URI: &str = "ur:eth-sign-request/oxadtpdagdndcawmgtfrkigrpmndutdnbtkgfssbjnaohddmaowpadlalrfrnysgaelrktecmwaelfgmaymwcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcpcplfaxvdlartlalalaaxaaaaadylgymome";
-    pub const USDC: &str = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
-}
-
-#[cfg(test)]
-use permit_test_fixtures::{ETH_SIGN_REQUEST_URI, USDC};
-
-#[cfg(test)]
 #[path = "../../../tests/common/eth_lab.rs"]
 #[allow(dead_code)]
 mod eth_lab_fixture;
@@ -375,6 +365,7 @@ mod eth_lab_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shlosilo_flux_shell::{CALLDATA_CONFIRM_LABEL, CALLDATA_CONFIRM_TITLE};
 
     /// A page holding `lines`, for the geometry tests.
     fn page<'a>(lines: &'a [&'a str], index: usize, pages: usize) -> Page<'a> {
@@ -400,6 +391,37 @@ mod tests {
             status: None,
             title: Some(title),
         }
+    }
+
+    #[test]
+    fn calldata_confirmation_page_uses_one_2x_title_row() {
+        let digest =
+            "CALLDATA KECCAK256 ee8733d8516271d7bf174ba28d71ac84174472979cb7731a1e900d76397af602";
+        let page = Page {
+            title: Some(CALLDATA_CONFIRM_TITLE),
+            lines: &[CALLDATA_CONFIRM_LABEL, digest],
+            page: 1,
+            pages: 1,
+            status: None,
+        };
+        let composed = compose(&page);
+        assert!(composed.overflow.is_none(), "{composed:?}");
+        assert_eq!(
+            composed
+                .rows
+                .iter()
+                .filter(|row| row.scale == TITLE_SCALE)
+                .count(),
+            1
+        );
+        assert_eq!(composed.rows[0].scale, TITLE_SCALE);
+        assert_eq!(composed.rows[1].text, CALLDATA_CONFIRM_LABEL);
+        assert!(composed.rows[1..].iter().all(|row| row.scale == BODY_SCALE));
+
+        let origins = origins(&composed.rows);
+        assert_eq!(origins[0], TITLE_TOP);
+        assert_eq!(origins[1], BODY_TOP);
+        assert!(origins.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]
