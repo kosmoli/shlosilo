@@ -15,7 +15,6 @@ use shlosilo::encoding::cbor;
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
 use shlosilo::network::Network;
-use shlosilo::types::key_session::KeySession;
 use shlosilo::types::wire_bytes::wire_slice;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
@@ -28,14 +27,16 @@ const SPARROW_SIGNET: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt")
 const ENTROPY: [u8; 16] = [
     0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2, 0x29, 0x16,
 ];
+const SPARROW_SEED: [u8; 64] = [
+    0xd2, 0x5e, 0x11, 0x3e, 0x8f, 0x7b, 0xe9, 0x93, 0x6d, 0x67, 0xde, 0x81, 0xeb, 0x4d, 0x4b, 0xb9,
+    0x47, 0x88, 0xb4, 0x8b, 0x39, 0xf8, 0x15, 0xf4, 0x8f, 0x79, 0xdc, 0x02, 0x9f, 0xed, 0xdc, 0x91,
+    0x8d, 0x07, 0xf5, 0xac, 0x8f, 0xfb, 0xfb, 0x86, 0x51, 0x4c, 0x4a, 0x08, 0x24, 0xad, 0x18, 0x7c,
+    0x5f, 0x6f, 0xc8, 0xb7, 0xc4, 0x3b, 0x29, 0x35, 0x63, 0x80, 0xaa, 0xea, 0xbc, 0x02, 0x67, 0xdc,
+];
 const ARENA: usize = 64 * 1024;
 const RECS: usize = 256;
 const NON_WITNESS_UTXO: u8 = 0x00;
 const WITNESS_UTXO: u8 = 0x01;
-
-fn session() -> KeySession {
-    KeySession::from_entropy(&ENTROPY, b"").expect("valid fixture session")
-}
 
 fn rewrite_with<R>(
     bytes: &[u8],
@@ -189,8 +190,7 @@ fn review_unkeyed(type_tag: UrTypeTag, bytes: &[u8]) -> Result<ReviewView, Shlos
 }
 
 fn review_keyed(type_tag: UrTypeTag, bytes: &[u8]) -> Result<ReviewView, ShlosiloError> {
-    let session = session();
-    review_with(ReviewKeys::Session(&session), type_tag, bytes)
+    review_with(ReviewKeys::Seed(&SPARROW_SEED), type_tag, bytes)
 }
 
 fn lines(view: &ReviewView) -> Vec<&str> {
@@ -439,12 +439,11 @@ fn keyed_strict_legacy_review_refuses_witness_only() {
 
 #[test]
 fn keyed_strict_policy_precedes_fingerprint_checks() {
-    let session = session();
     let mut arena = vec![0u8; ARENA];
     let mut recs = [KvRec::EMPTY; RECS];
     let mut typed_data = vec![0u8; 4096];
     let error = review::build_request_with_style(
-        ReviewKeys::Session(&session),
+        ReviewKeys::Seed(&SPARROW_SEED),
         UrTypeTag::Psbt,
         &witness_only_sparrow(),
         Network::BitcoinTestnet,
