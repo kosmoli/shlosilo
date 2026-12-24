@@ -36,6 +36,9 @@ const MASK_GUARD_CAP: usize = 16;
 pub(crate) const MAX_INPUTS_TRACKED: usize = crate::limits::XMR_INPUTS_MAX;
 /// Z5.3 F-cut: CLSAG wire body bound (s[ring] + c1 + D).
 const CLSAG_WIRE_MAX: usize = 32 + (crate::types::caps::RING_MAX * 32) + 64;
+/// Fixed staging capacity for the single aggregated BP+ signature.
+/// 832 B is the measured maximum for `XMR_SIGN_OUTPUTS_MAX = 16` outputs.
+const BP_SIGNATURE_BUF_BYTES: usize = 832;
 
 struct ZeroizingMaskGuard {
     /// Z2.5 ledger: SECRET-OWNER container (audit #6/#8/#9 semantics — take-over
@@ -1243,9 +1246,8 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     }
     #[cfg(feature = "tx-phase-timing-ffi")]
     let mut px10 = PhaseProbe::start(10);
-    // Z5.3 tail: fixed buffer (the signature form is under 768 B for any
-    // supported proof) instead of a Vec.
-    let mut bp_sig_bytes = [0u8; 768];
+    // Z5.3 tail: fixed buffer instead of a Vec; capacity is named above.
+    let mut bp_sig_bytes = [0u8; BP_SIGNATURE_BUF_BYTES];
     let bp_sig_len = crate::error::map_io_err(
         bp.signature_serialize_into(&mut bp_sig_bytes),
         ShlosiloErrorKind::EncodingInvalidFormat,
@@ -1430,6 +1432,71 @@ mod guard_tests {
                 "bp_version={bp_version} must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn bp_signature_fits_staging_buffer_for_nine_through_sixteen_outputs() {
+        use alloc::vec;
+        use rand_chacha::rand_core::SeedableRng;
+
+        let mut covered = 0usize;
+        for n in 9..=XMR_SIGN_OUTPUTS_MAX {
+            let mut rng = rand_chacha::ChaCha20Rng::from_seed([n as u8; 32]);
+            let commitments: Vec<MonCommitment> = (0..n)
+                .map(|i| {
+                    let mut mask_bytes = [0u8; 32];
+                    mask_bytes[..8].copy_from_slice(&((i as u64) + 1).to_le_bytes());
+                    MonCommitment::new(
+                        bytes_to_monerod_scalar(&mask_bytes),
+                        ((i as u64) + 1) * 1_000_000,
+                    )
+                })
+                .collect();
+            let mut terms = vec![
+                (
+                    curve25519_dalek::Scalar::ZERO,
+                    curve25519_dalek::constants::ED25519_BASEPOINT_POINT,
+                );
+                crate::types::caps::SIGN_WS_BP_TERMS
+            ];
+            let mut straus_storage = vec![
+                0u8;
+                curve25519_dalek::scratch::StrausScratch::storage_bytes(
+                    crate::types::caps::SIGN_WS_BP_TERMS,
+                )
+            ];
+            let mut straus = curve25519_dalek::scratch::StrausScratch::new(
+                &mut straus_storage,
+                crate::types::caps::SIGN_WS_BP_TERMS,
+            )
+            .expect("sized Straus storage");
+            let mut wip_storage = vec![
+                0u8;
+                monero_bulletproofs::WipScratch::storage_bytes(
+                    crate::types::caps::SIGN_WS_BP_TERMS,
+                )
+            ];
+            let mut wip = monero_bulletproofs::WipScratch::new(
+                &mut wip_storage,
+                crate::types::caps::SIGN_WS_BP_TERMS,
+            )
+            .expect("sized WIP storage");
+            let bp =
+                prove_bulletproofs_plus(&mut rng, &commitments, &mut terms, &mut straus, &mut wip)
+                    .unwrap_or_else(|error| panic!("n={n}: BP+ prove failed: {error:?}"));
+
+            let mut signature = [0u8; BP_SIGNATURE_BUF_BYTES];
+            let serialized = bp.signature_serialize_into(&mut signature);
+            assert!(
+                serialized.is_ok(),
+                "BP+ signature-buffer assertion: n={n}, capacity={}, result={serialized:?}",
+                signature.len()
+            );
+            let len = serialized.expect("serialization succeeded");
+            assert_eq!(len, 832, "n={n}: exact BP+ signature length");
+            covered += 1;
+        }
+        assert_eq!(covered, 8, "regression must cover every n in 9..=16");
     }
 
     /// Drop zeroization observability: read guard.masks directly in the same module — all zeros after drop.
