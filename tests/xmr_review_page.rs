@@ -830,10 +830,13 @@ fn zero_unlock_time_is_reviewed_and_signed_identically() {
 }
 
 fn replace_extra(tx: &mut TxConstructionData<'_>, extra: TxExtra) {
-    let bytes = extra.serialize();
+    replace_extra_bytes(tx, &extra.serialize());
+}
+
+fn replace_extra_bytes(tx: &mut TxConstructionData<'_>, bytes: &[u8]) {
     tx.extra.clear();
     for byte in bytes {
-        tx.extra.push(byte).expect("fixed-cap extra");
+        tx.extra.push(*byte).expect("fixed-cap extra");
     }
 }
 
@@ -865,7 +868,7 @@ fn uppercase_hex(bytes: &[u8]) -> String {
     text
 }
 
-fn assert_pid_review_row(payload: &[u8], payment_id: &[u8], encrypted: bool) {
+fn assert_pid_review_row(payload: &[u8], payment_id: &[u8]) {
     let expected = format!("PID {}", uppercase_hex(payment_id));
     let mut ws = review_span();
     let review_facts::XmrReviewWs {
@@ -883,10 +886,7 @@ fn assert_pid_review_row(payload: &[u8], payment_id: &[u8], encrypted: bool) {
     )
     .expect("derive payment-id facts");
     let fact = facts.payment_id.expect("the payment-id fact is present");
-    assert_eq!(fact.len as usize, payment_id.len());
-    assert_eq!(fact.encrypted, encrypted);
-    assert_eq!(&fact.bytes[..payment_id.len()], payment_id);
-    assert!(fact.bytes[payment_id.len()..].iter().all(|&byte| byte == 0));
+    assert_eq!(&fact.bytes[..], payment_id);
 
     for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
         let mut ws = review_span();
@@ -925,9 +925,9 @@ fn payment_id_review_row_is_exact_in_both_styles() {
     let payment_id = [0xa5u8; 8];
     let mutated = encrypted_lab_with(|tx| {
         tx.unlock_time = 54_321;
-        replace_extra(tx, TxExtra::new().with_payment_id(payment_id));
+        replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
     });
-    assert_pid_review_row(&mutated, &payment_id, false);
+    assert_pid_review_row(&mutated, &payment_id);
 }
 
 #[test]
@@ -940,42 +940,107 @@ fn no_payment_id_adds_no_review_row() {
     assert!(!lines(&view).iter().any(|line| line.starts_with("PID ")));
 }
 
-#[test]
-fn plain8_payment_id_is_reviewed_and_signed_identically() {
-    let payment_id = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
-    let mutated = encrypted_lab_with(|tx| {
-        tx.unlock_time = 54_321;
-        replace_extra(tx, TxExtra::new().with_payment_id(payment_id));
-    });
+fn assert_plaintext_pid_refused(payload: &[u8], case: &str) {
     let mut ws = review_span();
-    let view =
-        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
-            .expect("the plain8 fixture reviews");
-    let signed = sign_reviewed_lab(&mutated, &view);
-    let prefix = signed_prefix(&signed);
-    assert_eq!(prefix.extra.payment_id, Some(payment_id));
-    assert_eq!(prefix.extra.payment_id_32, None);
-    assert_eq!(prefix.extra.encrypted_payment_id, None);
-    assert_pid_review_row(&mutated, &payment_id, false);
+    let review_result =
+        review::build_xmr_request(&lab_view_sk(), payload, Network::MoneroStagenet, &mut ws);
+    let direct_result = direct_sign_lab_payload(payload);
+
+    let seed = lab_seed();
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let mut output = vec![0xa5; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let before = output.clone();
+    let capability_result = capability_sign::sign_with_options(
+        SignInput::Seed { seed: &seed },
+        UrTypeTag::XmrTxUnsigned,
+        payload,
+        &[0x77; 32],
+        options,
+        &mut output,
+    );
+
+    let direct_status = if direct_result.is_ok() {
+        "accepted"
+    } else {
+        "refused"
+    };
+    let capability_status = if capability_result.is_ok() {
+        "accepted"
+    } else {
+        "refused"
+    };
+    assert!(
+        review_result.is_err(),
+        "{case}: review accepted standalone plaintext PID; direct={direct_status}, capability={capability_status}"
+    );
+    let review_error = review_result.err().unwrap();
+    assert_eq!(review_error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+
+    let direct_error = direct_result.expect_err(&format!(
+        "{case}: direct signer must refuse standalone plaintext PID"
+    ));
+    assert_eq!(direct_error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+
+    let capability_error = capability_result.expect_err(&format!(
+        "{case}: capability signer must refuse standalone plaintext PID"
+    ));
+    assert_eq!(
+        capability_error.kind,
+        ShlosiloErrorKind::EncodingInvalidFormat
+    );
+    assert_eq!(
+        output, before,
+        "{case}: refusal must not emit or overwrite a partial artifact"
+    );
+}
+
+fn direct_sign_lab_payload(payload: &[u8]) -> Result<Vec<u8>, shlosilo::error::ShlosiloError> {
+    let view_sk = lab_view_sk();
+    let plain = decrypt_unsigned_txset(payload, &view_sk)?;
+    let mut ws = vec![0u8; review_facts::ws_bytes(plain.len())];
+    let review_facts::XmrReviewWs { pools, .. } =
+        review_facts::carve(&mut ws, plain.len()).expect("carve direct-signer pools");
+    let unsigned = deserialize_unsigned_tx(&plain, pools)?;
+    let tx = unsigned.txes[0].as_ref().ok_or_else(|| {
+        shlosilo::error::ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)
+    })?;
+    let kp = shlosilo::derivation::monero_reduce_scalar::derive(
+        &lab_seed(),
+        &shlosilo::derivation::monero_reduce_scalar::MoneroPath::mainnet(0),
+    )
+    .expect("lab Monero derivation");
+    let spend_sk = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
+    shlosilo::chain::xmr::tx_signer::sign_tx_from_construction(
+        tx,
+        &spend_sk,
+        &view_sk,
+        &mut rand_core::OsRng,
+    )
 }
 
 #[test]
-fn plain32_payment_id_is_reviewed_and_signed_identically() {
-    let payment_id: [u8; 32] = core::array::from_fn(|index| index as u8);
+fn plain8_payment_id_is_refused_by_review_direct_signer_and_capability() {
+    let mut extra = Vec::from([0x02u8, 8]);
+    extra.extend_from_slice(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
     let mutated = encrypted_lab_with(|tx| {
         tx.unlock_time = 54_321;
-        replace_extra(tx, TxExtra::new().with_payment_id_32(payment_id));
+        replace_extra_bytes(tx, &extra);
     });
-    let mut ws = review_span();
-    let view =
-        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
-            .expect("the plain32 fixture reviews");
-    let signed = sign_reviewed_lab(&mutated, &view);
-    let prefix = signed_prefix(&signed);
-    assert_eq!(prefix.extra.payment_id_32, Some(payment_id));
-    assert_eq!(prefix.extra.payment_id, None);
-    assert_eq!(prefix.extra.encrypted_payment_id, None);
-    assert_pid_review_row(&mutated, &payment_id, false);
+    assert_plaintext_pid_refused(&mutated, "plain8");
+}
+
+#[test]
+fn plain32_payment_id_is_refused_by_review_direct_signer_and_capability() {
+    let mut extra = Vec::from([0x02u8, 33, 0x00]);
+    extra.extend_from_slice(&core::array::from_fn::<u8, 32, _>(|index| index as u8));
+    let mutated = encrypted_lab_with(|tx| {
+        tx.unlock_time = 54_321;
+        replace_extra_bytes(tx, &extra);
+    });
+    assert_plaintext_pid_refused(&mutated, "plain32");
 }
 
 fn receiver_eight_ra(tx_pub: [u8; 32], view_sk: &[u8; 32]) -> [u8; 32] {
@@ -1057,8 +1122,6 @@ fn encrypted8_payment_id_is_reviewed_signed_and_receiver_decryptable() {
             .expect("the encrypted8 fixture reviews");
     let signed = sign_reviewed_lab(&mutated, &view);
     let prefix = signed_prefix(&signed);
-    assert_eq!(prefix.extra.payment_id, None);
-    assert_eq!(prefix.extra.payment_id_32, None);
     let encrypted = prefix
         .extra
         .encrypted_payment_id
@@ -1076,7 +1139,7 @@ fn encrypted8_payment_id_is_reviewed_signed_and_receiver_decryptable() {
         decrypted, payment_id,
         "the unique external recipient must decrypt the exact reviewed plaintext pid"
     );
-    assert_pid_review_row(&mutated, &payment_id, true);
+    assert_pid_review_row(&mutated, &payment_id);
 }
 
 #[test]
@@ -1127,15 +1190,13 @@ fn encrypted8_single_subaddress_without_additional_keys_is_receiver_decryptable(
     let view =
         review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
             .expect("single-subaddress encrypted PID must review");
-    assert_pid_review_row(&mutated, &payment_id, true);
+    assert_pid_review_row(&mutated, &payment_id);
     let signed = sign_reviewed_lab(&mutated, &view);
     let prefix = signed_prefix(&signed);
     assert!(
         prefix.extra.additional_pub_keys.is_empty(),
         "single-subaddress/no-additional-key shape must not carry additional pub keys"
     );
-    assert!(prefix.extra.payment_id.is_none());
-    assert!(prefix.extra.payment_id_32.is_none());
     let encrypted = prefix
         .extra
         .encrypted_payment_id
@@ -1196,7 +1257,7 @@ fn encrypted8_zero_change_same_address_subaddress_is_receiver_decryptable() {
     let view =
         review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
             .expect("zero-change same-address subaddress encrypted PID must review");
-    assert_pid_review_row(&mutated, &payment_id, true);
+    assert_pid_review_row(&mutated, &payment_id);
 
     let signed = sign_reviewed_lab(&mutated, &view);
     let prefix = signed_prefix(&signed);
@@ -1204,8 +1265,6 @@ fn encrypted8_zero_change_same_address_subaddress_is_receiver_decryptable() {
         prefix.extra.additional_pub_keys.is_empty(),
         "a sole subaddress recipient must not enable additional pub keys"
     );
-    assert!(prefix.extra.payment_id.is_none());
-    assert!(prefix.extra.payment_id_32.is_none());
     let encrypted = prefix
         .extra
         .encrypted_payment_id
@@ -1710,8 +1769,8 @@ fn encrypted_lab_two_tx_with(
 
 fn encrypted_lab_two_tx_payment_id_mismatch() -> zeroize::Zeroizing<Vec<u8>> {
     encrypted_lab_two_tx_with(|first, second| {
-        replace_extra(first, TxExtra::new().with_payment_id([0x11; 8]));
-        replace_extra(second, TxExtra::new().with_payment_id([0x22; 8]));
+        replace_extra(first, TxExtra::new().with_encrypted_payment_id([0x11; 8]));
+        replace_extra(second, TxExtra::new().with_encrypted_payment_id([0x22; 8]));
     })
 }
 

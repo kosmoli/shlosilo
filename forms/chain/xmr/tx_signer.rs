@@ -943,12 +943,6 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     // zero encrypted dummy normalizes to no PID; only that path keeps the
     // historical two-output change-ECDH dummy bytes.
     match requested_payment_id(tx_data)? {
-        Some(TxPaymentId::Plain8(payment_id)) => {
-            extra = extra.with_payment_id(payment_id);
-        }
-        Some(TxPaymentId::Plain32(payment_id)) => {
-            extra = extra.with_payment_id_32(payment_id);
-        }
         Some(TxPaymentId::Encrypted8(payment_id)) => {
             // Mirror `recipients`: a self-payment may share the change address,
             // so classify the unique recipient by residual amount rather than

@@ -38,6 +38,39 @@ use std::ptr;
 
 mod common;
 
+#[cfg(all(
+    feature = "chain-xmr",
+    feature = "prim-scalar-reduce",
+    feature = "alloc-fallback"
+))]
+use common::xmr_lab::{lab_view_sk, LAB_UNSIGNED};
+#[cfg(all(
+    feature = "chain-xmr",
+    feature = "prim-scalar-reduce",
+    feature = "alloc-fallback"
+))]
+use shlosilo::chain::xmr::review_facts;
+#[cfg(all(
+    feature = "chain-xmr",
+    feature = "prim-scalar-reduce",
+    feature = "alloc-fallback"
+))]
+use shlosilo::chain::xmr::signed_txset::encrypt_unsigned_txset;
+#[cfg(all(
+    feature = "chain-xmr",
+    feature = "prim-scalar-reduce",
+    feature = "alloc-fallback"
+))]
+use shlosilo::chain::xmr::unsigned_txset::{
+    decrypt_unsigned_txset, deserialize_unsigned_tx, serialize_unsigned_tx,
+};
+#[cfg(all(
+    feature = "chain-xmr",
+    feature = "prim-scalar-reduce",
+    feature = "alloc-fallback"
+))]
+use shlosilo::network::Network;
+
 #[cfg(feature = "prim-scalar-reduce")]
 const ERR_BUFFER_TOO_SMALL: i32 = -20;
 const ERR_NULL_POINTER: i32 = -2;
@@ -208,6 +241,123 @@ fn open_review(
         in_out,
         break_mask,
     }
+}
+
+#[cfg(all(
+    feature = "chain-xmr",
+    feature = "prim-scalar-reduce",
+    feature = "alloc-fallback"
+))]
+fn xmr_lab_with_raw_extra(extra: &[u8]) -> zeroize::Zeroizing<Vec<u8>> {
+    let view_sk = lab_view_sk();
+    let plain = decrypt_unsigned_txset(LAB_UNSIGNED, &view_sk).expect("decrypt the lab fixture");
+    let mut ws = vec![0u8; review_facts::ws_bytes(plain.len())];
+    let review_facts::XmrReviewWs { pools, .. } =
+        review_facts::carve(&mut ws, plain.len()).expect("carve XMR review pools");
+    let mut unsigned = deserialize_unsigned_tx(&plain, pools).expect("parse the lab fixture");
+    let tx = unsigned.txes[0].as_mut().expect("one lab transaction");
+    tx.extra.clear();
+    for byte in extra {
+        tx.extra.push(*byte).expect("fixed-cap extra");
+    }
+    let mutated_plain = serialize_unsigned_tx(&unsigned);
+    drop(ws);
+    encrypt_unsigned_txset(mutated_plain, &view_sk, &mut rand_core::OsRng)
+        .expect("re-encrypt the mutated fixture")
+}
+
+#[cfg(all(
+    feature = "chain-xmr",
+    feature = "prim-scalar-reduce",
+    feature = "alloc-fallback"
+))]
+#[test]
+fn xmr_standalone_plaintext_pid_review_open_returns_encoding_error() {
+    let session = KeySession::from_entropy(&[0x22; 32], b"").expect("matching lab session");
+    assert_eq!(
+        session.monero().view_sk.expose(),
+        &lab_view_sk(),
+        "the session must carry the fixture's matching view key"
+    );
+    let type_name = CString::new("xmr-txunsigned").unwrap();
+    let session_id = [0x52; 32];
+    let ctx = context(&type_name, Network::MoneroStagenet as u8, 0, 1, None);
+    let need = unsafe { shlosilo_review_handle_ws_len(type_name.as_ptr()) } as usize;
+    assert!(need > 0);
+
+    let open_raw = |request: &[u8]| {
+        let mut storage = aligned_storage(need);
+        let ws = storage.as_mut_ptr().cast::<u8>();
+        let mut lines = vec![0xa5; c_abi::REVIEW_LINES_BUF];
+        let mut review = ptr::dangling_mut::<ShlosiloReviewedRequest>();
+        let mut used = 0xdead_beefu32;
+        let mut count = 0xdead_beefu32;
+        let mut flags = 0xdead_beefu32;
+        let mut in_out = 0xdead_beefu32;
+        let mut break_mask = 0xdead_beef_dead_beefu64;
+        let rc = unsafe {
+            shlosilo_review_open_ffi(
+                &session,
+                request.as_ptr(),
+                request.len() as u32,
+                &ctx,
+                session_id.as_ptr(),
+                19,
+                ws,
+                need as u32,
+                lines.as_mut_ptr(),
+                lines.len() as u32,
+                &mut used,
+                &mut count,
+                &mut flags,
+                &mut in_out,
+                &mut break_mask,
+                &mut review,
+            )
+        };
+        (rc, review, used, count, flags, in_out, break_mask, lines)
+    };
+
+    let mut plain8 = vec![0x02u8, 8];
+    plain8.extend_from_slice(&[0x11; 8]);
+    let mut plain32 = vec![0x02u8, 33, 0x00];
+    plain32.extend_from_slice(&[0x22; 32]);
+    for (case, extra) in [("plain8", plain8), ("plain32", plain32)] {
+        let request = xmr_lab_with_raw_extra(&extra);
+        let (rc, review, used, count, flags, in_out, break_mask, lines) = open_raw(&request);
+        assert_eq!(
+            rc, -21,
+            "{case}: standalone plaintext PID must map to EncodingInvalidFormat"
+        );
+        assert!(
+            review.is_null(),
+            "{case}: refusal must return a null handle"
+        );
+        assert_eq!((used, count, flags, in_out, break_mask), (0, 0, 0, 0, 0));
+        assert!(
+            lines.iter().all(|byte| *byte == 0xa5),
+            "{case}: refusal must not publish review lines"
+        );
+    }
+
+    let mut encrypted8 = vec![0x02u8, 9, 0x01];
+    encrypted8.extend_from_slice(&[0x33; 8]);
+    let control = xmr_lab_with_raw_extra(&encrypted8);
+    let handle = open_review(
+        &session,
+        &control,
+        &type_name,
+        Network::MoneroStagenet as u8,
+        0,
+        1,
+        None,
+        session_id,
+        19,
+    );
+    assert!(line_strings(&handle)
+        .iter()
+        .any(|line| line == "PID 3333333333333333"));
+    drop(handle);
 }
 
 #[cfg(feature = "prim-scalar-reduce")]

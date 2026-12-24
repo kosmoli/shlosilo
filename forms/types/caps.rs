@@ -136,7 +136,7 @@ pub const RING_MAX: usize = 16;
 #[cfg(feature = "chain-xmr")]
 pub const EXTRA_KEYS_MAX: usize = 8;
 
-/// Soft: `tx_extra` nonce payload bytes (payment IDs are 8/9B).
+/// Soft: raw `tx_extra_nonce` payload cap (tag 0x05); encrypted8 PID uses 9B.
 #[cfg(feature = "chain-xmr")]
 pub const TX_EXTRA_NONCE_MAX: usize = 32;
 

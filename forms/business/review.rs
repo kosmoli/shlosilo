@@ -3258,15 +3258,11 @@ fn push_xmr_payment_id(view: &mut ReviewView, facts: &XmrReviewFacts) -> Result<
     let Some(payment_id) = facts.payment_id else {
         return Ok(());
     };
-    let len = usize::from(payment_id.len);
-    if (len != 8 && len != 32) || (payment_id.encrypted && len != 8) {
-        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
-    }
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut text = heapless::String::<REVIEW_LINE_MAX>::new();
     text.push_str("PID ")
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
-    for &byte in &payment_id.bytes[..len] {
+    for &byte in &payment_id.bytes {
         text.push(HEX[usize::from(byte >> 4)] as char)
             .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
         text.push(HEX[usize::from(byte & 0x0f)] as char)
@@ -4980,27 +4976,22 @@ mod case_policy_pins {
 
     #[cfg(feature = "chain-xmr")]
     #[test]
-    fn xmr_payment_id_fact_rejects_invalid_width_without_panic() {
-        let mut facts = XmrReviewFacts {
-            payment_id: Some(crate::chain::xmr::review_facts::XmrPaymentIdFact {
-                len: 33,
-                ..crate::chain::xmr::review_facts::XmrPaymentIdFact::default()
-            }),
+    fn xmr_payment_id_fact_renders_exact_encrypted8_without_panic() {
+        let bytes = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+        let facts = XmrReviewFacts {
+            payment_id: Some(crate::chain::xmr::review_facts::XmrPaymentIdFact { bytes }),
             ..XmrReviewFacts::default()
         };
-        let error = build_xmr(&facts, &[])
-            .err()
-            .expect("an invalid payment-id width must be refused");
-        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
-
-        facts.payment_id = Some(crate::chain::xmr::review_facts::XmrPaymentIdFact {
-            len: 32,
-            encrypted: true,
-            ..crate::chain::xmr::review_facts::XmrPaymentIdFact::default()
-        });
-        let error = build_xmr(&facts, &[])
-            .err()
-            .expect("an encrypted 32-byte payment-id fact must be refused");
-        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+        for style in [ReviewStyle::Legacy, ReviewStyle::Unified] {
+            let view = build_xmr_with_style(&facts, &[], style)
+                .expect("an encrypted 8-byte payment-id fact renders without panic");
+            let rows = view
+                .lines()
+                .iter()
+                .filter(|line| line.as_str().starts_with("PID "))
+                .map(|line| line.as_str())
+                .collect::<alloc::vec::Vec<_>>();
+            assert_eq!(rows, ["PID 0123456789ABCDEF"]);
+        }
     }
 }

@@ -737,8 +737,10 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  * surface, so the exported function set changes and strict equality must move.
  * 2026-12-20 (retained subaddress indices): 9 -> 10. `WalletKiRecord` grows
  * by two trailing `u32` fields, changing the public retention struct layout.
+ * 2026-12-24 (standalone plaintext PID removal): 10 -> 11. Review/sign now
+ * reject obsolete plaintext 8/32-byte PIDs, changing accepted-input semantics.
  */
-#define SHLOSILO_CABI_VERSION_MINOR 10
+#define SHLOSILO_CABI_VERSION_MINOR 11
 
 #define SHLOSILO_CABI_VERSION_PATCH 0
 
@@ -914,7 +916,7 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 
 #if defined(SHLOSILO_CHAIN_XMR)
 /**
- * Soft: `tx_extra` nonce payload bytes (payment IDs are 8/9B).
+ * Soft: raw `tx_extra_nonce` payload cap (tag 0x05); encrypted8 PID uses 9B.
  */
 #define TX_EXTRA_NONCE_MAX 32
 #endif

@@ -401,12 +401,11 @@ pub fn recipient_groups<'a>(
 }
 
 /// Payment id parsed from an unsigned transaction's `extra`.
+///
+/// Monero v0.18.5.1's wallet2 creation path rejects standalone plaintext PIDs,
+/// so the only supported representation is the encrypted 8-byte shape.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TxPaymentId {
-    /// Plaintext 8-byte payment id (tag 0x02, length 8).
-    Plain8([u8; 8]),
-    /// Plaintext 32-byte payment id (tag 0x02, length 33 = 0x00 || id).
-    Plain32([u8; 32]),
     /// Encrypted 8-byte payment id (tag 0x02, length 9 = 0x01 || enc).
     Encrypted8([u8; 8]),
 }
@@ -415,16 +414,7 @@ impl TxPaymentId {
     /// The payment-id payload bytes, without the extra-nonce discriminator.
     pub fn bytes(&self) -> &[u8] {
         match self {
-            Self::Plain8(bytes) | Self::Encrypted8(bytes) => bytes,
-            Self::Plain32(bytes) => bytes,
-        }
-    }
-
-    /// The 8-byte plaintext shape accepted by integrated-address encoding.
-    pub fn plain8(&self) -> Option<[u8; 8]> {
-        match self {
-            Self::Plain8(bytes) => Some(*bytes),
-            Self::Plain32(_) | Self::Encrypted8(_) => None,
+            Self::Encrypted8(bytes) => bytes,
         }
     }
 
@@ -435,20 +425,15 @@ impl TxPaymentId {
 }
 
 /// Parse the payment id from an unsigned transaction's extra field. Monero
-/// selects the first `tx_extra_nonce` field, regardless of its payment-id shape.
+/// selects the first supported `tx_extra_nonce` field; obsolete plaintext
+/// shapes are rejected by `TxExtra::deserialize` before this helper returns.
 pub fn payment_id_from_extra(extra: &[u8]) -> Result<Option<TxPaymentId>> {
     let mut pos = 0usize;
     let parsed = TxExtra::deserialize(extra, &mut pos)?;
     if pos != extra.len() {
         return Err(err());
     }
-    Ok(if let Some(bytes) = parsed.encrypted_payment_id {
-        Some(TxPaymentId::Encrypted8(bytes))
-    } else if let Some(bytes) = parsed.payment_id_32 {
-        Some(TxPaymentId::Plain32(bytes))
-    } else {
-        parsed.payment_id.map(TxPaymentId::Plain8)
-    })
+    Ok(parsed.encrypted_payment_id.map(TxPaymentId::Encrypted8))
 }
 
 /// The payment id the operator actually requested, normalized exactly as
@@ -466,13 +451,12 @@ pub(crate) fn requested_payment_id(tx: &TxConstructionData<'_>) -> Result<Option
     }
 }
 
-/// The 8-byte payload the existing integrated-address path accepts. Plain32
-/// never fits; encrypted 8-byte requests keep their pre-Task-1.3 behavior.
+/// The 8-byte payload accepted by the integrated-address path. Encrypted
+/// 8-byte requests keep their existing behavior.
 pub(crate) fn integrated_payment_id8(payment_id: &TxPaymentId) -> Option<[u8; 8]> {
-    payment_id.plain8().or(match payment_id {
+    match payment_id {
         TxPaymentId::Encrypted8(bytes) => Some(*bytes),
-        TxPaymentId::Plain8(_) | TxPaymentId::Plain32(_) => None,
-    })
+    }
 }
 
 /// Checked economic totals for one construction-data transaction.
@@ -1840,16 +1824,10 @@ mod tests {
     }
 
     #[test]
-    fn txset_payment_id_consistency_includes_none_and_shape() {
+    fn txset_payment_id_consistency_includes_none_and_encrypted8() {
         fn extra(payment_id: Option<TxPaymentId>) -> Vec<u8> {
             match payment_id {
                 None => Vec::new(),
-                Some(TxPaymentId::Plain8(bytes)) => {
-                    TxExtra::new().with_payment_id(bytes).serialize()
-                }
-                Some(TxPaymentId::Plain32(bytes)) => {
-                    TxExtra::new().with_payment_id_32(bytes).serialize()
-                }
                 Some(TxPaymentId::Encrypted8(bytes)) => {
                     TxExtra::new().with_encrypted_payment_id(bytes).serialize()
                 }
@@ -1882,14 +1860,12 @@ mod tests {
             })
         }
 
-        let plain8 = TxPaymentId::Plain8([0x11; 8]);
-        let other_plain8 = TxPaymentId::Plain8([0x22; 8]);
-        let plain32 = TxPaymentId::Plain32([0x33; 32]);
+        let encrypted8 = TxPaymentId::Encrypted8([0x11; 8]);
+        let other_encrypted8 = TxPaymentId::Encrypted8([0x22; 8]);
         for (first, second) in [
-            (None, Some(plain8)),
-            (Some(plain8), None),
-            (Some(plain8), Some(other_plain8)),
-            (Some(plain8), Some(plain32)),
+            (None, Some(encrypted8)),
+            (Some(encrypted8), None),
+            (Some(encrypted8), Some(other_encrypted8)),
         ] {
             assert!(
                 validate_pair(first, second).is_err(),
@@ -1897,7 +1873,55 @@ mod tests {
             );
         }
         assert!(validate_pair(None, None).is_ok());
-        assert!(validate_pair(Some(plain8), Some(plain8)).is_ok());
+        assert!(validate_pair(Some(encrypted8), Some(encrypted8)).is_ok());
+    }
+
+    #[test]
+    fn txset_payment_id_consistency_rejects_standalone_plaintext() {
+        fn plain8() -> Vec<u8> {
+            let mut bytes = Vec::from([0x02u8, 8]);
+            bytes.extend_from_slice(&[0x11; 8]);
+            bytes
+        }
+        fn plain32() -> Vec<u8> {
+            let mut bytes = Vec::from([0x02u8, 33, 0x00]);
+            bytes.extend_from_slice(&[0x22; 32]);
+            bytes
+        }
+        fn validate_raw_pair(first: &[u8], second: &[u8]) -> Result<()> {
+            let change = standard_dest(40, 3, 4);
+            let mut first_storage = TestStorage::new();
+            first_storage.set_extra(first);
+            let first_tx = first_storage.tx(
+                Some(source(100)),
+                &[standard_dest(60, 5, 6), change.clone()],
+                change.clone(),
+            );
+            let mut second_storage = TestStorage::new();
+            second_storage.set_extra(second);
+            let second_tx = second_storage.tx(
+                Some(source(100)),
+                &[standard_dest(60, 5, 6), change.clone()],
+                change,
+            );
+            let mut txes = [None, None];
+            let mut slots = crate::types::SliceVec::new(&mut txes);
+            slots.push(Some(first_tx)).unwrap();
+            slots.push(Some(second_tx)).unwrap();
+            validate_txset_semantics(&UnsignedTx {
+                txes: slots,
+                transfers: None,
+            })
+        }
+
+        for plain in [plain8(), plain32()] {
+            let error = validate_raw_pair(&plain, &plain)
+                .expect_err("matching standalone plaintext PIDs must still fail closed");
+            assert_eq!(
+                error.kind,
+                crate::error::ShlosiloErrorKind::EncodingInvalidFormat
+            );
+        }
     }
 
     #[test]
@@ -2050,25 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn payment_id_from_extra_distinguishes_all_shapes() {
-        let plain8 = [0xa5u8; 8];
-        let parsed = payment_id_from_extra(&TxExtra::new().with_payment_id(plain8).serialize())
-            .unwrap()
-            .unwrap();
-        assert_eq!(parsed, TxPaymentId::Plain8(plain8));
-        assert_eq!(parsed.bytes(), &plain8[..]);
-        assert_eq!(parsed.plain8(), Some(plain8));
-        assert!(!parsed.is_encrypted());
-
-        let plain32: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let parsed = payment_id_from_extra(&TxExtra::new().with_payment_id_32(plain32).serialize())
-            .unwrap()
-            .unwrap();
-        assert_eq!(parsed, TxPaymentId::Plain32(plain32));
-        assert_eq!(parsed.bytes(), &plain32[..]);
-        assert_eq!(parsed.plain8(), None);
-        assert!(!parsed.is_encrypted());
-
+    fn payment_id_from_extra_accepts_only_encrypted8_or_none() {
         let encrypted8 = [0x5au8; 8];
         let parsed = payment_id_from_extra(
             &TxExtra::new()
@@ -2079,44 +2085,110 @@ mod tests {
         .unwrap();
         assert_eq!(parsed, TxPaymentId::Encrypted8(encrypted8));
         assert_eq!(parsed.bytes(), &encrypted8[..]);
-        assert_eq!(parsed.plain8(), None);
         assert!(parsed.is_encrypted());
         assert!(payment_id_from_extra(&[]).unwrap().is_none());
     }
 
     #[test]
+    fn payment_id_from_extra_rejects_standalone_plain8_and_plain32() {
+        let mut plain8 = Vec::from([0x02u8, 8]);
+        plain8.extend_from_slice(&[0xa5; 8]);
+        let mut plain32 = Vec::from([0x02u8, 33, 0x00]);
+        plain32.extend_from_slice(&core::array::from_fn::<u8, 32, _>(|i| i as u8));
+
+        for bytes in [plain8, plain32] {
+            let error = payment_id_from_extra(&bytes)
+                .expect_err("standalone plaintext PIDs must fail closed");
+            assert_eq!(
+                error.kind,
+                crate::error::ShlosiloErrorKind::EncodingInvalidFormat
+            );
+        }
+    }
+
+    #[test]
     fn payment_id_from_extra_preserves_zero_payloads() {
-        assert_eq!(
-            payment_id_from_extra(&TxExtra::new().with_payment_id([0; 8]).serialize()).unwrap(),
-            Some(TxPaymentId::Plain8([0; 8]))
-        );
-        assert_eq!(
-            payment_id_from_extra(&TxExtra::new().with_payment_id_32([0; 32]).serialize()).unwrap(),
-            Some(TxPaymentId::Plain32([0; 32]))
-        );
         assert_eq!(
             payment_id_from_extra(&TxExtra::new().with_encrypted_payment_id([0; 8]).serialize())
                 .unwrap(),
             Some(TxPaymentId::Encrypted8([0; 8]))
         );
         assert!(payment_id_from_extra(&[]).unwrap().is_none());
+
+        let mut plain8 = Vec::from([0x02u8, 8]);
+        plain8.extend_from_slice(&[0; 8]);
+        let error = payment_id_from_extra(&plain8)
+            .expect_err("zero plaintext PID remains obsolete and must fail closed");
+        assert_eq!(
+            error.kind,
+            crate::error::ShlosiloErrorKind::EncodingInvalidFormat
+        );
+
+        let mut plain32 = Vec::from([0x02u8, 33, 0x00]);
+        plain32.extend_from_slice(&[0; 32]);
+        let error = payment_id_from_extra(&plain32)
+            .expect_err("zero plaintext32 PID remains obsolete and must fail closed");
+        assert_eq!(
+            error.kind,
+            crate::error::ShlosiloErrorKind::EncodingInvalidFormat
+        );
     }
 
     #[test]
-    fn payment_id_from_extra_preserves_plain32() {
-        let payment_id: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let mut bytes = Vec::from([0x02u8, 33, 0x00]);
-        bytes.extend_from_slice(&payment_id);
-        let parsed = payment_id_from_extra(&bytes)
-            .unwrap()
-            .expect("a raw 32-byte payment id must not be silently discarded");
-        assert_eq!(parsed, TxPaymentId::Plain32(payment_id));
-        assert_eq!(parsed.bytes(), &payment_id[..]);
+    fn payment_id_from_extra_rejects_mixed_plaintext_and_encrypted_duplicates() {
+        let encrypted = || {
+            let mut bytes = Vec::from([0x02u8, 9, 0x01]);
+            bytes.extend_from_slice(&[0x11; 8]);
+            bytes
+        };
+        let plain8 = || {
+            let mut bytes = Vec::from([0x02u8, 8]);
+            bytes.extend_from_slice(&[0x22; 8]);
+            bytes
+        };
+        let plain32 = || {
+            let mut bytes = Vec::from([0x02u8, 33, 0x00]);
+            bytes.extend_from_slice(&[0x33; 32]);
+            bytes
+        };
+
+        for plain in [plain8(), plain32()] {
+            let mut plain_first = plain.clone();
+            plain_first.extend(encrypted());
+            let error = payment_id_from_extra(&plain_first)
+                .expect_err("plaintext-first mixed duplicate must fail closed");
+            assert_eq!(
+                error.kind,
+                crate::error::ShlosiloErrorKind::EncodingInvalidFormat
+            );
+
+            let mut encrypted_first = encrypted();
+            encrypted_first.extend(plain);
+            let error = payment_id_from_extra(&encrypted_first)
+                .expect_err("encrypted-first mixed duplicate must fail closed");
+            assert_eq!(
+                error.kind,
+                crate::error::ShlosiloErrorKind::EncodingInvalidFormat
+            );
+        }
+    }
+
+    #[test]
+    fn payment_id_from_extra_keeps_first_encrypted8_tag() {
+        let mut bytes = Vec::from([0x02u8, 9, 0x01]);
+        bytes.extend_from_slice(&[0x11; 8]);
+        bytes.extend_from_slice(&[0x02, 9, 0x01]);
+        bytes.extend_from_slice(&[0x22; 8]);
+        assert_eq!(
+            payment_id_from_extra(&bytes).unwrap(),
+            Some(TxPaymentId::Encrypted8([0x11; 8])),
+            "first encrypted8 duplicate must win"
+        );
     }
 
     #[test]
     fn payment_id_from_extra_rejects_illegal_payment_id_shapes() {
-        for len in [0u8, 1, 7, 10, 32, 34, 255] {
+        for len in [0u8, 1, 7, 8, 10, 32, 33, 34, 255] {
             let mut bytes = Vec::from([0x02u8, len]);
             bytes.resize(2 + usize::from(len), 0x5a);
             let error = payment_id_from_extra(&bytes)
@@ -2127,27 +2199,18 @@ mod tests {
             );
         }
 
-        for discriminator in [1u8, 2, 0xff] {
-            let mut bad_plain32 = Vec::from([0x02u8, 33, discriminator]);
-            bad_plain32.extend_from_slice(&[0x5a; 32]);
-            let error = payment_id_from_extra(&bad_plain32)
-                .expect_err("a length-33 nonce without the 0x00 discriminator must fail closed");
+        for discriminator in [0u8, 2, 0xff] {
+            let mut bad_discriminator = Vec::from([0x02u8, 9, discriminator]);
+            bad_discriminator.extend_from_slice(&[0x5a; 8]);
+            let error = payment_id_from_extra(&bad_discriminator)
+                .expect_err("a length-9 nonce without the 0x01 discriminator must fail closed");
             assert_eq!(
                 error.kind,
                 crate::error::ShlosiloErrorKind::EncodingInvalidFormat
             );
         }
 
-        let mut bad_discriminator = Vec::from([0x02u8, 9, 0x02]);
-        bad_discriminator.extend_from_slice(&[0x5a; 8]);
-        let error = payment_id_from_extra(&bad_discriminator)
-            .expect_err("a length-9 nonce without the 0x01 discriminator must fail closed");
-        assert_eq!(
-            error.kind,
-            crate::error::ShlosiloErrorKind::EncodingInvalidFormat
-        );
-
-        let mut valid_first = Vec::from([0x02u8, 8]);
+        let mut valid_first = Vec::from([0x02u8, 9, 0x01]);
         valid_first.extend_from_slice(&[0x11; 8]);
         valid_first.extend_from_slice(&[0x02, 7]);
         valid_first.extend_from_slice(&[0x5a; 7]);
@@ -2160,41 +2223,18 @@ mod tests {
     }
 
     #[test]
-    fn payment_id_from_extra_keeps_first_payment_id_tag() {
+    fn payment_id_from_extra_rejects_plaintext_first_mixed_duplicate() {
         let mut bytes = Vec::from([0x02u8, 8]);
         bytes.extend_from_slice(&[0x11; 8]);
         bytes.extend_from_slice(&[0x02, 9, 0x01]);
         bytes.extend_from_slice(&[0x22; 8]);
         bytes.extend_from_slice(&[0x02, 33, 0x00]);
         bytes.extend_from_slice(&[0x33; 32]);
+        let error = payment_id_from_extra(&bytes)
+            .expect_err("plaintext-first mixed duplicates must fail closed");
         assert_eq!(
-            payment_id_from_extra(&bytes).unwrap(),
-            Some(TxPaymentId::Plain8([0x11; 8])),
-            "the first 0x02 field wins across plaintext and encrypted shapes"
-        );
-    }
-
-    #[test]
-    fn payment_id_from_extra_keeps_first_encrypted_and_plain32_tags() {
-        let mut encrypted_first = Vec::from([0x02u8, 9, 0x01]);
-        encrypted_first.extend_from_slice(&[0x11; 8]);
-        encrypted_first.extend_from_slice(&[0x02, 8]);
-        encrypted_first.extend_from_slice(&[0x22; 8]);
-        assert_eq!(
-            payment_id_from_extra(&encrypted_first).unwrap(),
-            Some(TxPaymentId::Encrypted8([0x11; 8]))
-        );
-
-        let plain32: [u8; 32] = core::array::from_fn(|i| 0x80 + i as u8);
-        let mut plain32_first = Vec::from([0x02u8, 33, 0x00]);
-        plain32_first.extend_from_slice(&plain32);
-        plain32_first.extend_from_slice(&[0x02, 8]);
-        plain32_first.extend_from_slice(&[0x22; 8]);
-        plain32_first.extend_from_slice(&[0x02, 9, 0x01]);
-        plain32_first.extend_from_slice(&[0x33; 8]);
-        assert_eq!(
-            payment_id_from_extra(&plain32_first).unwrap(),
-            Some(TxPaymentId::Plain32(plain32))
+            error.kind,
+            crate::error::ShlosiloErrorKind::EncodingInvalidFormat
         );
     }
 
@@ -2341,43 +2381,62 @@ mod tests {
     }
 
     #[test]
-    fn validate_tx_semantics_accepts_plain32_with_standard_recipient() {
-        let payment_id: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let change = standard_dest(40, 3, 4);
-        let mut storage = TestStorage::new();
-        storage.set_extra(&TxExtra::new().with_payment_id_32(payment_id).serialize());
-        let tx = storage.tx(
-            Some(source(100)),
-            &[standard_dest(60, 1, 2), change.clone()],
-            change,
-        );
-        assert!(validate_tx_semantics(&tx).is_ok());
+    fn validate_tx_semantics_rejects_standalone_plaintext_with_standard_recipient() {
+        let mut plain8 = Vec::from([0x02u8, 8]);
+        plain8.extend_from_slice(&[0x11; 8]);
+        let mut plain32 = Vec::from([0x02u8, 33, 0x00]);
+        plain32.extend_from_slice(&[0x22; 32]);
+
+        for extra in [plain8, plain32] {
+            let change = standard_dest(40, 3, 4);
+            let mut storage = TestStorage::new();
+            storage.set_extra(&extra);
+            let tx = storage.tx(
+                Some(source(100)),
+                &[standard_dest(60, 1, 2), change.clone()],
+                change,
+            );
+            let error = validate_tx_semantics(&tx)
+                .expect_err("standalone plaintext PID must fail before semantic validation");
+            assert_eq!(
+                error.kind,
+                crate::error::ShlosiloErrorKind::EncodingInvalidFormat
+            );
+        }
     }
 
     #[test]
-    fn validate_tx_semantics_rejects_plain32_for_integrated_address() {
+    fn validate_tx_semantics_rejects_standalone_plaintext_for_integrated_address() {
         let integrated_pid = [0xa5u8; 8];
-        let plain32: [u8; 32] = core::array::from_fn(|i| i as u8);
-        for keep_text in [true, false] {
-            let mut recipient = addressed_dest(
-                60,
-                1,
-                2,
-                Network::MoneroMainnet,
-                XmrAddressKind::Integrated,
-                Some(integrated_pid),
-            );
-            if !keep_text {
-                recipient.original.clear();
+        let mut plain8 = Vec::from([0x02u8, 8]);
+        plain8.extend_from_slice(&integrated_pid);
+        let mut plain32 = Vec::from([0x02u8, 33, 0x00]);
+        plain32.extend_from_slice(&core::array::from_fn::<u8, 32, _>(|i| i as u8));
+
+        for extra in [plain8, plain32] {
+            for keep_text in [true, false] {
+                let mut recipient = addressed_dest(
+                    60,
+                    1,
+                    2,
+                    Network::MoneroMainnet,
+                    XmrAddressKind::Integrated,
+                    Some(integrated_pid),
+                );
+                if !keep_text {
+                    recipient.original.clear();
+                }
+                let change = standard_dest(40, 3, 4);
+                let mut storage = TestStorage::new();
+                storage.set_extra(&extra);
+                let tx = storage.tx(Some(source(100)), &[recipient, change.clone()], change);
+                let error = validate_tx_semantics(&tx)
+                    .expect_err("standalone plaintext PID must fail for an integrated address");
+                assert_eq!(
+                    error.kind,
+                    crate::error::ShlosiloErrorKind::EncodingInvalidFormat
+                );
             }
-            let change = standard_dest(40, 3, 4);
-            let mut storage = TestStorage::new();
-            storage.set_extra(&TxExtra::new().with_payment_id_32(plain32).serialize());
-            let tx = storage.tx(Some(source(100)), &[recipient, change.clone()], change);
-            assert!(
-                validate_tx_semantics(&tx).is_err(),
-                "a 32-byte plaintext id cannot be embedded in an integrated address"
-            );
         }
     }
 

@@ -62,7 +62,9 @@ pub const SHLOSILO_CABI_VERSION_MAJOR: u16 = 0;
 /// surface, so the exported function set changes and strict equality must move.
 /// 2026-12-20 (retained subaddress indices): 9 -> 10. `WalletKiRecord` grows
 /// by two trailing `u32` fields, changing the public retention struct layout.
-pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 10;
+/// 2026-12-24 (standalone plaintext PID removal): 10 -> 11. Review/sign now
+/// reject obsolete plaintext 8/32-byte PIDs, changing accepted-input semantics.
+pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 11;
 pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 
 /// C ABI version string (NUL-terminated)
@@ -93,7 +95,9 @@ pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 /// exports are replaced by the handle-backed source/review/prepared surface.
 /// **Retained subaddress indices (2026-12-20)**: 0.9.0 → 0.10.0 — `WalletKiRecord`
 /// gains trailing `subaddress_major` and `subaddress_minor` fields.
-pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.10.0\0";
+/// **Standalone plaintext PID removal (2026-12-24)**: 0.10.0 → 0.11.0 — review/sign
+/// reject obsolete plaintext 8/32-byte PIDs, changing accepted-input semantics.
+pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.11.0\0";
 
 /// extern "C" returning the version string (C side strdups it before use)
 #[no_mangle]
@@ -149,10 +153,11 @@ mod tests {
         // Generic session review (2026-12-09): 0.7.0 → 0.8.0 (three additive review exports)
         // RNG contract Phase 2 (2026-12-19): 0.8.0 → 0.9.0 (handle-backed surface replaces legacy exports)
         // Retained subaddress indices (2026-12-20): 0.9.0 → 0.10.0 (WalletKiRecord grows by two u32 fields)
+        // Standalone plaintext PID removal (2026-12-24): 0.10.0 → 0.11.0 (review/sign semantics change)
         assert_eq!(SHLOSILO_CABI_VERSION_MAJOR, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 10);
+        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 11);
         assert_eq!(SHLOSILO_CABI_VERSION_PATCH, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.10.0\0");
+        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.11.0\0");
     }
 
     #[test]

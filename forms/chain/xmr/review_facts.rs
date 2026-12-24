@@ -81,15 +81,11 @@ pub struct XmrDestFact {
     pub is_subaddress: bool,
 }
 
-/// Payment id exactly as reviewed, before any signing-time encryption.
+/// Supported encrypted 8-byte payment-id payload exactly as reviewed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct XmrPaymentIdFact {
-    /// Payload bytes in the low `len` bytes; the remainder is zero.
-    pub bytes: [u8; 32],
-    /// Payload width: 8 for `Plain8`/`Encrypted8`, 32 for `Plain32`.
-    pub len: u8,
-    /// Whether signing must encrypt this 8-byte plaintext for the unique recipient.
-    pub encrypted: bool,
+    /// The supported encrypted 8-byte payment-id payload.
+    pub bytes: [u8; 8],
 }
 
 /// Everything the XMR page may show, derived from the parsed unsigned-txset model.
@@ -480,23 +476,9 @@ fn invalid() -> ShlosiloError {
 }
 
 fn payment_id_fact(payment_id: TxPaymentId) -> XmrPaymentIdFact {
-    let mut fact = XmrPaymentIdFact::default();
     match payment_id {
-        TxPaymentId::Plain8(bytes) => {
-            fact.bytes[..8].copy_from_slice(&bytes);
-            fact.len = 8;
-        }
-        TxPaymentId::Plain32(bytes) => {
-            fact.bytes.copy_from_slice(&bytes);
-            fact.len = 32;
-        }
-        TxPaymentId::Encrypted8(bytes) => {
-            fact.bytes[..8].copy_from_slice(&bytes);
-            fact.len = 8;
-            fact.encrypted = true;
-        }
+        TxPaymentId::Encrypted8(bytes) => XmrPaymentIdFact { bytes },
     }
-    fact
 }
 
 /// Copy one already-validated destination's address text into `addr` at
@@ -567,65 +549,37 @@ mod tests {
     }
 
     #[test]
-    fn copy_address_text_rejects_plain32_for_integrated_address() {
+    fn copy_address_text_rejects_none_for_integrated_address() {
         let mut addr = [0u8; XMR_REVIEW_ADDR_BYTES];
         let error = copy_address_text(
             &integrated_dest(),
             Network::MoneroMainnet,
-            Some(&TxPaymentId::Plain32([0xa5; 32])),
+            None,
             &mut addr,
             0,
         )
-        .expect_err("a 32-byte plaintext id cannot be embedded in an integrated address");
+        .expect_err("an integrated address requires an encrypted 8-byte payment id");
         assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
     }
 
     #[test]
-    fn copy_address_text_preserves_existing_8byte_integrated_shapes() {
+    fn copy_address_text_preserves_encrypted8_integrated_shape() {
         let payment_id = [0xa5u8; 8];
-        let mut plain_addr = [0u8; XMR_REVIEW_ADDR_BYTES];
-        let mut encrypted_addr = [0u8; XMR_REVIEW_ADDR_BYTES];
-        let plain_len = copy_address_text(
-            &integrated_dest(),
-            Network::MoneroMainnet,
-            Some(&TxPaymentId::Plain8(payment_id)),
-            &mut plain_addr,
-            0,
-        )
-        .unwrap();
-        let encrypted_len = copy_address_text(
+        let mut addr = [0u8; XMR_REVIEW_ADDR_BYTES];
+        let len = copy_address_text(
             &integrated_dest(),
             Network::MoneroMainnet,
             Some(&TxPaymentId::Encrypted8(payment_id)),
-            &mut encrypted_addr,
+            &mut addr,
             0,
         )
         .unwrap();
-        assert_eq!(plain_len, encrypted_len);
-        assert_eq!(
-            &plain_addr[..usize::from(plain_len)],
-            &encrypted_addr[..usize::from(encrypted_len)]
-        );
+        assert!(!addr[..usize::from(len)].is_empty());
     }
 
     #[test]
-    fn payment_id_facts_preserve_shape_bytes_and_zero_padding() {
-        let plain8 = payment_id_fact(TxPaymentId::Plain8([0xa5; 8]));
-        assert_eq!(plain8.len, 8);
-        assert!(!plain8.encrypted);
-        assert_eq!(&plain8.bytes[..8], &[0xa5; 8]);
-        assert_eq!(&plain8.bytes[8..], &[0; 24]);
-
-        let plain32_bytes: [u8; 32] = core::array::from_fn(|index| index as u8);
-        let plain32 = payment_id_fact(TxPaymentId::Plain32(plain32_bytes));
-        assert_eq!(plain32.len, 32);
-        assert!(!plain32.encrypted);
-        assert_eq!(plain32.bytes, plain32_bytes);
-
+    fn payment_id_facts_preserve_encrypted8_bytes() {
         let encrypted8 = payment_id_fact(TxPaymentId::Encrypted8([0x5a; 8]));
-        assert_eq!(encrypted8.len, 8);
-        assert!(encrypted8.encrypted);
-        assert_eq!(&encrypted8.bytes[..8], &[0x5a; 8]);
-        assert_eq!(&encrypted8.bytes[8..], &[0; 24]);
+        assert_eq!(encrypted8.bytes, [0x5a; 8]);
     }
 }

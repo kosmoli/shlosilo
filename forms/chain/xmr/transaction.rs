@@ -281,6 +281,11 @@ impl TxOutput {
 }
 
 /// extra field (BIP format, Monero protocol set)
+///
+/// Monero v0.18.5.1's wallet2 creation path rejects standalone plaintext
+/// payment IDs. This model keeps only the supported encrypted 8-byte PID
+/// (`0x02 || 0x09 || 0x01 || enc8`); raw `tx_extra_nonce` fields (tag `0x05`)
+/// remain independent and unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TxExtra {
     /// tx public key (transaction extra field tag 0x01, length 32)
@@ -288,12 +293,8 @@ pub struct TxExtra {
     /// additional public keys (tag 0x04, each varint length + 32 bytes)
     /// Z2.3 (2026-09-24, option 2): leaf cap TX_EXTRA_PUBKEYS_MAX (soft, Err on overflow).
     pub additional_pub_keys: heapless::Vec<[u8; 32], TX_EXTRA_PUBKEYS_MAX>,
-    /// Plaintext 8-byte payment ID (extra nonce: tag 0x02, length 8).
-    pub payment_id: Option<[u8; 8]>,
     /// Encrypted payment ID (extra nonce: tag 0x02, length 9 = 0x01 || enc[8]).
     pub encrypted_payment_id: Option<[u8; 8]>,
-    /// Plaintext 32-byte payment ID (extra nonce: tag 0x02, length 33 = 0x00 || id[32]).
-    pub payment_id_32: Option<[u8; 32]>,
     /// nonce (raw bytes, optional field)
     /// Z2.3 (2026-09-24, option 2): leaf cap TX_EXTRA_NONCE_MAX (soft, Err on overflow).
     pub nonce: Option<heapless::Vec<u8, TX_EXTRA_NONCE_MAX>>,
@@ -316,18 +317,8 @@ impl TxExtra {
         Ok(self)
     }
 
-    pub fn with_payment_id(mut self, pid: [u8; 8]) -> Self {
-        self.payment_id = Some(pid);
-        self
-    }
-
     pub fn with_encrypted_payment_id(mut self, enc: [u8; 8]) -> Self {
         self.encrypted_payment_id = Some(enc);
-        self
-    }
-
-    pub fn with_payment_id_32(mut self, pid: [u8; 32]) -> Self {
-        self.payment_id_32 = Some(pid);
         self
     }
 
@@ -344,10 +335,6 @@ impl TxExtra {
         }
         if self.encrypted_payment_id.is_some() {
             len += 3 + 8;
-        } else if self.payment_id.is_some() {
-            len += 2 + 8;
-        } else if self.payment_id_32.is_some() {
-            len += 3 + 32;
         }
         if let Some(n) = &self.nonce {
             len += 1 + monero_varint_len(n.len() as u64) + n.len();
@@ -372,12 +359,6 @@ impl TxExtra {
         if let Some(enc) = &self.encrypted_payment_id {
             push_slice(out, n, &[0x02, 9, 0x01])?;
             push_slice(out, n, enc)?;
-        } else if let Some(pid) = &self.payment_id {
-            push_slice(out, n, &[0x02, 8])?;
-            push_slice(out, n, pid)?;
-        } else if let Some(pid) = &self.payment_id_32 {
-            push_slice(out, n, &[0x02, 33, 0x00])?;
-            push_slice(out, n, pid)?;
         }
         if let Some(nb) = &self.nonce {
             push_byte(out, n, 0x05)?;
@@ -404,23 +385,14 @@ impl TxExtra {
                 out.extend_from_slice(pk);
             }
         }
-        // payment_id (tag 0x02): encrypted 0x01 || enc[8], plain 8B, or
-        // plaintext 0x00 || id[32]. Keep the historical encrypted-first
-        // precedence when a caller populates more than one slot directly.
+        // Supported payment ID: encrypted 0x01 || enc[8]. Monero v0.18.5.1
+        // rejects standalone plaintext 8/32-byte IDs, so no other 0x02 shape
+        // is serialized.
         if let Some(enc) = &self.encrypted_payment_id {
             out.push(0x02);
             out.push(9);
             out.push(0x01);
             out.extend_from_slice(enc);
-        } else if let Some(pid) = &self.payment_id {
-            out.push(0x02);
-            out.push(8);
-            out.extend_from_slice(pid);
-        } else if let Some(pid) = &self.payment_id_32 {
-            out.push(0x02);
-            out.push(33);
-            out.push(0x00);
-            out.extend_from_slice(pid);
         }
         // nonce (tag 0x05, varint len, raw bytes)
         if let Some(n) = &self.nonce {
@@ -493,49 +465,18 @@ impl TxExtra {
                     }
                 }
                 0x02 => {
-                    // Monero's find_tx_extra_field_by_type selects the first
-                    // matching nonce field across every payment-id shape. Validate
-                    // and consume duplicates, but never let them overwrite it.
-                    match len {
-                        8 => {
-                            if !payment_id_seen {
-                                let mut pid = [0u8; 8];
-                                pid.copy_from_slice(&bytes[*pos..*pos + 8]);
-                                extra.payment_id = Some(pid);
-                                payment_id_seen = true;
-                            }
-                        }
-                        9 => {
-                            if bytes[*pos] != 0x01 {
-                                return Err(ShlosiloError::new(
-                                    ShlosiloErrorKind::EncodingInvalidFormat,
-                                ));
-                            }
-                            if !payment_id_seen {
-                                let mut enc = [0u8; 8];
-                                enc.copy_from_slice(&bytes[*pos + 1..*pos + 9]);
-                                extra.encrypted_payment_id = Some(enc);
-                                payment_id_seen = true;
-                            }
-                        }
-                        33 => {
-                            if bytes[*pos] != 0x00 {
-                                return Err(ShlosiloError::new(
-                                    ShlosiloErrorKind::EncodingInvalidFormat,
-                                ));
-                            }
-                            if !payment_id_seen {
-                                let mut pid = [0u8; 32];
-                                pid.copy_from_slice(&bytes[*pos + 1..*pos + 33]);
-                                extra.payment_id_32 = Some(pid);
-                                payment_id_seen = true;
-                            }
-                        }
-                        _ => {
-                            return Err(ShlosiloError::new(
-                                ShlosiloErrorKind::EncodingInvalidFormat,
-                            ));
-                        }
+                    // Monero v0.18.5.1's wallet2 creation path rejects
+                    // standalone plaintext PIDs. Accept only 0x01 || enc[8];
+                    // validate every duplicate but keep wallet2's
+                    // first-matching-field selection.
+                    if len != 9 || bytes[*pos] != 0x01 {
+                        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+                    }
+                    if !payment_id_seen {
+                        let mut enc = [0u8; 8];
+                        enc.copy_from_slice(&bytes[*pos + 1..*pos + 9]);
+                        extra.encrypted_payment_id = Some(enc);
+                        payment_id_seen = true;
                     }
                     *pos += len;
                 }
@@ -1345,79 +1286,163 @@ mod tests {
         let mut pos = 0;
         let parsed = TxExtra::deserialize(&bytes, &mut pos).unwrap();
         assert_eq!(parsed.encrypted_payment_id, Some([0x42; 8]));
-        assert!(parsed.payment_id.is_none());
-        assert!(parsed.payment_id_32.is_none());
         assert_eq!(pos, bytes.len());
         assert_eq!(extra.serialized_len(), bytes.len());
     }
 
     #[test]
-    fn tx_extra_zero_payment_ids_remain_distinct_from_no_pid() {
+    fn tx_extra_rejects_standalone_plain8_and_plain32() {
+        let mut plain8 = Vec::from([0x02u8, 8]);
+        plain8.extend_from_slice(&[0x11; 8]);
+        let mut plain32 = Vec::from([0x02u8, 33, 0x00]);
+        plain32.extend_from_slice(&[0x22; 32]);
+
+        for (label, bytes) in [("plain8", plain8), ("plain32", plain32)] {
+            let mut pos = 0;
+            let error = TxExtra::deserialize(&bytes, &mut pos)
+                .expect_err("standalone plaintext PIDs must fail closed");
+            assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::EncodingInvalidFormat,
+                "{label} must be EncodingInvalidFormat"
+            );
+        }
+    }
+
+    #[test]
+    fn tx_extra_rejects_mixed_plaintext_and_encrypted_duplicates_in_both_orders() {
+        let encrypted = || {
+            let mut bytes = Vec::from([0x02u8, 9, 0x01]);
+            bytes.extend_from_slice(&[0x33; 8]);
+            bytes
+        };
+        let plain8 = || {
+            let mut bytes = Vec::from([0x02u8, 8]);
+            bytes.extend_from_slice(&[0x44; 8]);
+            bytes
+        };
+        let plain32 = || {
+            let mut bytes = Vec::from([0x02u8, 33, 0x00]);
+            bytes.extend_from_slice(&[0x55; 32]);
+            bytes
+        };
+
+        let mut cases = Vec::new();
+        for (label, plain) in [("plain8", plain8()), ("plain32", plain32())] {
+            let mut plain_first = plain.clone();
+            plain_first.extend(encrypted());
+            cases.push((alloc::format!("{label}-then-encrypted"), plain_first));
+
+            let mut encrypted_first = encrypted();
+            encrypted_first.extend(plain);
+            cases.push((alloc::format!("encrypted-then-{label}"), encrypted_first));
+
+            let mut plain_middle = encrypted();
+            plain_middle.extend(if label == "plain8" {
+                plain8()
+            } else {
+                plain32()
+            });
+            plain_middle.extend(encrypted());
+            cases.push((alloc::format!("{label}-between-encrypted"), plain_middle));
+        }
+
+        for (label, bytes) in cases {
+            let mut pos = 0;
+            let error = TxExtra::deserialize(&bytes, &mut pos)
+                .expect_err("mixed plaintext/encrypted duplicates must fail closed");
+            assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::EncodingInvalidFormat,
+                "{label} must be EncodingInvalidFormat"
+            );
+        }
+    }
+
+    #[test]
+    fn tx_extra_raw_nonce_tag_05_is_not_a_payment_id() {
+        let payload = [0x02, 8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18];
+        let mut bytes = Vec::from([0x05u8, payload.len() as u8]);
+        bytes.extend_from_slice(&payload);
+        let mut pos = 0;
+        let parsed = TxExtra::deserialize(&bytes, &mut pos).expect("raw nonce remains supported");
+        assert_eq!(pos, bytes.len());
+        assert_eq!(parsed.encrypted_payment_id, None);
+        assert_eq!(parsed.nonce.as_deref(), Some(&payload[..]));
+        assert_eq!(parsed.serialize(), bytes);
+    }
+
+    #[test]
+    fn tx_prefix_rejects_standalone_plaintext_pid_extra() {
+        let mut plain8 = Vec::from([0x02u8, 8]);
+        plain8.extend_from_slice(&[0x11; 8]);
+        let mut plain32 = Vec::from([0x02u8, 33, 0x00]);
+        plain32.extend_from_slice(&[0x22; 32]);
+
+        for (label, extra) in [("plain8", plain8), ("plain32", plain32)] {
+            let mut bytes = Vec::from([2u8, 0, 0, 0, extra.len() as u8]);
+            bytes.extend_from_slice(&extra);
+            let mut pos = 0;
+            let error = TransactionPrefix::deserialize(&bytes, &mut pos)
+                .expect_err("a prefix carrying standalone plaintext PID must fail closed");
+            assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::EncodingInvalidFormat,
+                "{label} prefix must be EncodingInvalidFormat"
+            );
+        }
+    }
+
+    #[test]
+    fn tx_extra_zero_encrypted_payment_id_remains_distinct_from_no_pid() {
         let empty = TxExtra::new();
         assert!(empty.serialize().is_empty());
         let mut pos = 0;
         assert_eq!(TxExtra::deserialize(&[], &mut pos).unwrap(), empty);
 
-        let plain8 = TxExtra::new().with_payment_id([0; 8]);
-        let parsed = TxExtra::deserialize(&plain8.serialize(), &mut pos).unwrap();
-        assert_eq!(parsed.payment_id, Some([0; 8]));
-        assert!(parsed.payment_id_32.is_none());
-        assert!(parsed.encrypted_payment_id.is_none());
-
-        let plain32 = TxExtra::new().with_payment_id_32([0; 32]);
-        pos = 0;
-        let parsed = TxExtra::deserialize(&plain32.serialize(), &mut pos).unwrap();
-        assert_eq!(parsed.payment_id_32, Some([0; 32]));
-        assert!(parsed.payment_id.is_none());
-        assert!(parsed.encrypted_payment_id.is_none());
-
         let encrypted8 = TxExtra::new().with_encrypted_payment_id([0; 8]);
         pos = 0;
         let parsed = TxExtra::deserialize(&encrypted8.serialize(), &mut pos).unwrap();
         assert_eq!(parsed.encrypted_payment_id, Some([0; 8]));
-        assert!(parsed.payment_id.is_none());
-        assert!(parsed.payment_id_32.is_none());
     }
 
     #[test]
-    fn tx_extra_plain32_payment_id_round_trip() {
-        let payment_id: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let mut bytes = Vec::from([0x02u8, 33, 0x00]);
-        bytes.extend_from_slice(&payment_id);
+    fn tx_extra_encrypted_payment_id_exact_bytes() {
+        let encrypted = [0xa5u8; 8];
+        let mut bytes = Vec::from([0x02u8, 9, 0x01]);
+        bytes.extend_from_slice(&encrypted);
         let mut pos = 0;
         let parsed = TxExtra::deserialize(&bytes, &mut pos).unwrap();
         assert_eq!(pos, bytes.len());
-        assert_eq!(parsed.payment_id_32, Some(payment_id));
-        assert!(parsed.payment_id.is_none());
-        assert!(parsed.encrypted_payment_id.is_none());
+        assert_eq!(parsed.encrypted_payment_id, Some(encrypted));
         assert_eq!(parsed.serialize(), bytes);
 
-        let extra = TxExtra::new().with_payment_id_32(payment_id);
+        let extra = TxExtra::new().with_encrypted_payment_id(encrypted);
         assert_eq!(extra.serialize(), bytes);
         assert_eq!(extra.serialized_len(), bytes.len());
-        let mut out = [0u8; 35];
+        let mut out = [0u8; 11];
         let mut written = 0;
         extra.serialize_into(&mut out, &mut written).unwrap();
         assert_eq!(&out[..written], bytes.as_slice());
     }
 
     #[test]
-    fn tx_prefix_plain32_payment_id_round_trip() {
-        let payment_id: [u8; 32] = core::array::from_fn(|i| i as u8);
-        let extra = TxExtra::new().with_payment_id_32(payment_id);
+    fn tx_prefix_encrypted_payment_id_round_trip() {
+        let encrypted = [0xa5u8; 8];
+        let extra = TxExtra::new().with_encrypted_payment_id(encrypted);
         let prefix = prefix_new_for_test(0, vec![], vec![], extra.clone());
         let bytes = prefix.serialize();
         assert_eq!(prefix.serialized_len(), bytes.len());
         let mut pos = 0;
         let parsed = TransactionPrefix::deserialize(&bytes, &mut pos).unwrap();
         assert_eq!(parsed, prefix);
-        assert_eq!(parsed.extra.payment_id_32, Some(payment_id));
+        assert_eq!(parsed.extra.encrypted_payment_id, Some(encrypted));
         assert_eq!(pos, bytes.len());
     }
 
     #[test]
     fn tx_extra_rejects_illegal_payment_id_shapes() {
-        for len in [0u8, 1, 7, 10, 32, 34, 255] {
+        for len in [0u8, 1, 7, 8, 10, 32, 33, 34, 255] {
             let mut bytes = Vec::from([0x02u8, len]);
             bytes.resize(2 + usize::from(len), 0x5a);
             let mut pos = 0;
@@ -1426,26 +1451,19 @@ mod tests {
             assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
         }
 
-        for discriminator in [1u8, 2, 0xff] {
-            let mut bad_plain32 = Vec::from([0x02u8, 33, discriminator]);
-            bad_plain32.extend_from_slice(&[0x5a; 32]);
+        for discriminator in [0u8, 2, 0xff] {
+            let mut bad_discriminator = Vec::from([0x02u8, 9, discriminator]);
+            bad_discriminator.extend_from_slice(&[0x5a; 8]);
             let mut pos = 0;
-            let error = TxExtra::deserialize(&bad_plain32, &mut pos)
-                .expect_err("a length-33 nonce without the 0x00 discriminator must fail closed");
+            let error = TxExtra::deserialize(&bad_discriminator, &mut pos)
+                .expect_err("a length-9 nonce without the 0x01 discriminator must fail closed");
             assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
         }
-
-        let mut bad_discriminator = Vec::from([0x02u8, 9, 0x02]);
-        bad_discriminator.extend_from_slice(&[0x5a; 8]);
-        let mut pos = 0;
-        let error = TxExtra::deserialize(&bad_discriminator, &mut pos)
-            .expect_err("a length-9 nonce without the 0x01 discriminator must fail closed");
-        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
     }
 
     #[test]
     fn tx_extra_rejects_illegal_duplicate_payment_id_shapes() {
-        let mut valid_first = Vec::from([0x02u8, 8]);
+        let mut valid_first = Vec::from([0x02u8, 9, 0x01]);
         valid_first.extend_from_slice(&[0x11; 8]);
 
         let mut bad_length = valid_first.clone();
@@ -1464,66 +1482,37 @@ mod tests {
             .expect_err("an illegal duplicate discriminator must fail closed");
         assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
 
+        let mut bad_plain8 = valid_first.clone();
+        bad_plain8.extend_from_slice(&[0x02, 8]);
+        bad_plain8.extend_from_slice(&[0x5a; 8]);
+        let mut pos = 0;
+        let error = TxExtra::deserialize(&bad_plain8, &mut pos)
+            .expect_err("a plaintext duplicate after encrypted8 must fail closed");
+        assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+
         let mut bad_plain32 = valid_first;
-        bad_plain32.extend_from_slice(&[0x02, 33, 0x01]);
+        bad_plain32.extend_from_slice(&[0x02, 33, 0x00]);
         bad_plain32.extend_from_slice(&[0x5a; 32]);
         let mut pos = 0;
         let error = TxExtra::deserialize(&bad_plain32, &mut pos)
-            .expect_err("an illegal duplicate plain32 discriminator must fail closed");
+            .expect_err("a plaintext32 duplicate after encrypted8 must fail closed");
         assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
     }
 
     #[test]
-    fn tx_extra_first_payment_id_tag_wins_across_shapes() {
-        let mut bytes = Vec::from([0x02u8, 8]);
-        bytes.extend_from_slice(&[0x11; 8]);
-        bytes.extend_from_slice(&[0x02, 9, 0x01]);
-        bytes.extend_from_slice(&[0x22; 8]);
-        bytes.extend_from_slice(&[0x02, 33, 0x00]);
-        bytes.extend_from_slice(&[0x33; 32]);
-        let mut pos = 0;
-        let parsed = TxExtra::deserialize(&bytes, &mut pos).unwrap();
-        assert_eq!(pos, bytes.len());
-        assert_eq!(parsed.payment_id, Some([0x11; 8]));
-        assert!(parsed.encrypted_payment_id.is_none());
-        assert!(parsed.payment_id_32.is_none());
-    }
-
-    #[test]
-    fn tx_extra_duplicate_payment_ids_keep_the_first_field() {
+    fn tx_extra_duplicate_encrypted_payment_ids_keep_the_first_field() {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&[0x02, 0x09, 0x01]);
         bytes.extend_from_slice(&[0x11; 8]);
         bytes.extend_from_slice(&[0x02, 0x09, 0x01]);
         bytes.extend_from_slice(&[0x22; 8]);
-        bytes.extend_from_slice(&[0x02, 0x08]);
-        bytes.extend_from_slice(&[0x33; 8]);
-        bytes.extend_from_slice(&[0x02, 0x08]);
-        bytes.extend_from_slice(&[0x44; 8]);
-        bytes.extend_from_slice(&[0x02, 33, 0x00]);
-        bytes.extend_from_slice(&[0x55; 32]);
         let mut pos = 0;
         let parsed = TxExtra::deserialize(&bytes, &mut pos).unwrap();
-        assert_eq!(parsed.encrypted_payment_id, Some([0x11; 8]));
-        assert!(parsed.payment_id.is_none());
-        assert!(parsed.payment_id_32.is_none());
-        assert_eq!(pos, bytes.len());
-    }
-
-    #[test]
-    fn tx_extra_first_plain32_payment_id_tag_wins_across_shapes() {
-        let payment_id: [u8; 32] = core::array::from_fn(|i| 0x80 + i as u8);
-        let mut bytes = Vec::from([0x02u8, 33, 0x00]);
-        bytes.extend_from_slice(&payment_id);
-        bytes.extend_from_slice(&[0x02, 8]);
-        bytes.extend_from_slice(&[0x11; 8]);
-        bytes.extend_from_slice(&[0x02, 9, 0x01]);
-        bytes.extend_from_slice(&[0x22; 8]);
-        let mut pos = 0;
-        let parsed = TxExtra::deserialize(&bytes, &mut pos).unwrap();
-        assert_eq!(parsed.payment_id_32, Some(payment_id));
-        assert!(parsed.payment_id.is_none());
-        assert!(parsed.encrypted_payment_id.is_none());
+        assert_eq!(
+            parsed.encrypted_payment_id,
+            Some([0x11; 8]),
+            "first encrypted8 duplicate must win"
+        );
         assert_eq!(pos, bytes.len());
     }
 
