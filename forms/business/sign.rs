@@ -1925,6 +1925,13 @@ fn sign_xmr_with_ws<'a>(
     let mut dests_rest: &mut [crate::chain::xmr::unsigned_txset::TxDestinationEntry] =
         core::mem::take(&mut ws.record_dests);
     let mut tx_bytes_rest: &mut [u8] = core::mem::take(&mut ws.tx_bytes);
+    // Per-input tables and BP+ terms are reusable scratch, not consumed output.
+    // Take them once for the whole txset; only the wire slots below are consumed
+    // one transaction at a time.
+    let ws_bp_terms = core::mem::take(&mut ws.bp_terms);
+    let ws_rings = core::mem::take(&mut ws.rings);
+    let ws_tx_inputs = core::mem::take(&mut ws.tx_inputs);
+    let ws_ring_lens = core::mem::take(&mut ws.ring_lens);
 
     // P1-03: into_iter takes ownership — construction_data is moved into PendingTx (previously
     // the deep-copying tx_data.clone(); once TxSourceEntry is not Clone, move is the only path,
@@ -1983,13 +1990,6 @@ fn sign_xmr_with_ws<'a>(
         // the staging copy are gone.
         let (tx_slot, r) = core::mem::take(&mut tx_bytes_rest).split_at_mut(TX_BYTES_SLOT_MAX);
         tx_bytes_rest = r;
-        let mut ws_bp_terms = core::mem::take(&mut ws.bp_terms);
-        // Phase 4a: take the per-input tables out of the workspace for this tx (same
-        // take-split idiom as tx_bytes/bp_terms, so the 'a lifetime survives).
-        let ws_rings = core::mem::take(&mut ws.rings);
-        let ws_tx_inputs = core::mem::take(&mut ws.tx_inputs);
-        let ws_ring_lens = core::mem::take(&mut ws.ring_lens);
-        let bp_terms_slot = &mut ws_bp_terms;
         // T-04 follow-up: BP+ prove phase — the borrow checker keeps the CN
         // phase guard from overlapping this borrow (phase exclusivity is
         // structural).
@@ -2060,7 +2060,7 @@ fn sign_xmr_with_ws<'a>(
                 tx_inputs: &mut *ws_tx_inputs,
                 ring_lens: &mut *ws_ring_lens,
             },
-            bp_terms_slot,
+            &mut *ws_bp_terms,
             &mut bp_straus,
             &mut bp_wip,
         )?;
@@ -3116,6 +3116,212 @@ mod tests {
             SeedMaterial::Owned(_) => panic!("Session signing must not manufacture a seed owner"),
         }
         assert!(matches!(input, SignInput::Session(_)));
+    }
+
+    #[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
+    #[test]
+    fn xmr_multi_tx_reuses_workspace_scratch() {
+        use crate::chain::xmr::signed_txset::{
+            decrypt_signed_txset, deserialize_signed_plain, PendingTx, SignedTxSetPools,
+        };
+        use crate::chain::xmr::transaction::{Transaction, TransactionPrefix};
+        use crate::chain::xmr::unsigned_txset::{
+            decrypt_unsigned_txset, deserialize_unsigned_tx, TxDestinationEntry, TxSourceEntry,
+            UnsignedTxPools,
+        };
+        use crate::curve_primitive::ed25519::scalar_to_bytes;
+        use crate::derivation::monero_reduce_scalar::{derive, MoneroPath};
+        use crate::rng::request::RequestEntropy;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+
+        const MULTI_TX_UNSIGNED: &[u8] =
+            include_bytes!("../../tests/fixtures/xmr_multi_tx_unsigned.bin");
+        let seed_hex = include_str!("../../tests/fixtures/xmr_multi_tx_test2_seed.hex").trim();
+        assert_eq!(seed_hex.len(), 128, "TEST2 BIP-39 seed fixture length");
+        let mut seed = [0u8; 64];
+        for (index, byte) in seed.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&seed_hex[index * 2..index * 2 + 2], 16)
+                .expect("TEST2 seed hex");
+        }
+        let kp = derive(&seed, &MoneroPath::mainnet(0)).expect("TEST2 Monero keys");
+        let view_sk = scalar_to_bytes(kp.view_priv());
+
+        // Prove the real fixture has the exact two-transaction shape that
+        // exposed the workspace bug: tx0 has one input, tx1 has two.
+        let plain = decrypt_unsigned_txset(MULTI_TX_UNSIGNED, &view_sk)
+            .expect("decrypt real multi-tx fixture");
+        let mut txes = core::array::from_fn::<_, 8, _>(|_| None);
+        let mut sources = core::array::from_fn::<Option<TxSourceEntry>, 32, _>(|_| None);
+        let mut splitted =
+            core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
+        let mut selected = [0usize; 256];
+        let mut extra = [0u8; 8192];
+        let mut dests =
+            core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
+        let mut subidx = [0u32; 256];
+        let unsigned = deserialize_unsigned_tx(
+            &plain,
+            UnsignedTxPools {
+                txes: &mut txes,
+                sources: &mut sources,
+                splitted_dsts: &mut splitted,
+                selected_transfers: &mut selected,
+                extra: &mut extra,
+                dests: &mut dests,
+                subaddr_indices: &mut subidx,
+            },
+        )
+        .expect("parse real multi-tx fixture");
+        let shapes: alloc::vec::Vec<_> = unsigned
+            .txes
+            .iter()
+            .flatten()
+            .map(|tx| {
+                (
+                    tx.sources.iter().flatten().count(),
+                    tx.splitted_dsts.len(),
+                    tx.change_dts.amount,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shapes.len(),
+            2,
+            "fixture must contain exactly two transactions"
+        );
+        assert_eq!((shapes[0].0, shapes[0].1), (1, 2));
+        assert_eq!((shapes[1].0, shapes[1].1), (2, 2));
+        assert!(shapes.iter().all(|(_, _, change)| *change > 0));
+
+        let context = SigningRequestContext {
+            type_tag: UrTypeTag::XmrTxUnsigned,
+            type_tag_bytes: UrTypeTag::XmrTxUnsigned.type_name().as_bytes(),
+            network: Network::MoneroMainnet,
+            tail: TailView::KEYED,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: None,
+        };
+        let (reviewed, requirement) = review_and_classify(
+            MULTI_TX_UNSIGNED,
+            context,
+            SignInput::Seed { seed: &seed },
+            ReviewDigest::from_canonical_segments(core::iter::empty()),
+            SessionIdentity([0x53; 32]),
+            0,
+            SIGN_OUTPUT_BUF_MAX_LEN,
+            None,
+            None,
+        )
+        .expect("review and classify real multi-tx fixture");
+        assert_eq!(requirement, EntropyRequirement::Once);
+        let entropy = RequestEntropy::from_platform([0x77; 32], reviewed.attempt_id());
+        let attempt = PreparedAttempt::prepare(reviewed, requirement, Some(entropy))
+            .expect("prepare real multi-tx signing attempt");
+
+        let mut backing = alloc::vec![0u8; SignWsLayout::compute().total];
+        let mut ws = carve_sign_ws(&mut backing).expect("carve signing workspace");
+        let mut output = alloc::vec![0u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        // The public path must complete both real signatures. Before the fix,
+        // tx1 reached check_table_lengths with empty per-input tables and failed
+        // with BufferTooSmall; successful signing of tx1 falsifies that state.
+        let written = sign_prepared(attempt, &[], Some(&mut ws), None, &mut output)
+            .expect("two-transaction prepared sign must produce both signed transactions");
+        assert!(written > 0);
+
+        let signed_plain = decrypt_signed_txset(&output[..written], &view_sk)
+            .expect("decrypt signed multi-tx artifact");
+        let mut ptx = core::array::from_fn::<Option<PendingTx<'_>>, 2, _>(|_| None);
+        let mut sel = [0u8; 256];
+        let mut ki_str = [0u8; 4096];
+        let mut signed_dests =
+            core::array::from_fn::<TxDestinationEntry, 16, _>(|_| TxDestinationEntry::default());
+        let mut signed_sources = core::array::from_fn::<_, 32, _>(|_| None);
+        let mut signed_splits =
+            core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
+        let mut cons_sel = [0usize; 256];
+        let mut cons_extra = [0u8; 8192];
+        let mut cons_dests =
+            core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
+        let mut cons_subidx = [0u32; 256];
+        let mut key_images = [[0u8; 32]; 128];
+        let mut tx_key_images = core::array::from_fn::<_, 320, _>(|_| {
+            crate::chain::xmr::signed_txset::TxKeyImageEntry::default()
+        });
+        let signed = deserialize_signed_plain(
+            &signed_plain,
+            &mut SignedTxSetPools {
+                ptx: &mut ptx,
+                sel: &mut sel,
+                ki_str: &mut ki_str,
+                dests: &mut signed_dests,
+                sources: &mut signed_sources,
+                splitted: &mut signed_splits,
+                cons_sel: &mut cons_sel,
+                extra: &mut cons_extra,
+                cons_dests: &mut cons_dests,
+                subidx: &mut cons_subidx,
+                key_images: &mut key_images,
+                tx_key_images: &mut tx_key_images,
+            },
+        )
+        .expect("parse signed multi-tx artifact");
+        let signed_txes: alloc::vec::Vec<_> = signed.ptx.iter().flatten().collect();
+        assert_eq!(
+            signed_txes.len(),
+            2,
+            "both signed transactions must be present"
+        );
+        for (index, tx) in signed_txes.iter().enumerate() {
+            assert!(
+                !tx.tx_bytes.is_empty(),
+                "signed tx{index} bytes must be non-empty"
+            );
+            let mut prefix_position = 0usize;
+            let prefix = TransactionPrefix::deserialize(tx.tx_bytes, &mut prefix_position)
+                .expect("parse signed transaction prefix");
+            assert_eq!(prefix.inputs_len, shapes[index].0);
+            assert_eq!(prefix.outputs_len, shapes[index].1);
+            let input_sum: u64 = tx
+                .construction_data
+                .sources
+                .iter()
+                .flatten()
+                .map(|source| source.amount)
+                .sum();
+            let output_sum: u64 = tx
+                .construction_data
+                .splitted_dsts
+                .iter()
+                .map(|destination| destination.amount)
+                .sum();
+            let expected_fee = input_sum.saturating_sub(output_sum);
+            assert_eq!(
+                tx.fee, expected_fee,
+                "tx{index} fee must match construction data"
+            );
+            assert_eq!(
+                tx.construction_data.unlock_time, prefix.unlock_time,
+                "tx{index} construction unlock_time must match signed wire"
+            );
+            let mut wire_position = 0usize;
+            Transaction::skip_transaction_wire(tx.tx_bytes, &mut wire_position)
+                .expect("skip complete signed transaction wire");
+            assert_eq!(
+                wire_position,
+                tx.tx_bytes.len(),
+                "tx{index} must be fully consumed"
+            );
+            assert!(
+                wire_position > prefix_position,
+                "tx{index} must contain real BP+/CLSAG signature bytes"
+            );
+        }
+        assert_eq!(signed_txes[0].construction_data.unlock_time, 0);
+        assert_eq!(signed_txes[1].construction_data.unlock_time, 3835688);
+        assert_ne!(
+            signed_txes[0].fee, signed_txes[1].fee,
+            "the two real fixture transactions must retain distinct fees"
+        );
     }
 
     #[cfg(feature = "chain-xmr")]
