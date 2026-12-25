@@ -429,19 +429,20 @@
 ## xmr_multi_tx_unsigned.bin / xmr_multi_tx_test2_seed.hex
 
 - **来源**: 2026-12-25 LuckyFox multi-txset smoke 的真实 watch-only wallet2 夹具，从
-  `trezor-borrowings-128-20261222/p0-close/luckyfox-dfc150a2-smoke/multi-txset/watch32b/`
-  逐字节复制；seed 从同批 `multi-same-address/test2-seed.hex` 逐字节复制。
+  `trezor-borrowings-128-20261222/p0-close/luckyfox-dfc150a2-smoke/multi-txset/watch32b/multi-tx-unsigned-zero.bin`
+  逐字节复制（同目录 `multi-tx-unsigned.bin` 是旧非零变体，勿用于本回归）；seed 从同批
+  `multi-same-address/test2-seed.hex` 逐字节复制。
 - **网络 / 钱包**: Monero mainnet / TEST2 公开测试钱包；两笔交易分别为 1 输入 / 2 输出和
-  2 输入 / 2 输出，均含有效找零，第二笔 `unlock_time=3835688`。
+  2 输入 / 2 输出，均含有效找零，`unlock_time=0`，两笔费用不同。
 - **大小 / SHA-256**:
   - `xmr_multi_tx_unsigned.bin`: 5,253 B，
-    `d746e74d00ae6de5ab85e0d76062838cbf66cd47e3ebccd23a8bfcceeb78a9e8`
+    `72f2c4bff7e493894b1803ff41f91607575bc3fc048c04cc7b2c89913fe3da50`
   - `xmr_multi_tx_test2_seed.hex`: 129 B（128 个 hex 字符 +换行），
     `c9c0cf908b2b449a47e513c221d92275eefad57c693b09ab5912db4b5995dfb8`
 - **用途**: `business::sign::tests::xmr_multi_tx_reuses_workspace_scratch` —— 经公开
-  review→prepare→sign 路径驱动真实 BP+/CLSAG 签名，断言两笔 signed tx 均存在、第二笔
-  `tx_bytes` 非空且 raw wire 完整消费；修复前第二笔在 `check_table_lengths` 处
-  `BufferTooSmall`。
+  review→prepare→sign 路径驱动真实 BP+/CLSAG 签名，断言两笔 signed tx 均存在、construction
+  与 raw prefix 的 `unlock_time` 均为 0、两笔 fee 不同且 raw wire 完整消费；修复前第二笔在
+  `check_table_lengths` 处 `BufferTooSmall`。
 - **隐私**: 公开 TEST2 测试钱包，无真实资金；容器加密于该钱包 view key，seed 已按仓库
   公开 fixture 密钥政策内嵌。
 - **⚠️ 入库**: `.bin` 受 `.gitignore` 影响，必须 `git add -f` 并用 `git ls-files` 核实。

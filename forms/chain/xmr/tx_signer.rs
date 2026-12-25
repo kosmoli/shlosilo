@@ -1138,8 +1138,10 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     // Z5.3 tail: the clones are moves — `tx_inputs`/`tx_outputs`/`extra` are
     // dead after this point (the wire reuses `prefix_bytes`, per the
     // consensus-critical serialize-once invariant below).
+    // Non-zero unlock_time is deprecated for new transactions and refused by
+    // validate_tx_semantics above; the signed prefix always carries zero.
     let prefix = TransactionPrefix::new(
-        tx_data.unlock_time,
+        0,
         &tx_inputs[..tx_inputs_len],
         &tx_outputs[..tx_outputs_len],
         extra,

@@ -605,6 +605,12 @@ fn validate_tx_semantics_inner(
     tx: &TxConstructionData<'_>,
     network: Option<Network>,
 ) -> Result<()> {
+    // Monero deprecates non-zero unlock_time for new transactions. Keep the wire
+    // field for historical/coinbase format completeness, but refuse it before
+    // any transaction secret is derived.
+    if tx.unlock_time != 0 {
+        return Err(err());
+    }
     if tx.sources.iter().flatten().next().is_none() || tx.splitted_dsts.is_empty() {
         return Err(err());
     }

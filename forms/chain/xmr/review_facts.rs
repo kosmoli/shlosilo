@@ -109,8 +109,6 @@ pub struct XmrReviewFacts {
     pub change: u64,
     /// `in_total − send_total − change`, or `None` when that does not add up.
     pub fee: Option<u64>,
-    /// Latest `unlock_time` in the container (0 = no lock).
-    pub unlock_time: u64,
     /// The one payment id shared by every transaction, if present.
     pub payment_id: Option<XmrPaymentIdFact>,
     /// The first [`XMR_REVIEW_DESTS_MAX`] destinations, in wire order.
@@ -129,7 +127,6 @@ impl Default for XmrReviewFacts {
             send_total: 0,
             change: 0,
             fee: Some(0),
-            unlock_time: 0,
             payment_id: None,
             dests: [XmrDestFact::default(); XMR_REVIEW_DESTS_MAX],
             dests_listed: 0,
@@ -457,9 +454,6 @@ pub fn facts_from_unsigned(
             .change
             .checked_add(amounts.change)
             .ok_or_else(invalid)?;
-        if tx.unlock_time > facts.unlock_time {
-            facts.unlock_time = tx.unlock_time;
-        }
     }
     // Honest fee: only when the three totals really add up. `checked_sub` failing is not a
     // number we may show as `0`.

@@ -26,7 +26,7 @@ use common::xmr_lab::{lab_seed, lab_view_sk, review_span, LAB_ADDRESS, LAB_UNSIG
 use shlosilo::address::xmr::XmrAddressKind;
 use shlosilo::business::review;
 use shlosilo::business::sign::{SignInput, SignWsLayout};
-use shlosilo::chain::xmr::review_facts::{self, XmrDestFact, XmrReviewFacts};
+use shlosilo::chain::xmr::review_facts::{self, XmrDestFact, XmrPaymentIdFact, XmrReviewFacts};
 use shlosilo::chain::xmr::signed_txset::{
     decrypt_signed_txset, deserialize_signed_plain, encrypt_unsigned_txset, PendingTx,
     SignedTxSetPools, TxKeyImageEntry,
@@ -124,8 +124,8 @@ fn the_destination_address_is_shown_whole() {
 ///
 /// Two directions, because either one alone would be weak: every row is either a fixed word
 /// with a re-rendered number, or a piece of the address; and no row mentions the container at
-/// all. A future renderer that echoed a decoded field (a `bp_version`, an `unlock_time` of a
-/// folded tx, a hex blob) fails here unless it is added to the fixed vocabulary on purpose.
+/// all. A future renderer that echoed a decoded field (a `bp_version`, a hex blob) fails
+/// here unless it is added to the fixed vocabulary on purpose.
 #[test]
 fn no_row_carries_payload_bytes_or_a_container_name() {
     let view = lab_page();
@@ -139,7 +139,6 @@ fn no_row_carries_payload_bytes_or_a_container_name() {
             || line.starts_with("SEND ")
             || line.starts_with("CHANGE ")
             || line.starts_with("FEE ")
-            || line.starts_with("UNLOCK ")
             || line.starts_with("PID ")
             || line.starts_with("AMOUNT ")
             || line.starts_with("AND ")
@@ -229,7 +228,6 @@ fn change_and_fee_rows_are_absent_when_they_cannot_be_shown() {
         send_total: 1_000_000,
         change: 0,
         fee: Some(0),
-        unlock_time: 0,
         payment_id: None,
         dests: [XmrDestFact {
             amount: 1_000_000,
@@ -285,7 +283,6 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
         send_total: 10_000,
         change: 0,
         fee: Some(3_000_000_000 - 10_000),
-        unlock_time: 0,
         payment_id: None,
         dests: [XmrDestFact {
             amount: 1_000,
@@ -327,10 +324,11 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
 ///
 /// Legacy's no-PID worst case is seven fixed/detail rows plus two rows per listed destination.
 /// Unified is pointer-free: `MONERO`, counts, send total, fee, an optional summary
-/// destination, change, unlock, destination pairs, then the fold count. Its no-PID fixed overhead is
-/// seven rows with zero listed destinations and eight rows otherwise; each listed destination
-/// still costs two rows. `tiny-test` deliberately has only eight review rows, so its destination
-/// capacity must derive down to zero rather than letting a valid facts object overflow.
+/// destination, change, optional payment id, destination pairs, then the fold count. Its no-PID
+/// fixed overhead is seven rows with zero listed destinations and eight rows otherwise; each
+/// listed destination still costs two rows. `tiny-test` deliberately has only eight review rows,
+/// so its destination capacity must derive down to zero rather than letting a valid facts object
+/// overflow.
 #[test]
 fn configured_destination_capacity_fits_the_profile_review_budget() {
     const LEGACY_FIXED_LINES: usize = 7;
@@ -345,8 +343,7 @@ fn configured_destination_capacity_fits_the_profile_review_budget() {
         send_total: 3_000_000,
         change: 1_000_000,
         fee: Some(1_000_000),
-        unlock_time: 1,
-        payment_id: None,
+        payment_id: Some(XmrPaymentIdFact { bytes: [0; 8] }),
         dests: [XmrDestFact {
             amount: 1_000,
             text_len: 4,
@@ -787,46 +784,103 @@ fn review_accepts_supported_range_proof_types_and_rct_flag_bits() {
     }
 }
 
-fn assert_unlock_time_review_and_sign(
-    payload: &[u8],
-    expected_unlock_time: u64,
-    expected_review_row: Option<&str>,
-) {
-    let mut ws = review_span();
-    let view = review::build_xmr_request(&lab_view_sk(), payload, Network::MoneroStagenet, &mut ws)
-        .expect("the fixture reviews");
-    let shown = lines(&view);
-    if let Some(row) = expected_review_row {
-        assert!(
-            shown.iter().any(|line| line == row),
-            "expected exact review row {row:?}, got {shown:#?}"
-        );
-    } else {
-        assert!(
-            !shown.iter().any(|line| line.starts_with("UNLOCK ")),
-            "zero unlock_time must not add a review row: {shown:#?}"
-        );
-    }
-
-    let signed = sign_reviewed_lab(payload, &view);
-    let actual = signed_prefix(&signed).unlock_time;
+fn assert_nonzero_unlock_time_refused(payload: &[u8], expected_unlock_time: u64) {
+    let view_sk = lab_view_sk();
+    let plain = decrypt_unsigned_txset(payload, &view_sk).expect("decrypt the mutated lab fixture");
+    let mut ws = vec![0u8; review_facts::ws_bytes(plain.len())];
+    let review_facts::XmrReviewWs { pools, .. } =
+        review_facts::carve(&mut ws, plain.len()).expect("carve unlock-time review pools");
+    let unsigned = deserialize_unsigned_tx(&plain, pools).expect("parse the mutated lab fixture");
     assert_eq!(
-        actual, expected_unlock_time,
-        "review rows {shown:#?} must be preserved in the signed transaction prefix"
+        unsigned.txes[0]
+            .as_ref()
+            .expect("one lab transaction")
+            .unlock_time,
+        expected_unlock_time,
+        "the production parser must observe the non-zero wire field"
+    );
+
+    let mut ws = review_span();
+    let review_result =
+        review::build_xmr_request(&view_sk, payload, Network::MoneroStagenet, &mut ws);
+    let direct_result = direct_sign_lab_payload(payload);
+
+    let seed = lab_seed();
+    let options = capability_sign::SignOptions {
+        network: Network::MoneroStagenet,
+        ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
+    };
+    let mut output = vec![0xa5; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
+    let before = output.clone();
+    let capability_result = capability_sign::sign_with_options(
+        SignInput::Seed { seed: &seed },
+        UrTypeTag::XmrTxUnsigned,
+        payload,
+        &[0x77; 32],
+        options,
+        &mut output,
+    );
+
+    assert!(
+        review_result.is_err() && direct_result.is_err() && capability_result.is_err(),
+        "non-zero unlock_time must be refused before review/sign; review_accepted={}, direct_accepted={}, capability_accepted={}",
+        review_result.is_ok(),
+        direct_result.is_ok(),
+        capability_result.is_ok(),
+    );
+    assert_eq!(
+        review_result.err().expect("review refusal").kind,
+        ShlosiloErrorKind::EncodingInvalidFormat,
+        "review must reject non-zero unlock_time as EncodingInvalidFormat"
+    );
+    assert_eq!(
+        direct_result.expect_err("direct signer refusal").kind,
+        ShlosiloErrorKind::EncodingInvalidFormat,
+        "direct signer must reject non-zero unlock_time as EncodingInvalidFormat"
+    );
+    assert_eq!(
+        capability_result
+            .expect_err("capability signer refusal")
+            .kind,
+        ShlosiloErrorKind::EncodingInvalidFormat,
+        "capability signer must reject non-zero unlock_time as EncodingInvalidFormat"
+    );
+    assert_eq!(
+        output, before,
+        "refusal must not emit or overwrite a partial artifact"
     );
 }
 
-/// The reviewed unlock time is part of the signed transaction, not display-only metadata.
+/// Monero deprecates non-zero unlock times for new transactions; every product
+/// entry point must refuse the mutated real fixture before review or signing.
 #[test]
-fn nonzero_unlock_time_is_reviewed_and_signed_identically() {
+fn nonzero_unlock_time_is_refused_by_review_direct_signer_and_capability() {
     let mutated = encrypted_lab_with(|tx| tx.unlock_time = 12_345);
-    assert_unlock_time_review_and_sign(&mutated, 12_345, Some("UNLOCK 12345"));
+    assert_nonzero_unlock_time_refused(&mutated, 12_345);
 }
 
 /// The stock zero/unset path keeps its existing review shape and signed prefix value.
 #[test]
 fn zero_unlock_time_is_reviewed_and_signed_identically() {
-    assert_unlock_time_review_and_sign(LAB_UNSIGNED, 0, None);
+    let mut ws = review_span();
+    let view = review::build_xmr_request(
+        &lab_view_sk(),
+        LAB_UNSIGNED,
+        Network::MoneroStagenet,
+        &mut ws,
+    )
+    .expect("the zero-unlock fixture reviews");
+    assert!(
+        !lines(&view).iter().any(|line| line.starts_with("UNLOCK ")),
+        "zero unlock_time must not add a review row: {:?}",
+        lines(&view)
+    );
+    let signed = sign_reviewed_lab(LAB_UNSIGNED, &view);
+    assert_eq!(
+        signed_prefix(&signed).unlock_time,
+        0,
+        "the zero unlock_time must remain zero in the signed transaction prefix"
+    );
 }
 
 fn replace_extra(tx: &mut TxConstructionData<'_>, extra: TxExtra) {
@@ -899,23 +953,14 @@ fn assert_pid_review_row(payload: &[u8], payment_id: &[u8]) {
         )
         .expect("the payment-id fixture reviews");
         let shown = lines(&view);
-        assert_eq!(
-            shown.iter().filter(|line| line.starts_with("PID ")).count(),
-            1,
-            "{style:?} must show exactly one payment-id row: {shown:#?}"
-        );
-        let pid_at = shown
+        let pid_rows = shown
             .iter()
-            .position(|line| line == &expected)
-            .unwrap_or_else(|| panic!("{style:?} omitted exact row {expected:?}: {shown:#?}"));
-        let unlock_at = shown
-            .iter()
-            .position(|line| line.starts_with("UNLOCK "))
-            .expect("the fixture sets an unlock time");
+            .filter(|line| line.starts_with("PID "))
+            .collect::<Vec<_>>();
         assert_eq!(
-            pid_at,
-            unlock_at + 1,
-            "{style:?} must place PID immediately after UNLOCK: {shown:#?}"
+            pid_rows,
+            [expected.as_str()],
+            "{style:?} must show exactly one exact payment-id row: {shown:#?}"
         );
     }
 }
@@ -924,7 +969,6 @@ fn assert_pid_review_row(payload: &[u8], payment_id: &[u8]) {
 fn payment_id_review_row_is_exact_in_both_styles() {
     let payment_id = [0xa5u8; 8];
     let mutated = encrypted_lab_with(|tx| {
-        tx.unlock_time = 54_321;
         replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
     });
     assert_pid_review_row(&mutated, &payment_id);
@@ -1026,7 +1070,6 @@ fn plain8_payment_id_is_refused_by_review_direct_signer_and_capability() {
     let mut extra = Vec::from([0x02u8, 8]);
     extra.extend_from_slice(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
     let mutated = encrypted_lab_with(|tx| {
-        tx.unlock_time = 54_321;
         replace_extra_bytes(tx, &extra);
     });
     assert_plaintext_pid_refused(&mutated, "plain8");
@@ -1037,7 +1080,6 @@ fn plain32_payment_id_is_refused_by_review_direct_signer_and_capability() {
     let mut extra = Vec::from([0x02u8, 33, 0x00]);
     extra.extend_from_slice(&core::array::from_fn::<u8, 32, _>(|index| index as u8));
     let mutated = encrypted_lab_with(|tx| {
-        tx.unlock_time = 54_321;
         replace_extra_bytes(tx, &extra);
     });
     assert_plaintext_pid_refused(&mutated, "plain32");
@@ -1113,7 +1155,6 @@ fn encrypted8_payment_id_is_reviewed_signed_and_receiver_decryptable() {
             recipient.view_public_key, change.view_public_key,
             "the external recipient view key must differ from change"
         );
-        tx.unlock_time = 54_321;
         replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
     });
     let mut ws = review_span();
@@ -1182,7 +1223,6 @@ fn encrypted8_single_subaddress_without_additional_keys_is_receiver_decryptable(
         tx.splitted_dsts.clear();
         tx.splitted_dsts.push(recipient).unwrap();
         tx.splitted_dsts.push(tx.change_dts.clone()).unwrap();
-        tx.unlock_time = 54_321;
         replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
     });
 
@@ -1249,7 +1289,6 @@ fn encrypted8_zero_change_same_address_subaddress_is_receiver_decryptable() {
                 is_integrated: false,
             })
             .expect("sole zero-change subaddress recipient");
-        tx.unlock_time = 54_321;
         replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
     });
 
@@ -1337,7 +1376,6 @@ fn encrypted8_zero_change_alias_zero_standard_output_is_refused() {
                 is_integrated: false,
             })
             .expect("zero standard output aliasing zero change");
-        tx.unlock_time = 54_321;
         replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
     });
 
@@ -1426,7 +1464,6 @@ fn encrypted8_subaddress_with_additional_keys_is_refused_by_review_and_signing()
         tx.splitted_dsts.push(recipient).unwrap();
         tx.splitted_dsts.push(zero_standard_output).unwrap();
         tx.splitted_dsts.push(change).unwrap();
-        tx.unlock_time = 54_321;
         replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
     });
 
@@ -1493,7 +1530,6 @@ fn encrypted8_duplicate_key_mixed_address_kinds_is_refused_in_both_orders() {
                 tx.splitted_dsts.push(subaddress.clone()).unwrap();
             }
             tx.splitted_dsts.push(change).unwrap();
-            tx.unlock_time = 54_321;
             replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
         });
 
@@ -1572,7 +1608,6 @@ fn encrypted8_subaddress_self_payment_residual_at_change_is_refused() {
                     })
                     .unwrap();
             }
-            tx.unlock_time = 54_321;
             replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
         });
 
@@ -1653,7 +1688,6 @@ fn encrypted8_zero_amount_subaddress_output_is_refused() {
                 is_integrated: false,
             })
             .unwrap();
-        tx.unlock_time = 54_321;
         replace_extra(tx, TxExtra::new().with_encrypted_payment_id(payment_id));
     });
 

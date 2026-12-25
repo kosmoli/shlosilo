@@ -101,7 +101,6 @@ fn facts_with_dests(
     out_count: u16,
     fee: Option<u64>,
     change: u64,
-    unlock_time: u64,
 ) -> (XmrReviewFacts, Vec<u8>, Vec<String>) {
     let dest_count = dest_count.min(review_facts::XMR_REVIEW_DESTS_MAX);
     let mut facts = XmrReviewFacts {
@@ -112,7 +111,6 @@ fn facts_with_dests(
         send_total: 0,
         change,
         fee,
-        unlock_time,
         payment_id: None,
         dests: [XmrDestFact::default(); review_facts::XMR_REVIEW_DESTS_MAX],
         dests_listed: dest_count as u16,
@@ -149,6 +147,7 @@ fn unified_lab_fixture_matches_through_both_entries() {
 
     let rendered = lines(&unified);
     assert_no_details_pointers(&rendered);
+    assert!(!rendered.iter().any(|line| line.starts_with("UNLOCK ")));
     assert_eq!(unified.flags, 0);
     assert_eq!(unified.input_count, 1);
     assert_eq!(unified.output_count, 1);
@@ -305,7 +304,7 @@ fn unified_marks_subaddresses_and_preserves_address_case() {
         // This pin needs one listed destination; zero-capacity profiles use the lab folded view.
         return;
     }
-    let (mut facts, addr_text, texts) = facts_with_dests(1, 1, Some(0), 0, 0);
+    let (mut facts, addr_text, texts) = facts_with_dests(1, 1, Some(0), 0);
     facts.dests[0].is_subaddress = true;
     let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
         .expect("subaddress facts render");
@@ -322,7 +321,7 @@ fn unified_details_itemize_every_listed_destination_and_count_the_tail() {
         // This pin needs three listed destinations; zero/small-capacity profiles are covered elsewhere.
         return;
     }
-    let (facts, addr_text, texts) = facts_with_dests(3, 5, Some(10), 2_000_000, 42);
+    let (facts, addr_text, texts) = facts_with_dests(3, 5, Some(10), 2_000_000);
     let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
         .expect("multi-destination facts render");
     let rendered = lines(&view);
@@ -340,7 +339,7 @@ fn unified_details_itemize_every_listed_destination_and_count_the_tail() {
 
     let details = &rendered[details_start..];
     assert!(details.contains(&"CHANGE 0.000002 XMR"));
-    assert!(details.contains(&"UNLOCK 42"));
+    assert!(!details.iter().any(|line| line.starts_with("UNLOCK ")));
     for (index, text) in texts.iter().enumerate() {
         assert!(details.contains(&format!("TO: {text}").as_str()));
         let amount = ["0.000001", "0.000002", "0.000003"][index];
@@ -363,7 +362,7 @@ fn unified_without_fee_has_no_details_pointer() {
         // This pin needs one destination to exercise the fee-less summary.
         return;
     }
-    let (facts, addr_text, texts) = facts_with_dests(1, 1, None, 0, 0);
+    let (facts, addr_text, texts) = facts_with_dests(1, 1, None, 0);
     let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
         .expect("fee-less facts render");
     let rendered = lines(&view);
@@ -407,7 +406,8 @@ fn unified_without_destination_does_not_invent_to() {
 #[test]
 fn unified_worst_case_fits_the_profile_line_budget() {
     let max = review_facts::XMR_REVIEW_DESTS_MAX;
-    let (facts, addr_text, _) = facts_with_dests(max, (max + 1) as u16, Some(0), 1, 1);
+    let (mut facts, addr_text, _) = facts_with_dests(max, (max + 1) as u16, Some(0), 1);
+    facts.payment_id = Some(review_facts::XmrPaymentIdFact { bytes: [0; 8] });
     let view = review::build_xmr_with_style(&facts, &addr_text, ReviewStyle::Unified)
         .expect("worst-case Unified facts fit the profile");
     assert_no_details_pointers(&lines(&view));

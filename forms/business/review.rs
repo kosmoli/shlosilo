@@ -3189,9 +3189,8 @@ pub fn build_xmr_request_with_style(
 /// | 3 | `SEND <amount> XMR` — the money leaving, change excluded |
 /// | 4 | `CHANGE <amount> XMR` — absent exactly when there is no change |
 /// | 5 | `FEE <amount> XMR` — absent when it cannot be computed |
-/// | 6 | `UNLOCK <N>` — absent when the wallet set no lock |
-/// | 7 | `PID <HEX>` — absent exactly when no transaction carries a payment id |
-/// | 8.. | `TO: <address>` then `amount <n> xmr` (a subaddress adds `sub`) |
+/// | 6 | `PID <HEX>` — absent exactly when no transaction carries a payment id |
+/// | 7.. | `TO: <address>` then `amount <n> xmr` (a subaddress adds `sub`) |
 /// | … | `AND <N> MORE` when there are more destinations than the page itemizes |
 ///
 /// Amounts always carry the `xmr` unit (a bare number was the topic of the 2026-11-05 review
@@ -3210,7 +3209,7 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
 /// Both styles share the same destination walk, exact amount formatter, fold count and
 /// refusal for an over-capacity [`XmrReviewFacts::dests_listed`]. Legacy keeps the table
 /// documented on [`build_xmr`]; Unified emits `MONERO`, counts, send total, optional fee,
-/// the first destination, then change, unlock, optional payment id, every listed destination
+/// the first destination, then change, optional payment id, every listed destination
 /// and the fold count.
 #[cfg(feature = "chain-xmr")]
 pub fn build_xmr_with_style(
@@ -3244,9 +3243,6 @@ fn render_xmr_legacy(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewV
     }
     if let Some(fee) = facts.fee {
         push_xmr_amount(&mut view, "FEE", fee, "")?;
-    }
-    if facts.unlock_time != 0 {
-        view.push_fmt(format_args!("UNLOCK {}", facts.unlock_time))?;
     }
     push_xmr_payment_id(&mut view, facts)?;
     push_xmr_destination_details(&mut view, facts, addr_text)?;
@@ -3354,9 +3350,6 @@ fn render_xmr_unified(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<Review
     }
     if facts.change != 0 {
         push_xmr_amount(&mut view, "CHANGE", facts.change, "")?;
-    }
-    if facts.unlock_time != 0 {
-        view.push_fmt(format_args!("UNLOCK {}", facts.unlock_time))?;
     }
     push_xmr_payment_id(&mut view, facts)?;
     push_xmr_destination_details(&mut view, facts, addr_text)?;
@@ -4956,7 +4949,6 @@ mod case_policy_pins {
             send_total: 1_000_000,
             change: 0,
             fee: Some(0),
-            unlock_time: 0,
             payment_id: None,
             dests: [crate::chain::xmr::review_facts::XmrDestFact {
                 amount: 1_000_000,

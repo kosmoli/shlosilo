@@ -3192,6 +3192,10 @@ mod tests {
         assert_eq!((shapes[0].0, shapes[0].1), (1, 2));
         assert_eq!((shapes[1].0, shapes[1].1), (2, 2));
         assert!(shapes.iter().all(|(_, _, change)| *change > 0));
+        assert!(
+            unsigned.txes.iter().flatten().all(|tx| tx.unlock_time == 0),
+            "both real fixture transactions must use unlock_time=0"
+        );
 
         let context = SigningRequestContext {
             type_tag: UrTypeTag::XmrTxUnsigned,
@@ -3300,8 +3304,12 @@ mod tests {
                 "tx{index} fee must match construction data"
             );
             assert_eq!(
-                tx.construction_data.unlock_time, prefix.unlock_time,
-                "tx{index} construction unlock_time must match signed wire"
+                tx.construction_data.unlock_time, 0,
+                "tx{index} signed construction must use unlock_time=0"
+            );
+            assert_eq!(
+                prefix.unlock_time, 0,
+                "tx{index} raw signed prefix must use unlock_time=0"
             );
             let mut wire_position = 0usize;
             Transaction::skip_transaction_wire(tx.tx_bytes, &mut wire_position)
@@ -3316,8 +3324,6 @@ mod tests {
                 "tx{index} must contain real BP+/CLSAG signature bytes"
             );
         }
-        assert_eq!(signed_txes[0].construction_data.unlock_time, 0);
-        assert_eq!(signed_txes[1].construction_data.unlock_time, 3835688);
         assert_ne!(
             signed_txes[0].fee, signed_txes[1].fee,
             "the two real fixture transactions must retain distinct fees"
