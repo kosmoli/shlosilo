@@ -14,7 +14,7 @@
     "shlosilo_create_account_ffi"
   ],
   "entries_missing": [],
-  "functions": 2623,
+  "functions": 2661,
   "allocator_symbols": [],
   "alloc_sites_linked": 0,
   "alloc_sites_reachable": 0,

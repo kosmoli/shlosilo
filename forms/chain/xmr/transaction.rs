@@ -697,6 +697,14 @@ pub struct Transaction {
 }
 
 #[cfg(any(feature = "alloc-fallback", test))]
+struct TransactionPrefixFacts<'a> {
+    n_in: usize,
+    n_out: usize,
+    ring_lens: [usize; PREFIX_INPUTS_MAX],
+    extra: &'a [u8],
+}
+
+#[cfg(any(feature = "alloc-fallback", test))]
 impl Transaction {
     pub fn new(prefix: TransactionPrefix) -> Self {
         Self {
@@ -731,7 +739,10 @@ impl Transaction {
     /// rct_type and its type-6 (BulletproofPlus) body. Returns Err on any shape
     /// outside what our signer emits (v2 + txin_to_key + txout_to_key + type 6).
     #[cfg(any(feature = "alloc-fallback", test))]
-    pub(crate) fn skip_transaction_wire(data: &[u8], off: &mut usize) -> Result<()> {
+    fn skip_transaction_prefix<'a>(
+        data: &'a [u8],
+        off: &mut usize,
+    ) -> Result<TransactionPrefixFacts<'a>> {
         use crate::chain::xmr::unsigned_txset::{read_count, read_u8, read_u8_32, read_varint};
         let err = || ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat);
         let version = read_varint(data, off)?;
@@ -784,7 +795,50 @@ impl Transaction {
         if *off + n_extra > data.len() {
             return Err(err());
         }
+        let extra = &data[*off..*off + n_extra];
         *off += n_extra;
+        Ok(TransactionPrefixFacts {
+            n_in,
+            n_out,
+            ring_lens,
+            extra,
+        })
+    }
+
+    /// Acceptance probe: count outputs in the signer's v2 Monero wire prefix.
+    /// This shares the production prefix walk used by the signed-container parser
+    /// and rejects truncated or unsupported shapes without allocating.
+    /// Test/acceptance-only; not a product parsing entry.
+    #[doc(hidden)]
+    #[cfg(any(feature = "alloc-fallback", test))]
+    pub fn transaction_output_count(data: &[u8]) -> Result<usize> {
+        let mut off = 0usize;
+        Ok(Transaction::skip_transaction_prefix(data, &mut off)?.n_out)
+    }
+
+    /// Acceptance probe: return the parsed tx extra from the signer's v2 wire.
+    /// Test/acceptance-only; not a product parsing entry.
+    #[doc(hidden)]
+    #[cfg(any(feature = "alloc-fallback", test))]
+    pub fn transaction_extra(data: &[u8]) -> Result<TxExtra> {
+        let mut off = 0usize;
+        let facts = Transaction::skip_transaction_prefix(data, &mut off)?;
+        let mut extra_pos = 0usize;
+        let extra = TxExtra::deserialize(facts.extra, &mut extra_pos)?;
+        if extra_pos != facts.extra.len() {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
+        Ok(extra)
+    }
+
+    #[cfg(any(feature = "alloc-fallback", test))]
+    pub(crate) fn skip_transaction_wire(data: &[u8], off: &mut usize) -> Result<()> {
+        use crate::chain::xmr::unsigned_txset::{read_count, read_u8, read_u8_32, read_varint};
+        let err = || ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat);
+        let facts = Transaction::skip_transaction_prefix(data, off)?;
+        let n_in = facts.n_in;
+        let n_out = facts.n_out;
+        let ring_lens = facts.ring_lens;
         // rct: type 6 = BulletproofPlus aggregated
         if read_u8(data, off)? != 6 {
             return Err(err());
@@ -900,6 +954,31 @@ mod wire_hardening_tests {
         );
     }
     use super::*;
+
+    #[cfg(feature = "alloc-fallback")]
+    #[test]
+    fn transaction_output_count_matches_wallet2_signed_fixture() {
+        const DEV_VIEW_SK: [u8; 32] = [
+            0xdd, 0x87, 0x2c, 0xe8, 0x67, 0x39, 0xd7, 0x8d, 0xf0, 0x71, 0xd7, 0xf9, 0xef, 0x72,
+            0x91, 0x3b, 0xd5, 0xf3, 0xc2, 0xdb, 0x02, 0xcb, 0x55, 0x5c, 0x24, 0x4b, 0x07, 0x6e,
+            0xfa, 0x5a, 0x9a, 0x0f,
+        ];
+        let enc = include_bytes!("../../../tests/fixtures/signed_txset_1in_fresh.bin");
+        let plain = crate::chain::xmr::signed_txset::decrypt_signed_txset(enc, &DEV_VIEW_SK)
+            .expect("decrypt wallet2 signed fixture");
+        assert_eq!(&plain[..3], &[0, 1, 1], "signed txset/ptx framing");
+        assert_eq!(
+            Transaction::transaction_output_count(&plain[3..]).expect("count wallet2 outputs"),
+            2,
+            "wallet2 signed fixture has two outputs"
+        );
+        let extra = Transaction::transaction_extra(&plain[3..]).expect("parse wallet2 extra");
+        assert!(extra.tx_pub_key.is_some(), "wallet2 tx public key");
+        assert!(
+            extra.encrypted_payment_id.is_some(),
+            "wallet2 encrypted PID dummy"
+        );
+    }
 
     /// Fuzz smoke regression (2026-09-25): output-entry field reads were
     /// unguarded — a truncated wire must Err at each cut, never panic.

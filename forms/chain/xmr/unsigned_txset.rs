@@ -335,6 +335,16 @@ pub fn same_address(a: &TxDestinationEntry, b: &TxDestinationEntry) -> bool {
     a.spend_public_key == b.spend_public_key && a.view_public_key == b.view_public_key
 }
 
+/// wallet2 excludes destinations matching the change address from recipient
+/// classification even when their amount is zero (the privacy dummy). Positive
+/// aliases with zero change remain ordinary outputs for review/ownership.
+pub(crate) fn is_change_destination(
+    tx: &TxConstructionData<'_>,
+    dest: &TxDestinationEntry,
+) -> bool {
+    same_address(dest, &tx.change_dts) && (tx.change_dts.amount > 0 || dest.amount == 0)
+}
+
 /// The authoritative outputs are `splitted_dsts`: those are the entries the
 /// signer turns into transaction outputs. `dests` is pre-splitting wallet
 /// metadata and is deliberately not consulted here.
@@ -699,12 +709,12 @@ fn validate_tx_semantics_inner(
                 }
             }
             if let Some(subaddress_recipient) = subaddress_recipient {
-                // A zero change entry is wallet2's no-change default, not an
-                // address classification. Aliases remain ordinary outputs and
-                // must still satisfy the same-subaddress rule below.
+                // Only the zero-amount entry at the change address is wallet2's
+                // privacy dummy. Other zero-amount destinations are real outputs
+                // and must still satisfy the same-subaddress/PID rule.
                 let mut change_remaining = tx.change_dts.amount;
                 for dest in tx.splitted_dsts.iter() {
-                    if tx.change_dts.amount > 0 && same_address(dest, &tx.change_dts) {
+                    if is_change_destination(tx, dest) {
                         let taken = dest.amount.min(change_remaining);
                         change_remaining -= taken;
                         if dest.amount > taken {
@@ -728,14 +738,16 @@ fn validate_tx_semantics_inner(
 /// positive-residual recipient is a subaddress, every non-change output must
 /// be that same subaddress; change outputs may coexist. Same-address outputs
 /// consume the claimed non-zero change in wire order, and any positive residual
-/// at the change address is refused. A zero change entry is no change: aliases
-/// remain ordinary outputs and must still satisfy the same-subaddress rule.
-/// Zero-amount subaddress outputs are also refused before recipient grouping
+/// at the change address is refused. A zero change entry is no change: positive
+/// aliases remain ordinary outputs and must still satisfy the same-subaddress
+/// rule. A zero-amount destination at the change address is wallet2's standard
+/// privacy dummy: it stays a real output but is excluded from PID recipient
+/// shaping. Zero-amount subaddress outputs are refused before recipient grouping
 /// because the planner classifies them while the review recipient walk drops
 /// them. This preserves the receiver-decryptable single-subaddress shape while
-/// refusing zero standard outputs, other subaddresses, mixed-kind duplicate
-/// keys and hidden self-payment residuals. Programmatic callers may omit
-/// recipient display text; the review face derives it from the output keys.
+/// refusing other zero outputs, other subaddresses, mixed-kind duplicate keys
+/// and hidden self-payment residuals. Programmatic callers may omit recipient
+/// display text; the review face derives it from the output keys.
 pub fn validate_tx_semantics(tx: &TxConstructionData<'_>) -> Result<()> {
     validate_tx_semantics_inner(tx, None)
 }
@@ -1953,6 +1965,31 @@ mod tests {
         );
         assert_eq!(
             requested_payment_id(&three_outputs).unwrap(),
+            Some(TxPaymentId::Encrypted8([0; 8]))
+        );
+
+        let mut two_with_zero_storage = TestStorage::new();
+        two_with_zero_storage.set_extra(&zero_dummy);
+        let two_with_zero = two_with_zero_storage.tx(
+            Some(source(100)),
+            &[standard_dest(60, 5, 6), standard_dest(0, 7, 8)],
+            standard_dest(40, 3, 4),
+        );
+        assert_eq!(requested_payment_id(&two_with_zero).unwrap(), None);
+
+        let mut three_with_zero_storage = TestStorage::new();
+        three_with_zero_storage.set_extra(&zero_dummy);
+        let three_with_zero = three_with_zero_storage.tx(
+            Some(source(100)),
+            &[
+                standard_dest(30, 5, 6),
+                standard_dest(30, 5, 6),
+                standard_dest(0, 7, 8),
+            ],
+            standard_dest(40, 3, 4),
+        );
+        assert_eq!(
+            requested_payment_id(&three_with_zero).unwrap(),
             Some(TxPaymentId::Encrypted8([0; 8]))
         );
     }

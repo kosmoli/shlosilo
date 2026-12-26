@@ -163,13 +163,34 @@
 - **来源**: 2026-12-05 真实 Cake Wallet 主网 TEST2 扫码录像 `IMG_0295.MP4` 重组出的
   `ur:xmr-txunsigned` 容器；原件与取证脚本在
   `~/works/shlosilo-acceptance/xmr-review-semantic-gate/unsigned-phone-img0295/`
-- **网络**: Monero mainnet（1 输入 / 1 收款输出；收款方为 TEST2 主网子地址）
+- **网络**: Monero mainnet（1 输入 / 1 funded 收款输出 + 1 个零金额 privacy dummy；链上 2 vouts）
 - **大小**: 1,772 bytes
 - **SHA-256**: `5b35bf6aa6dae4510df69b772dd61e5df26a505617e4ebe2bb4eeb8a69ef4eba`
 - **用途**: `tests/xmr_review_real_cake.rs` —— 真实钱包输入的回归钉子。Cake 的
   `tx_destination_entry.original` 为空，wallet2 按输出公钥 + 主网子地址前缀 `0x2a`
   派生规范地址；审阅门必须复现同一语义，不得拒签或显示 `ADDRESS UNAVAILABLE`。
+- **零金额 dummy**: `splitted_dsts` 含 `amount=0` 且匹配零 change 地址的 wallet2 privacy
+  dummy。review 只显示 funded recipient group（`OUT 1`），签名器必须保留真 vout，按 change
+  地址排除 additional-key 计数，并使用实际 output index 派生。`tests/xmr_zero_dummy_output.rs`
+  同时钉住真实 wallet2 signed 形状、direct signer、capability cold-map 与真实 PID 解密。
+  `Wallet2Owned` 只收钱包自有输出：真实 Cake 的随机外地 dummy 应排除；测试另用 wallet-owned
+  零 dummy 验证 `change_owned` 不会被零金额门丢弃，并复算真实 receiver KI。planner 去重历史
+  必须排除 change destination；`same_key_zero_dummy_first/last_pid_is_receiver_decryptable`
+  钉住同 key pair 的 mixed-kind duplicate 不会把 `TxPub` 错退为 `rG`。
 - **隐私**: 加密于公开测试钱包 TEST2 的 view key；seed 已内嵌测试文件，无真实资金。
+
+## xmr_cake_mainnet_zero_dummy_wallet2_signed.bin
+
+- **来源**: monero-wallet-cli v0.18.5.1 对 `xmr_cake_mainnet_empty_original.bin` 执行
+  `sign_transfer` 的真实输出；CLI 明确报告 `1 dummy output(s), no change, dummy encrypted
+  payment ID`。证据：`~/works/shlosilo-acceptance/xmr-edge-cases-20261226/reports/wallet2-sign-cli/`。
+- **网络**: Monero mainnet
+- **大小**: 8,043 bytes
+- **SHA-256**: `0d69b45ec5a83344679492409e18a6170cb69a5cffde74fd37e45077962b2888`
+- **用途**: `tests/xmr_zero_dummy_output.rs` 的独立 wallet2 oracle。wallet2 在签名前
+  `std::shuffle` destinations，因此只断言“1 recipient + 1 dummy、无 additional keys、有 dummy
+  PID、两者可按各自 ECDH 复算”，不把随机输出顺序当索引契约。
+- **隐私**: 加密于公开测试钱包 TEST2 的 view key；无真实资金，未广播。
 
 ## test2_outputs_all.bin
 

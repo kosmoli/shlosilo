@@ -202,8 +202,8 @@ use crate::chain::xmr::transaction::{
     bytes_to_monerod_scalar, monerod_scalar_to_bytes, TransactionPrefix, TxExtra, TxInput, TxOutput,
 };
 use crate::chain::xmr::unsigned_txset::{
-    requested_payment_id, same_address, validate_tx_semantics, TxConstructionData,
-    TxDestinationEntry, TxPaymentId, XMR_OUTPUTS_MAX,
+    is_change_destination, requested_payment_id, same_address, validate_tx_semantics,
+    TxConstructionData, TxDestinationEntry, TxPaymentId, XMR_OUTPUTS_MAX,
 };
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 #[cfg(feature = "tx-phase-timing-ffi")]
@@ -657,9 +657,7 @@ pub(crate) fn plan_output_derivations(
     r_bytes: &zeroize::Zeroizing<[u8; 32]>,
 ) -> Result<OutputDerivationPlan> {
     let r = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(**r_bytes);
-    let is_change_dest = |d: &TxDestinationEntry| {
-        tx_data.change_dts.amount > 0 && same_address(d, &tx_data.change_dts)
-    };
+    let is_change_dest = |d: &TxDestinationEntry| is_change_destination(tx_data, d);
     let mut num_std = 0usize;
     let mut num_sub = 0usize;
     let mut single_dest_sub: Option<[u8; 32]> = None;
@@ -667,11 +665,14 @@ pub(crate) fn plan_output_derivations(
         if is_change_dest(destination) {
             continue;
         }
+        // Change destinations are not recipients and must not enter the
+        // duplicate-address history. Otherwise a zero change dummy sharing the
+        // recipient's key pair can suppress that recipient and force TxPub=rG.
         if tx_data
             .splitted_dsts
             .iter()
             .take(index)
-            .any(|previous| same_address(previous, destination))
+            .any(|previous| !is_change_dest(previous) && same_address(previous, destination))
         {
             continue;
         }
@@ -775,9 +776,7 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     let need_additional_txkeys = output_plan.need_additional_txkeys;
     let change_eight_ra = &output_plan.change_eight_ra;
     let tx_pub = output_plan.tx_pub;
-    let is_change_dest = |d: &TxDestinationEntry| {
-        tx_data.change_dts.amount > 0 && same_address(d, &tx_data.change_dts)
-    };
+    let is_change_dest = |d: &TxDestinationEntry| is_change_destination(tx_data, d);
 
     #[cfg(feature = "tx-phase-timing-ffi")]
     let mut px2 = PhaseProbe::start(2);

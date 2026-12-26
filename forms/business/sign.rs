@@ -1707,6 +1707,7 @@ fn sign_xmr_with_ws<'a>(
 ) -> Result<usize> {
     use crate::chain::xmr::signed_txset::{PendingTx, SignedTxSet, TxKeyImageEntry};
     use crate::chain::xmr::signing_rng::{purpose_rng, RngPurpose};
+    use crate::chain::xmr::unsigned_txset::is_change_destination;
 
     // 1. seed → Monero keypair (v2 §2.7: MoneroPath is not BIP-32; account 0 = main wallet)
     let path = crate::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
@@ -2024,7 +2025,11 @@ fn sign_xmr_with_ws<'a>(
                 ))
             }
         };
-        let change_owned = if tx_data.change_dts.amount > 0 {
+        let has_zero_change_dummy = tx_data
+            .splitted_dsts
+            .iter()
+            .any(|dest| dest.amount == 0 && is_change_destination(&tx_data, dest));
+        let change_owned = if tx_data.change_dts.amount > 0 || has_zero_change_dummy {
             match tail.tx_key_images {
                 crate::canonical::TxKeyImagesView::Wallet2Owned => destination_ownership_index(
                     ki_records,
@@ -2163,10 +2168,12 @@ fn sign_xmr_with_ws<'a>(
         // record every output BACK TO THIS WALLET — change and self-pay
         // INCLUDED, external recipients EXCLUDED. Ownership = the
         // m_subaddresses map test on subaddress spend pubs (derived identity;
-        // the amount is never consulted) — I12, WP1 interface freeze. The old
-        // (amount, spend_pub) skip was the inverted filter pinned by
-        // tests/tx_key_images_wallet2_view.rs (landed red 2026-10-31, GREEN
-        // since this WP2 first-batch fix).
+        // the ownership proof itself does not depend on amount) — I12, WP1
+        // interface freeze. A zero-amount destination matching the change
+        // address is wallet2's privacy dummy: it remains a real output but uses
+        // change ECDH, matching the wire signer. The old (amount, spend_pub)
+        // skip was the inverted filter pinned by tests/tx_key_images_wallet2_view.rs
+        // (landed red 2026-10-31, GREEN since this WP2 first-batch fix).
         let signed_prefix = {
             let mut pos = 0usize;
             Some(
@@ -2187,8 +2194,7 @@ fn sign_xmr_with_ws<'a>(
             &tx_data, &view_sec, &r_bytes,
         )?);
         for (i, dest) in tx_data.splitted_dsts.iter().enumerate() {
-            let is_change = tx_data.change_dts.amount > 0
-                && crate::chain::xmr::unsigned_txset::same_address(dest, &tx_data.change_dts);
+            let is_change = is_change_destination(&tx_data, dest);
             // Cake = wallet-owned only (I12); keystone = every new output.
             // Keep the ownership proof inside the only arm that needs it;
             // AllPlusRetained must not pay for an ownership decision it ignores.

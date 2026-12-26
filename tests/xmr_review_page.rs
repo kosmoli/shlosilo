@@ -1318,7 +1318,7 @@ fn encrypted8_zero_change_same_address_subaddress_is_receiver_decryptable() {
 }
 
 #[test]
-fn encrypted8_zero_change_alias_zero_standard_output_is_refused() {
+fn encrypted8_zero_change_alias_zero_standard_dummy_is_receiver_decryptable() {
     const SUBADDRESS_SPEND_SEED: u8 = 0xe1;
     const SUBADDRESS_VIEW_SEED: u8 = 0xe2;
     const ZERO_STANDARD_SPEND_SEED: u8 = 0xe3;
@@ -1380,11 +1380,8 @@ fn encrypted8_zero_change_alias_zero_standard_output_is_refused() {
     });
 
     let mut ws = review_span();
-    let review_error =
-        review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
-            .err()
-            .expect("review must refuse a zero standard output aliasing zero change");
-    assert_eq!(review_error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
+        .expect("review must skip the zero standard dummy aliasing zero change");
 
     let seed = lab_seed();
     let options = capability_sign::SignOptions {
@@ -1392,8 +1389,7 @@ fn encrypted8_zero_change_alias_zero_standard_output_is_refused() {
         ..capability_sign::SignOptions::for_tag(UrTypeTag::XmrTxUnsigned)
     };
     let mut output = vec![0xa5; shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN];
-    let before = output.clone();
-    let sign_error = capability_sign::sign_with_options(
+    let written = capability_sign::sign_with_options(
         SignInput::Seed { seed: &seed },
         UrTypeTag::XmrTxUnsigned,
         &mutated,
@@ -1401,11 +1397,20 @@ fn encrypted8_zero_change_alias_zero_standard_output_is_refused() {
         options,
         &mut output,
     )
-    .expect_err("signing must refuse a zero standard output aliasing zero change");
-    assert_eq!(sign_error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    .expect("signing must skip the zero standard dummy aliasing zero change");
+    let prefix = signed_prefix(&output[..written]);
+    assert_eq!(prefix.outputs_len, 2, "recipient plus zero change dummy");
+    assert!(prefix.extra.additional_pub_keys.is_empty());
+    let encrypted = prefix
+        .extra
+        .encrypted_payment_id
+        .expect("signed encrypted payment id");
+    let tx_pub = prefix.extra.tx_pub_key.expect("signed tx public key");
+    let xor = receiver_payment_id_xor(tx_pub, &subaddress_view_sk);
+    let decrypted: [u8; 8] = core::array::from_fn(|index| encrypted[index] ^ xor[index]);
     assert_eq!(
-        output, before,
-        "zero-change alias refusal must not emit a partial artifact"
+        decrypted, payment_id,
+        "subaddress receiver must decrypt the PID"
     );
 }
 
