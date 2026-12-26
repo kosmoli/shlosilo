@@ -108,7 +108,10 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use shlosilo_flux_shell::flow::ReviewLayout;
 use shlosilo_flux_shell::qr_controls::AdjustMode;
-use shlosilo_flux_shell::{Action, Carrier, OutPiece, Page, Request, ShellError};
+use shlosilo_flux_shell::{
+    Action, Carrier, OutPiece, Page, Request, ShellError, CALLDATA_CONFIRM_LABEL,
+    CALLDATA_CONFIRM_TITLE,
+};
 use zeroize::Zeroizing;
 
 use crate::camera::{Camera, SensorControls};
@@ -594,9 +597,19 @@ fn contextual_status(
 /// Apply the carrier's contextual footer without changing any other composed row.
 ///
 /// Multi-page review keeps the full action in FOOT1 and moves the page indicator to
-/// FOOT2 beside the home hint. Single-page, non-review and explicit-status pages keep
-/// their existing footer shape.
+/// FOOT2 beside the home hint. The dedicated calldata confirmation page is the
+/// single-page exception: it shows the confirm gesture and keeps the home/page
+/// indicator. Non-review and explicit-status pages keep their existing footer shape.
 fn apply_contextual_footer(composed: &mut Composed<'_>, page: &Page<'_>, product_review: bool) {
+    if product_review
+        && page.status.is_none()
+        && page.title == Some(CALLDATA_CONFIRM_TITLE)
+        && page.lines.first().copied() == Some(CALLDATA_CONFIRM_LABEL)
+    {
+        composed.footer[0] = "BOTH SIGN".to_owned();
+        composed.footer[1] = layout::footer_text_with_status("HOLD K1 HOME", page.page, page.pages);
+        return;
+    }
     if let Some(status) = contextual_status(product_review, page.page, page.pages, page.status) {
         composed.footer[0] = status.to_owned();
         if product_review && page.status.is_none() && page.pages > 1 {
@@ -6375,6 +6388,40 @@ mod tests {
             );
             assert_eq!(composed.footer[1].chars().count(), layout::BODY_COLS);
         }
+    }
+
+    #[test]
+    fn calldata_confirmation_footer_shows_confirm_and_home_with_page_indicator() {
+        use shlosilo_flux_shell::{CALLDATA_CONFIRM_LABEL, CALLDATA_CONFIRM_TITLE};
+
+        let digest =
+            "CALLDATA KECCAK256 ee8733d8516271d7bf174ba28d71ac84174472979cb7731a1e900d76397af602";
+        let page_value = Page {
+            title: Some(CALLDATA_CONFIRM_TITLE),
+            lines: &[CALLDATA_CONFIRM_LABEL, digest],
+            page: 1,
+            pages: 1,
+            status: None,
+        };
+        let mut composed = layout::compose(&page_value);
+        apply_contextual_footer(&mut composed, &page_value, false);
+        assert_eq!(composed.footer[0], "                  1/1");
+        assert_eq!(composed.footer[1], "HOLD K1 HOME");
+
+        let mut composed = layout::compose(&page_value);
+        apply_contextual_footer(&mut composed, &page_value, true);
+        assert_eq!(composed.footer[0], "BOTH SIGN");
+        assert_eq!(composed.footer[1], "HOLD K1 HOME      1/1");
+        assert_eq!(composed.footer[1].chars().count(), layout::BODY_COLS);
+
+        let explicit = Page {
+            status: Some("shell status"),
+            ..page_value
+        };
+        let mut composed = layout::compose(&explicit);
+        apply_contextual_footer(&mut composed, &explicit, true);
+        assert_eq!(composed.footer[0], "shell status");
+        assert_eq!(composed.footer[1], "HOLD K1 HOME");
     }
 
     #[test]

@@ -325,7 +325,9 @@ One block per page, in draw order. `PAGE n/m (rows=6)` carries the page number a
 required Unified profile selector; the physical Unified body budget is ten wrapped rows.
 `000|` is the repeated 2x chain title, followed by the body rows. `FOOT1|` keeps the full
 contextual action. `FOOT2|` combines `HOLD K1 HOME` with the right-aligned `n/m`, padded
-to 21 columns. Single-page and non-review footers keep their existing shape.
+to 21 columns. Single-page and non-review footers keep their existing shape, except the
+dedicated `CONFIRM CALLDATA` product/dump page: its `FOOT1` is `BOTH SIGN` and `FOOT2` keeps
+`HOLD K1 HOME` plus `1/1`.
 
 The example below is the real stdout of the host binary for
 `tests/fixtures/sparrow_frames.txt`, generated with:
@@ -368,7 +370,8 @@ FOOT2|HOLD K1 HOME      2/2
 Those rows are what the panel paints: both go through `layout::compose`, so a dump cannot
 drift from the glass. The `PAGE n/m` header remains the page identity; on multi-page review
 the footer repeats `n/m` beside the home hint so the continuation cue is visible on the
-physical footer row.
+physical footer row. The dedicated calldata confirmation page uses the same two-row footer
+shape even though it is single-page.
 
 ### The wrapping rule
 
