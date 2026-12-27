@@ -620,8 +620,10 @@ fn undersized_output_fails_classification_before_entropy_or_signing() {
 
 #[test]
 fn signing_failure_after_entropy_finishes_without_emit_and_retry_reads_again() {
+    let stale_root = [0x55; 32];
+    let fresh_root = [0x66; 32];
     let wrong_seed = [0u8; 64];
-    let mut failed = LifecycleCarrier::request("crypto-psbt", BTC_TAPROOT, [Some([0x55; 32])]);
+    let mut failed = LifecycleCarrier::request("crypto-psbt", BTC_TAPROOT, [Some(stale_root)]);
     let mut failed_ws = Workspaces::owned();
     let mut ki_count = 0;
     assert_eq!(
@@ -646,7 +648,7 @@ fn signing_failure_after_entropy_finishes_without_emit_and_retry_reads_again() {
     assert!(failed.emitted.is_empty());
 
     let seed = keystone_seed();
-    let mut retry = LifecycleCarrier::request("crypto-psbt", BTC_TAPROOT, [Some([0x66; 32])]);
+    let mut retry = LifecycleCarrier::request("crypto-psbt", BTC_TAPROOT, [Some(fresh_root)]);
     let mut retry_ws = Workspaces::owned();
     assert_eq!(
         run_once_single(
@@ -658,7 +660,55 @@ fn signing_failure_after_entropy_finishes_without_emit_and_retry_reads_again() {
         Ok(SingleOutcome::Signed)
     );
     assert_eq!(retry.fill_calls, 1);
-    assert_eq!(retry.entropy_reads, vec![[0x66; 32]]);
+    assert_eq!(retry.entropy_reads, vec![fresh_root]);
     assert_eq!(count(&retry.events, "sign_finished"), 1);
     assert_eq!(count(&retry.events, "emit"), 1);
+
+    let mut fresh_control =
+        LifecycleCarrier::request("crypto-psbt", BTC_TAPROOT, [Some(fresh_root)]);
+    let mut fresh_control_ws = Workspaces::owned();
+    assert_eq!(
+        run_once_single(
+            &mut fresh_control,
+            &config(ShellKeys::Seed(&seed), Network::BitcoinTestnet, SESSION_A),
+            &mut fresh_control_ws.borrow(),
+            &mut ki_count,
+        ),
+        Ok(SingleOutcome::Signed)
+    );
+    assert_eq!(fresh_control.fill_calls, 1);
+    assert_eq!(fresh_control.entropy_reads, vec![fresh_root]);
+    assert_eq!(count(&fresh_control.events, "emit"), 1);
+
+    let mut stale_control =
+        LifecycleCarrier::request("crypto-psbt", BTC_TAPROOT, [Some(stale_root)]);
+    let mut stale_control_ws = Workspaces::owned();
+    assert_eq!(
+        run_once_single(
+            &mut stale_control,
+            &config(ShellKeys::Seed(&seed), Network::BitcoinTestnet, SESSION_A),
+            &mut stale_control_ws.borrow(),
+            &mut ki_count,
+        ),
+        Ok(SingleOutcome::Signed)
+    );
+    assert_eq!(stale_control.fill_calls, 1);
+    assert_eq!(stale_control.entropy_reads, vec![stale_root]);
+    assert_eq!(count(&stale_control.events, "emit"), 1);
+
+    let retry_artifact = &retry.emitted[0].1;
+    let fresh_artifact = &fresh_control.emitted[0].1;
+    let stale_artifact = &stale_control.emitted[0].1;
+    assert_ne!(
+        fresh_artifact, stale_artifact,
+        "the two roots must produce distinguishable control artifacts"
+    );
+    assert_eq!(
+        retry_artifact, fresh_artifact,
+        "retry must consume fresh root B, not reuse stale root A"
+    );
+    assert_ne!(
+        retry_artifact, stale_artifact,
+        "retry must not reproduce the stale-root-A artifact"
+    );
 }

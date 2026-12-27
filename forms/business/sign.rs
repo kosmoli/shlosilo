@@ -3140,6 +3140,31 @@ mod tests {
         assert!(matches!(input, SignInput::Session(_)));
     }
 
+    #[cfg(feature = "chain-xmr")]
+    #[test]
+    fn xmr_signer_passes_enumerated_tx_ordinal_to_context_v2() {
+        // A runtime two-identical-tx proof needs valid retention plus full BP+
+        // machinery, while the helper test only proves that the helper hashes an
+        // ordinal. Pin the owning production lines so replacing `tx_ordinal`
+        // with constant zero cannot hide behind the existing multi-tx fixture.
+        let source = include_str!("sign.rs");
+        let loop_line = source
+            .lines()
+            .find(|line| {
+                line.trim_start().starts_with(
+                    "for (tx_ordinal, slot) in unsigned_tx.txes.iter_mut().enumerate()",
+                )
+            })
+            .expect("production transaction loop enumerates tx_ordinal");
+        let call_line = source
+            .lines()
+            .find(|line| line.contains("tx_context_v2(request_digest, tx_ordinal, &tx_data)"))
+            .expect("production context call consumes the enumerated ordinal");
+        assert!(call_line
+            .trim_start()
+            .starts_with("crate::chain::xmr::signed_txset::tx_context_v2"));
+    }
+
     #[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
     #[test]
     fn xmr_multi_tx_reuses_workspace_scratch() {
