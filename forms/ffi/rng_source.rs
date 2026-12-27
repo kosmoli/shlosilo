@@ -2544,7 +2544,7 @@ mod tests {
         let (storage, attempt) = direct_attempt_handle(request, seed, stored_session_id);
         let payload_ptr = direct_attempt_payload_mut(attempt);
         let mut payload = unsafe { ptr::read(payload_ptr) };
-        let handle = unsafe { ptr::read(attempt.cast::<ShlosiloHandle>()) };
+        let handle = payload.handle;
         let tag_offset = HandleWorkspace::<AttemptPayload<'_>>::layout().total;
         let type_tag = unsafe {
             core::slice::from_raw_parts(
@@ -2604,6 +2604,22 @@ mod tests {
                 .add(HandleWorkspace::<AttemptPayload<'_>>::layout().payload_offset)
                 .cast::<AttemptPayload<'_>>()
         }
+    }
+
+    #[cfg(feature = "chain-btc")]
+    #[test]
+    fn randomized_attempt_helper_preserves_workspace_handle() {
+        let request = include_bytes!("../../tests/fixtures/keystone_p2tr_keypath_288b.psbt");
+        let seed = [0u8; 64];
+        let (_storage, attempt) = direct_attempt_handle_randomized(
+            request,
+            &seed,
+            SessionIdentity([0x44; 32]),
+            [0x42; 32],
+        );
+        assert!(!attempt.is_null());
+        let handle = unsafe { ptr::read(attempt.cast::<ShlosiloHandle>()) };
+        assert_eq!(handle.generation(), 1);
     }
 
     #[cfg(feature = "chain-btc")]
