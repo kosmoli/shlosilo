@@ -24,6 +24,10 @@
 //! - **Signature check**: `k256::schnorr::verify_prehash` against the x-only
 //!   witness program taken straight from the fixture's WITNESS_UTXO — neither
 //!   our taproot module nor our Schnorr verifier is in that path.
+//! - **Aux policy**: rust-bitcoin's checked-in signature is the zero-aux
+//!   reference and remains the external sighash oracle. Production now derives
+//!   Appendix C.7 aux v2 from request entropy + RequestDigest + input ordinal +
+//!   BIP-341 sighash, so its byte golden is pinned separately.
 //!
 //! ## Fixture facts (asserted to be present in the bytes, so they cannot drift)
 //!
@@ -52,8 +56,11 @@ mod capability_sign;
 /// BIP-39 seed of the keystone test suite (the fixture's own seed).
 const SEED_HEX: &str = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
 
-/// rust-bitcoin's own signature for this PSBT (SIGHASH_DEFAULT, 64 bytes).
+/// rust-bitcoin's own zero-aux signature for this PSBT (SIGHASH_DEFAULT, 64 bytes).
 const KEYSTONE_SIG_HEX: &str = "92864dc9e56b6260ecbd54ec16b94bb597a2e6be7cca0de89d75e17921e0e1528cba32dd04217175c237e1835b5db1c8b384401718514f9443dce933c6ba9c87";
+
+/// Current device-path signature with Appendix C.7 Taproot aux v2.
+const DEVICE_SIG_V2_HEX: &str = "84a057a8c673960a3eb514948bedb1eabe302a5e72bdfad534485db413715042c4b84017bfeb8ba702f765a19255fd99b7c12628b3a7bb2e3b388ad9f9d8c4fa";
 
 const UNSIGNED: &[u8] = include_bytes!("fixtures/keystone_p2tr_keypath_288b.psbt");
 const REFERENCE_SIGNED: &[u8] = include_bytes!("fixtures/keystone_p2tr_keypath_signed_golden.psbt");
@@ -320,14 +327,14 @@ fn device_path_signs_p2tr_keypath() {
         bip340_verify(&spent_output_key(), &sighash, &sig),
         "the device's signature must verify against the spent output key"
     );
-    // Deterministic case: the explicit zero root makes the BIP-340 aux all zeros,
-    // and rust-bitcoin signs the same way — so our signature must be BYTE-IDENTICAL
-    // to the reference implementation's. (A stronger pin than "verifies": it
-    // means sighash, tweak, parity and nonce derivation all agree.)
+    // Production uses Appendix C.7 aux v2, so the signature is intentionally
+    // different from rust-bitcoin's zero-aux reference. Pin the current
+    // request/input/sighash-bound bytes while keeping the external reference
+    // as an independent sighash/verification oracle above.
     assert_eq!(
         sig,
-        hex_decode(KEYSTONE_SIG_HEX),
-        "zero-aux Schnorr signing must reproduce rust-bitcoin's signature byte for byte"
+        hex_decode(DEVICE_SIG_V2_HEX),
+        "Taproot aux-v2 signing must reproduce the current device golden byte for byte"
     );
 }
 
@@ -522,9 +529,11 @@ fn refusal_leaves_the_output_buffer_untouched() {
 /// x-only key is the real binding, a relabelled path must still sign.
 ///
 /// Here the fixture's `m/86'/1'/0'/0/2` is rewritten to `m/44'/1'/0'/0/2`, i.e. the
-/// key that owns the input is no longer derivable from the declared path. The sighash
-/// does not depend on the record, so the signature must be BYTE-IDENTICAL to
-/// rust-bitcoin's: a path-keyed ownership check fails this, a pubkey-keyed one passes.
+/// key that owns the input is no longer derivable from the declared path. The
+/// signature must still verify against the same output key and BIP-341 sighash:
+/// a path-keyed ownership check fails this, a pubkey-keyed one passes. Aux v2
+/// commits to the full RequestDigest, so changing the derivation record
+/// intentionally changes the signature bytes even though key/sighash are equal.
 #[test]
 fn relabelled_purpose_still_signs_the_same_key() {
     let mut relabelled = UNSIGNED.to_vec();
@@ -543,11 +552,17 @@ fn relabelled_purpose_still_signs_the_same_key() {
     );
     relabelled[hits[0]..hits[0] + 4].copy_from_slice(&purpose_44);
 
+    let original = device_sign(UNSIGNED).expect("original path must sign");
+    let original_sig = input_map_entry(&original, 0x13).expect("TAP_KEY_SIG must be injected");
     let signed = device_sign(&relabelled).expect("relabelled path must still sign");
     let sig = input_map_entry(&signed, 0x13).expect("TAP_KEY_SIG must be injected");
-    assert_eq!(
-        sig,
-        hex_decode(KEYSTONE_SIG_HEX),
-        "same key + same sighash => identical deterministic signature"
+    let sighash = reference_sighash(0x00, SPENT_VALUE, &hex_decode(SPENT_SPK));
+    assert!(
+        bip340_verify(&spent_output_key(), &sighash, &sig),
+        "relabelled path must still produce a valid signature for the same key/sighash"
+    );
+    assert_ne!(
+        sig, original_sig,
+        "request-bound aux must change when the reviewed payload changes"
     );
 }

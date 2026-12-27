@@ -79,8 +79,17 @@ fn generate_shlosilo_keyimage_fixture_for_keystone() {
         core::array::from_fn(|_| {
             shlosilo::chain::xmr::output_export::ExportedTransferDetail::default()
         });
-    let enc_resp =
-        generate_key_image_export(&VIEW_SK, &SPEND_SK, &enc_req, &mut pool, &mut rng).unwrap();
+    let mut key_image_rng = rand_chacha::ChaCha20Rng::from_seed([0xA1; 32]);
+    let mut encrypt_rng = rand_chacha::ChaCha20Rng::from_seed([0xA2; 32]);
+    let enc_resp = generate_key_image_export(
+        &VIEW_SK,
+        &SPEND_SK,
+        &enc_req,
+        &mut pool,
+        &mut key_image_rng,
+        &mut encrypt_rng,
+    )
+    .unwrap();
 
     // Self-check: shlosilo decrypts its own round loop
     let (_, _, resp_plain) = decrypt_export_payload(

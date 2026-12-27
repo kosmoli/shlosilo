@@ -486,6 +486,115 @@ mod tests {
         }
     }
 
+    #[test]
+    fn clsag_rejects_zero_scalar_and_retries() {
+        use rand_chacha::rand_core::SeedableRng;
+
+        struct ZeroFirstRng {
+            inner: rand_chacha::ChaCha20Rng,
+            calls: usize,
+            first_len: usize,
+        }
+
+        impl RngCore for ZeroFirstRng {
+            fn next_u32(&mut self) -> u32 {
+                let mut bytes = [0u8; 4];
+                self.fill_bytes(&mut bytes);
+                u32::from_le_bytes(bytes)
+            }
+
+            fn next_u64(&mut self) -> u64 {
+                let mut bytes = [0u8; 8];
+                self.fill_bytes(&mut bytes);
+                u64::from_le_bytes(bytes)
+            }
+
+            fn fill_bytes(&mut self, dest: &mut [u8]) {
+                if self.calls == 0 {
+                    self.first_len = dest.len();
+                    dest.fill(0);
+                } else {
+                    self.inner.fill_bytes(dest);
+                }
+                self.calls += 1;
+            }
+
+            fn try_fill_bytes(
+                &mut self,
+                dest: &mut [u8],
+            ) -> core::result::Result<(), rand_core::Error> {
+                self.fill_bytes(dest);
+                Ok(())
+            }
+        }
+
+        impl CryptoRng for ZeroFirstRng {}
+
+        let real_sk = [1u8; 32];
+        let decoy_sk = [2u8; 32];
+        let real_mask = [3u8; 32];
+        let decoy_mask = [4u8; 32];
+        let pseudo_mask = [5u8; 32];
+        let msg_hash = [6u8; 32];
+        let real_sk_dalek = crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(&real_sk);
+        let decoy_sk_dalek = crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(&decoy_sk);
+        let real_pub = CompressedPoint::from(
+            (ED25519_BASEPOINT_TABLE * &real_sk_dalek)
+                .compress()
+                .to_bytes(),
+        );
+        let decoy_pub = CompressedPoint::from(
+            (ED25519_BASEPOINT_TABLE * &decoy_sk_dalek)
+                .compress()
+                .to_bytes(),
+        );
+        let real_commit = MoneroCommitment::new(
+            Scalar::from(crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(
+                &real_mask,
+            )),
+            100,
+        );
+        let decoy_commit = MoneroCommitment::new(
+            Scalar::from(crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(
+                &decoy_mask,
+            )),
+            200,
+        );
+        let ring = vec![
+            (real_pub, real_commit.commit().compress().to_bytes().into()),
+            (
+                decoy_pub,
+                decoy_commit.commit().compress().to_bytes().into(),
+            ),
+        ];
+        let mut rng = ZeroFirstRng {
+            inner: rand_chacha::ChaCha20Rng::from_seed([0x42; 32]),
+            calls: 0,
+            first_len: 0,
+        };
+        let (proof, key_image, pseudo_out) = sign(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &mut rng,
+        )
+        .expect("CLSAG sign must retry a zero scalar");
+        assert_eq!(rng.first_len, 64);
+        assert!(rng.calls >= 2);
+        verify(
+            &ring,
+            &key_image.to_bytes(),
+            &pseudo_out,
+            &msg_hash,
+            proof.to_bytes(),
+        )
+        .expect("CLSAG verify after zero-scalar retry");
+    }
+
     /// Empty ring rejected
     #[test]
     fn empty_ring_rejected() {

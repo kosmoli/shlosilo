@@ -34,6 +34,11 @@ impl SecretScalar {
         Self::from_bytes_mod_order(*bytes)
     }
 
+    /// Whether the reduced scalar is zero.
+    pub fn is_zero(&self) -> bool {
+        *self.scalar == Scalar::ZERO
+    }
+
     /// Whitelist: scalar addition (bytes form, monero key_offset derivation).
     /// Returns a new owner. Audit #11 P1-01: expressions go straight into the owner — the previous
     /// version's three plain bindings `let o = ...; let sum = ...; let out = ...;`

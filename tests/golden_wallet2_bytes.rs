@@ -44,13 +44,12 @@
 //!     `golden_ours_vs_wallet2_gold_deterministic_region`.
 //!   - our current signed output vs ARCHIVED signed golds from older signer
 //!     revisions: fixed-entropy business golds are revision-bound. The
-//!     2026-12-17 RNG-context security fix binds the TxKey, BP+ and CLSAG
-//!     streams to the complete canonical construction digest, intentionally
-//!     changing signed bytes. Older full-byte signed golds are therefore
-//!     superseded for current determinism; external wallet2/device golds
-//!     remain protocol and vin/key-image oracles. Current full-container
-//!     pins are `ours_signed_dev_1in_fresh_rngctx.bin` and the regenerated
-//!     `ours_signed_fa.bin`.
+//!     2026-12-28 RNG contract v2 binds TxKey, BP+ and CLSAG streams to
+//!     RequestDigest + tx ordinal + canonical construction context,
+//!     intentionally changing signed bytes. Older full-byte signed golds are
+//!     therefore superseded for current determinism; external wallet2/device
+//!     golds remain protocol and vin/key-image oracles. Current full-container
+//!     pins are `ours_signed_dev_1in_fresh_rngctx.bin` and `ours_signed_fa.bin`.
 //!
 //! Run: cargo test --release --test golden_wallet2_bytes (sign pins are slow
 //! in debug builds; `make test` runs them anyway).
@@ -580,9 +579,17 @@ fn golden_cli_key_image_matches_our_computation() {
     // Our computation over the CLI's own output export request.
     let mut pool: [ExportedTransferDetail; 8] =
         core::array::from_fn(|_| ExportedTransferDetail::default());
-    let mut rng = rand_chacha::ChaCha20Rng::from_seed([7u8; 32]);
-    let ours = generate_key_image_export(&view_sk, &spend_sk, outputs, &mut pool, &mut rng)
-        .expect("generate key image export");
+    let mut key_image_rng = rand_chacha::ChaCha20Rng::from_seed([7u8; 32]);
+    let mut encrypt_rng = rand_chacha::ChaCha20Rng::from_seed([8u8; 32]);
+    let ours = generate_key_image_export(
+        &view_sk,
+        &spend_sk,
+        outputs,
+        &mut pool,
+        &mut key_image_rng,
+        &mut encrypt_rng,
+    )
+    .expect("generate key image export");
 
     // Read both back from the wire (decrypt + 96B record parse).
     let (_o1, _o2, our_wire) =
@@ -754,8 +761,10 @@ fn fixture_entropies_reproduce_public_fixture_keys() {
 /// The full current signed container is pinned to the internal golden
 /// `fixtures/ours_signed_dev_1in_fresh_rngctx.bin`. The 2026-12-17
 /// RNG-context security fix binds TxKey, BP+ and CLSAG streams to the
-/// complete canonical construction digest, intentionally changing signed
-/// bytes; the September full-byte expectation is superseded for current
+/// complete canonical construction digest; the 2026-12-28 #126 contract v2
+/// additionally binds RequestDigest and tx ordinal. Both intentionally change
+/// signed bytes, so the current golden was regenerated through the production
+/// signer. The September full-byte expectation is superseded for current
 /// determinism. The 2026-12-20 true-KI repair changes the `Wallet2Owned`
 /// cold-map values to `(spend + m + hs)·Hp(P)`; the golden was regenerated
 /// through the production signer with unchanged length and vin region.
@@ -812,7 +821,7 @@ fn golden_resign_dev_1in_fresh_matches_signed_gold() {
     );
 }
 
-/// Regen tool (2026-12-20 true-KI repair): regenerate the current DEV 1-input
+/// Regen tool (2026-12-28 RNG contract v2): regenerate the current DEV 1-input
 /// container gold from the real signer under the same fixed entropy and
 /// gap-record shape as
 /// `golden_resign_dev_1in_fresh_matches_signed_gold`. Run:
@@ -894,7 +903,7 @@ fn golden_resign_fa_matches_archived_our_container() {
     );
 }
 
-/// Regen tool (2026-12-20 true-KI repair): regenerate
+/// Regen tool (2026-12-28 RNG contract v2): regenerate
 /// tests/fixtures/ours_signed_fa.bin from the CURRENT signer under the same
 /// fixed entropy and the same gap-record input shape. Run:
 ///   SHLOSILO_LIMITS=host cargo test --offline -p shlosilo --test golden_wallet2_bytes dump_ours_signed_fa_gold -- --ignored --nocapture

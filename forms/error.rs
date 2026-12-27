@@ -71,7 +71,7 @@ pub enum ShlosiloErrorKind {
     InvalidDiceConfig = 0x0204_0003,
     /// rolls slice empty (the user has not rolled)
     InsufficientRolls = 0x0204_0004,
-    /// RNG injection entropy insufficient (< ENTROPY_MIN_LEN, misuse guard)
+    /// RNG injection entropy length invalid (production requires exactly 32 bytes, misuse guard)
     EntropyInjectionInvalid = 0x0204_0005,
     /// X5 rejection sampling: the roll sequence lands in the remainder zone. Security semantics = discard the whole group and reroll completely (appending-only top-ups forbidden — non-uniform); probability ~2^-75, practically unreachable
     DiceRejectionRolls = 0x0204_0006,

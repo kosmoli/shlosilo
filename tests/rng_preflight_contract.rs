@@ -44,7 +44,7 @@ const BTC_ECDSA_SIGNED_SHA256: &str =
 const BTC_TAPROOT_SIGNED_LEN: usize = 355;
 #[cfg(feature = "chain-btc")]
 const BTC_TAPROOT_SIGNED_SHA256: &str =
-    "73a876f9880e7dfa05eb01095a3580276de1ba0fd2c856d654b4d6211b97bc0d";
+    "ba591a53968f3a52c38f5ce08bed6914fc844b7a0c7f778ca37ee15d7b9635dd";
 
 #[cfg(feature = "chain-btc")]
 const BTC_ECDSA: &[u8] = include_bytes!("fixtures/sparrow_signet_12k.psbt");
@@ -58,7 +58,7 @@ const XMR_UNSIGNED: &[u8] = include_bytes!("fixtures/xmr_leg3_never_paired.bin")
 #[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
 const XMR_SIGNED_LEN: usize = 6_993;
 #[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
-const XMR_SIGNED_SHA256: &str = "4aed0af31aab82e4ee94a5a7fcc1100390a7ae23663b08ea4a7c6aa7a65351b5";
+const XMR_SIGNED_SHA256: &str = "2e528d65df891df6c1da9fb96098bacf971306998e02d15dc16dd0e2399aca56";
 
 fn identity<'a>(
     payload: &'a [u8],
@@ -852,7 +852,7 @@ fn randomized_taproot_sign_prepared_matches_frozen_bytes() {
     assert_eq!(
         sha256_hex(&prepared_output[..prepared_len]),
         BTC_TAPROOT_SIGNED_SHA256,
-        "prepared Taproot output must match the frozen pre-migration golden"
+        "prepared Taproot output must match the frozen RNG-contract-v2 golden"
     );
 }
 
@@ -900,7 +900,7 @@ fn randomized_sign_prepared_matches_frozen_stagenet_xmr_golden_and_decrypts() {
     assert_eq!(
         sha256_hex(&prepared_output[..prepared_len]),
         XMR_SIGNED_SHA256,
-        "prepared randomized XMR output must match the frozen capability golden for the stagenet fixture"
+        "prepared randomized XMR output must match the frozen RNG-contract-v2 capability golden for the stagenet fixture"
     );
 
     let plain = decrypt_signed_txset(

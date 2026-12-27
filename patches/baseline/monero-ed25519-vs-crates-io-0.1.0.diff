@@ -1,23 +1,11 @@
-diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml b/Cargo.toml
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml	2006-07-24 09:21:28.000000000 +0800
-+++ b/Cargo.toml	2026-09-29 17:37:43.565591256 +0800
-@@ -72,7 +72,6 @@
- [dependencies.curve25519-dalek]
- version = "4"
- features = [
++++ b/Cargo.toml	2026-12-28 01:15:49.854770225 +0800
+@@ -75 +74,0 @@
 -    "alloc",
-     "zeroize",
- ]
- default-features = false
-@@ -101,7 +100,6 @@
- version = "1.5"
- features = [
-     "zeroize_derive",
+@@ -104 +102,0 @@
 -    "alloc",
- ]
- default-features = false
- 
-diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml.orig b/Cargo.toml.orig
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml.orig b/Cargo.toml.orig
 --- a/Cargo.toml.orig	2006-07-24 09:21:28.000000000 +0800
 +++ b/Cargo.toml.orig	1970-01-01 08:00:00.000000000 +0800
 @@ -1,35 +0,0 @@
@@ -56,7 +44,7 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 -[features]
 -std = ["std-shims/std", "monero-io/std", "rand_core/std"]
 -default = ["std"]
-diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/.cargo_vcs_info.json b/.cargo_vcs_info.json
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/.cargo_vcs_info.json b/.cargo_vcs_info.json
 --- a/.cargo_vcs_info.json	2006-07-24 09:21:28.000000000 +0800
 +++ b/.cargo_vcs_info.json	1970-01-01 08:00:00.000000000 +0800
 @@ -1,6 +0,0 @@
@@ -67,14 +55,23 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 -  "path_in_vcs": "monero-oxide/ed25519"
 -}
 \ 文件末尾没有换行符
-diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/src/scalar.rs b/src/scalar.rs
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/src/scalar.rs b/src/scalar.rs
 --- a/src/scalar.rs	2006-07-24 09:21:28.000000000 +0800
-+++ b/src/scalar.rs	2026-09-29 17:37:43.565591256 +0800
-@@ -1,7 +1,6 @@
- use core::ops::DerefMut as _;
- 
- #[allow(unused_imports)]
++++ b/src/scalar.rs	2026-12-28 03:10:00.029448683 +0800
+@@ -4 +3,0 @@
 -use std_shims::prelude::*;
- use std_shims::io::{self, *};
- 
- use subtle::{Choice, ConstantTimeEq, ConditionallySelectable};
+@@ -107,3 +106,11 @@
+-    let mut raw = Zeroizing::new([0; 64]);
+-    rng.fill_bytes(raw.deref_mut());
+-    Self(Zeroizing::new(curve25519_dalek::Scalar::from_bytes_mod_order_wide(&raw)).to_bytes())
++    loop {
++      let mut raw = Zeroizing::new([0; 64]);
++      rng.fill_bytes(raw.deref_mut());
++      let scalar = Zeroizing::new(curve25519_dalek::Scalar::from_bytes_mod_order_wide(&raw));
++      // shlosilo #126: BP+/CLSAG require nonzero reduced scalars. Retry from
++      // the same purpose stream instead of allowing a zero nonce/challenge.
++      if *scalar != curve25519_dalek::Scalar::ZERO {
++        let bytes = Zeroizing::new(scalar.to_bytes());
++        return Self(*bytes);
++      }
++    }

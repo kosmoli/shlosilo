@@ -405,34 +405,36 @@ fn keystone_wire_is_empty_positional_plus_two_fill_map() {
         ks_kis.len()
     );
 
-    // The new-output pubkey sequence matches the Cake view on this all-owned
-    // fixture. KI values intentionally differ: Wallet2Owned now carries true
-    // receiver key images, while AllPlusRetained preserves its existing
-    // ecosystem all-output shape (external outputs have no receiver secret).
+    // The new-output COUNT matches the Cake view on this all-owned fixture.
+    // Exact pubkeys intentionally differ: RequestDigest commits to the reviewed
+    // tail view, so the v2 TxKey stream (and therefore output keys) is different
+    // for Cake vs Keystone. The Cake view's exact wallet2-owned set is pinned by
+    // the I12 test above; this pin owns the Keystone two-fill wire shape.
     let retained_start = cake_tkis.len();
     assert!(
         ks_tkis.len() > retained_start,
         "the two-fill map must carry the retained leg"
     );
     assert_eq!(
-        &ks_tkis[..retained_start]
-            .iter()
-            .map(|(p, _)| *p)
-            .collect::<Vec<_>>(),
-        &cake_tkis.iter().map(|(p, _)| *p).collect::<Vec<_>>(),
-        "new-output pubkey order matches the Cake view (all-owned fixture)"
+        ks_tkis.len(),
+        retained_start + 5,
+        "the two-fill map must carry the FULL retention set (5 fixture records), \
+         not just the spent source(s)"
     );
-
+    let new_output_pubkeys = ks_tkis[..retained_start]
+        .iter()
+        .map(|(pubkey, _)| *pubkey)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        new_output_pubkeys.len(),
+        retained_start,
+        "each new output must carry a distinct pubkey"
+    );
     // The retained leg (second): the FULL retention set — every fp-matched
     // record, spent or not (keystone's transfers.details loop parity,
     // transfer.rs:1271). The out_pub KEYS come from the records themselves
     // (I13): a spent source's derivable out_pub cannot fake this — the
     // unspent records' pattern keys are only reachable through the record.
-    assert_eq!(
-        ks_tkis.len(),
-        retained_start + 5,
-        "the two-fill map must carry the FULL retention set (5 fixture records),          not just the spent source(s)"
-    );
     for (e, i) in ks_tkis[retained_start..].iter().zip(0u8..5) {
         assert_eq!(
             e.0,

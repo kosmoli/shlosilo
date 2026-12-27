@@ -3,7 +3,7 @@
 > Z5 动刀前置。统一规范：**可回放真 diff 为主**（`patches/baseline/*.diff`，`patch -p1` 干净应用、
 > 回放 == 树，逐树已验证），in-tree 注释 + 版本锚点为辅。
 > 排除项（构建产物/锁文件，非树内容）：`target/`、`Cargo.lock`、`.cargo-checksum.json`、`.cargo-ok`。
-> 校验：`bash scripts/vendor_baseline_check.sh`（重放全部 7 树并断言零余量）。
+> 校验：`bash scripts/vendor_baseline_check.sh`（重放全部 13 树并断言零余量）。
 
 | 树 | Provenance（锚点） | 基线 diff（回放 ✓） | 修改簇 | 退出条件（状态/计划） |
 |---|---|---|---|---|
@@ -15,10 +15,13 @@
 | cryptonight 0.1.0 | **git 子树**：Cuprate/cuprate `cryptonight/` @ `cf3137b7579b`（2026-02-10；入树 2026-08-28 前该目录最后上游提交） | `cryptonight-vs-upstream-cf3137b7579b.diff` | 下游特化（深度修改 CryptoNight 共识逻辑——Kosmo 判据允许：协议冻结 + 官方测试向量钉正确性）+ cn_timing_hook（shlosilo 新增） | **观察哨**（T-13 A2 已定）：上游 no_std 化即撤（watch `cryptonight/`） |
 | monero-bulletproofs 0.1.0 | **crates.io tarball**（VENDOR.md 为准；入树 2026-09-03。树内 `.cargo_vcs_info.json` 记上游 commit） | `monero-bulletproofs-vs-crates-io-0.1.0.diff` | ①build.rs 去栈大数组（VENDOR.md 文档）②generator_cache_hook（新增）③prove/phase 计时探针（PhaseProbe）④tests 面调整 ⑤**Z5.1 API 边缘借用化**（prove/prove_plus/witness 收 `&[Commitment]`，wipe 责任移交调用方 forms Zeroizing owner——2026-09-25，纯内存管理，BP+ wire 字节钉未动）⑥**Z5.2 生成器表出堆**（`Generators` 借用型 + `provide_generator_table_storage` 调用方点表缓冲 + `init_tables` 就地填充/`leak_vec` 过渡回退 + 生成模板存储分支——2026-09-26，表内容逐点=参考表钉死）⑦**Z5.2b**（`generator_table_sizes` 尺寸真源 + 表长常量注入生成模板 + `alloc-fallback` 特性门：无存储回退可拔，设备构建拔除后须供池——2026-09-26）⑧**T-06**（`Bulletproof::serialized_len`/`serialize_into`：调用方缓冲序列化 + 长度单一真源，显式溢出 Err——2026-09-26）⑨**Z5.3 刀1-2**（`multiexp_terms`/`multiexp_vartime` 双 Vec 暂存删除——dalek 收 Borrow 迭代器直读 pair 切片，纯浪费存储，字节钉未动——2026-09-26）⑩**pin3 非 2 幂 scratch 范围修复**（2026-10-21：Z5.3 重构把 witness/A-terms 尺寸错按未 padding 的 mn 定、a_r 尾误留 0、z-shift 截断——3 vout 越界 panic；恢复 dc04277 上游语义：全 padded 范围 a_r=a_l-1（尾=-1）+ z-shift + A-terms=(padded×2)+1；`tests/bp_plus_npow2_verify.rs` 8 计数 prove+verify 钉，pow2 字节钉零漂移）⑪**test-infra 修复**（2026-10-21：①Cargo.toml 加 [patch.crates-io] 指向兄弟 vendor 树 + alloc-fallback 补 std-shims/alloc 接线——standalone `cargo test` 可跑且非根 manifest 的 patch 不影响产品图；②lib.rs 3 处 Write 实现补 cfg(std) flush（std 形=std::io::Write 需要，shim 形无此项）；③point_vector/tests 的 Z5.3 旧签名调用点全部对齐 scratch API；④WIP prove 的 n≥2 偶长限制还原上游 n=1 语义（原版 while len>1 支持零轮证明，Z5.3 重写误杀）——m=1..16 prove+verify 参考 oracle 全绿入 CI） | **计划**（无真链接）：上游合等价修复 + 发版（>0.1.0）+ 回归过后撤——见 VENDOR.md |
 | monero-clsag 0.1.0 | **crates.io tarball**（VENDOR.md 为准；入树 2026-09-26。upstream monero-oxide/monero-oxide，kayabaNerve，2026-07-31 仍活跃） | `monero-clsag-vs-crates-io-0.1.0.diff` | ①VENDOR.md/Cargo.toml.orig+heapless dep ②**T-06**（`Clsag::serialize_into` 调用方缓冲序列化，显式溢出 Err——2026-09-26）③**clsag 方案 A 手术 ✅（2026-09-26）**：decoys.rs/lib.rs ~10 分配点语义零动去堆——Decoys/Clsag.s/scratch 全 heapless 定容（RING_MAX=16）、sign 借入+MaybeUninit 出口、verify/Decoys::new 收切片、serialize_into/read 定容解码、超容全显式 Err（InvalidRing/TooManyInputs/io::Error）、Zeroize 手工化（heapless 字段）；wire 逐字节钉+keystone oracle 40 段全绿；上游 PR 双轨待发 | **计划**：上游合等价改动 + 发版（>0.1.0）+ 回归过后撤——见 VENDOR.md |
+| monero-ed25519 0.1.0 | **crates.io tarball**（`scripts/vendor_baseline_check.sh` 锚点） | `monero-ed25519-vs-crates-io-0.1.0.diff` | ①no_std 化（移除 `alloc` feature 与 `std_shims::prelude`）②**#126**：`Scalar::random` 64B wide reduce 后拒绝 zero 并从同一 purpose stream 重试（BP+/CLSAG 共用） | **观察哨**（计划）：上游提供等价 nonzero scalar sampling 后撤 |
+
+> 完整校验清单以 `scripts/vendor_baseline_check.sh` 为准（当前 13 树）；本表保留主要修改簇。
 
 ## 结论
 
-- **7/7 树回放验证通过**：`diff -ruN a b` 产物经 `patch -p1` 应用于干净基准后 == 当前树（零余量）。
+- **13/13 树回放验证通过**：`diff -ruN a b` 产物经 `patch -p1` 应用于干净基准后 == 当前树（零余量）。
 - 全部修改簇均有归属：3 份散文 patch 文档 + in-tree 标注 + shlosilo commit 链；**未发现无归属漂移**。
 - 曾误用 git 子树做 monero-bulletproofs 基准（差分混入上游发布差异）——按 VENDOR.md 的
   crates.io provenance 重打后归位（教训：**先读树内 provenance 记录再选基准**）。
@@ -33,6 +36,13 @@
 - cryptonight：深度特化保持（T-13 定案）。
 
 ## 变更登记
+
+### 2026-12-28 — monero-ed25519：随机标量零值拒绝
+
+- `Scalar::random` 原先执行一次 64B wide reduction 后直接返回，BP+/CLSAG 可能拿到 zero scalar。
+- 改为 loop：zero reduction 丢弃并从同一 RNG stream 重试；raw 64B buffer 与归约标量均由 `Zeroizing` 持有。
+- baseline diff 已重生成（SHA-256 `67d45ba5b77e4bd73b210f28416a842affd99b0cd997dcb1005a84008bcb5783`）；产品侧 CLSAG sign/verify 与 BP+ sampler 均以 zero-first scripted RNG 回归。
+- 退出条件：上游提供等价 nonzero scalar sampling 后撤。
 
 ### 2026-10-24 — monero-bulletproofs：BP+ 线阅读器复位 + 特征补全
 

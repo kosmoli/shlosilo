@@ -398,6 +398,7 @@ fn wire() -> Vec<u8> {
 /// plain construction gets rejected (-21): the core decrypts the payload
 /// with the derived view key first (found the hard way 2026-10-28).
 fn enc_payload() -> Vec<u8> {
+    use rand_chacha::rand_core::SeedableRng;
     use shlosilo::chain::xmr::signed_txset::encrypt_unsigned_txset;
     use shlosilo::chain::xmr::unsigned_txset::{
         deserialize_unsigned_tx, serialize_unsigned_tx, TxConstructionData, TxDestinationEntry,
@@ -426,7 +427,10 @@ fn enc_payload() -> Vec<u8> {
     )
     .expect("parse 1023 construction");
     let plain = serialize_unsigned_tx(&utx);
-    encrypt_unsigned_txset(plain, &TEST2_VIEW_SK, &mut rand_core::OsRng)
+    // RequestDigest v2 commits to the exact encrypted payload. Keep the input
+    // envelope byte-stable or every derived stream (and the golden) changes.
+    let mut rng = rand_chacha::ChaCha20Rng::from_seed([0xC1; 32]);
+    encrypt_unsigned_txset(plain, &TEST2_VIEW_SK, &mut rng)
         .expect("encrypt")
         .to_vec()
 }
@@ -843,12 +847,12 @@ fn f1_handle_chain_real_fixture_ok() {
     // reproduces the prior full-coverage golden. The one-record-missing control
     // below isolates the retained-miss delta without changing any other input.
     const INDEXED_GOLDEN_LEN: u32 = 12120;
-    // Approved Wallet2Owned true-KI correction. The former hs-only digest
-    // (3e0462c347008a83929175d5eaa8565624a381e37ae3708fe38b22094a3ab862)
-    // is retired; the real-fixture delta is recorded in true-ki-golden-delta-3.log.
+    // RNG contract v2: RequestDigest-bound TxKey/BP+/CLSAG streams intentionally
+    // change the fixed-entropy container. External wallet2/device oracles remain
+    // pinned independently; this is the current handle-chain determinism golden.
     const INDEXED_GOLDEN_SHA256: [u8; 32] = [
-        252, 22, 195, 200, 224, 164, 103, 29, 253, 111, 114, 41, 252, 163, 100, 70, 22, 164, 134,
-        23, 193, 89, 115, 59, 207, 186, 190, 163, 96, 92, 54, 106,
+        100, 186, 245, 38, 23, 146, 53, 87, 15, 192, 167, 115, 71, 40, 240, 36, 225, 120, 79, 230,
+        73, 76, 182, 115, 133, 187, 170, 152, 41, 99, 246, 145,
     ];
     assert_eq!(
         indexed.len, INDEXED_GOLDEN_LEN,
@@ -974,8 +978,8 @@ fn f1_handle_chain_real_fixture_ok() {
     assert_eq!(
         &incomplete_digest[..],
         &[
-            68, 187, 73, 155, 33, 39, 121, 231, 118, 240, 200, 184, 94, 176, 237, 234, 107, 23, 32,
-            254, 167, 113, 175, 249, 219, 88, 223, 108, 202, 0, 219, 199
+            179, 202, 136, 124, 83, 254, 237, 52, 98, 211, 213, 97, 47, 212, 32, 184, 251, 98, 201,
+            50, 111, 51, 147, 104, 87, 168, 152, 72, 105, 172, 99, 16
         ],
         "one-record-missing control must reproduce the isolated omission digest"
     );

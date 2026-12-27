@@ -23,8 +23,8 @@
 //!
 //! # Why 32 bytes per randomized request
 //!
-//! forms' misuse guard requires ≥16 B (`signing_rng::ENTROPY_MIN_LEN`); 32 B is one full HKDF input
-//! block. Each successful call returns a fresh read for that one request.
+//! forms requires exactly 32 B (`signing_rng::ENTROPY_LEN`); each successful call returns a fresh
+//! read for that one request.
 
 use std::fs::File;
 use std::io::Read;
@@ -34,10 +34,8 @@ use zeroize::Zeroizing;
 /// Entropy-root length for one randomized request/attempt.
 pub const ENTROPY_LEN: usize = 32;
 
-// forms' misuse guard is the floor this slice has to clear (16 B); 32 is one HKDF block. A
-// compile-time receipt, because a too-short slice would be refused by forms at run time on
-// the one leg that needs it.
-const _: () = assert!(ENTROPY_LEN >= shlosilo::chain::xmr::signing_rng::ENTROPY_MIN_LEN);
+// Compile-time receipt: the platform source and forms must agree on the exact root length.
+const _: () = assert!(ENTROPY_LEN == shlosilo::chain::xmr::signing_rng::ENTROPY_LEN);
 
 /// The only entropy node compiled into a board build.
 #[cfg(target_arch = "arm")]

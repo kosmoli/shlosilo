@@ -103,9 +103,17 @@ impl Scalar {
   /// This is hidden as it is not part of our API commitment. No guarantees are made for it.
   #[doc(hidden)]
   pub fn random(rng: &mut (impl RngCore + CryptoRng)) -> Self {
-    let mut raw = Zeroizing::new([0; 64]);
-    rng.fill_bytes(raw.deref_mut());
-    Self(Zeroizing::new(curve25519_dalek::Scalar::from_bytes_mod_order_wide(&raw)).to_bytes())
+    loop {
+      let mut raw = Zeroizing::new([0; 64]);
+      rng.fill_bytes(raw.deref_mut());
+      let scalar = Zeroizing::new(curve25519_dalek::Scalar::from_bytes_mod_order_wide(&raw));
+      // shlosilo #126: BP+/CLSAG require nonzero reduced scalars. Retry from
+      // the same purpose stream instead of allowing a zero nonce/challenge.
+      if *scalar != curve25519_dalek::Scalar::ZERO {
+        let bytes = Zeroizing::new(scalar.to_bytes());
+        return Self(*bytes);
+      }
+    }
   }
 
   /// Sample a scalar via hash function.

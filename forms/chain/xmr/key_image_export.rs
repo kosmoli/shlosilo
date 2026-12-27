@@ -30,6 +30,7 @@ use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
 
 use crate::chain::xmr::output_export::{ExportedTransferDetail, ExportedTransferDetails};
+use crate::chain::xmr::signing_rng::{draw_export_nonce, sample_scalar_32};
 use crate::chain::xmr::unsigned_txset::check_monero_signature;
 use crate::encoding::keccak256;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
@@ -227,7 +228,7 @@ pub fn encrypt_export_payload_into<R: RngCore + CryptoRng>(
     // Z2.2 (2026-09-24): ChaCha key material zeroized on drop.
     // Zero-alloc (pairing): CN-V0 derives over the caller's `cn_scratch`.
     let key = crate::chain::xmr::unsigned_txset::chacha_key_from_view_sk(view_sk, cn_scratch)?;
-    let nonce_num = rng.next_u64().to_be_bytes();
+    let nonce_num = u64::from_le_bytes(draw_export_nonce(rng)).to_be_bytes();
     let cipher =
         chacha20::ChaCha20Legacy::new_from_slices(key.as_slice(), &nonce_num).map_err(|_| err())?;
 
@@ -268,15 +269,9 @@ pub fn generate_monero_signature<R: RngCore + CryptoRng>(
     rng: &mut R,
 ) -> Result<[u8; 64]> {
     loop {
-        // 64B random → mod_order_wide (aligned with keystone generate_random_scalar)
-        //
-        // A3a-12 (external audit 2026-11-19): both the raw 64-byte draw and the nonce scalar
-        // are secrets with no owner before — `wide` sat on the stack un-erased and `k` is a
-        // Copy `Scalar` with no Drop of its own. Both are owned now, so every exit path
-        // (including the two `continue`s in the rejection loop) wipes them.
-        let mut wide = zeroize::Zeroizing::new([0u8; 64]);
-        rng.fill_bytes(&mut wide[..]);
-        let k = zeroize::Zeroizing::new(Scalar::from_bytes_mod_order_wide(&wide));
+        // Appendix C.4/C.5: export streams consume a 32-byte nonzero Schnorr k.
+        // The shared sampler owns zero rejection and retry.
+        let k = sample_scalar_32(rng);
         let kb = (ED25519_BASEPOINT_TABLE * &*k).compress().to_bytes();
         let pub_b = (ED25519_BASEPOINT_TABLE * sec).compress().to_bytes();
 
@@ -317,31 +312,38 @@ fn generate_key_image_signature<R: RngCore + CryptoRng>(
     let p_bytes = p_point.compress().to_bytes();
     let i_point: EdwardsPoint = Point::biased_hash(p_bytes).into();
 
-    let k = {
-        let mut wide = [0u8; 64];
-        rng.fill_bytes(&mut wide);
-        Scalar::from_bytes_mod_order_wide(&wide)
-    };
-    let kb = (ED25519_BASEPOINT_TABLE * &k).compress().to_bytes();
-    let khp = (k * i_point).compress().to_bytes();
+    loop {
+        let k = sample_scalar_32(rng);
+        let kb = (ED25519_BASEPOINT_TABLE * &*k).compress().to_bytes();
+        let khp = (*k * i_point).compress().to_bytes();
 
-    // Z2.4d-5: stack buffer (was a 96B Vec on the signing path)
-    let mut buff = [0u8; 96];
-    buff[..32].copy_from_slice(prefix_hash);
-    buff[32..64].copy_from_slice(&kb);
-    buff[64..].copy_from_slice(&khp);
-    let h_bytes = crate::chain::xmr::subaddress::hash_to_scalar(&buff)?;
-    let h = Scalar::from_bytes_mod_order(h_bytes);
-    let c = h;
-    let r = k - c * input_sk;
+        // Z2.4d-5: stack buffer (was a 96B Vec on the signing path)
+        let mut buff = [0u8; 96];
+        buff[..32].copy_from_slice(prefix_hash);
+        buff[32..64].copy_from_slice(&kb);
+        buff[64..].copy_from_slice(&khp);
+        let h_bytes = crate::chain::xmr::subaddress::hash_to_scalar(&buff)?;
+        let c = Scalar::from_bytes_mod_order(h_bytes);
+        if c == Scalar::ZERO {
+            continue;
+        }
+        let r = *k - c * input_sk;
+        if r == Scalar::ZERO {
+            continue;
+        }
 
-    let mut sig = [0u8; 64];
-    sig[..32].copy_from_slice(&c.to_bytes());
-    sig[32..].copy_from_slice(&r.to_bytes());
-    Ok(sig)
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(&c.to_bytes());
+        sig[32..].copy_from_slice(&r.to_bytes());
+        return Ok(sig);
+    }
 }
 
 /// End-to-end: XmrOutput payload → XmrKeyImage payload (isomorphic to keystone generate_export_ur_data).
+///
+/// `key_image_rng` supplies per-output accompanying-signature nonces; `encrypt_rng`
+/// supplies the envelope nonce then Schnorr `k`. Production derives them from
+/// independent ExportKeyImage / ExportEncrypt purpose streams.
 ///
 /// `view_sk`/`spend_sk` are held by the caller in Zeroizing; this function takes only borrows (v2-security §2)
 /// and creates no extra copies. Computes a key image + accompanying signature for EVERY parsed output —
@@ -349,12 +351,13 @@ fn generate_key_image_signature<R: RngCore + CryptoRng>(
 /// (`export_key_images`) covers all of them; filtering would break golden compatibility).
 /// The flag is advisory metadata for the hot side, not a device-side selector.
 #[cfg(any(feature = "alloc-fallback", test))]
-pub fn generate_key_image_export<R: RngCore + CryptoRng>(
+pub fn generate_key_image_export<K: RngCore + CryptoRng, E: RngCore + CryptoRng>(
     view_sk: &[u8; 32],
     spend_sk: &[u8; 32],
     request_payload: &[u8],
     details_out: &mut [ExportedTransferDetail],
-    rng: &mut R,
+    key_image_rng: &mut K,
+    encrypt_rng: &mut E,
 ) -> Result<Vec<u8>> {
     // Z2.4d-5 staging convenience (allocates); core is `generate_key_image_export_into`.
     let mut scratch = alloc::vec![0u8; request_payload.len().max(1024)];
@@ -370,7 +373,8 @@ pub fn generate_key_image_export<R: RngCore + CryptoRng>(
         details_out,
         &mut records_out,
         &mut out,
-        rng,
+        key_image_rng,
+        encrypt_rng,
         &mut cn_scratch,
         None,
     )?;
@@ -384,11 +388,13 @@ pub fn generate_key_image_export<R: RngCore + CryptoRng>(
 /// `decrypt_and_parse_unsigned_tx`), then reused to stage the response records
 /// (public data) for the keystream sections.
 /// `records_out` holds the computed (image, sig) pairs; `out` receives ciphertext.
+/// `key_image_rng` is consumed only by per-output signatures; `encrypt_rng` is
+/// reserved for the envelope nonce/k pair.
 /// `cn_scratch` is the CryptoNight-V0 key-derivation scratchpad (same contract
 /// as [`decrypt_export_payload_into`]; used sequentially by the decrypt and
 /// encrypt derivations).
 #[allow(clippy::too_many_arguments)]
-pub fn generate_key_image_export_into<R: RngCore + CryptoRng>(
+pub fn generate_key_image_export_into<K: RngCore + CryptoRng, E: RngCore + CryptoRng>(
     view_sk: &[u8; 32],
     spend_sk: &[u8; 32],
     request_payload: &[u8],
@@ -396,7 +402,8 @@ pub fn generate_key_image_export_into<R: RngCore + CryptoRng>(
     details_out: &mut [ExportedTransferDetail],
     records_out: &mut [([u8; 32], [u8; 64])],
     out: &mut [u8],
-    rng: &mut R,
+    key_image_rng: &mut K,
+    encrypt_rng: &mut E,
     cn_scratch: &mut [u8],
     trace: crate::types::phase_trace::PhaseTrace,
 ) -> Result<(usize, u64)> {
@@ -454,7 +461,8 @@ pub fn generate_key_image_export_into<R: RngCore + CryptoRng>(
     // is where the pairing leg wedges. No-op without a registered host hook.
     crate::types::phase_trace::mark(trace, crate::types::phase_trace::PHASE_PAIR_LOOP);
     for (i, detail) in details.details.iter().enumerate() {
-        let rec = compute_key_image_with_signature(view_sk, &spend_sk_scalar, detail, rng)?;
+        let rec =
+            compute_key_image_with_signature(view_sk, &spend_sk_scalar, detail, key_image_rng)?;
         records_out[i] = rec;
     }
 
@@ -472,7 +480,7 @@ pub fn generate_key_image_export_into<R: RngCore + CryptoRng>(
             crate::error::ShlosiloError::new(crate::error::ShlosiloErrorKind::EncodingInvalidFormat)
         })?,
         &scratch.0[..wire_len],
-        rng,
+        encrypt_rng,
         out,
         cn_scratch,
     )?;
@@ -583,6 +591,161 @@ mod tests {
 
     fn rng_from(seed: u64) -> rand_chacha::ChaCha20Rng {
         rand_chacha::ChaCha20Rng::seed_from_u64(seed)
+    }
+
+    struct ZeroZeroThenOneRng {
+        calls: usize,
+        lengths: [usize; 8],
+    }
+
+    impl ZeroZeroThenOneRng {
+        fn new() -> Self {
+            Self {
+                calls: 0,
+                lengths: [0; 8],
+            }
+        }
+    }
+
+    impl RngCore for ZeroZeroThenOneRng {
+        fn next_u32(&mut self) -> u32 {
+            let mut bytes = [0u8; 4];
+            self.fill_bytes(&mut bytes);
+            u32::from_le_bytes(bytes)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut bytes = [0u8; 8];
+            self.fill_bytes(&mut bytes);
+            u64::from_le_bytes(bytes)
+        }
+
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            if self.calls < self.lengths.len() {
+                self.lengths[self.calls] = dest.len();
+            }
+            if self.calls < 2 {
+                dest.fill(0);
+            } else {
+                dest.fill(1);
+            }
+            self.calls += 1;
+        }
+
+        fn try_fill_bytes(
+            &mut self,
+            dest: &mut [u8],
+        ) -> core::result::Result<(), rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    impl CryptoRng for ZeroZeroThenOneRng {}
+
+    struct ExportOrderRng {
+        calls: usize,
+        lengths: [usize; 8],
+    }
+
+    impl ExportOrderRng {
+        fn new() -> Self {
+            Self {
+                calls: 0,
+                lengths: [0; 8],
+            }
+        }
+    }
+
+    impl RngCore for ExportOrderRng {
+        fn next_u32(&mut self) -> u32 {
+            let mut bytes = [0u8; 4];
+            self.fill_bytes(&mut bytes);
+            u32::from_le_bytes(bytes)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            // Deliberately different from fill_bytes: production must consume an
+            // explicit 8-byte LE draw, not RngCore::next_u64.
+            0xDEAD_BEEF
+        }
+
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            if self.calls < self.lengths.len() {
+                self.lengths[self.calls] = dest.len();
+            }
+            match self.calls {
+                0 => {
+                    for (index, byte) in dest.iter_mut().enumerate() {
+                        *byte = (index + 1) as u8;
+                    }
+                }
+                1 => dest.fill(0),
+                _ => dest.fill(1),
+            }
+            self.calls += 1;
+        }
+
+        fn try_fill_bytes(
+            &mut self,
+            dest: &mut [u8],
+        ) -> core::result::Result<(), rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    impl CryptoRng for ExportOrderRng {}
+
+    #[test]
+    fn monero_schnorr_export_stream_rejects_zero_k_and_retries() {
+        let sec = Scalar::from_bytes_mod_order([7u8; 32]);
+        let hash = [0x33u8; 32];
+        let mut rng = ZeroZeroThenOneRng::new();
+        let sig = generate_monero_signature(&hash, &sec, &mut rng).unwrap();
+        assert_eq!(&rng.lengths[..2], &[32, 32]);
+        let pubkey = (ED25519_BASEPOINT_TABLE * &sec).compress().to_bytes();
+        assert!(check_monero_signature(&hash, &pubkey, &sig).unwrap());
+    }
+
+    #[test]
+    fn key_image_signature_rejects_zero_k_and_retries() {
+        let input_sk = Scalar::from_bytes_mod_order([7u8; 32]);
+        let prefix = [0x44u8; 32];
+        let mut rng = ZeroZeroThenOneRng::new();
+        let sig = generate_key_image_signature(&prefix, &input_sk, &mut rng).unwrap();
+        assert_eq!(&rng.lengths[..2], &[32, 32]);
+        let c = Scalar::from_bytes_mod_order(sig[..32].try_into().unwrap());
+        let r = Scalar::from_bytes_mod_order(sig[32..].try_into().unwrap());
+        assert_ne!(c, Scalar::ZERO);
+        assert_ne!(r, Scalar::ZERO);
+    }
+
+    #[test]
+    fn export_encryption_consumes_nonce_then_32_byte_k() {
+        let mut rng = ExportOrderRng::new();
+        let mut out = [0u8; 512];
+        let mut cn_scratch = alloc::vec![0u8; crate::types::caps::SIGN_WS_CN_SCRATCH];
+        let len = encrypt_export_payload_into(
+            OUTPUT_EXPORT_MAGIC,
+            &[0x11; 32],
+            &[0x22; 32],
+            &[0x33; 32],
+            0,
+            &[0x44; 4],
+            &mut rng,
+            &mut out,
+            &mut cn_scratch,
+        )
+        .unwrap();
+        assert!(len > 0);
+        assert_eq!(&rng.lengths[..3], &[8, 32, 32]);
+        let nonce_start = OUTPUT_EXPORT_MAGIC.len();
+        assert_eq!(
+            &out[nonce_start..nonce_start + 8],
+            &[8, 7, 6, 5, 4, 3, 2, 1],
+            "nonce must be the BE wire form of the explicit 8-byte LE draw"
+        );
     }
 
     fn make_keypair(seed: u8) -> ([u8; 32], [u8; 32], [u8; 32], [u8; 32]) {
@@ -831,8 +994,16 @@ mod tests {
         // Device-side full flow
         let mut pool: [ExportedTransferDetail; 4] =
             core::array::from_fn(|_| ExportedTransferDetail::default());
-        let enc_resp =
-            generate_key_image_export(&view_sk, &spend_sk, &enc_req, &mut pool, &mut rng).unwrap();
+        let mut encrypt_rng = rng_from(0xC1);
+        let enc_resp = generate_key_image_export(
+            &view_sk,
+            &spend_sk,
+            &enc_req,
+            &mut pool,
+            &mut rng,
+            &mut encrypt_rng,
+        )
+        .unwrap();
 
         // Hot-side decryption (verified via the monero decryption path)
         let (_, _, resp_plain) =
@@ -843,8 +1014,16 @@ mod tests {
         let mut det_c: [ExportedTransferDetail; 4] =
             core::array::from_fn(|_| ExportedTransferDetail::default());
         let mut rng_c = rng_from(0xC0);
-        let conv = generate_key_image_export(&view_sk, &spend_sk, &enc_req, &mut det_c, &mut rng_c)
-            .unwrap();
+        let mut encrypt_rng_c = rng_from(0xC1);
+        let conv = generate_key_image_export(
+            &view_sk,
+            &spend_sk,
+            &enc_req,
+            &mut det_c,
+            &mut rng_c,
+            &mut encrypt_rng_c,
+        )
+        .unwrap();
         {
             let mut scratch2 = alloc::vec![0u8; enc_req.len() + 1024];
             let mut details2: [ExportedTransferDetail; 4] =
@@ -852,6 +1031,7 @@ mod tests {
             let mut recs2: alloc::vec::Vec<([u8; 32], [u8; 64])> =
                 alloc::vec![( [0u8; 32], [0u8; 64] ); 4];
             let mut rng2 = rng_from(0xC0);
+            let mut encrypt_rng2 = rng_from(0xC1);
             let mut out2 = alloc::vec![0u8; 8192];
             let mut cn2 = alloc::vec![0u8; crate::types::caps::SIGN_WS_CN_SCRATCH];
             let (n2, _off2) = generate_key_image_export_into(
@@ -863,6 +1043,7 @@ mod tests {
                 &mut recs2,
                 &mut out2,
                 &mut rng2,
+                &mut encrypt_rng2,
                 &mut cn2,
                 None,
             )
@@ -967,6 +1148,7 @@ mod tests {
             let mut out = alloc::vec![0u8; 4096];
             let mut cn = alloc::vec![0u8; crate::types::caps::SIGN_WS_CN_SCRATCH];
             let mut rng = rng_from(0x33);
+            let mut encrypt_rng = rng_from(0x34);
             let r = generate_key_image_export_into(
                 view_sk,
                 spend_sk,
@@ -976,6 +1158,7 @@ mod tests {
                 &mut recs,
                 &mut out,
                 &mut rng,
+                &mut encrypt_rng,
                 &mut cn,
                 None,
             );

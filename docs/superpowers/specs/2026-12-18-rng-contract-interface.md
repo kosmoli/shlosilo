@@ -179,9 +179,13 @@ Existing `ReviewedPayloadMismatch=-17`, `BufferTooSmall=-20`, and `InvariantViol
 - HKDF-SHA256, salt 32 zero bytes, OKM 32 bytes.
 - Info: `label || context[32] || purpose_index(u32 LE) || sub_index(u32 LE)`.
 - Stream: `rand_chacha 0.3.1` `ChaCha20Rng`, 20 rounds, 32-byte seed, 64-bit block counter, stream id 0.
-- TxKey/BP+/CLSAG/Export labels and indices are fixed in the parent spec.
+- TxKey/BP+/CLSAG/Export/ExportKeyImage labels and indices are fixed in the parent spec.
 - Zero scalars are rejected and sampled again.
 - Export nonce is 8-byte little-endian and consumed before Schnorr `k`.
+- Pairing per-output key-image signatures use the independent `ExportKeyImage` stream; the envelope `ExportEncrypt` stream is reserved for nonce then `k`.
+- XMR transaction context v2 is `Keccak256("shlosilo/xmr/tx-context/v2" || RequestDigest || tx_ordinal(u32 LE) || construction_len(u64 LE) || canonical_construction_bytes)`.
+- Export context v2 is `Keccak256("shlosilo/xmr/export-encrypt/ctx-v2" || request_binding[32] || container_or_payload)`; signed txset uses `RequestDigest` plus the canonical signed container, pairing uses the pairing attempt id plus the exact payload. Wire nonce bytes remain big-endian.
+- Taproot `aux_rand` is `HKDF-SHA256(IKM=request_entropy[32], salt=32 zero bytes, info="shlosilo/btc/taproot-aux/v2" || RequestDigest || input_index(u32 LE) || bip341_sighash[32], OKM=32)`; missing/non-32-byte entropy is rejected with no zero fallback.
 
 ## 7. Output policy
 

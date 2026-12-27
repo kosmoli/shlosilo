@@ -39,7 +39,7 @@ fn err() -> ShlosiloError {
 
 // Z2.4d-2: writers are generic over `Sink` — one implementation feeds the
 // zero-heap cursor backend (caller buffer) or the Vec staging backend.
-use crate::types::push::{EncryptingSink, Sink};
+use crate::types::push::{CountSink, EncryptingSink, Sink};
 
 fn put_varint<S: Sink>(out: &mut S, n: u64) -> Result<()> {
     let mut tmp = [0u8; 10];
@@ -179,13 +179,26 @@ pub(crate) fn write_construction_data<S: Sink>(
     Ok(())
 }
 
-/// Hash the complete construction-data field set for per-transaction RNG binding.
+/// Normative XMR transaction context v2.
 ///
-/// This deliberately reuses [`write_construction_data`] so ring members, source
-/// amounts/indices, destinations/amounts, masks, and RCT configuration cannot
-/// drift into a second, partial context encoding.
-pub(crate) fn construction_data_digest(d: &TxConstructionData<'_>) -> Result<[u8; 32]> {
+/// `Keccak256("shlosilo/xmr/tx-context/v2" || RequestDigest || tx_ordinal(u32 LE)
+/// || construction_len(u64 LE) || canonical_construction_bytes)`.
+/// The canonical construction writer is reused for both the length pre-pass and
+/// the hash, so the byte stream cannot drift into a second encoding.
+pub(crate) fn tx_context_v2(
+    request_digest: &[u8; 32],
+    tx_ordinal: u32,
+    d: &TxConstructionData<'_>,
+) -> Result<[u8; 32]> {
+    let mut count = CountSink(0);
+    write_construction_data(&mut count, d)?;
+    let construction_len = u64::try_from(count.0).map_err(|_| err())?;
+
     let mut sink = crate::encoding::keccak256::KeccakSink::new();
+    sink.put(b"shlosilo/xmr/tx-context/v2")?;
+    sink.put(request_digest)?;
+    sink.put(&tx_ordinal.to_le_bytes())?;
+    sink.put(&construction_len.to_le_bytes())?;
     write_construction_data(&mut sink, d)?;
     Ok(sink.finalize())
 }
@@ -318,18 +331,13 @@ impl SignedTxSet<'_> {
         Ok(w.pos())
     }
 
-    /// Z2.4d-3 per-export RNG context: `Keccak(EXPORT_CTX_DOMAIN ‖ serialized container)`,
-    /// absorbed through the sponge — the plaintext streams from the model into the hash
-    /// and is never materialized (pass 1 of the two-pass export encryption; pass 2 is
-    /// `encrypt_signed_txset_into` under the derived stream). Binding the full container
-    /// (not any single tx's digest) keeps multi-transaction sets separated: two sets
-    /// sharing one member cannot collide on the export stream.
-    pub fn export_encrypt_context(&self) -> Result<[u8; 32]> {
-        use crate::types::push::Sink as _;
-        let mut h = crate::encoding::keccak256::KeccakSink::new();
-        h.put(crate::chain::xmr::signing_rng::EXPORT_CTX_DOMAIN)?;
-        self.write_all(&mut h)?;
-        Ok(h.finalize())
+    /// Z2.4d-3 per-export RNG context v2:
+    /// `Keccak(EXPORT_CTX_DOMAIN || RequestDigest || canonical signed container)`.
+    /// The container is absorbed through the sponge and never materialized.
+    pub fn export_encrypt_context_v2(&self, request_digest: &[u8; 32]) -> Result<[u8; 32]> {
+        crate::chain::xmr::signing_rng::export_context_v2(request_digest, |sink| {
+            self.write_all(sink)
+        })
     }
 
     /// Exact serialized length (CountSink pre-pass; nothing is materialized).
@@ -382,11 +390,9 @@ pub fn monero_sign(
     let x = Zeroizing::new(Scalar::from_bytes_mod_order(*view_sk));
     let p_bytes = (ED25519_BASEPOINT_TABLE * &*x).compress().to_bytes();
 
-    let mut k_bytes = Zeroizing::new([0u8; 32]);
     let (mut c, mut r);
     loop {
-        rng.fill_bytes(k_bytes.as_mut());
-        let k = Zeroizing::new(Scalar::from_bytes_mod_order(*k_bytes));
+        let k = crate::chain::xmr::signing_rng::sample_scalar_32(rng);
         let k_pub = (ED25519_BASEPOINT_TABLE * &*k).compress().to_bytes();
 
         // Z2.4d-3: stack buffer (was a 96B Vec on the sign path)
@@ -426,8 +432,8 @@ impl SignedTxSet<'_> {
     ) -> Result<usize> {
         use crate::types::push::{push_slice, Sink as _, SinkCursor};
         use chacha20::cipher::KeyIvInit;
-        let nonce_num = rng.next_u64();
-        let nonce_bytes = nonce_num.to_be_bytes();
+        let nonce_le = crate::chain::xmr::signing_rng::draw_export_nonce(rng);
+        let nonce_bytes = u64::from_le_bytes(nonce_le).to_be_bytes();
 
         // stage 1: magic ‖ nonce ‖ ciphertext
         let ct_end = {
@@ -487,8 +493,8 @@ pub fn encrypt_signed_txset_with_chacha_key(
     use chacha20::cipher::{KeyIvInit, StreamCipher};
     use chacha20::ChaCha20Legacy;
 
-    let nonce_num = rng.next_u64();
-    let nonce_num_bytes = nonce_num.to_be_bytes();
+    let nonce_le = crate::chain::xmr::signing_rng::draw_export_nonce(rng);
+    let nonce_num_bytes = u64::from_le_bytes(nonce_le).to_be_bytes();
 
     let mut buffer = plain;
     let nonce: chacha20::LegacyNonce = nonce_num_bytes.into();
@@ -821,6 +827,11 @@ pub fn decrypt_signed_txset(
 mod tests {
     use super::*;
     use crate::chain::xmr::unsigned_txset::TxSourceEntry;
+
+    #[allow(dead_code)]
+    mod kdf {
+        include!("../../../tests/fixtures/rng_kdf_vectors.rs");
+    }
     // Alloc surface: consumers behind alloc-fallback / cfg(test).
     #[cfg(any(feature = "alloc-fallback", test))]
     use alloc::vec::Vec;
@@ -833,6 +844,40 @@ mod tests {
             *b = (i * 7 + 3) as u8;
         }
         sk
+    }
+
+    struct ZeroThenOneRng {
+        calls: usize,
+    }
+
+    impl rand_chacha::rand_core::RngCore for ZeroThenOneRng {
+        fn next_u32(&mut self) -> u32 {
+            let mut bytes = [0u8; 4];
+            self.fill_bytes(&mut bytes);
+            u32::from_le_bytes(bytes)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut bytes = [0u8; 8];
+            self.fill_bytes(&mut bytes);
+            u64::from_le_bytes(bytes)
+        }
+
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            dest.fill(0);
+            if self.calls > 0 {
+                dest[0] = 1;
+            }
+            self.calls += 1;
+        }
+
+        fn try_fill_bytes(
+            &mut self,
+            dest: &mut [u8],
+        ) -> core::result::Result<(), rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
     }
 
     /// Monero Schnorr sign/verify round-trip (both sides of the same scheme stay symmetric)
@@ -859,6 +904,27 @@ mod tests {
         assert!(
             !super::super::unsigned_txset::verify_monero_signature_pubkey(
                 &[0xBBu8; 32],
+                &pub_key,
+                &sig_bytes
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn monero_sign_rejects_zero_k_and_retries() {
+        let sk = test_view_sk();
+        let mut rng = ZeroThenOneRng { calls: 0 };
+        let sig = monero_sign(&[0xAAu8; 32], &sk, &mut rng).unwrap();
+        assert_eq!(rng.calls, 2, "zero k sample must be discarded");
+        let mut sig_bytes = Vec::new();
+        sig_bytes.extend_from_slice(&sig[0]);
+        sig_bytes.extend_from_slice(&sig[1]);
+        let x = Scalar::from_bytes_mod_order(sk);
+        let pub_key = (ED25519_BASEPOINT_TABLE * &x).compress().to_bytes();
+        assert!(
+            super::super::unsigned_txset::verify_monero_signature_pubkey(
+                &[0xAAu8; 32],
                 &pub_key,
                 &sig_bytes
             )
@@ -1413,6 +1479,27 @@ mod tests {
     }
 
     #[test]
+    fn signed_export_context_v2_binds_request_and_container() {
+        use crate::chain::xmr::signing_rng::export_context_v2;
+        use crate::types::push::Sink as _;
+
+        mk_export_set!(set, 0xAAu8);
+        let bytes = set.serialize().unwrap();
+        let expected = export_context_v2(&kdf::REQUEST_DIGEST, |sink| sink.put(&bytes)).unwrap();
+        assert_eq!(
+            set.export_encrypt_context_v2(&kdf::REQUEST_DIGEST).unwrap(),
+            expected
+        );
+
+        let mut other_request = kdf::REQUEST_DIGEST;
+        other_request[0] ^= 1;
+        assert_ne!(
+            set.export_encrypt_context_v2(&kdf::REQUEST_DIGEST).unwrap(),
+            set.export_encrypt_context_v2(&other_request).unwrap()
+        );
+    }
+
+    #[test]
     fn invalid_construction_serialization_never_panics() {
         for invalid_source_hole in [false, true] {
             mk_export_set!(set, 0xAAu8);
@@ -1457,7 +1544,9 @@ mod tests {
         let entropy = [0x42u8; 32];
 
         mk_export_set!(set_a, 0xAAu8);
-        let ctx_a = set_a.export_encrypt_context().unwrap();
+        let ctx_a = set_a
+            .export_encrypt_context_v2(&kdf::REQUEST_DIGEST)
+            .unwrap();
         let mut out_a = alloc::vec![0u8; 8192];
         let na = {
             let mut r = export_encrypt_rng(&entropy, &ctx_a).unwrap();
@@ -1467,7 +1556,9 @@ mod tests {
         };
 
         mk_export_set!(set_b, 0xBBu8); // only the tx_bytes differ
-        let ctx_b = set_b.export_encrypt_context().unwrap();
+        let ctx_b = set_b
+            .export_encrypt_context_v2(&kdf::REQUEST_DIGEST)
+            .unwrap();
         let mut out_b = alloc::vec![0u8; 8192];
         let nb = {
             let mut r = export_encrypt_rng(&entropy, &ctx_b).unwrap();
@@ -1510,7 +1601,9 @@ mod tests {
         let mut outs = [alloc::vec![0u8; 8192], alloc::vec![0u8; 8192]];
         let mut lens = [0usize; 2];
         for run in 0..2 {
-            let ctx = set_a.export_encrypt_context().unwrap();
+            let ctx = set_a
+                .export_encrypt_context_v2(&kdf::REQUEST_DIGEST)
+                .unwrap();
             let mut r = export_encrypt_rng(&entropy, &ctx).unwrap();
             lens[run] = set_a
                 .encrypt_signed_txset_into(&sk, &key, &mut r, &mut outs[run])
@@ -1532,6 +1625,11 @@ mod construction_writer_tests {
     #[allow(dead_code)]
     mod vectors {
         include!("../../../tests/fixtures/xmr_construction_encoding_vectors.rs");
+    }
+
+    #[allow(dead_code)]
+    mod kdf {
+        include!("../../../tests/fixtures/rng_kdf_vectors.rs");
     }
 
     struct Pools<'a> {
@@ -1570,11 +1668,11 @@ mod construction_writer_tests {
         }
     }
 
-    fn with_vector_model(f: impl FnOnce(&mut TxConstructionData<'_>)) {
+    fn with_vector_model<R>(f: impl FnOnce(&mut TxConstructionData<'_>) -> R) -> R {
         let mut pools = Pools::new();
         let mut unsigned = deserialize_unsigned_tx(vectors::UNSIGNED_TXSET_BYTES, pools.as_mut())
             .expect("parse independent vector with the legacy reader");
-        f(unsigned.txes[0].as_mut().expect("one transaction"));
+        f(unsigned.txes[0].as_mut().expect("one transaction"))
     }
 
     #[test]
@@ -1642,5 +1740,36 @@ mod construction_writer_tests {
                 assert_eq!(out, expected, "construction_flags={flags}");
             });
         }
+    }
+
+    #[test]
+    fn tx_context_v2_matches_python_vector() {
+        let actual = with_vector_model(|tx| {
+            tx_context_v2(&kdf::REQUEST_DIGEST, kdf::TX_ORDINAL, tx).unwrap()
+        });
+        assert_eq!(actual, kdf::TX_CONTEXT_V2);
+    }
+
+    #[test]
+    fn tx_context_v2_binds_request_ordinal_and_construction() {
+        let base = with_vector_model(|tx| {
+            tx_context_v2(&kdf::REQUEST_DIGEST, kdf::TX_ORDINAL, tx).unwrap()
+        });
+        let mut other_request = kdf::REQUEST_DIGEST;
+        other_request[0] ^= 1;
+        let request_changed =
+            with_vector_model(|tx| tx_context_v2(&other_request, kdf::TX_ORDINAL, tx).unwrap());
+        assert_ne!(base, request_changed);
+
+        let ordinal_changed = with_vector_model(|tx| {
+            tx_context_v2(&kdf::REQUEST_DIGEST, kdf::TX_ORDINAL + 1, tx).unwrap()
+        });
+        assert_ne!(base, ordinal_changed);
+
+        let construction_changed = with_vector_model(|tx| {
+            tx.sources[0].as_mut().unwrap().amount += 1;
+            tx_context_v2(&kdf::REQUEST_DIGEST, kdf::TX_ORDINAL, tx).unwrap()
+        });
+        assert_ne!(base, construction_changed);
     }
 }

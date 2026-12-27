@@ -256,13 +256,14 @@ pub struct OutputExportOutcome {
 /// Record `i` is the true key image of wallet transfer `offset + i` (the
 /// phone imports the response positionally at the export offset).
 #[allow(clippy::too_many_arguments)] // caller-storage records face (8 args, one call site each)
-fn process_output_export_with_records<R: RngCore + CryptoRng>(
+fn process_output_export_with_records<K: RngCore + CryptoRng, E: RngCore + CryptoRng>(
     view_sk: &[u8; 32],
     spend_sk: &[u8; 32],
     payload: &[u8],
     ws: &mut PairingWs<'_>,
     out: &mut [u8],
-    rng: &mut R,
+    key_image_rng: &mut K,
+    encrypt_rng: &mut E,
     ki_out: &mut [crate::business::sign::WalletKiRecord],
     ki_written: &mut usize,
     trace: crate::types::phase_trace::PhaseTrace,
@@ -280,7 +281,8 @@ fn process_output_export_with_records<R: RngCore + CryptoRng>(
         ws.details,
         ws.records,
         out,
-        rng,
+        key_image_rng,
+        encrypt_rng,
         ws.cn_scratch,
         trace,
     )?;
@@ -440,16 +442,24 @@ pub fn process_output_export_with_entropy_keys(
             actual,
         });
     }
-    let ctx = {
+    let ctx = crate::chain::xmr::signing_rng::export_context_v2(&expected_attempt_id.0, |sink| {
         use crate::types::push::Sink as _;
-        let mut h = crate::encoding::keccak256::KeccakSink::new();
-        h.put(crate::chain::xmr::signing_rng::EXPORT_CTX_DOMAIN)?;
-        h.put(payload)?;
-        h.finalize()
-    };
-    let mut rng = crate::chain::xmr::signing_rng::export_encrypt_rng(entropy.root(), &ctx)?;
+        sink.put(payload)
+    })?;
+    let mut key_image_rng =
+        crate::chain::xmr::signing_rng::export_key_image_rng(entropy.root(), &ctx)?;
+    let mut encrypt_rng = crate::chain::xmr::signing_rng::export_encrypt_rng(entropy.root(), &ctx)?;
     process_output_export_with_records(
-        view_sk, spend_sk, payload, ws, out, &mut rng, ki_out, ki_written, trace,
+        view_sk,
+        spend_sk,
+        payload,
+        ws,
+        out,
+        &mut key_image_rng,
+        &mut encrypt_rng,
+        ki_out,
+        ki_written,
+        trace,
     )
     .map_err(PairingEntropyError::Business)
 }
@@ -579,6 +589,84 @@ pub(crate) mod tests {
         vec![0u8; pairing_ws_len()]
     }
 
+    struct RecordingRng {
+        inner: rand_chacha::ChaCha20Rng,
+        lengths: [usize; 8],
+        calls: usize,
+    }
+
+    impl RecordingRng {
+        fn new(seed: u8) -> Self {
+            Self {
+                inner: rand_chacha::ChaCha20Rng::from_seed([seed; 32]),
+                lengths: [0; 8],
+                calls: 0,
+            }
+        }
+    }
+
+    impl RngCore for RecordingRng {
+        fn next_u32(&mut self) -> u32 {
+            let mut bytes = [0u8; 4];
+            self.fill_bytes(&mut bytes);
+            u32::from_le_bytes(bytes)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            let mut bytes = [0u8; 8];
+            self.fill_bytes(&mut bytes);
+            u64::from_le_bytes(bytes)
+        }
+
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            if self.calls < self.lengths.len() {
+                self.lengths[self.calls] = dest.len();
+            }
+            self.inner.fill_bytes(dest);
+            self.calls += 1;
+        }
+
+        fn try_fill_bytes(
+            &mut self,
+            dest: &mut [u8],
+        ) -> core::result::Result<(), rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    impl CryptoRng for RecordingRng {}
+
+    #[test]
+    fn production_pairing_stream_order_is_nonce_then_k() {
+        let (spend_sk, _, view_sk, _) = make_keypair(5);
+        let (req, _) = make_request(&view_sk, &spend_sk, 7);
+        let mut ws_raw = ws_buf();
+        let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
+        let mut key_image_rng = RecordingRng::new(0x31);
+        let mut encrypt_rng = RecordingRng::new(0x32);
+        let mut out = vec![0u8; 2048];
+        process_output_export_with_records(
+            &view_sk,
+            &spend_sk,
+            &req,
+            &mut ws,
+            &mut out,
+            &mut key_image_rng,
+            &mut encrypt_rng,
+            &mut [],
+            &mut 0,
+            None,
+        )
+        .unwrap();
+        assert_eq!(key_image_rng.lengths[0], 32, "per-output signature k");
+        assert_eq!(encrypt_rng.lengths[0], 8, "envelope nonce must be first");
+        assert_eq!(
+            encrypt_rng.lengths[1], 32,
+            "envelope Schnorr k must be second"
+        );
+    }
+
     /// End-to-end: request container → process_output_export_with_records →
     /// decrypt the response → 1 record, key image matches the independent
     /// recomputation.
@@ -588,7 +676,8 @@ pub(crate) mod tests {
         let (req, out_pub) = make_request(&view_sk, &spend_sk, 7);
         let mut ws_raw = ws_buf();
         let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
-        let mut rng = rng_from(11);
+        let mut key_image_rng = rng_from(11);
+        let mut encrypt_rng = rng_from(12);
         let mut out = vec![0u8; 2048];
         let outcome = process_output_export_with_records(
             &view_sk,
@@ -596,7 +685,8 @@ pub(crate) mod tests {
             &req,
             &mut ws,
             &mut out,
-            &mut rng,
+            &mut key_image_rng,
+            &mut encrypt_rng,
             &mut [],
             &mut 0,
             None,
@@ -639,7 +729,8 @@ pub(crate) mod tests {
         let (req, _) = make_request(&other_view, &other_spend, 3);
         let mut ws_raw = ws_buf();
         let mut ws = carve_pairing_ws(&mut ws_raw).unwrap();
-        let mut rng = rng_from(1);
+        let mut key_image_rng = rng_from(1);
+        let mut encrypt_rng = rng_from(2);
         let mut out = vec![0u8; 2048];
         let r = process_output_export_with_records(
             &view_sk,
@@ -647,7 +738,8 @@ pub(crate) mod tests {
             &req,
             &mut ws,
             &mut out,
-            &mut rng,
+            &mut key_image_rng,
+            &mut encrypt_rng,
             &mut [],
             &mut 0,
             None,
@@ -685,6 +777,7 @@ pub(crate) mod tests {
             &mut ws,
             &mut out,
             &mut rng,
+            &mut rng_from(2),
             &mut [],
             &mut 0,
             None,
@@ -911,6 +1004,7 @@ pub(crate) mod tests {
             &mut ws,
             &mut out1,
             &mut rng_from(21),
+            &mut rng_from(22),
             &mut [],
             &mut 0,
             None,
@@ -923,6 +1017,7 @@ pub(crate) mod tests {
             &mut ws,
             &mut out2,
             &mut rng_from(21),
+            &mut rng_from(22),
             &mut [],
             &mut 0,
             None,

@@ -350,9 +350,9 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
 
 #if defined(SHLOSILO_CHAIN_XMR)
 /**
- * Entropy length lower bound (a misuse guard, not an entropy-quality check — see the module docs).
+ * Production request entropy length (exact, not a minimum).
  */
-#define ENTROPY_MIN_LEN 16
+#define ENTROPY_LEN 32
 #endif
 
 #if defined(SHLOSILO_CHAIN_XMR)

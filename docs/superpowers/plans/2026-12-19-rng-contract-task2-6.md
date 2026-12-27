@@ -49,7 +49,7 @@
 | `review_and_classify`, `preflight`, `SigningRequestContext`, `SignInput`, `WalletKiRecord`, `SignWs`, `SignWsLayout`, `carve_sign_ws` | public | Frozen carrier review/workspace API. |
 | `process_output_export_with_entropy`, `process_output_export_with_entropy_keys`, `PairingWs`, `pairing_ws_len`, `carve_pairing_ws`, `OutputExportOutcome`, `PairingEntropyError`, `REQUEST_MAGIC` | public | Frozen pairing capability API. |
 | `export_encrypt_rng` | public | Deliberate sanctioned exception: the frozen reconciliation list names only `purpose_rng`/`RngPurpose` for crate-private conversion; this helper is the export-envelope derivation used by the pairing capability path and fixture re-encryption, not a signing/pairing entry. |
-| `ENTROPY_MIN_LEN` | public | LuckyFox uses it in a compile-time carrier assertion; Phase 3 Task 3.2 owns the 32-byte root change. |
+| `ENTROPY_LEN` | public | LuckyFox uses it in a compile-time carrier assertion; Phase 3 Task 3.2 owns the 32-byte root change. |
 | `wallet_fingerprint`, `wallet_fingerprint_from_seed`, `verify_reviewed` | public | Pure utilities, not signing/pairing entries. |
 | `purpose_rng`, `RngPurpose` | `pub(crate)` | Explicit §8 reconciliation requirement; removes the general-purpose raw RNG surface. |
 | `sign_with_entropy_ws_views` | private | Crate-internal raw signer behind `sign_prepared`. |
@@ -57,7 +57,7 @@
 | `sign`, `sign_reviewed`, `sign_reviewed_ws_views`, `sign_reviewed_ws`, `sign_with_entropy`, `sign_with_entropy_records`, `sign_with_entropy_ws`, `sign_with_network`, `check_network` | delete | Legacy compatibility wrappers. The `sign_with_network`/`check_network` caller-declared BTC mainnet-only / ETH fallback policy is retired; frozen capability classification makes the request-derived network authoritative. |
 | `process_output_export`, `process_output_export_session` | delete | No production callers after migration; old raw-RNG wrappers. |
 
-The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_MIN_LEN`, `wallet_fingerprint*`, and `verify_reviewed` are allowed; the deleted/private raw names are not allowed to be public or publicly re-exported.
+The source-face gate must encode this table. `export_encrypt_rng`, `ENTROPY_LEN`, `wallet_fingerprint*`, and `verify_reviewed` are allowed; the deleted/private raw names are not allowed to be public or publicly re-exported.
 
 ## Task 1 — Source-face RED gate + external compile probe
 

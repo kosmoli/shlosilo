@@ -139,13 +139,21 @@ fn real_wallet_output_export_e2e() {
 
     // (2) Full pipeline (includes pk1 ownership check + input_sk·G == output_pubkey)
     use rand_chacha::rand_core::SeedableRng as _;
-    let mut rng = rand_chacha::ChaCha20Rng::from_seed([7u8; 32]);
+    let mut key_image_rng = rand_chacha::ChaCha20Rng::from_seed([7u8; 32]);
+    let mut encrypt_rng = rand_chacha::ChaCha20Rng::from_seed([8u8; 32]);
     let mut pool: [shlosilo::chain::xmr::output_export::ExportedTransferDetail; 8] =
         core::array::from_fn(|_| {
             shlosilo::chain::xmr::output_export::ExportedTransferDetail::default()
         });
-    let encrypted = generate_key_image_export(&view_sk, &spend_sk, &payload, &mut pool, &mut rng)
-        .expect("generate_key_image_export failed");
+    let encrypted = generate_key_image_export(
+        &view_sk,
+        &spend_sk,
+        &payload,
+        &mut pool,
+        &mut key_image_rng,
+        &mut encrypt_rng,
+    )
+    .expect("generate_key_image_export failed");
     std::fs::write("/tmp/test0830_keyimages", &encrypted).unwrap();
 
     // (3) Read-back cross-verification (decryption from the hot-end perspective)

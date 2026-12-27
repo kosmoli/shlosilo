@@ -197,8 +197,16 @@ fn watchonly_vs_full_export_outputs() {
     for (label, container) in [("full", &full), ("watch", &watch)] {
         let mut pool: [ExportedTransferDetail; 8] =
             core::array::from_fn(|_| ExportedTransferDetail::default());
-        let mut rng = rand_chacha::ChaCha20Rng::from_seed([7u8; 32]);
-        let out = generate_key_image_export(&view_sk, &spend_sk, container, &mut pool, &mut rng);
+        let mut key_image_rng = rand_chacha::ChaCha20Rng::from_seed([7u8; 32]);
+        let mut encrypt_rng = rand_chacha::ChaCha20Rng::from_seed([8u8; 32]);
+        let out = generate_key_image_export(
+            &view_sk,
+            &spend_sk,
+            container,
+            &mut pool,
+            &mut key_image_rng,
+            &mut encrypt_rng,
+        );
         match out {
             Ok(enc) => {
                 let (_a, _b, wire) = decrypt_export_payload(&enc, KEY_IMAGE_EXPORT_MAGIC, &view_sk)

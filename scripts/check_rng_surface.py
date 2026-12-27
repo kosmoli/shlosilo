@@ -102,7 +102,7 @@ ALLOWED_PUBLIC_RUST_NAMES = frozenset(
         "PairingEntropyError",
         "REQUEST_MAGIC",
         "export_encrypt_rng",
-        "ENTROPY_MIN_LEN",
+        "ENTROPY_LEN",
         "wallet_fingerprint",
         "wallet_fingerprint_from_seed",
         "verify_reviewed",
@@ -658,7 +658,7 @@ def _rust_surface_self_test() -> None:
             "pub enum PairingEntropyError { Failed }",
             "pub const REQUEST_MAGIC: &[u8] = &[];",
             "pub fn export_encrypt_rng() {}",
-            "pub const ENTROPY_MIN_LEN: usize = 16;",
+            "pub const ENTROPY_LEN: usize = 32;",
             "pub fn wallet_fingerprint() {}",
             "pub fn wallet_fingerprint_from_seed() {}",
             "pub fn verify_reviewed() {}",
@@ -918,7 +918,7 @@ use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, OutputExportOutcome, PairingEntropyError, PairingWs,
     process_output_export_with_entropy, process_output_export_with_entropy_keys, REQUEST_MAGIC,
 };
-use shlosilo::chain::xmr::signing_rng::{export_encrypt_rng, ENTROPY_MIN_LEN};
+use shlosilo::chain::xmr::signing_rng::{export_encrypt_rng, ENTROPY_LEN};
 """
 
 

@@ -464,7 +464,8 @@ Unknown or unimplemented discriminants are rejected; they are never silently map
   - BP+: `shlosilo/xmr/bulletproof+`
   - CLSAG: `shlosilo/xmr/clsag`
   - Export: `shlosilo/xmr/export-encrypt`
-- Purpose indices: TxKey `0`, BP+ `1`, CLSAG `2`, Export `3`; CLSAG production uses subindex `0`.
+  - Export key-image signatures: `shlosilo/xmr/export-key-image`
+- Purpose indices: TxKey `0`, BP+ `1`, CLSAG `2`, Export `3`, Export key-image `4`; CLSAG production uses subindex `0`.
 
 ### C.3 Stream
 
@@ -478,11 +479,45 @@ Unknown or unimplemented discriminants are rejected; they are never silently map
 - TxKey `r`: 32 bytes from TxKey stream, reduced modulo the Ed25519 scalar order `l`; zero is rejected and sampling retries.
 - BP+ and CLSAG: 64-byte wide samples reduced modulo `l`; zero scalars are rejected and sampling retries.
 - Monero Schnorr `k`: 32-byte sample reduced modulo `l`; `k=0`, `c=0`, or `r=0` rejects the sample and retries.
+- Key-image Schnorr: `k` is a 32-byte reduced sample; `k=0`, `c=0`, or `r=0` rejects the sample and retries. The auxiliary scalar may use a 64-byte wide sample but must also reject zero.
 - Export nonce: 8-byte little-endian value consumed before Schnorr `k`.
 - CLSAG consumes one stream across all inputs in canonical order.
 
-### C.5 Zeroization and vectors
+### C.5 Export context v2
+
+```text
+export_context_v2 =
+  Keccak256("shlosilo/xmr/export-encrypt/ctx-v2"
+         || request_binding[32]
+         || container_or_payload)
+```
+
+- Signed txset export: `request_binding = RequestDigest`; `container_or_payload` is the canonical serialized signed txset.
+- Pairing export: `request_binding = pairing_attempt_id`; `container_or_payload` is the exact pairing payload.
+- The export stream consumes the 8-byte little-endian nonce value first, then the 32-byte Schnorr `k` sample. Wire nonce bytes remain big-endian for Monero container compatibility.
+- Per-output key-image accompanying signatures use the independent `ExportKeyImage` purpose stream with the same context, consumed sequentially (32-byte nonzero `k` per output). They never consume the envelope `ExportEncrypt` stream.
+
+### C.6 Zeroization and vectors
 
 - Root entropy, HKDF seed, RNG state, and scalar samples use best-effort zeroizing owners; §8 defines the guarantee boundary.
 - Fixed vectors must cover: root entropy → HKDF seed → first 64 stream bytes for every purpose; scalar sampling boundaries; zero rejection; export nonce/k order.
 - Rust and an independent Python/C implementation must produce identical vectors.
+
+### C.7 Taproot auxiliary randomness v2
+
+```text
+taproot_aux_v2 = HKDF-SHA256(
+  IKM = request_entropy[32],
+  salt = 32 zero bytes,
+  info = "shlosilo/btc/taproot-aux/v2"
+      || RequestDigest[32]
+      || input_index(u32 LE)
+      || bip341_sighash[32],
+  OKM length = 32
+)
+```
+
+- BIP-340 `aux_rand` is the 32-byte OKM. Missing or non-32-byte request entropy is `EntropyInjectionInvalid`; there is no silent all-zero fallback.
+- The derivation happens after the PSBT signer computes the BIP-341 sighash, so both the reviewed request and the exact signed input are bound.
+- Input index is the PSBT input ordinal, not a wallet-derived address index.
+- Fixed vectors must cover different request digests, input indices, and sighashes; each changed field must change `taproot_aux_v2`.

@@ -122,16 +122,18 @@
 
 ## ours_signed_dev_1in_fresh_rngctx.bin
 
-- **来源**: 2026-12-22 由 `golden_wallet2_bytes::dump_ours_signed_dev_1in_fresh_rngctx_gold`
+- **来源**: 2026-12-28 由 `golden_wallet2_bytes::dump_ours_signed_dev_1in_fresh_rngctx_gold`
   从**真实当前 signer** 重生成；wallet 熵 `DEV_WALLET_ENTROPY`、签名固定熵 `0x77×32`、与
-  `golden_resign_dev_1in_fresh_matches_signed_gold` 相同的 0..4 gap-record 形状。本次重生成记录
-  wallet2 兼容性修复：两输出 `Encrypted8([0;8])` 是 no-PID dummy， intentionally 保留历史 change-ECDH 字节。
+  `golden_resign_dev_1in_fresh_matches_signed_gold` 相同的 0..4 gap-record 形状。#126 RNG contract v2
+  将 TxKey/BP+/CLSAG 流绑定到 RequestDigest + tx ordinal + canonical construction context，
+  signed bytes 有意改变；旧件 `f154568a…` 已归档到
+  `~/works/shlosilo-acceptance/rng-contract-126-20261217/phase3/task3-4/archived-goldens/`。
 - **网络**: Monero mainnet
 - **大小**: 4,082 bytes
-- **SHA-256**: `f154568ae4380a8cce7ebfbeeacccd3e386be68921691f6fbf074cf35597c76b`
+- **SHA-256**: `69d0a88ee402e365f0691f2ad16f8f9a32eaf8f357acc5e46fd20d39639e666c`
 - **用途**: `tests/golden_wallet2_bytes.rs` —— DEV 单输入固定熵 re-sign 的**当前全容器逐字节金标**。
   2026-12-17 RNG-context 安全修复让 TxKey/BP+/CLSAG 流绑定完整 canonical construction digest；
-  2026-12-22 wallet2 dummy 归一化修复恢复 Task 1.3 前的全容器字节。两输出零 encrypted PID 不显示审阅行，
+  2026-12-28 #126 进一步绑定 RequestDigest/tx ordinal 并重录。两输出零 encrypted PID 不显示审阅行，
   也不进入 recipient-ECDH 分支；三输出及以上零 encrypted PID 仍是真实 PID。外部 `signed_txset_1in_fresh.bin`
   保持只读协议/vin/key-image oracle 职责。
 - **隐私**: 主网小额测试钱包数据，无真实资金；加密于公开 DEV fixture view key 下。
@@ -265,14 +267,13 @@
 - **来源**: `signed_rt/fa/ours_signed.bin` 一脉的我方产出，当前由
   `golden_wallet2_bytes::dump_ours_signed_fa_gold` 同产品签名径生成
   （`capability_sign::sign_with_options`，wallet 熵 `[0x22;32]`、签名固定熵
-  `0x77×32`、0..8 gap records）。**2026-12-17 重生成**：#125 RNG-context 安全修复让
-  TxKey/BP+/CLSAG 流绑定完整 canonical construction digest，signed bytes 有意改变，
-  旧 full-byte gold 对当前确定性已失效。归档前工作树实际旧件为 4,078 B、sha256
-  `a54286dd84015adc7ba387253d1d343485cc39d889ce444fc0ad8360fc7cb703`，已退役并归档到
-  `~/works/shlosilo-acceptance/clsag-rng-125-20261217/`。
+  `0x77×32`、0..8 gap records）。**2026-12-28 重生成**：#126 RNG contract v2 将
+  TxKey/BP+/CLSAG 流绑定到 RequestDigest + tx ordinal + canonical construction context，
+  signed bytes 有意改变。旧件 `7e0e6735…` 已归档到
+  `~/works/shlosilo-acceptance/rng-contract-126-20261217/phase3/task3-4/archived-goldens/`。
 - **网络**: Monero stagenet
 - **大小**: 4,078 bytes
-- **SHA-256**: `c97cb04ede8b817ba05b25d1a6cb54957329495a6ba882044ee246e95f87b3a4`
+- **SHA-256**: `9d2ff1fe5a03b73d61532f56d130fe7763ef021cfe435712f5fd515200298d76`
 - **用途**: `tests/golden_wallet2_bytes.rs` — 固定熵 re-sign 确定性金标：
   **整容器逐字节恒等**（信封 + tx_bytes（vout keys + CLSAG）+ construction
   data（含 `extra`）+ key_images 尾部）。跨实现对拍的「我方」一侧亦取此件。

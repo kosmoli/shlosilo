@@ -741,9 +741,13 @@ fn run_chain(
     let mut recs = [([0u8; 32], [0u8; 64]); 8];
     let mut out = vec![0u8; 8192];
     let mut cn = vec![0u8; shlosilo::types::caps::SIGN_WS_CN_SCRATCH];
-    let mut rng = {
+    let mut key_image_rng = {
         use rand_chacha::rand_core::SeedableRng as _;
         rand_chacha::ChaCha20Rng::seed_from_u64(0xC0FFEE)
+    };
+    let mut encrypt_rng = {
+        use rand_chacha::rand_core::SeedableRng as _;
+        rand_chacha::ChaCha20Rng::seed_from_u64(0xC0FFEF)
     };
     let (n, _ki_offset) = generate_key_image_export_into(
         view_sk,
@@ -753,7 +757,8 @@ fn run_chain(
         &mut details,
         &mut recs,
         &mut out,
-        &mut rng,
+        &mut key_image_rng,
+        &mut encrypt_rng,
         &mut cn,
         None,
     )
@@ -975,7 +980,8 @@ fn failing_case_offset_echo() {
         let mut recs = [([0u8; 32], [0u8; 64]); 8];
         let mut out = vec![0u8; 4096];
         let mut cn = vec![0u8; shlosilo::types::caps::SIGN_WS_CN_SCRATCH];
-        let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(0xF1CE);
+        let mut key_image_rng = rand_chacha::ChaCha20Rng::seed_from_u64(0xF1CE);
+        let mut encrypt_rng = rand_chacha::ChaCha20Rng::seed_from_u64(0xF1CF);
         let (n, _ki_offset) = generate_key_image_export_into(
             &view_sk,
             &spend_sk,
@@ -984,7 +990,8 @@ fn failing_case_offset_echo() {
             &mut details,
             &mut recs,
             &mut out,
-            &mut rng,
+            &mut key_image_rng,
+            &mut encrypt_rng,
             &mut cn,
             None,
         )

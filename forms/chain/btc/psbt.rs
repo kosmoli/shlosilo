@@ -1556,7 +1556,8 @@ fn sign_psbt_p2tr_keypath_with_key_impl<F>(
     psbt: &mut Psbt<'_>,
     input_index: usize,
     internal_sk: &crate::types::secret_bytes::SecretBytes<32>,
-    aux_rand: &[u8; 32],
+    request_entropy: &[u8],
+    request_digest: &[u8; 32],
     sign: F,
 ) -> Result<()>
 where
@@ -1618,6 +1619,12 @@ where
     let _ = amount;
 
     // 6. Sign, verify, and inject TAP_KEY_SIG.
+    let aux_rand = crate::signature::schnorr_secp256k1::derive_taproot_aux(
+        request_entropy,
+        request_digest,
+        input_index as u32,
+        &sighash,
+    )?;
     let mut sig = [0u8; taproot::SIGNATURE_MAX];
     let sig_len = sign(
         &taproot::P2TRKeypathSignInput {
@@ -1625,7 +1632,7 @@ where
             merkle_root,
         },
         &sighash,
-        aux_rand,
+        &aux_rand,
         hash_type,
         &mut sig,
     )?;
@@ -1678,13 +1685,15 @@ pub fn sign_psbt_p2tr_keypath_with_key(
     psbt: &mut Psbt<'_>,
     input_index: usize,
     internal_sk: &crate::types::secret_bytes::SecretBytes<32>,
-    aux_rand: &[u8; 32],
+    request_entropy: &[u8],
+    request_digest: &[u8; 32],
 ) -> Result<()> {
     sign_psbt_p2tr_keypath_with_key_impl(
         psbt,
         input_index,
         internal_sk,
-        aux_rand,
+        request_entropy,
+        request_digest,
         crate::chain::btc::taproot::sign_p2tr_keypath_into,
     )
 }
@@ -4192,7 +4201,7 @@ mod tests {
         let mut psbt = keystone_taproot_psbt();
         let internal_sk = keystone_taproot_internal_sk();
 
-        sign_psbt_p2tr_keypath_with_key(&mut psbt, 0, &internal_sk, &[0u8; 32])
+        sign_psbt_p2tr_keypath_with_key(&mut psbt, 0, &internal_sk, &[0u8; 32], &[0u8; 32])
             .expect("valid keypath signature");
 
         let injected = psbt
@@ -4214,6 +4223,58 @@ mod tests {
     }
 
     #[test]
+    fn psbt_taproot_rejects_missing_entropy_without_zero_aux_fallback() {
+        let mut psbt = keystone_taproot_psbt();
+        let internal_sk = keystone_taproot_internal_sk();
+        let error = sign_psbt_p2tr_keypath_with_key(&mut psbt, 0, &internal_sk, &[], &[0u8; 32])
+            .unwrap_err();
+        assert_eq!(error.kind, ShlosiloErrorKind::EntropyInjectionInvalid);
+        assert!(psbt
+            .input_map(0)
+            .iter()
+            .all(|kv| kv.key != [input_type::TAP_KEY_SIG]));
+    }
+
+    #[test]
+    fn psbt_taproot_aux_is_bound_to_the_reviewed_request() {
+        let internal_sk = keystone_taproot_internal_sk();
+        let mut first_aux = [0u8; 32];
+        let mut first_psbt = keystone_taproot_psbt();
+        sign_psbt_p2tr_keypath_with_key_impl(
+            &mut first_psbt,
+            0,
+            &internal_sk,
+            &[0x42; 32],
+            &[0x11; 32],
+            |input, sighash, aux_rand, hash_type, out| {
+                first_aux.copy_from_slice(aux_rand);
+                crate::chain::btc::taproot::sign_p2tr_keypath_into(
+                    input, sighash, aux_rand, hash_type, out,
+                )
+            },
+        )
+        .unwrap();
+
+        let mut second_aux = [0u8; 32];
+        let mut second_psbt = keystone_taproot_psbt();
+        sign_psbt_p2tr_keypath_with_key_impl(
+            &mut second_psbt,
+            0,
+            &internal_sk,
+            &[0x42; 32],
+            &[0x22; 32],
+            |input, sighash, aux_rand, hash_type, out| {
+                second_aux.copy_from_slice(aux_rand);
+                crate::chain::btc::taproot::sign_p2tr_keypath_into(
+                    input, sighash, aux_rand, hash_type, out,
+                )
+            },
+        )
+        .unwrap();
+        assert_ne!(first_aux, second_aux);
+    }
+
+    #[test]
     fn psbt_taproot_rejects_corrupted_signature_before_injection() {
         let mut psbt = keystone_taproot_psbt();
         let internal_sk = keystone_taproot_internal_sk();
@@ -4222,6 +4283,7 @@ mod tests {
             &mut psbt,
             0,
             &internal_sk,
+            &[0u8; 32],
             &[0u8; 32],
             |input, sighash, aux_rand, hash_type, out| {
                 let len = crate::chain::btc::taproot::sign_p2tr_keypath_into(
@@ -4253,6 +4315,7 @@ mod tests {
             &mut psbt,
             0,
             &internal_sk,
+            &[0u8; 32],
             &[0u8; 32],
             |input, sighash, aux_rand, hash_type, out| {
                 let len = crate::chain::btc::taproot::sign_p2tr_keypath_into(
@@ -4286,6 +4349,7 @@ mod tests {
             &mut psbt,
             0,
             &internal_sk,
+            &[0u8; 32],
             &[0u8; 32],
             |input, sighash, aux_rand, hash_type, out| {
                 let len = crate::chain::btc::taproot::sign_p2tr_keypath_into(

@@ -254,7 +254,7 @@ prim-base58-monero = ["dep:base58-monero"]
 # feature that owns nothing, so the vendor crates stay owned by `chain-xmr` below and the
 # primitives stay semantic. They also imply `prim-ed25519`, which is the real graph edge.
 prim-ecdsa = ["prim-secp256k1"]
-prim-schnorr = ["prim-secp256k1"]
+prim-schnorr = ["prim-secp256k1", "dep:hkdf"]
 prim-bip32 = ["prim-secp256k1"]
 prim-clsag = ["prim-ed25519"]
 prim-bulletproof = ["prim-ed25519"]

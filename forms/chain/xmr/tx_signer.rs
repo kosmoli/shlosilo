@@ -160,9 +160,9 @@ fn derive_pseudo_masks<R: RngCore>(
         let mask = if i + 1 == n_in {
             sum_out_masks.sub_secret(&sum_prev)
         } else {
-            let mut raw = zeroize::Zeroizing::new([0u8; 32]);
-            rng.fill_bytes(raw.as_mut());
-            let m = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(*raw);
+            let scalar = crate::chain::xmr::signing_rng::sample_scalar_64(rng);
+            let m =
+                crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(scalar.to_bytes());
             sum_prev = sum_prev.add_secret(&m);
             m
         };
@@ -468,8 +468,10 @@ pub fn sign_tx_from_construction<R: RngCore + CryptoRng + Clone>(
     // Convenience wrapper: r is generated randomly on the spot (use the _with_rngs variant when the §B.5 purpose subdomain is caller-determined).
     // With a single rng, consume in order: first 32B for r, the remaining stream for BP+/CLSAG (backwards compatible).
     // Audit #7 Gate1 #3: r is a Monero transaction secret key — Zeroizing along the whole path
-    let mut r_bytes = zeroize::Zeroizing::new([0u8; 32]);
-    rng.fill_bytes(r_bytes.as_mut());
+    let r_bytes = {
+        let r_scalar = crate::chain::xmr::signing_rng::sample_scalar_32(rng);
+        zeroize::Zeroizing::new(r_scalar.to_bytes())
+    };
     // Audit #8 P1-02: r is no longer materialized as a plain Copy Scalar — _with_rngs now takes a
     // Zeroizing byte owner, converted to a Scalar on demand at internal use sites (temporary, never lands)
     let mut rng2 = rng.clone();
@@ -478,8 +480,8 @@ pub fn sign_tx_from_construction<R: RngCore + CryptoRng + Clone>(
 
 /// Core signing (§B.5 decision): tx_key r is injected by the caller (purpose subdomain derivation),
 /// bp_rng feeds Bulletproof+, and clsag_rng feeds CLSAG. Current production passes one
-/// Clsag(0)-derived stream per transaction, bound to the complete-construction digest;
-/// this signer consumes it sequentially across inputs.
+/// Clsag(0)-derived stream per transaction, bound to RequestDigest + tx ordinal + canonical
+/// construction context v2; this signer consumes it sequentially across inputs.
 /// Z3.2b legacy convenience (tests): returns the wire as an owned Vec. The
 /// production path writes straight into the caller workspace via the `_into`
 /// core; this shell is slated for Z3.5 shell collection (test-only surface).
@@ -650,13 +652,26 @@ impl OutputDerivationPlan {
     }
 }
 
+/// Validate an injected transaction key before any output derivation.
+fn checked_tx_key(
+    r_bytes: &zeroize::Zeroizing<[u8; 32]>,
+) -> Result<crate::types::secret_scalar::SecretScalar> {
+    let r = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(**r_bytes);
+    if r.is_zero() {
+        return Err(ShlosiloError::new(
+            ShlosiloErrorKind::EntropyInjectionInvalid,
+        ));
+    }
+    Ok(r)
+}
+
 /// Mirror wallet2's transaction-key classification and change ECDH exactly.
 pub(crate) fn plan_output_derivations(
     tx_data: &TxConstructionData,
     view_sec: &[u8; 32],
     r_bytes: &zeroize::Zeroizing<[u8; 32]>,
 ) -> Result<OutputDerivationPlan> {
-    let r = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(**r_bytes);
+    let r = checked_tx_key(r_bytes)?;
     let is_change_dest = |d: &TxDestinationEntry| is_change_destination(tx_data, d);
     let mut num_std = 0usize;
     let mut num_sub = 0usize;
@@ -740,7 +755,7 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
     // Audit #9 P1-02: r is a transaction secret key — SecretScalar owner
     // (dalek Scalar is Copy with no Drop; plain bindings on `?` paths would never be zeroized);
     // consumption goes through with_scalar borrows; no plain Scalar bindings at the outer layer
-    let r = crate::types::secret_scalar::SecretScalar::from_bytes_mod_order(**r_bytes);
+    let r = checked_tx_key(r_bytes)?;
     // Capacity, not corruption (2026-11-15): a request with more sources/outputs
     // than the fixed tables hold is RECOVERABLE - the wallet can re-select fewer
     // coins - so it must come back as BufferTooSmall ("REQUEST TOO LARGE"), never
@@ -1631,6 +1646,74 @@ mod guard_tests {
         assert_eq!(a, b, "n=1 must not consume clsag rng");
     }
 
+    #[test]
+    fn injected_tx_key_zero_is_rejected_before_derivation() {
+        let zero = zeroize::Zeroizing::new([0u8; 32]);
+        let error = checked_tx_key(&zero).unwrap_err();
+        assert_eq!(error.kind, ShlosiloErrorKind::EntropyInjectionInvalid);
+
+        let nonzero = zeroize::Zeroizing::new([1u8; 32]);
+        assert!(!checked_tx_key(&nonzero).unwrap().is_zero());
+    }
+
+    #[test]
+    fn bp_plus_scalar_sampler_rejects_zero_and_retries() {
+        use rand_chacha::rand_core::SeedableRng;
+
+        struct ZeroFirstRng {
+            inner: rand_chacha::ChaCha20Rng,
+            calls: usize,
+            first_len: usize,
+        }
+
+        impl RngCore for ZeroFirstRng {
+            fn next_u32(&mut self) -> u32 {
+                let mut bytes = [0u8; 4];
+                self.fill_bytes(&mut bytes);
+                u32::from_le_bytes(bytes)
+            }
+
+            fn next_u64(&mut self) -> u64 {
+                let mut bytes = [0u8; 8];
+                self.fill_bytes(&mut bytes);
+                u64::from_le_bytes(bytes)
+            }
+
+            fn fill_bytes(&mut self, dest: &mut [u8]) {
+                if self.calls == 0 {
+                    self.first_len = dest.len();
+                    dest.fill(0);
+                } else {
+                    self.inner.fill_bytes(dest);
+                }
+                self.calls += 1;
+            }
+
+            fn try_fill_bytes(
+                &mut self,
+                dest: &mut [u8],
+            ) -> core::result::Result<(), rand_core::Error> {
+                self.fill_bytes(dest);
+                Ok(())
+            }
+        }
+
+        impl rand_core::CryptoRng for ZeroFirstRng {}
+
+        let mut rng = ZeroFirstRng {
+            inner: rand_chacha::ChaCha20Rng::from_seed([0x24; 32]),
+            calls: 0,
+            first_len: 0,
+        };
+        let scalar = monero_ed25519::Scalar::random(&mut rng);
+        assert_ne!(
+            scalar,
+            monero_ed25519::Scalar::from(curve25519_dalek::Scalar::ZERO)
+        );
+        assert_eq!(rng.first_len, 64);
+        assert!(rng.calls >= 2);
+    }
+
     /// genRctSimple: n=2, a[0] comes from rng, a[1] = Σout − a[0], Σa = Σout.
     #[test]
     fn pseudo_mask_chain_two_last_equals_sum_minus_first() {
@@ -1642,9 +1725,9 @@ mod guard_tests {
         let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x22u8; 32]);
         let mut rng_expect = rng.clone();
         let g = derive_pseudo_masks(2, &sum, &mut rng).expect("n=2");
-        let mut raw = [0u8; 32];
+        let mut raw = [0u8; 64];
         rng_expect.fill_bytes(&mut raw);
-        let first = Scalar::from_bytes_mod_order(raw);
+        let first = Scalar::from_bytes_mod_order_wide(&raw);
         let last = Scalar::from_bytes_mod_order(sum.to_bytes()) - first;
         assert_eq!(g.get(0).expect("mask 0"), &first.to_bytes());
         assert_eq!(g.get(1).expect("mask 1"), &last.to_bytes());

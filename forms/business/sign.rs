@@ -12,8 +12,6 @@
 // Both coin sides parse derivation paths out of their requests (PSBT BIP32 records for
 // BTC, `derivation_path` on an eth-sign-request for ETH).
 use crate::canonical::TailView;
-#[cfg(feature = "chain-xmr")]
-use crate::chain::xmr::unsigned_txset::TxConstructionData;
 #[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
 use crate::derivation::path::DerivationPath;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
@@ -605,6 +603,7 @@ pub fn sign_prepared(
     let tail = reviewed.tail();
     let type_tag = reviewed.type_tag();
     let request = reviewed.request();
+    let request_digest = reviewed.request_digest().0;
     let sign_input = reviewed.into_sign_input();
     sign_with_entropy_ws_views(
         tail,
@@ -613,6 +612,7 @@ pub fn sign_prepared(
         request,
         ki_records,
         entropy_slice,
+        &request_digest,
         ws,
         scratch,
         output_buf,
@@ -633,10 +633,13 @@ fn sign_with_entropy_ws_views(
     ur_payload: &[u8],
     ki_records: &[WalletKiRecord],
     entropy: &[u8],
+    request_digest: &[u8; 32],
     ws: Option<&mut SignWs<'_>>,
     scratch: Option<&mut [u8]>,
     output_buf: &mut [u8],
 ) -> Result<usize> {
+    #[cfg(not(feature = "chain-xmr"))]
+    let _ = request_digest;
     validate_tail_view(tail)?;
     let t_total = crate::device_timing::Mark::start(crate::device_timing::STAGE_PBKDF2);
     let seed = resolve_seed(&sign_input)?;
@@ -674,6 +677,7 @@ fn sign_with_entropy_ws_views(
                 arena,
                 recs,
                 entropy,
+                request_digest,
                 finalize,
             )?;
             Ok(n)
@@ -699,6 +703,7 @@ fn sign_with_entropy_ws_views(
                     payload,
                     ki_records,
                     entropy,
+                    request_digest,
                     scratch,
                     output_buf,
                 )?;
@@ -712,6 +717,7 @@ fn sign_with_entropy_ws_views(
                     payload,
                     ki_records,
                     entropy,
+                    request_digest,
                     output_buf,
                 )?;
                 Ok(n)
@@ -1536,17 +1542,19 @@ fn destination_ownership_index(
     None
 }
 
-/// Derive the CLSAG stream for one transaction from its complete construction-data digest.
+/// Derive the CLSAG stream for one transaction from its request/context v2.
 #[cfg(feature = "chain-xmr")]
 fn clsag_rng_for_tx(
     entropy: &[u8],
-    tx_data: &TxConstructionData<'_>,
-) -> core::result::Result<rand_chacha::ChaCha20Rng, ShlosiloError> {
-    let digest = crate::chain::xmr::signed_txset::construction_data_digest(tx_data)?;
+    context: &[u8; 32],
+) -> core::result::Result<
+    impl rand_chacha::rand_core::RngCore + rand_chacha::rand_core::CryptoRng,
+    ShlosiloError,
+> {
     crate::chain::xmr::signing_rng::purpose_rng(
         entropy,
         crate::chain::xmr::signing_rng::RngPurpose::Clsag(0),
-        &digest,
+        context,
     )
     .map_err(ShlosiloError::from)
 }
@@ -1702,6 +1710,7 @@ fn sign_xmr_with_ws<'a>(
     encrypted_unsigned: &[u8],
     ki_records: &[WalletKiRecord],
     entropy: &[u8],
+    request_digest: &[u8; 32],
     mut scratch: Option<&mut [u8]>,
     output_buf: &mut [u8],
 ) -> Result<usize> {
@@ -1937,7 +1946,10 @@ fn sign_xmr_with_ws<'a>(
     // P1-03: into_iter takes ownership — construction_data is moved into PendingTx (previously
     // the deep-copying tx_data.clone(); once TxSourceEntry is not Clone, move is the only path,
     // also the audit-required "secret copies must not proliferate")
-    for slot in unsigned_tx.txes.iter_mut() {
+    for (tx_ordinal, slot) in unsigned_tx.txes.iter_mut().enumerate() {
+        let tx_ordinal = u32::try_from(tx_ordinal).map_err(|_| {
+            crate::error::ShlosiloError::new(crate::error::ShlosiloErrorKind::EncodingInvalidFormat)
+        })?;
         // Z2.3 C3c + P1-03: Option::take moves the construction data out of the pool
         // slot (ownership transfer to PendingTx; no secret copies proliferate).
         let tx_data = slot.take().ok_or_else(|| {
@@ -1964,26 +1976,25 @@ fn sign_xmr_with_ws<'a>(
                 crate::error::ShlosiloError::new(crate::error::ShlosiloErrorKind::BufferTooSmall)
             })?;
         }
-        // Complete-construction digest: stream the canonical field set straight
-        // into the sponge (ring members, source amounts/indices, destinations,
-        // masks, and RCT configuration included; no plaintext buffer).
-        let context = crate::chain::xmr::signed_txset::construction_data_digest(&tx_data)?;
+        // Normative request/transaction context v2: stream the canonical field set
+        // straight into the sponge after binding RequestDigest and tx ordinal.
+        let context =
+            crate::chain::xmr::signed_txset::tx_context_v2(request_digest, tx_ordinal, &tx_data)?;
 
-        // tx_key r: independent TxKey subdomain stream (§B.5)
+        // tx_key r: independent TxKey subdomain stream (Appendix C).
         let mut tx_key_rng = purpose_rng(entropy, RngPurpose::TxKey, &context)
             .map_err(crate::error::ShlosiloError::from)?;
-        // Audit #8 P1-02: the tx secret key at the production entry is placed in a Zeroizing owner from creation,
-        // passed to the signer as bytes (the signer converts to Scalar on demand internally; no Copy binding is created)
-        let mut r_bytes = zeroize::Zeroizing::new([0u8; 32]);
-        use rand_chacha::rand_core::RngCore as _;
-        tx_key_rng.fill_bytes(r_bytes.as_mut());
+        let r_bytes = {
+            let r_scalar = crate::chain::xmr::signing_rng::sample_scalar_32(&mut tx_key_rng);
+            zeroize::Zeroizing::new(r_scalar.to_bytes())
+        };
 
         // BP+ randomness: independent subdomain
         let mut bp_rng = purpose_rng(entropy, RngPurpose::BulletproofPlus, &context)
             .map_err(crate::error::ShlosiloError::from)?;
         // CLSAG randomness: one per-transaction stream via Clsag(0). The signer
         // consumes it sequentially for each input in this transaction.
-        let mut clsag_rng = clsag_rng_for_tx(entropy, &tx_data)?;
+        let mut clsag_rng = clsag_rng_for_tx(entropy, &context)?;
 
         // Z3.2b: carve this tx's wire slot out of the contiguous caller
         // workspace (total pre-checked above; mem::take-split keeps the full
@@ -2343,7 +2354,7 @@ fn sign_xmr_with_ws<'a>(
     // two-time pad + view_sk recovery). Two-pass: the context is absorbed through
     // the sponge first (no plaintext materialization), then the fused encrypt runs
     // under the derived stream. Deterministic-retry property preserved.
-    let export_ctx = set.export_encrypt_context()?;
+    let export_ctx = set.export_encrypt_context_v2(request_digest)?;
     let mut enc_rng = crate::chain::xmr::signing_rng::export_encrypt_rng(entropy, &export_ctx)
         .map_err(crate::error::ShlosiloError::from)?;
     let required = crate::chain::xmr::signed_txset::SIGNED_TX_PREFIX.len()
@@ -2385,6 +2396,7 @@ fn sign_xmr(
     encrypted_unsigned: &[u8],
     ki_records: &[WalletKiRecord],
     entropy: &[u8],
+    request_digest: &[u8; 32],
     output_buf: &mut [u8],
 ) -> Result<usize> {
     // Z3.3b: ONE contiguous backing carved by the shared layout (the same
@@ -2405,6 +2417,7 @@ fn sign_xmr(
         encrypted_unsigned,
         ki_records,
         entropy,
+        request_digest,
         None,
         output_buf,
     )
@@ -2453,6 +2466,7 @@ fn sign_btc_taproot_input(
     idx: usize,
     local_fp: [u8; 4],
     entropy: &[u8],
+    request_digest: &[u8; 32],
 ) -> Result<()> {
     use crate::chain::btc::psbt as psbt_mod;
     use crate::types::secret_bytes::SecretBytes;
@@ -2483,16 +2497,16 @@ fn sign_btc_taproot_input(
         .ok_or_else(|| err(ShlosiloErrorKind::PsbtOwnershipMismatch))?;
     let sk_bytes = zeroize::Zeroizing::new(key_bytes);
 
-    // BIP-340 aux randomness: the caller's entropy channel when it carries a
-    // full 32 bytes, else all zeros (BIP-340 permits this; the resulting
-    // signature is then deterministic, which is what a device without an RNG
-    // should produce rather than inventing randomness).
-    let mut aux = [0u8; 32];
-    if entropy.len() >= 32 {
-        aux.copy_from_slice(&entropy[..32]);
-    }
-
-    psbt_mod::sign_psbt_p2tr_keypath_with_key(psbt, idx, &SecretBytes::new(*sk_bytes), &aux)
+    // Appendix C.7: the PSBT signer derives BIP-340 aux after computing the
+    // exact sighash, binding request entropy + RequestDigest + input ordinal.
+    // Missing/short entropy is rejected there; never fall back to zero aux.
+    psbt_mod::sign_psbt_p2tr_keypath_with_key(
+        psbt,
+        idx,
+        &SecretBytes::new(*sk_bytes),
+        entropy,
+        request_digest,
+    )
 }
 
 /// BTC: crypto-psbt CBOR (bare bytes item) → PSBT signing
@@ -2612,6 +2626,7 @@ fn resolve_owned_key(
     Ok(None)
 }
 
+#[allow(clippy::too_many_arguments)] // private helper keeps request/workspace/entropy binding explicit
 #[cfg(feature = "chain-btc")]
 fn sign_btc<'a>(
     seed: &[u8],
@@ -2620,6 +2635,7 @@ fn sign_btc<'a>(
     arena: Option<&'a mut [u8]>,
     recs: Option<&'a mut [crate::chain::btc::psbt::KvRec]>,
     entropy: &[u8],
+    request_digest: &[u8; 32],
     finalize: bool,
 ) -> Result<usize> {
     use crate::chain::btc::psbt as psbt_mod;
@@ -2666,7 +2682,7 @@ fn sign_btc<'a>(
             .map(|(_, spk)| crate::chain::btc::spent::is_p2tr(spk))
             .unwrap_or(false);
         if spent_spk_is_p2tr {
-            sign_btc_taproot_input(seed, &mut psbt, idx, local_fp, entropy)?;
+            sign_btc_taproot_input(seed, &mut psbt, idx, local_fp, entropy, request_digest)?;
             continue;
         }
 
@@ -3498,6 +3514,7 @@ mod tests {
             ur_payload,
             &[],
             &[],
+            &[0u8; 32],
             Some(&mut ws),
             None,
             output_buf,
@@ -3895,6 +3912,7 @@ mod tests {
                 &payload,
                 &[],
                 &[0x42; 32],
+                &[0u8; 32],
                 Some(&mut ws),
                 None,
                 &mut output,
@@ -3916,7 +3934,7 @@ mod tests {
     #[cfg(feature = "chain-xmr")]
     mod clsag_rng_for_tx_tests {
         use super::*;
-        use crate::chain::xmr::signed_txset::construction_data_digest;
+        use crate::chain::xmr::signed_txset::tx_context_v2;
         use crate::chain::xmr::unsigned_txset::{
             MultisigKLRki, OutputEntry, RctConfig, TxConstructionData, TxDestinationEntry,
             TxSourceEntry,
@@ -3927,6 +3945,8 @@ mod tests {
         use rand_chacha::rand_core::RngCore;
 
         const ENTROPY: [u8; 32] = [0x42; 32];
+        const REQUEST_DIGEST: [u8; 32] = [0x11; 32];
+        const TX_ORDINAL: u32 = 7;
 
         struct TxFixture {
             sources: [Option<TxSourceEntry>; 1],
@@ -4046,9 +4066,15 @@ mod tests {
             }
         }
 
+        fn context(tx: &TxConstructionData<'_>) -> [u8; 32] {
+            tx_context_v2(&REQUEST_DIGEST, TX_ORDINAL, tx).unwrap()
+        }
+
         fn stream(tx: &TxConstructionData<'_>) -> [u8; 64] {
             let mut out = [0u8; 64];
-            clsag_rng_for_tx(&ENTROPY, tx).unwrap().fill_bytes(&mut out);
+            clsag_rng_for_tx(&ENTROPY, &context(tx))
+                .unwrap()
+                .fill_bytes(&mut out);
             out
         }
 
@@ -4064,12 +4090,12 @@ mod tests {
             let (stream_a, digest_a) = {
                 let mut fixture = TxFixture::new(false, 1000);
                 let tx = fixture.tx();
-                (stream(&tx), construction_data_digest(&tx).unwrap())
+                (stream(&tx), context(&tx))
             };
             let (stream_b, digest_b) = {
                 let mut fixture = TxFixture::new(true, 1000);
                 let tx = fixture.tx();
-                (stream(&tx), construction_data_digest(&tx).unwrap())
+                (stream(&tx), context(&tx))
             };
             assert_ne!(stream_a, stream_b);
             assert_ne!(digest_a, digest_b);
@@ -4080,12 +4106,12 @@ mod tests {
             let (stream_a, digest_a) = {
                 let mut fixture = TxFixture::new(false, 1000);
                 let tx = fixture.tx();
-                (stream(&tx), construction_data_digest(&tx).unwrap())
+                (stream(&tx), context(&tx))
             };
             let (stream_b, digest_b) = {
                 let mut fixture = TxFixture::new(false, 1001);
                 let tx = fixture.tx();
-                (stream(&tx), construction_data_digest(&tx).unwrap())
+                (stream(&tx), context(&tx))
             };
             assert_ne!(stream_a, stream_b);
             assert_ne!(digest_a, digest_b);
@@ -4095,7 +4121,7 @@ mod tests {
         fn clsag_rng_for_tx_uses_exact_clsag_zero_domain() {
             let mut fixture = TxFixture::new(false, 1000);
             let tx = fixture.tx();
-            let digest = construction_data_digest(&tx).unwrap();
+            let digest = context(&tx);
             let actual = stream(&tx);
             let mut expected = [0u8; 64];
             purpose_rng(&ENTROPY, RngPurpose::Clsag(0), &digest)
@@ -4120,7 +4146,7 @@ mod tests {
         fn clsag_rng_for_tx_rejects_short_entropy() {
             let mut fixture = TxFixture::new(false, 1000);
             let tx = fixture.tx();
-            let error = clsag_rng_for_tx(&[0x42; 15], &tx).unwrap_err();
+            let error = clsag_rng_for_tx(&[0x42; 15], &context(&tx)).err().unwrap();
             assert_eq!(error.kind, ShlosiloErrorKind::EntropyInjectionInvalid);
         }
     }
@@ -5912,6 +5938,7 @@ mod retained_ownership_tests {
             encrypted,
             records,
             &[0x77; 32],
+            &[0u8; 32],
             None,
             None,
             &mut output,
@@ -5981,6 +6008,7 @@ mod retained_ownership_tests {
                 &encrypted,
                 &records,
                 &[0x77; 32],
+                &[0u8; 32],
                 None,
                 None,
                 &mut output,
@@ -6010,6 +6038,7 @@ mod retained_ownership_tests {
             &encrypted,
             &records,
             &[0x77; 32],
+            &[0u8; 32],
             None,
             None,
             &mut output,
