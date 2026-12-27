@@ -1901,7 +1901,7 @@ pub unsafe extern "C" fn shlosilo_xmr_pairing_prepared_ffi(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::identity::{RequestIdentity, ReviewDigest};
+    use crate::rng::identity::{registry, RequestIdentity, ReviewDigest};
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -2124,13 +2124,17 @@ mod tests {
         type_tag: &'a [u8],
         seed: &'a [u8; 64],
     ) -> ReviewedRequest<'a> {
+        let mut account = crate::encoding::keccak256::KeccakSink::new();
+        account.absorb(b"shlosilo/account/v1");
+        account.absorb(&[registry::KEY_SOURCE_SEED]);
+        account.absorb(seed);
         let identity = RequestIdentity {
             chain_id: 0,
             network_id: 1,
             algorithm_id: 2,
             tail_view: 255,
-            key_source_id: 255,
-            account_id: None,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: Some(account.finalize()),
             derivation_path: &[],
             type_tag,
             payload: request,
@@ -2531,6 +2535,33 @@ mod tests {
     }
 
     #[cfg(feature = "chain-btc")]
+    fn direct_attempt_handle_randomized<'a>(
+        request: &'a [u8],
+        seed: &'a [u8; 64],
+        stored_session_id: SessionIdentity,
+        root: [u8; 32],
+    ) -> (Vec<u128>, *mut ShlosiloPreparedAttempt) {
+        let (storage, attempt) = direct_attempt_handle(request, seed, stored_session_id);
+        let payload_ptr = direct_attempt_payload_mut(attempt);
+        let mut payload = unsafe { ptr::read(payload_ptr) };
+        let handle = unsafe { ptr::read(attempt.cast::<ShlosiloHandle>()) };
+        let tag_offset = HandleWorkspace::<AttemptPayload<'_>>::layout().total;
+        let type_tag = unsafe {
+            core::slice::from_raw_parts(
+                handle.workspace_ptr().add(tag_offset),
+                b"crypto-psbt".len(),
+            )
+        };
+        let reviewed = simple_reviewed(request, type_tag, seed);
+        let entropy = RequestEntropy::from_platform(root, reviewed.attempt_id());
+        payload.attempt =
+            PreparedAttempt::prepare(reviewed, EntropyRequirement::Once, Some(entropy))
+                .expect("P2TR request prepares with request entropy");
+        unsafe { ptr::write(payload_ptr, payload) };
+        (storage, attempt)
+    }
+
+    #[cfg(feature = "chain-btc")]
     fn direct_sign(attempt: *mut ShlosiloPreparedAttempt) -> (c_int, Vec<u8>, c_uint) {
         let sign_need = c_abi::shlosilo_sign_ws_len() as usize;
         let mut sign_storage = vec![0u128; sign_need.div_ceil(16)];
@@ -2578,10 +2609,27 @@ mod tests {
     #[cfg(feature = "chain-btc")]
     #[test]
     fn miri_final_quality_request_digest_mismatch_discards_before_tail_wipe() {
-        let request = b"request";
-        let seed = [0x51u8; 64];
-        let (_storage, attempt) =
-            direct_attempt_handle(request, &seed, SessionIdentity([0x44; 32]));
+        let seed_hex = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
+        let mut seed = [0u8; 64];
+        for (index, byte) in seed.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&seed_hex[index * 2..index * 2 + 2], 16)
+                .expect("fixture seed hex");
+        }
+        let request = include_bytes!("../../tests/fixtures/keystone_p2tr_keypath_288b.psbt");
+        let (_control_storage, control_attempt) = direct_attempt_handle_randomized(
+            request,
+            &seed,
+            SessionIdentity([0x44; 32]),
+            [0x42; 32],
+        );
+        let (control_rc, _, _) = direct_sign(control_attempt);
+        assert_eq!(control_rc, 0, "the real P2TR control request must sign");
+        let (_storage, attempt) = direct_attempt_handle_randomized(
+            request,
+            &seed,
+            SessionIdentity([0x44; 32]),
+            [0x42; 32],
+        );
         let payload_ptr = direct_attempt_payload_mut(attempt);
         let mut payload = unsafe { ptr::read(payload_ptr) };
         let reviewed = match &mut payload.attempt {

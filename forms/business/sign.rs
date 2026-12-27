@@ -3141,28 +3141,151 @@ mod tests {
     }
 
     #[cfg(feature = "chain-xmr")]
+    fn ordinal_pin_code_only(source: &str) -> alloc::string::String {
+        let bytes = source.as_bytes();
+        let mut out = bytes.to_vec();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i..].starts_with(b"//") {
+                let end = bytes[i..]
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .map_or(bytes.len(), |offset| i + offset);
+                out[i..end].fill(b' ');
+                i = end;
+            } else if bytes[i..].starts_with(b"/*") {
+                let mut depth = 1usize;
+                let mut end = i + 2;
+                out[i..end].fill(b' ');
+                while end < bytes.len() && depth != 0 {
+                    if bytes[end..].starts_with(b"/*") {
+                        depth += 1;
+                        out[end..end + 2].fill(b' ');
+                        end += 2;
+                    } else if bytes[end..].starts_with(b"*/") {
+                        depth -= 1;
+                        out[end..end + 2].fill(b' ');
+                        end += 2;
+                    } else {
+                        out[end] = b' ';
+                        end += 1;
+                    }
+                }
+                i = end;
+            } else if bytes[i..].starts_with(b"\"") {
+                let mut end = i + 1;
+                out[i] = b' ';
+                while end < bytes.len() {
+                    if bytes[end] == b'\\' {
+                        out[end] = b' ';
+                        end += 1;
+                        if end < bytes.len() {
+                            out[end] = b' ';
+                            end += 1;
+                        }
+                    } else if bytes[end] == b'"' {
+                        out[end] = b' ';
+                        end += 1;
+                        break;
+                    } else {
+                        out[end] = b' ';
+                        end += 1;
+                    }
+                }
+                i = end;
+            } else if bytes[i..].starts_with(b"'") {
+                let mut end = i + 1;
+                if bytes.get(end) == Some(&b'\\') {
+                    end += 2;
+                } else {
+                    end += 1;
+                }
+                if bytes.get(end) == Some(&b'\'') {
+                    out[i..=end].fill(b' ');
+                    i = end + 1;
+                } else {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        alloc::string::String::from_utf8(out).expect("source masking preserves UTF-8")
+    }
+
+    #[cfg(feature = "chain-xmr")]
+    fn ordinal_pin_brace_body(
+        source: &str,
+        open: usize,
+    ) -> core::result::Result<&str, &'static str> {
+        let mut depth = 0usize;
+        for (relative, byte) in source[open..].bytes().enumerate() {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(&source[open + 1..open + relative]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err("unbalanced production braces")
+    }
+
+    #[cfg(feature = "chain-xmr")]
+    fn ordinal_pin_error(source: &str) -> core::result::Result<(), &'static str> {
+        let source = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let code = ordinal_pin_code_only(source);
+        let function = code
+            .find("fn sign_xmr_with_ws")
+            .ok_or("production signer missing")?;
+        let open = function + code[function..].find('{').ok_or("signer body missing")?;
+        let body = ordinal_pin_brace_body(&code, open)?;
+        let loop_start = body
+            .find("for (tx_ordinal, slot) in unsigned_tx.txes.iter_mut().enumerate()")
+            .ok_or("production transaction loop missing")?;
+        let loop_open = loop_start + body[loop_start..].find('{').ok_or("loop body missing")?;
+        let loop_body = ordinal_pin_brace_body(body, loop_open)?;
+        let compact: alloc::string::String =
+            loop_body.chars().filter(|ch| !ch.is_whitespace()).collect();
+        if compact
+            .matches("tx_context_v2(request_digest,tx_ordinal,&tx_data)")
+            .count()
+            != 1
+        {
+            return Err("production loop must pass enumerated tx_ordinal exactly once");
+        }
+        if compact.contains("tx_context_v2(request_digest,0,&tx_data)") {
+            return Err("production loop must not pass a constant ordinal");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "chain-xmr")]
     #[test]
     fn xmr_signer_passes_enumerated_tx_ordinal_to_context_v2() {
-        // A runtime two-identical-tx proof needs valid retention plus full BP+
-        // machinery, while the helper test only proves that the helper hashes an
-        // ordinal. Pin the owning production lines so replacing `tx_ordinal`
-        // with constant zero cannot hide behind the existing multi-tx fixture.
-        let source = include_str!("sign.rs");
-        let loop_line = source
-            .lines()
-            .find(|line| {
-                line.trim_start().starts_with(
-                    "for (tx_ordinal, slot) in unsigned_tx.txes.iter_mut().enumerate()",
-                )
-            })
-            .expect("production transaction loop enumerates tx_ordinal");
-        let call_line = source
-            .lines()
-            .find(|line| line.contains("tx_context_v2(request_digest, tx_ordinal, &tx_data)"))
-            .expect("production context call consumes the enumerated ordinal");
-        assert!(call_line
-            .trim_start()
-            .starts_with("crate::chain::xmr::signed_txset::tx_context_v2"));
+        ordinal_pin_error(include_str!("sign.rs"))
+            .expect("production loop must bind the enumerated transaction ordinal");
+    }
+
+    #[cfg(feature = "chain-xmr")]
+    #[test]
+    fn ordinal_pin_rejects_context_call_outside_production_loop() {
+        let source = r#"
+            fn sign_xmr_with_ws() {
+                for (tx_ordinal, slot) in unsigned_tx.txes.iter_mut().enumerate() {
+                    let _ = (tx_ordinal, slot);
+                }
+                crate::chain::xmr::signed_txset::tx_context_v2(
+                    request_digest,
+                    tx_ordinal,
+                    &tx_data,
+                );
+            }
+        "#;
+        assert!(ordinal_pin_error(source).is_err());
     }
 
     #[cfg(all(feature = "chain-xmr", feature = "alloc-fallback"))]
