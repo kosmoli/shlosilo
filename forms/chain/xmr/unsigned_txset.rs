@@ -1042,6 +1042,7 @@ pub(crate) fn decrypt_unsigned_txset_with_chacha_key(
 
 // ============ epee deserialize ============
 
+#[cfg(any(feature = "alloc-fallback", test))]
 pub(crate) fn read_destination_entry(data: &[u8], off: &mut usize) -> Result<TxDestinationEntry> {
     read_construction_destination_entry(data, off, false)
 }
@@ -1153,6 +1154,7 @@ const MIN_TX_CONSTRUCTION_DATA_WIRE: usize = 90;
 
 /// Z2.3 C3c: parse-into — carve-as-you-read (each count is known when its field is
 /// reached; `split_at_mut` hands out disjoint caller-pool chunks, safe-Rust).
+#[cfg(any(feature = "alloc-fallback", test))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn read_tx_construction_data<'a>(
     data: &[u8],
