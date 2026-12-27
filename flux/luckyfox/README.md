@@ -535,10 +535,11 @@ session/KI/history and scans the next leg. Product carousels settle both keys be
 draining stale single-key releases and holds with a 1200 ms deadline (`CANCEL_HOLD_MS` 700 ms +
 `SETTLE_KEYS_MS` 500 ms); an unsettled start returns presentation failure before any frame is
 drawn. `present_export_ur` therefore reports `false`, `flush_deferred_emit` returns `None`, and
-the product loop enters its error path with zero frames and an untouched panel. The same settle
-runs after a product exit and preserves the semantic exit; it does not downgrade `Next` to
-`Cancel`. Legacy `settle_keys` is unchanged. Density/speed/mode changes log the live levels and
-frame count.
+the product loop enters its error path with zero frames and an untouched panel. After a product
+exit, queued events are drained without waiting for release; hold/chord releases are already
+owned by the gesture state machine, so the next page cannot spend the same gesture twice. The
+semantic exit is preserved and `Next` is never downgraded to `Cancel`. Legacy `settle_keys` is
+unchanged. Density/speed/mode changes log the live levels and frame count.
 Frame geometry is written to stdout only on the initial pass; density restarts do not repeat it.
 
 ### Transient QR feedback

@@ -2932,11 +2932,12 @@ impl LuckyFoxCarrier {
 
     /// Settle keys after a product exit without changing the operator's semantic choice.
     ///
-    /// A held K2 may mean Continue on `KeyImages` or Home on a final QR page. The next page
-    /// owns fail-closed handling of a key device that never settles; this function preserves
-    /// whichever semantic exit the operator chose and never rewrites `Next` into `Cancel`.
+    /// Drain queued events without waiting for release. Hold and chord gestures already own
+    /// their releases in `Keys`, so the next page cannot spend the same gesture twice; blocking
+    /// here would only delay the semantic exit. Preserve `Next` on `KeyImages` and `Cancel` on
+    /// final pages exactly as the operator chose.
     fn settle_product_exit(keys: &mut Keys, exit: CarouselExit) -> CarouselExit {
-        let _ = Self::settle_product_keys(keys);
+        while keys.pending().is_some() {}
         exit
     }
 
@@ -4653,6 +4654,8 @@ mod tests {
     fn product_hold_samples(key: KeyState) -> Vec<KeyState> {
         // The scripted settle loop advances one sample per 10 ms step. Keep enough held samples
         // to cross the hold threshold, but few enough to drain before the 1200 ms settle deadline.
+        // The final idle models the release after the exit; post-exit handling must leave it for
+        // the gesture state machine to swallow.
         let held_samples = CANCEL_HOLD_MS as usize / 10 + 10;
         let mut samples = Vec::with_capacity(held_samples + 2);
         samples.push(KeyState::default());
@@ -4662,7 +4665,7 @@ mod tests {
     }
 
     #[test]
-    fn product_carousel_k1_hold_cancels_and_settles_keys() {
+    fn product_carousel_k1_hold_cancels_before_release() {
         let k1 = KeyState {
             k1_down: true,
             ..KeyState::default()
@@ -4695,13 +4698,21 @@ mod tests {
             DensityLevel::L3,
             "a hold must not tap first"
         );
-        assert_eq!(keys.state(), idle);
+        assert_eq!(keys.state(), k1, "Home fires while K1 is still held");
         assert!(keys.pending().is_none());
+        assert!(keys.scripted_remaining() >= 1, "the release sample remains");
+        while keys.state() != idle {
+            keys.sample().expect("the held/release sample");
+        }
+        assert!(
+            keys.pending().is_none(),
+            "the hold-owned release must not leak as a tap"
+        );
         assert_eq!(keys.scripted_remaining(), 0);
     }
 
     #[test]
-    fn product_carousel_keyimages_k2_hold_continues_and_settles_keys() {
+    fn product_carousel_keyimages_k2_hold_continues_before_release() {
         let k2 = KeyState {
             k2_down: true,
             ..KeyState::default()
@@ -4734,8 +4745,16 @@ mod tests {
             DensityLevel::L3,
             "a hold must not tap first"
         );
-        assert_eq!(keys.state(), idle);
+        assert_eq!(keys.state(), k2, "Continue fires while K2 is still held");
         assert!(keys.pending().is_none());
+        assert!(keys.scripted_remaining() >= 1, "the release sample remains");
+        while keys.state() != idle {
+            keys.sample().expect("the held/release sample");
+        }
+        assert!(
+            keys.pending().is_none(),
+            "the hold-owned release must not leak as a tap"
+        );
         assert_eq!(keys.scripted_remaining(), 0);
     }
 
@@ -4793,13 +4812,81 @@ mod tests {
             );
             assert_eq!(controls.speed(), SpeedLevel::L2);
             assert_eq!(controls.mode(), AdjustMode::Density);
-            assert_eq!(keys.state(), idle);
+            assert_eq!(keys.state(), k2, "K2Hold exits before release");
             assert!(keys.pending().is_none());
-            assert_eq!(
-                keys.scripted_remaining(),
-                2,
-                "the sentinel tap and release remain"
+            assert!(
+                keys.scripted_contains(k1),
+                "{type_name} K2Hold must leave the sentinel K1 tap untouched"
             );
+            while keys.state() != idle {
+                keys.sample().expect("the held/release sample");
+            }
+            assert!(
+                keys.pending().is_none(),
+                "the K2 release must not leak as a tap"
+            );
+            assert!(keys.scripted_contains(k1), "the sentinel K1 tap remains");
+            assert_eq!(keys.scripted_remaining(), 2);
+        }
+    }
+
+    #[test]
+    fn product_carousel_hold_exit_does_not_wait_for_release() {
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        for (type_name, screen, expected_exit) in [
+            ("xmr-txsigned", QrScreenKind::SignedTx, CarouselExit::Cancel),
+            ("xmr-keyimage", QrScreenKind::KeyImages, CarouselExit::Next),
+        ] {
+            let mut samples = vec![idle];
+            samples.extend(vec![k2; 80]);
+            samples.extend(vec![k2; 100]);
+            samples.extend([k1, idle]);
+            let mut keys = Keys::detached_scripted(samples);
+            let out = OutPiece {
+                type_name,
+                bytes: b"hold exit",
+            };
+            let mut controls = default_controls();
+            let mut panel = Panel::detached_ok();
+
+            let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+                &mut panel,
+                &mut keys,
+                &out,
+                Playback {
+                    dwell_ms: 120,
+                    cycles: 0,
+                },
+                screen,
+                &mut controls,
+            )
+            .expect("the product carousel renders");
+
+            assert_eq!(exit, expected_exit);
+            assert!(
+                keys.scripted_contains(k1),
+                "{type_name} exit must not consume the post-hold sentinel"
+            );
+            assert!(
+                keys.scripted_remaining() >= 102,
+                "{type_name} exit must leave the held-key tail untouched"
+            );
+            assert_eq!(
+                keys.state(),
+                k2,
+                "{type_name} exit must not wait for release"
+            );
+            assert_eq!(controls.density(), DensityLevel::L3);
+            assert_eq!(controls.speed(), SpeedLevel::L2);
+            assert_eq!(controls.mode(), AdjustMode::Density);
         }
     }
 
