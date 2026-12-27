@@ -20,7 +20,9 @@ use crate::chain::btc::p2wpkh::bt_vec;
 use crate::chain::btc::p2wpkh::{
     encode_varint, segwit_sighash_p2wpkh, OutPoint, Transaction, TxIn, TxOut, SIGHASH_ALL,
 };
-use crate::curve_primitive::secp256k1::{base_mul, point_to_compressed, Secp256k1Scalar};
+use crate::curve_primitive::secp256k1::{
+    base_mul, point_to_compressed, Secp256k1Point, Secp256k1Scalar,
+};
 use crate::encoding::{ripemd160, sha256};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::signature::ecdsa_secp256k1::{self as ecdsa};
@@ -62,7 +64,7 @@ pub fn bip137_message_hash(msg: &[u8]) -> Result<[u8; 32]> {
     sha256::hash_twice(&buf)
 }
 
-fn y_parity(sk: &Secp256k1Scalar, sighash: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> Result<u8> {
+fn y_parity(pk: &Secp256k1Point, sighash: &[u8; 32], r: &[u8; 32], s: &[u8; 32]) -> Result<u8> {
     use k256::ecdsa::{RecoveryId, Signature, VerifyingKey};
 
     let mut sig_64 = [0u8; 64];
@@ -70,7 +72,7 @@ fn y_parity(sk: &Secp256k1Scalar, sighash: &[u8; 32], r: &[u8; 32], s: &[u8; 32]
     sig_64[32..].copy_from_slice(s);
     let sig = Signature::from_slice(&sig_64)
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
-    let pk_compressed = point_to_compressed(&base_mul(sk));
+    let pk_compressed = point_to_compressed(pk);
 
     for y_odd in [false, true] {
         let recid = RecoveryId::new(y_odd, false);
@@ -87,13 +89,23 @@ fn y_parity(sk: &Secp256k1Scalar, sighash: &[u8; 32], r: &[u8; 32], s: &[u8; 32]
 /// BIP-137 signature: 65 bytes header||r||s. The sk is already derived.
 pub fn sign_bip137(sk: &Secp256k1Scalar, msg: &[u8], kind: Bip137AddrKind) -> Result<[u8; 65]> {
     let hash = bip137_message_hash(msg)?;
-    let sig = ecdsa::sign(sk, &hash)?;
+    let pk = base_mul(sk);
+    sign_bip137_with_key(sk, &pk, &hash, kind)
+}
+
+fn sign_bip137_with_key(
+    sk: &Secp256k1Scalar,
+    pk: &Secp256k1Point,
+    hash: &[u8; 32],
+    kind: Bip137AddrKind,
+) -> Result<[u8; 65]> {
+    let sig = ecdsa::sign_and_verify(sk, pk, hash)?;
     let bytes = sig.as_ref();
     let mut r = [0u8; 32];
     let mut s = [0u8; 32];
     r.copy_from_slice(&bytes[..32]);
     s.copy_from_slice(&bytes[32..]);
-    let rec_id = y_parity(sk, &hash, &r, &s)?;
+    let rec_id = y_parity(pk, hash, &r, &s)?;
     let mut out = [0u8; 65];
     out[0] = kind.header_base() + rec_id;
     out[1..33].copy_from_slice(&r);
@@ -151,7 +163,16 @@ fn encode_witness_stack(items: &[Vec<u8>]) -> Vec<u8> {
 
 /// BIP-322 simple P2WPKH: consensus-encoded witness stack (smp prefix not included)
 pub fn sign_bip322_simple_p2wpkh(sk: &Secp256k1Scalar, msg: &[u8]) -> Result<Vec<u8>> {
-    let pk = point_to_compressed(&base_mul(sk));
+    let pk_point = base_mul(sk);
+    sign_bip322_simple_p2wpkh_with_key(sk, &pk_point, msg)
+}
+
+fn sign_bip322_simple_p2wpkh_with_key(
+    sk: &Secp256k1Scalar,
+    pk_point: &Secp256k1Point,
+    msg: &[u8],
+) -> Result<Vec<u8>> {
+    let pk = point_to_compressed(pk_point);
     let pkh = hash160(&pk)?;
     let mut challenge = Vec::with_capacity(22);
     challenge.push(0x00);
@@ -210,7 +231,7 @@ pub fn sign_bip322_simple_p2wpkh(sk: &Secp256k1Scalar, msg: &[u8]) -> Result<Vec
     script_code.push(0xac);
 
     let sighash = segwit_sighash_p2wpkh(&to_sign, 0, &script_code, 0, SIGHASH_ALL)?;
-    let sig = ecdsa::sign(sk, &sighash)?;
+    let sig = ecdsa::sign_and_verify(sk, pk_point, &sighash)?;
     let der = ecdsa::to_der(&sig)?;
     let mut sig_with_ht = Vec::with_capacity(der.len() + 1);
     sig_with_ht.extend_from_slice(der.as_slice());
@@ -553,5 +574,36 @@ mod tests {
             &wit
         ));
         assert_eq!(wit.len(), 66);
+    }
+
+    #[test]
+    fn sign_bip137_rejects_wrong_public_key() {
+        let sk = scalar_from_bytes(&[1u8; 32]).unwrap();
+        let pk = base_mul(&sk);
+        let wrong_sk = scalar_from_bytes(&[2u8; 32]).unwrap();
+        let wrong_pk = base_mul(&wrong_sk);
+        assert_ne!(pk, wrong_pk);
+
+        let err_kind =
+            sign_bip137_with_key(&sk, &wrong_pk, &[0xab; 32], Bip137AddrKind::P2pkhCompressed)
+                .err()
+                .map(|err| err.kind);
+
+        assert_eq!(err_kind, Some(ShlosiloErrorKind::CryptoSecp256k1SignFailed));
+    }
+
+    #[test]
+    fn sign_bip322_simple_p2wpkh_rejects_wrong_public_key() {
+        let sk = scalar_from_bytes(&[1u8; 32]).unwrap();
+        let pk = base_mul(&sk);
+        let wrong_sk = scalar_from_bytes(&[2u8; 32]).unwrap();
+        let wrong_pk = base_mul(&wrong_sk);
+        assert_ne!(pk, wrong_pk);
+
+        let err_kind = sign_bip322_simple_p2wpkh_with_key(&sk, &wrong_pk, b"quality review")
+            .err()
+            .map(|err| err.kind);
+
+        assert_eq!(err_kind, Some(ShlosiloErrorKind::CryptoSecp256k1SignFailed));
     }
 }

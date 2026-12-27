@@ -1,24 +1,26 @@
 //! ETH shared sign utilities (Phase 5 v8)
 //!
 //! Provides what EIP-155 / EIP-2930 / EIP-1559 share:
-//! - `compute_y_parity` — recover y_parity from (r, s, sighash, sk)
-//! - `apply_low_s` — BIP-146 low-s enforcement
+//! - `compute_y_parity` — recover y_parity from (r, s, sighash, pk)
+//! - `apply_low_s` — ECDSA sign + verify, parity recovery, then BIP-146 low-s enforcement
 //! - `compute_y_parity_with_low_s` — one-stop: ECDSA sign → low-s → y_parity
 //!
 //! Business functions for all ETH tx types reuse this module to avoid code duplication.
 
-use crate::curve_primitive::secp256k1::{base_mul, point_to_compressed, scalar_from_bytes};
+use crate::curve_primitive::secp256k1::{
+    base_mul, point_to_compressed, scalar_from_bytes, Secp256k1Point,
+};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::signature::ecdsa_secp256k1::{self as ecdsa};
 
-/// Compute y_parity (recovery_id) — derive R.y parity from (r, s, sighash, sk)
+/// Compute y_parity (recovery_id) — derive R.y parity from (r, s, sighash, pk)
 ///
 /// Algorithm: try y_parity=0,1 with `VerifyingKey::recover_from_prehash(sighash, &sig, recid)`
-/// and compare the recovered pubkey with the pubkey of sk to find the correct y_parity.
+/// and compare the recovered pubkey with `pk` to find the correct y_parity.
 ///
 /// k256 0.14 `recover_from_prehash` accepts a 32-byte prehash (no Digest trait required)
 fn compute_y_parity(
-    sk: &crate::curve_primitive::secp256k1::Secp256k1Scalar,
+    pk: &Secp256k1Point,
     sighash: &[u8; 32],
     r_bytes: &[u8; 32],
     s_bytes: &[u8; 32],
@@ -31,8 +33,7 @@ fn compute_y_parity(
     let sig = Signature::from_slice(&sig_64)
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
 
-    let pk_point = base_mul(sk);
-    let pk_compressed = point_to_compressed(&pk_point);
+    let pk_compressed = point_to_compressed(pk);
 
     for y_parity in 0u8..=1u8 {
         let recid = RecoveryId::new(y_parity == 1, false);
@@ -59,17 +60,49 @@ pub fn apply_low_s(
     r_bytes: &mut [u8; 32],
     s_bytes: &mut [u8; 32],
 ) -> Result<u8> {
-    // 1. ECDSA sign_prehash
-    let sig = ecdsa::sign(sk, sighash)?;
+    let pk = base_mul(sk);
+    apply_low_s_with_key(sighash, sk, &pk, r_bytes, s_bytes)
+}
+
+fn apply_low_s_with_key(
+    sighash: &[u8; 32],
+    sk: &crate::curve_primitive::secp256k1::Secp256k1Scalar,
+    pk: &Secp256k1Point,
+    r_bytes: &mut [u8; 32],
+    s_bytes: &mut [u8; 32],
+) -> Result<u8> {
+    apply_low_s_with_parity(sighash, sk, pk, r_bytes, s_bytes, compute_y_parity)
+}
+
+fn apply_low_s_with_parity<F>(
+    sighash: &[u8; 32],
+    sk: &crate::curve_primitive::secp256k1::Secp256k1Scalar,
+    pk: &Secp256k1Point,
+    r_bytes: &mut [u8; 32],
+    s_bytes: &mut [u8; 32],
+    parity: F,
+) -> Result<u8>
+where
+    F: FnOnce(&Secp256k1Point, &[u8; 32], &[u8; 32], &[u8; 32]) -> Result<u8>,
+{
+    // 1. ECDSA sign_prehash + verify before touching caller buffers
+    let sig = ecdsa::sign_and_verify(sk, pk, sighash)?;
     let sig_bytes = sig.as_ref();
-    r_bytes.copy_from_slice(&sig_bytes[..32]);
-    s_bytes.copy_from_slice(&sig_bytes[32..]);
+    let mut local_r = [0u8; 32];
+    let mut local_s = [0u8; 32];
+    local_r.copy_from_slice(&sig_bytes[..32]);
+    local_s.copy_from_slice(&sig_bytes[32..]);
 
     // 2. compute y_parity with the original sig
-    let y_parity_original = compute_y_parity(sk, sighash, r_bytes, s_bytes)?;
+    let y_parity_original = parity(pk, sighash, &local_r, &local_s)?;
 
     // 3. low-s flip (single implementation, shared with the 1559 path)
-    Ok(flip_s_to_low(s_bytes, y_parity_original))
+    let y_parity = flip_s_to_low(&mut local_s, y_parity_original);
+
+    // 4. Publish only after every fallible step has succeeded.
+    r_bytes.copy_from_slice(&local_r);
+    s_bytes.copy_from_slice(&local_s);
+    Ok(y_parity)
 }
 
 /// BIP-146 / EIP-2 low-s flip on an ALREADY computed signature.
@@ -223,5 +256,51 @@ mod low_s_pins {
             s,
             hex32("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0")
         );
+    }
+
+    #[test]
+    fn apply_low_s_rejects_wrong_key_before_buffer_write() {
+        let sk = scalar_from_bytes(&[1u8; 32]).unwrap();
+        let pk = base_mul(&sk);
+        let wrong_sk = scalar_from_bytes(&[2u8; 32]).unwrap();
+        let wrong_pk = base_mul(&wrong_sk);
+        assert_ne!(pk, wrong_pk);
+        let sighash = [0xab; 32];
+        let mut r_bytes = [0x11; 32];
+        let mut s_bytes = [0x22; 32];
+        let r_before = r_bytes;
+        let s_before = s_bytes;
+
+        let err =
+            apply_low_s_with_key(&sighash, &sk, &wrong_pk, &mut r_bytes, &mut s_bytes).unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
+        assert_eq!(r_bytes, r_before);
+        assert_eq!(s_bytes, s_before);
+    }
+
+    #[test]
+    fn apply_low_s_rejects_parity_failure_before_buffer_write() {
+        let sk = scalar_from_bytes(&[1u8; 32]).unwrap();
+        let pk = base_mul(&sk);
+        let sighash = [0xab; 32];
+        let mut r_bytes = [0x11; 32];
+        let mut s_bytes = [0x22; 32];
+        let r_before = r_bytes;
+        let s_before = s_bytes;
+
+        let err = apply_low_s_with_parity(
+            &sighash,
+            &sk,
+            &pk,
+            &mut r_bytes,
+            &mut s_bytes,
+            |_, _, _, _| Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
+        )
+        .unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+        assert_eq!(r_bytes, r_before);
+        assert_eq!(s_bytes, s_before);
     }
 }

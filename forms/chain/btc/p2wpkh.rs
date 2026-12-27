@@ -3,7 +3,7 @@
 //! Implements:
 //! - Base data structures: OutPoint / TxIn / TxOut / Transaction / Witness
 //! - BIP-143 segwit sighash algorithm (including hash_prevouts / hash_sequence / hash_outputs)
-//! - sign_p2wpkh business function (sighash → ECDSA → DER + sighash byte → witness assembly)
+//! - sign_p2wpkh business function (sighash → ECDSA sign_prehash + verify → DER + sighash byte → witness assembly)
 //! - BIP-144 segwit transaction serialization (marker + flag + witness + locktime)
 //!
 //! ## Algorithm summary
@@ -40,7 +40,9 @@
 
 #[cfg(any(feature = "alloc-fallback", test))]
 extern crate alloc;
-use crate::curve_primitive::secp256k1::{base_mul, point_to_compressed, scalar_from_bytes};
+use crate::curve_primitive::secp256k1::{
+    base_mul, point_to_compressed, scalar_from_bytes, Secp256k1Point, Secp256k1Scalar,
+};
 #[cfg(test)]
 use crate::encoding::sha256;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
@@ -461,7 +463,7 @@ pub fn sign_p2wpkh(
     })
 }
 
-/// Z4-3: the signing core — sighash -> ECDSA -> DER + sighash byte ->
+/// Z4-3: the signing core — sighash -> ECDSA sign_prehash + verify -> DER + sighash byte ->
 /// compressed pubkey. READ-ONLY over the transaction (no clone, no witness
 /// staging, no serialization); the production PSBT path consumes the pair
 /// directly.
@@ -488,9 +490,18 @@ pub fn sign_p2wpkh_core(
         SIGHASH_ALL,
     )?;
 
-    // 3. ECDSA sign_prehash
+    // 3. ECDSA sign_prehash + verify
     let sk = scalar_from_bytes(sign_input.private_key.expose())?;
-    let sig = ecdsa::sign(&sk, &sighash)?;
+    let pk_point = base_mul(&sk);
+    sign_p2wpkh_core_with_key(&sk, &pk_point, &sighash)
+}
+
+fn sign_p2wpkh_core_with_key(
+    sk: &Secp256k1Scalar,
+    pk_point: &Secp256k1Point,
+    sighash: &[u8; 32],
+) -> Result<(heapless::Vec<u8, 72>, [u8; 33])> {
+    let sig = ecdsa::sign_and_verify(sk, pk_point, sighash)?;
 
     // 4. DER + sighash byte (DER at most 72B + sighash 1B; overflow errors explicitly)
     let mut sig_with_sighash = ecdsa::to_der(&sig)?;
@@ -499,8 +510,7 @@ pub fn sign_p2wpkh_core(
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
 
     // 5. compressed pubkey
-    let pk = base_mul(&sk);
-    let compressed = point_to_compressed(&pk);
+    let compressed = point_to_compressed(pk_point);
 
     Ok((sig_with_sighash, compressed))
 }
@@ -956,5 +966,20 @@ mod tests {
             &expected[..],
             "signed tx differs from the BIP-143 fixture"
         );
+    }
+
+    #[test]
+    fn sign_p2wpkh_core_rejects_wrong_public_key() {
+        let sk = scalar_from_bytes(&[1u8; 32]).unwrap();
+        let pk = base_mul(&sk);
+        let wrong_sk = scalar_from_bytes(&[2u8; 32]).unwrap();
+        let wrong_pk = base_mul(&wrong_sk);
+        assert_ne!(pk, wrong_pk);
+
+        let err_kind = sign_p2wpkh_core_with_key(&sk, &wrong_pk, &[0xab; 32])
+            .err()
+            .map(|err| err.kind);
+
+        assert_eq!(err_kind, Some(ShlosiloErrorKind::CryptoSecp256k1SignFailed));
     }
 }

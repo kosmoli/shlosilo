@@ -68,6 +68,33 @@ pub fn sign(sk: &Secp256k1Scalar, msg_hash: &[u8; 32]) -> Result<EcdsaSignature>
     })
 }
 
+fn sign_and_verify_impl<F>(
+    sk: &Secp256k1Scalar,
+    pk: &Secp256k1Point,
+    msg_hash: &[u8; 32],
+    sign: F,
+) -> Result<EcdsaSignature>
+where
+    F: FnOnce(&Secp256k1Scalar, &[u8; 32]) -> Result<EcdsaSignature>,
+{
+    let sig = sign(sk, msg_hash)?;
+    if !verify(pk, msg_hash, &sig) {
+        return Err(ShlosiloError::new(
+            ShlosiloErrorKind::CryptoSecp256k1SignFailed,
+        ));
+    }
+    Ok(sig)
+}
+
+/// ECDSA signing with post-signature verification
+pub fn sign_and_verify(
+    sk: &Secp256k1Scalar,
+    pk: &Secp256k1Point,
+    msg_hash: &[u8; 32],
+) -> Result<EcdsaSignature> {
+    sign_and_verify_impl(sk, pk, msg_hash, sign)
+}
+
 /// ECDSA verification
 pub fn verify(pk: &Secp256k1Point, msg_hash: &[u8; 32], sig: &EcdsaSignature) -> bool {
     // convert pk to k256::VerifyingKey (using the compressed public key, SEC1 33 bytes)
@@ -205,5 +232,81 @@ mod tests {
         let sig1 = sign(&sk, &msg_hash).unwrap();
         let sig2 = sign(&sk, &msg_hash).unwrap();
         assert_eq!(sig1.bytes, sig2.bytes);
+    }
+
+    fn test_scalar(last_byte: u8) -> Secp256k1Scalar {
+        let mut bytes = [0u8; 32];
+        bytes[31] = last_byte;
+        crate::curve_primitive::secp256k1::scalar_from_bytes(&bytes).unwrap()
+    }
+
+    #[test]
+    fn sign_and_verify_accepts_valid_signature() {
+        let sk = test_scalar(42);
+        let pk = crate::curve_primitive::secp256k1::base_mul(&sk);
+        let msg_hash = [0xab; 32];
+
+        let sig = sign_and_verify(&sk, &pk, &msg_hash).unwrap();
+
+        assert_eq!(sig.as_ref().len(), ECDSA_SIGNATURE_LEN);
+        assert!(verify(&pk, &msg_hash, &sig));
+    }
+
+    #[test]
+    fn sign_and_verify_matches_legacy_sign() {
+        let sk = test_scalar(42);
+        let pk = crate::curve_primitive::secp256k1::base_mul(&sk);
+        let msg_hash = [0xab; 32];
+
+        let legacy = sign(&sk, &msg_hash).unwrap();
+        let checked = sign_and_verify(&sk, &pk, &msg_hash).unwrap();
+
+        assert_eq!(checked.as_ref(), legacy.as_ref());
+    }
+
+    #[test]
+    fn sign_and_verify_rejects_corrupted_signature() {
+        let sk = test_scalar(42);
+        let pk = crate::curve_primitive::secp256k1::base_mul(&sk);
+        let msg_hash = [0xab; 32];
+
+        let err = sign_and_verify_impl(&sk, &pk, &msg_hash, |sk, msg_hash| {
+            let valid = sign(sk, msg_hash)?;
+            let mut corrupted = [0u8; ECDSA_SIGNATURE_LEN];
+            corrupted.copy_from_slice(valid.as_ref());
+            corrupted[ECDSA_SIGNATURE_LEN - 1] ^= 1;
+            from_bytes(&corrupted)
+        })
+        .unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
+    }
+
+    #[test]
+    fn sign_and_verify_rejects_wrong_public_key() {
+        let sk = test_scalar(42);
+        let pk = crate::curve_primitive::secp256k1::base_mul(&sk);
+        let wrong_sk = test_scalar(43);
+        let wrong_pk = crate::curve_primitive::secp256k1::base_mul(&wrong_sk);
+        let msg_hash = [0xab; 32];
+        assert_ne!(pk, wrong_pk);
+
+        let err = sign_and_verify(&sk, &wrong_pk, &msg_hash).unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
+    }
+
+    #[test]
+    fn sign_and_verify_rejects_wrong_digest() {
+        let sk = test_scalar(42);
+        let pk = crate::curve_primitive::secp256k1::base_mul(&sk);
+        let msg_hash = [0xab; 32];
+        let wrong_digest = [0xcd; 32];
+        assert_ne!(msg_hash, wrong_digest);
+
+        let err =
+            sign_and_verify_impl(&sk, &pk, &wrong_digest, |_, _| sign(&sk, &msg_hash)).unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
     }
 }

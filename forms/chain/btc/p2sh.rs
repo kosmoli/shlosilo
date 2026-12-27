@@ -140,6 +140,23 @@ pub fn sign_p2sh_p2wpkh(
     tx: &mut Transaction,
     input: &P2SHP2WPKHSignInput<'_>,
 ) -> Result<P2SHP2WPKHSignedTx> {
+    // Preserve the original fail-fast ordering: an invalid input index must be
+    // rejected before parsing/deriving the private key.
+    if input.input_index >= tx.inputs.len() {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+    let sk = scalar_from_bytes(input.private_key.expose())?;
+    let pk = base_mul(&sk);
+    sign_p2sh_p2wpkh_with_key(tx, input, &sk, &pk)
+}
+
+#[cfg(any(feature = "alloc-fallback", test))]
+fn sign_p2sh_p2wpkh_with_key(
+    tx: &mut Transaction,
+    input: &P2SHP2WPKHSignInput<'_>,
+    sk: &crate::curve_primitive::secp256k1::Secp256k1Scalar,
+    pk: &crate::curve_primitive::secp256k1::Secp256k1Point,
+) -> Result<P2SHP2WPKHSignedTx> {
     if input.input_index >= tx.inputs.len() {
         return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
     }
@@ -154,12 +171,9 @@ pub fn sign_p2sh_p2wpkh(
         SIGHASH_ALL,
     )?;
 
-    // 2. ECDSA signature
-    let sig_scalar = scalar_from_bytes(input.private_key.expose())?;
-    let pk_point = base_mul(&sig_scalar);
-    let pk_compressed = point_to_compressed(&pk_point);
-
-    let signature = ecdsa::sign(&sig_scalar, &sighash)?;
+    // 2. ECDSA signature + verification
+    let pk_compressed = point_to_compressed(pk);
+    let signature = ecdsa::sign_and_verify(sk, pk, &sighash)?;
     let mut sig_with_sighash = Vec::new();
     let der_sig = ecdsa::to_der(&signature)?;
     sig_with_sighash.extend_from_slice(&der_sig);
@@ -422,5 +436,47 @@ mod tests {
             wrong, digest,
             "scriptCode must be the P2PKH script, not the redeemScript"
         );
+    }
+
+    #[test]
+    fn sign_p2sh_p2wpkh_rejects_wrong_key_before_tx_mutation() {
+        let mut txid = [0u8; 32];
+        txid[0] = 0xab;
+        let txin = TxIn {
+            prev_out: OutPoint { txid, vout: 0 },
+            script_sig: vec![0xaa, 0xbb, 0xcc].into(),
+            sequence: 0xffffffff,
+            witness: vec![vec![0xdd; 4], vec![0xee; 2]],
+        };
+        let txout = TxOut {
+            value: 200_000,
+            script_pubkey: p2sh_script_pubkey(&[0x33; 20]).into(),
+        };
+        let mut tx = Transaction {
+            version: 1,
+            inputs: bt_vec![txin],
+            outputs: bt_vec![txout],
+            lock_time: 0,
+        };
+        let private_key = SecretBytes::new([1u8; 32]);
+        let input = P2SHP2WPKHSignInput {
+            input_index: 0,
+            private_key: &private_key,
+            pubkey_hash: [0x42; 20],
+            amount: 300_000,
+        };
+        let sk = scalar_from_bytes(private_key.expose()).unwrap();
+        let pk = base_mul(&sk);
+        let wrong_sk = scalar_from_bytes(&[2u8; 32]).unwrap();
+        let wrong_pk = base_mul(&wrong_sk);
+        assert_ne!(pk, wrong_pk);
+        let script_sig_before = tx.inputs[0].script_sig.clone();
+        let witness_before = tx.inputs[0].witness.clone();
+
+        let err = sign_p2sh_p2wpkh_with_key(&mut tx, &input, &sk, &wrong_pk).unwrap_err();
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
+        assert_eq!(tx.inputs[0].script_sig, script_sig_before);
+        assert_eq!(tx.inputs[0].witness, witness_before);
     }
 }

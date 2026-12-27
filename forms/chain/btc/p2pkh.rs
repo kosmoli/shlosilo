@@ -50,7 +50,9 @@
 //! `core_regtest_p2pkh_abhash_1in1out.psbt` pins it against Bitcoin Core.
 
 use crate::chain::btc::p2wpkh::{Transaction, SIGHASH_ALL};
-use crate::curve_primitive::secp256k1::{base_mul, point_to_compressed, scalar_from_bytes};
+use crate::curve_primitive::secp256k1::{
+    base_mul, point_to_compressed, scalar_from_bytes, Secp256k1Point, Secp256k1Scalar,
+};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::signature::ecdsa_secp256k1 as ecdsa;
 use crate::types::SecretBytes;
@@ -268,14 +270,23 @@ pub fn sign_p2pkh_core(
     let sighash = legacy_sighash(tx, sign_input.input_index, &script_code, SIGHASH_ALL)?;
 
     let sk = scalar_from_bytes(sign_input.private_key.expose())?;
-    let sig = ecdsa::sign(&sk, &sighash)?;
+    let pk_point = base_mul(&sk);
+    sign_p2pkh_core_with_key(&sk, &pk_point, &sighash)
+}
+
+fn sign_p2pkh_core_with_key(
+    sk: &Secp256k1Scalar,
+    pk_point: &Secp256k1Point,
+    sighash: &[u8; 32],
+) -> Result<(heapless::Vec<u8, 72>, [u8; 33])> {
+    let sig = ecdsa::sign_and_verify(sk, pk_point, sighash)?;
 
     let mut sig_with_sighash = ecdsa::to_der(&sig)?;
     sig_with_sighash
         .push(SIGHASH_ALL as u8)
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingBufferOverflow))?;
 
-    let pubkey = point_to_compressed(&base_mul(&sk));
+    let pubkey = point_to_compressed(pk_point);
     Ok((sig_with_sighash, pubkey))
 }
 
@@ -491,5 +502,20 @@ mod tests {
         // An over-long signature is refused rather than written as a bad push.
         let long = [0x30u8; 73];
         assert!(write_p2pkh_script_sig(&long, &pk, &mut out).is_err());
+    }
+
+    #[test]
+    fn sign_p2pkh_core_rejects_wrong_public_key() {
+        let sk = scalar_from_bytes(&[1u8; 32]).unwrap();
+        let pk = base_mul(&sk);
+        let wrong_sk = scalar_from_bytes(&[2u8; 32]).unwrap();
+        let wrong_pk = base_mul(&wrong_sk);
+        assert_ne!(pk, wrong_pk);
+
+        let err_kind = sign_p2pkh_core_with_key(&sk, &wrong_pk, &[0xab; 32])
+            .err()
+            .map(|err| err.kind);
+
+        assert_eq!(err_kind, Some(ShlosiloErrorKind::CryptoSecp256k1SignFailed));
     }
 }

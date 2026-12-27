@@ -43,7 +43,9 @@
 extern crate alloc;
 extern crate digest;
 use crate::chain::eth::rlp;
-use crate::curve_primitive::secp256k1::{base_mul, point_to_compressed, scalar_from_bytes};
+use crate::curve_primitive::secp256k1::{
+    base_mul, point_to_compressed, scalar_from_bytes, Secp256k1Point,
+};
 use crate::encoding::keccak256;
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::signature::ecdsa_secp256k1::{self as ecdsa};
@@ -210,7 +212,7 @@ pub fn signing_preimage(tx: &Eip1559Transaction) -> Result<Vec<u8>> {
 /// k256 0.14 provides `VerifyingKey::recover_from_prehash(prehash, &sig, recid)`,
 /// which accepts a 32-byte prehash (**no** Digest trait needed) — a perfect match for our use case.
 fn compute_y_parity(
-    sk: &crate::curve_primitive::secp256k1::Secp256k1Scalar,
+    pk: &Secp256k1Point,
     signing_hash_bytes: &[u8; 32],
     r_bytes: &[u8; 32],
     s_bytes: &[u8; 32],
@@ -224,9 +226,8 @@ fn compute_y_parity(
     let sig = Signature::from_slice(&sig_64)
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
 
-    // pubkey (compressed 33 bytes) from sk
-    let pk_point = base_mul(sk);
-    let pk_compressed = point_to_compressed(&pk_point);
+    // pubkey (compressed 33 bytes) from the already-derived point
+    let pk_compressed = point_to_compressed(pk);
 
     // Try y_parity = 0 and 1
     for y_parity in 0u8..=1u8 {
@@ -280,19 +281,28 @@ pub struct Eip1559Signature {
 /// serialization on top, and the `ur:eth-signature` exit path stops here.
 pub fn sign_eip1559_parts(input: &Eip1559SignInput) -> Result<Eip1559Signature> {
     let sk = scalar_from_bytes(input.private_key.expose())?;
+    let pk = base_mul(&sk);
+    sign_eip1559_parts_with_key(input, &sk, &pk)
+}
 
+fn sign_eip1559_parts_with_key(
+    input: &Eip1559SignInput,
+    sk: &crate::curve_primitive::secp256k1::Secp256k1Scalar,
+    pk: &Secp256k1Point,
+) -> Result<Eip1559Signature> {
     // 1. signing hash (streams the preimage into Keccak — no buffer)
     let t_hash = crate::device_timing::Mark::start(crate::device_timing::STAGE_KECCAK);
     let sighash = signing_hash(&input.tx)?;
     t_hash.end();
 
-    // 2. ECDSA sign_prehash (returns r||s = 64 bytes)
+    // 2. ECDSA sign_prehash + verify (returns r||s = 64 bytes)
     let t_ecdsa = crate::device_timing::Mark::start(crate::device_timing::STAGE_Y_PARITY);
-    let sig = ecdsa::sign(&sk, &sighash)?;
+    let sig = ecdsa::sign_and_verify(sk, pk, &sighash)?;
     t_ecdsa.end();
-    // NOTE: STAGE_Y_PARITY slot doubles as the ecdsa::sign measurement; y_parity
-    // recovery is measured into STAGE_SERIALIZE below (slot reuse keeps the FFI
-    // surface at 8 stages; see device_timing.rs for the stage map).
+    // NOTE: STAGE_Y_PARITY slot doubles as the ECDSA sign + verify measurement;
+    // y_parity recovery is measured into STAGE_SERIALIZE below. Stage names and
+    // layout are unchanged (slot reuse keeps the FFI surface at 8 stages; see
+    // device_timing.rs for the stage map).
     let sig_bytes = sig.as_ref();
     let mut r_bytes = [0u8; 32];
     let mut s_bytes = [0u8; 32];
@@ -307,7 +317,7 @@ pub fn sign_eip1559_parts(input: &Eip1559SignInput) -> Result<Eip1559Signature> 
     // `n - s`. It was unreachable only because the backend always returns low-s. The shared helper in
     // `sign` is now the single implementation, so the 1559 and legacy paths cannot drift apart.
     let t_yp = crate::device_timing::Mark::start(crate::device_timing::STAGE_SERIALIZE);
-    let y_parity_original = compute_y_parity(&sk, &sighash, &r_bytes, &s_bytes)?;
+    let y_parity_original = compute_y_parity(pk, &sighash, &r_bytes, &s_bytes)?;
     let y_parity = crate::chain::eth::sign::flip_s_to_low(&mut s_bytes, y_parity_original);
     t_yp.end();
 
@@ -327,7 +337,18 @@ pub fn sign_eip1559_parts(input: &Eip1559SignInput) -> Result<Eip1559Signature> 
 /// without paying for the transaction encoding. Behaviour (and every device
 /// timing mark) is unchanged from the pre-split version.
 pub fn sign_eip1559_into(input: &Eip1559SignInput, out: &mut [u8]) -> Result<Eip1559SignOutcome> {
-    let parts = sign_eip1559_parts(input)?;
+    let sk = scalar_from_bytes(input.private_key.expose())?;
+    let pk = base_mul(&sk);
+    sign_eip1559_into_with_key(input, out, &sk, &pk)
+}
+
+fn sign_eip1559_into_with_key(
+    input: &Eip1559SignInput,
+    out: &mut [u8],
+    sk: &crate::curve_primitive::secp256k1::Secp256k1Scalar,
+    pk: &Secp256k1Point,
+) -> Result<Eip1559SignOutcome> {
+    let parts = sign_eip1559_parts_with_key(input, sk, pk)?;
 
     // 3. Build signed transaction: 0x02 || rlp([12 fields])
     let t_ser = crate::device_timing::Mark::start(crate::device_timing::STAGE_RLP);
@@ -629,5 +650,38 @@ mod tests {
         let hash_sepolia = signing_hash(&mk_tx(11155111)).unwrap();
 
         assert_ne!(hash_mainnet, hash_sepolia);
+    }
+
+    #[test]
+    fn sign_eip1559_into_rejects_wrong_key_before_output_write() {
+        let private_key = SecretBytes::new([1u8; 32]);
+        let sk = scalar_from_bytes(private_key.expose()).unwrap();
+        let pk = base_mul(&sk);
+        let wrong_sk = scalar_from_bytes(&[2u8; 32]).unwrap();
+        let wrong_pk = base_mul(&wrong_sk);
+        assert_ne!(pk, wrong_pk);
+        let tx = Eip1559Transaction {
+            chain_id: 1,
+            nonce: 0,
+            max_priority_fee_per_gas: 1_000_000_000,
+            max_fee_per_gas: 20_000_000_000,
+            gas_limit: 21000,
+            destination: Some([0x35; 20]),
+            amount: 1_000_000_000_000_000_000,
+            data: Vec::new().into(),
+        };
+        let input = Eip1559SignInput {
+            tx,
+            private_key: &private_key,
+        };
+        let mut out = [0xa5; 256];
+        let out_before = out;
+
+        let err = sign_eip1559_into_with_key(&input, &mut out, &sk, &wrong_pk)
+            .err()
+            .expect("wrong public key must be rejected before output write");
+
+        assert_eq!(err.kind, ShlosiloErrorKind::CryptoSecp256k1SignFailed);
+        assert_eq!(out, out_before);
     }
 }
