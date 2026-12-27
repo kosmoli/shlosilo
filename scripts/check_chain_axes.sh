@@ -99,12 +99,13 @@ chain_samples() {
 # by `chain-xmr`). One regex, used by BOTH halves of the dependency criterion.
 #   - monero-* / cuprate-cryptonight / std-shims: the CLSAG + Bulletproofs+ stack and
 #     the monero-oxide alloc/io shims under it;
-#   - chacha20 (the XMR wire cipher) and hkdf (the XMR purpose-subdomain RNG).
+#   - chacha20 (the XMR wire cipher). hkdf is deliberately absent: Phase 3 made
+#     it shared by the XMR purpose RNG and BTC Taproot aux v2.
 # Deliberately absent: curve25519-dalek, ed25519-dalek and base58-monero. They look
 # XMR-shaped but are reached from UNGATED code (the Ed25519 Layer-A primitive that
 # SOL/Cardano/slip10/edDSA share, and the export-protocol face), so gating them would
 # move a capability axis rather than this one. See the Cargo.toml feature note.
-XMR_ONLY_RE='(monero-clsag|monero-bulletproofs|monero-bulletproofs-generators|monero-ed25519|monero-io|cuprate-cryptonight|std-shims|chacha20|hkdf) v'
+XMR_ONLY_RE='(monero-clsag|monero-bulletproofs|monero-bulletproofs-generators|monero-ed25519|monero-io|cuprate-cryptonight|std-shims|chacha20) v'
 # Crates owned by the PRIMITIVE axis (S9): they must vanish when the primitive that owns them
 # is off, and must be present when it is on. Same double-edged argument as above — a count alone
 # cannot tell "dependency cut" from "instrument blind", and after S9 the btc-only face is the

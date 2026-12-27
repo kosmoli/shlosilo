@@ -232,7 +232,7 @@ fn main() {
     {
         use shlosilo::chain::btc::psbt::{self, KvRec};
 
-        const KEYSTONE_SIG_HEX: &str = "92864dc9e56b6260ecbd54ec16b94bb597a2e6be7cca0de89d75e17921e0e1528cba32dd04217175c237e1835b5db1c8b384401718514f9443dce933c6ba9c87";
+        const DEVICE_SIG_V2_HEX: &str = "84a057a8c673960a3eb514948bedb1eabe302a5e72bdfad534485db413715042c4b84017bfeb8ba702f765a19255fd99b7c12628b3a7bb2e3b388ad9f9d8c4fa";
         let mut arena = vec![0u8; shlosilo::limits::PSBT_ARENA_BYTES];
         let mut recs = vec![KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
         let parsed = psbt::parse_psbt_any(signed, Some(&mut arena), Some(&mut recs))
@@ -244,8 +244,8 @@ fn main() {
             .expect("taproot key-path signature");
         assert_eq!(
             signature,
-            hex_decode(KEYSTONE_SIG_HEX).as_slice(),
-            "P2TR zero-aux signature must match the rust-bitcoin/Keystone golden"
+            hex_decode(DEVICE_SIG_V2_HEX).as_slice(),
+            "P2TR aux-v2 signature must match the current device golden"
         );
     }
     std::fs::write(dir.join("psbt_signed.hex"), hex_encode(signed)).expect("write psbt hex");
