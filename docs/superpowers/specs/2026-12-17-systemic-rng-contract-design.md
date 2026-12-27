@@ -378,7 +378,11 @@ All integers are little-endian. `uleb128` is the canonical Monero varint: minima
 5. `selected_transfers_count`: `uleb128`, followed by that many `uleb128` values
 6. `extra_len`: `uleb128`, followed by raw extra bytes
 7. `unlock_time`: `u64 LE`
-8. `use_rct`: `u8`
+8. `construction_flags`: `u8` bitfield (serialized under the historical field name `use_rct` in wallet2):
+   - bit 0 (`0x01`): RingCT enabled;
+   - bit 1 (`0x02`): view tags enabled;
+   - known mask: `0x03`; values `0..=3` are canonical and preserved byte-for-byte;
+   - unknown bits are rejected. Semantic signing policy may impose additional requirements (the current Bulletproof+ signer requires bit 0).
 9. RCT config:
    - `version`: `uleb128`
    - `range_proof_type`: `uleb128`
@@ -400,10 +404,11 @@ Destination entry:
 Canonicalization rules:
 
 - `Option::None` holes in the source list are rejected before encoding; `sources_count` equals the number of present entries.
-- booleans outside `0/1` are rejected.
+- boolean fields outside `0/1` are rejected; `construction_flags` rejects bits outside the known mask `0x03`;
 - all counts and lengths are checked before conversion or buffer writes.
 - the encoder must be deterministic and reject trailing/ambiguous input rather than normalize silently.
 
+> **Spec correction (2026-12-28, evidence-backed):** earlier drafts modeled the historical `use_rct` byte as a boolean. Monero `wallet2::tx_construction_data` serializes `construction_flags` under that name: bit 0 is `use_rct`, bit 1 is `use_view_tags` (`src/wallet/wallet2.h:554–595` in Monero commit `fb5b06bd3bf84bb44a3998b6a6def5ce63752903`). Real wallet2 fixtures carry `3`. Appendix A therefore preserves the full known bitfield and rejects unknown bits; actual boolean fields remain strict `0/1`.
 
 ## Appendix B — Identity registry and encoding
 

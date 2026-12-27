@@ -69,8 +69,8 @@ use shlosilo::chain::xmr::output_export::{
 };
 use shlosilo::chain::xmr::signed_txset::decrypt_signed_txset;
 use shlosilo::chain::xmr::unsigned_txset::{
-    decrypt_unsigned_txset, deserialize_unsigned_tx, serialize_unsigned_tx, TxConstructionData,
-    TxDestinationEntry, TxSourceEntry, UnsignedTxPools,
+    decrypt_unsigned_txset, deserialize_unsigned_tx, deserialize_unsigned_tx_with_transfers,
+    serialize_unsigned_tx, TxConstructionData, TxDestinationEntry, TxSourceEntry, UnsignedTxPools,
 };
 use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
@@ -191,7 +191,10 @@ fn roundtrip_unsigned_plain(plain: &[u8]) -> usize {
     let mut p_de =
         core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
     let mut p_su = [0u32; 256];
-    let utx = deserialize_unsigned_tx(
+    let mut transfer_details = core::array::from_fn::<ExportedTransferDetail, 64, _>(|_| {
+        ExportedTransferDetail::default()
+    });
+    let utx = deserialize_unsigned_tx_with_transfers(
         plain,
         UnsignedTxPools {
             txes: &mut p_txes,
@@ -202,8 +205,9 @@ fn roundtrip_unsigned_plain(plain: &[u8]) -> usize {
             dests: &mut p_de,
             subaddr_indices: &mut p_su,
         },
+        &mut transfer_details,
     )
-    .expect("deserialize wallet2-produced unsigned plaintext");
+    .expect("strict-deserialize wallet2-produced unsigned plaintext");
     let tx_count = utx.txes.iter().flatten().count();
     assert_eq!(
         tx_count, 1,
@@ -1326,7 +1330,13 @@ fn golden_signed_plain_parse_reserialize_identity() {
     )
     .expect("parse wallet2 signed plain");
 
-    let mut out = vec![0u8; set.serialized_len().max(plain.len()) + 64];
+    let mut out = vec![
+        0u8;
+        set.serialized_len()
+            .expect("serialized length")
+            .max(plain.len())
+            + 64
+    ];
     let n = set.serialize_into(&mut out).expect("re-serialize");
     // failure-only first-divergence diagnostic (reports the offending offset)
     if out.get(..n) != Some(&plain[..]) {

@@ -194,7 +194,7 @@ Existing `ReviewedPayloadMismatch=-17`, `BufferTooSmall=-20`, and `InvariantViol
 - `ReviewedDigest` remains a data type; `ReviewedRequest` is the new affine wrapper.
 - Old raw-entropy production APIs are removed after all carriers migrate.
 - `purpose_rng` and `RngPurpose` become crate-private.
-- `write_construction_data` is conformed to the authoritative Appendix A encoding, including rejection of `Option::None` source holes.
+- `write_construction_data` is conformed to the authoritative Appendix A encoding, including rejection of `Option::None` source holes. The historical `use_rct` byte is wallet2's `construction_flags` bitfield (`0x01` RingCT, `0x02` view tags); known values `0..=3` are preserved and unknown bits are rejected.
 - Test-support moves to a dev-only crate and uses the same `from_platform` boundary.
 
 ## 9. Phase 2 interface freeze — handle-backed production surface (2026-12-18)

@@ -50,8 +50,46 @@ fn put_varint<S: Sink>(out: &mut S, n: u64) -> Result<()> {
 
 // ============ Sub-struct serialization (aligned with keystone utils/io.rs) ============
 
+fn len_to_u64(len: usize) -> Result<u64> {
+    u64::try_from(len).map_err(|_| err())
+}
+
+/// Validate every construction-domain constraint and count/length conversion
+/// before the canonical writer touches its sink.  In particular, source holes
+/// and unknown `construction_flags` bits must not leave a partial count or payload behind.
+pub(crate) fn validate_construction_data(d: &TxConstructionData<'_>) -> Result<()> {
+    // wallet2.h serializes the historical `use_rct` byte as construction_flags:
+    // bit 0 = RingCT, bit 1 = view tags.  All known values 0..=3 are canonical
+    // and preserved byte-for-byte; signing semantics separately require bit 0.
+    if d.use_rct > 3 {
+        return Err(err());
+    }
+    for source in d.sources.iter() {
+        let source = source.as_ref().ok_or_else(err)?;
+        len_to_u64(source.outputs.len())?;
+        len_to_u64(source.real_out_additional_tx_keys.len())?;
+    }
+    len_to_u64(d.sources.len())?;
+    len_to_u64(d.change_dts.original.len())?;
+    len_to_u64(d.splitted_dsts.len())?;
+    for dest in d.splitted_dsts.iter() {
+        len_to_u64(dest.original.len())?;
+    }
+    len_to_u64(d.selected_transfers.len())?;
+    for selected in d.selected_transfers.iter() {
+        u64::try_from(*selected).map_err(|_| err())?;
+    }
+    len_to_u64(d.extra.len())?;
+    len_to_u64(d.dests.len())?;
+    for dest in d.dests.iter() {
+        len_to_u64(dest.original.len())?;
+    }
+    len_to_u64(d.subaddr_indices.len())?;
+    Ok(())
+}
+
 pub(crate) fn write_destination_entry<S: Sink>(out: &mut S, e: &TxDestinationEntry) -> Result<()> {
-    put_varint(out, e.original.len() as u64)?;
+    put_varint(out, len_to_u64(e.original.len())?)?;
     out.put(&e.original)?;
     // monero `tx_destination_entry`: VARINT_FIELD(amount) — the amount here is a
     // varint, unlike `tx_source_entry.amount` which is a fixed u64 (both in
@@ -83,13 +121,13 @@ fn write_source_entry<S: Sink>(
     out: &mut S,
     s: &crate::chain::xmr::unsigned_txset::TxSourceEntry,
 ) -> Result<()> {
-    put_varint(out, s.outputs.len() as u64)?;
+    put_varint(out, len_to_u64(s.outputs.len())?)?;
     for o in &s.outputs {
         write_output_entry(out, o.index, &o.dest, &o.mask)?;
     }
     out.put(&s.real_output.to_le_bytes())?;
     out.put(s.real_out_tx_key.as_slice())?;
-    put_varint(out, s.real_out_additional_tx_keys.len() as u64)?;
+    put_varint(out, len_to_u64(s.real_out_additional_tx_keys.len())?)?;
     for k in s.real_out_additional_tx_keys.iter() {
         out.put(&**k)?;
     }
@@ -107,35 +145,36 @@ pub(crate) fn write_construction_data<S: Sink>(
     out: &mut S,
     d: &TxConstructionData<'_>,
 ) -> Result<()> {
-    put_varint(out, d.sources.len() as u64)?;
-    for s in d.sources.iter().flatten() {
-        write_source_entry(out, s)?;
+    validate_construction_data(d)?;
+    put_varint(out, len_to_u64(d.sources.len())?)?;
+    for source in d.sources.iter() {
+        write_source_entry(out, source.as_ref().ok_or_else(err)?)?;
     }
     write_destination_entry(out, &d.change_dts)?;
-    put_varint(out, d.splitted_dsts.len() as u64)?;
+    put_varint(out, len_to_u64(d.splitted_dsts.len())?)?;
     for dst in d.splitted_dsts.iter() {
         write_destination_entry(out, dst)?;
     }
-    put_varint(out, d.selected_transfers.len() as u64)?;
+    put_varint(out, len_to_u64(d.selected_transfers.len())?)?;
     // in construction_data, selected_transfers is varint (unlike the byte-per-u8 at the ptx top level!)
     for t in d.selected_transfers.iter() {
-        put_varint(out, *t as u64)?;
+        put_varint(out, u64::try_from(*t).map_err(|_| err())?)?;
     }
-    put_varint(out, d.extra.len() as u64)?;
+    put_varint(out, len_to_u64(d.extra.len())?)?;
     out.put(&d.extra[..])?;
     out.put(&d.unlock_time.to_le_bytes())?;
     out.put_u8(d.use_rct)?;
     put_varint(out, d.rct_config.version)?;
     put_varint(out, d.rct_config.range_proof_type)?;
     put_varint(out, d.rct_config.bp_version)?;
-    put_varint(out, d.dests.len() as u64)?;
+    put_varint(out, len_to_u64(d.dests.len())?)?;
     for dest in d.dests.iter() {
         write_destination_entry(out, dest)?;
     }
     out.put(&d.subaddr_account.to_le_bytes())?;
-    put_varint(out, d.subaddr_indices.len() as u64)?;
+    put_varint(out, len_to_u64(d.subaddr_indices.len())?)?;
     for i in d.subaddr_indices.iter() {
-        put_varint(out, *i as u64)?;
+        put_varint(out, u64::from(*i))?;
     }
     Ok(())
 }
@@ -206,6 +245,14 @@ impl SignedTxSet<'_> {
     /// Z2.4d-3: in production this only ever feeds `EncryptingSink` (ciphertext leaves,
     /// no plaintext buffer) or the self-zeroizing `serialize()` owner.
     fn write_all<S: crate::types::push::Sink>(&self, out: &mut S) -> Result<()> {
+        // Reject structural holes and invalid construction before the first sink
+        // write, so fallible faces never expose a partially written secret stream.
+        if self.ptx.iter().any(|slot| slot.is_none()) {
+            return Err(err());
+        }
+        for ptx in self.ptx.iter().flatten() {
+            validate_construction_data(&ptx.construction_data)?;
+        }
         // signed_tx_set version 00
         out.put_u8(0u8)?;
         put_varint(out, self.ptx.len() as u64)?;
@@ -286,23 +333,23 @@ impl SignedTxSet<'_> {
     }
 
     /// Exact serialized length (CountSink pre-pass; nothing is materialized).
-    pub fn serialized_len(&self) -> usize {
+    /// Propagates the same preflight/encoding errors as `write_all`.
+    pub fn serialized_len(&self) -> Result<usize> {
         let mut c = crate::types::push::CountSink(0);
-        let _ = self.write_all(&mut c); // CountSink is infallible by construction
-        c.0
+        self.write_all(&mut c)?;
+        Ok(c.0)
     }
 
     /// Aligned with keystone `SignedTxSet::serialize` (byte-for-byte identical).
     /// Audit #12 P1-02: the output contains construction_data (mask/kLRki) secret fields,
-    /// Returns a Zeroizing owner (self-zeroizing; forms-internal secret duty).
+    /// so the Vec is guarded by `Zeroizing` from creation and returned as a self-zeroizing owner.
     /// Staging/test convenience (allocates). Production paths use
     /// `encrypt_signed_txset_into` (fused — the plaintext never materializes).
     #[cfg(any(feature = "alloc-fallback", test))]
-    pub fn serialize(&self) -> zeroize::Zeroizing<Vec<u8>> {
-        let mut res = Vec::new();
-        self.write_all(&mut res)
-            .expect("Vec sink is infallible by construction");
-        zeroize::Zeroizing::new(res)
+    pub fn serialize(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let mut out = zeroize::Zeroizing::new(Vec::new());
+        self.write_all(&mut *out)?;
+        Ok(out)
     }
 }
 
@@ -933,7 +980,7 @@ mod tests {
             key_images,
             tx_key_images,
         };
-        let bytes = set.serialize();
+        let bytes = set.serialize().unwrap();
         // Z2.4d-2 twin: into-core byte-identical to the staging convenience
         let mut twin = alloc::vec![0u8; 4096];
         let twin_n = set.serialize_into(&mut twin).unwrap();
@@ -947,7 +994,8 @@ mod tests {
         .unwrap();
         let mut r1 = ChaCha20Rng::from_seed([0x5Au8; 32]);
         let classical =
-            encrypt_signed_txset_with_chacha_key(set.serialize(), &sk, &key, &mut r1).unwrap();
+            encrypt_signed_txset_with_chacha_key(set.serialize().unwrap(), &sk, &key, &mut r1)
+                .unwrap();
         let mut r2 = ChaCha20Rng::from_seed([0x5Au8; 32]);
         let mut fused_buf = alloc::vec![0u8; 8192];
         let fused_n = set
@@ -1304,7 +1352,7 @@ mod tests {
     /// (statement form — bindings live in the caller scope with macro hygiene).
     macro_rules! mk_export_set {
         ($name:ident, $txbyte:expr) => {
-            let mut e_src: [Option<TxSourceEntry>; 0] = [];
+            let mut e_src: [Option<TxSourceEntry>; 1] = [None];
             let mut e_sd: [crate::chain::xmr::unsigned_txset::TxDestinationEntry; 0] = [];
             let mut e_sel = [0usize; 1];
             let mut e_sel_b = [0u8; 1];
@@ -1362,6 +1410,32 @@ mod tests {
                 }
             };
         };
+    }
+
+    #[test]
+    fn invalid_construction_serialization_never_panics() {
+        for invalid_source_hole in [false, true] {
+            mk_export_set!(set, 0xAAu8);
+            let mut set = set;
+            let ptx = set.ptx[0].as_mut().expect("one pending tx");
+            ptx.additional_tx_keys
+                .push(zeroize::Zeroizing::new([0x5a; 32]))
+                .unwrap();
+            if invalid_source_hole {
+                ptx.construction_data.sources.push(None).unwrap();
+            } else {
+                ptx.construction_data.use_rct = 4;
+            }
+
+            let err = set
+                .serialize()
+                .expect_err("invalid construction must return Err");
+            assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+            let err = set
+                .serialized_len()
+                .expect_err("invalid construction length must return Err");
+            assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+        }
     }
 
     fn env_nonce(env: &[u8]) -> &[u8] {
@@ -1447,5 +1521,126 @@ mod tests {
             &outs[1][..lens[1]],
             "same entropy + same transaction must reproduce byte-identically"
         );
+    }
+}
+
+#[cfg(test)]
+mod construction_writer_tests {
+    use super::*;
+    use crate::chain::xmr::unsigned_txset::{deserialize_unsigned_tx, UnsignedTxPools};
+
+    #[allow(dead_code)]
+    mod vectors {
+        include!("../../../tests/fixtures/xmr_construction_encoding_vectors.rs");
+    }
+
+    struct Pools<'a> {
+        txes: [Option<TxConstructionData<'a>>; 1],
+        sources: [Option<crate::chain::xmr::unsigned_txset::TxSourceEntry>; 2],
+        splitted_dsts: [TxDestinationEntry; 4],
+        selected_transfers: [usize; 8],
+        extra: [u8; 256],
+        dests: [TxDestinationEntry; 4],
+        subaddr_indices: [u32; 8],
+    }
+
+    impl<'a> Pools<'a> {
+        fn new() -> Self {
+            Self {
+                txes: [None],
+                sources: [None, None],
+                splitted_dsts: core::array::from_fn(|_| TxDestinationEntry::default()),
+                selected_transfers: [0; 8],
+                extra: [0; 256],
+                dests: core::array::from_fn(|_| TxDestinationEntry::default()),
+                subaddr_indices: [0; 8],
+            }
+        }
+
+        fn as_mut(&'a mut self) -> UnsignedTxPools<'a> {
+            UnsignedTxPools {
+                txes: &mut self.txes,
+                sources: &mut self.sources,
+                splitted_dsts: &mut self.splitted_dsts,
+                selected_transfers: &mut self.selected_transfers,
+                extra: &mut self.extra,
+                dests: &mut self.dests,
+                subaddr_indices: &mut self.subaddr_indices,
+            }
+        }
+    }
+
+    fn with_vector_model(f: impl FnOnce(&mut TxConstructionData<'_>)) {
+        let mut pools = Pools::new();
+        let mut unsigned = deserialize_unsigned_tx(vectors::UNSIGNED_TXSET_BYTES, pools.as_mut())
+            .expect("parse independent vector with the legacy reader");
+        f(unsigned.txes[0].as_mut().expect("one transaction"));
+    }
+
+    #[test]
+    fn canonical_writer_matches_independent_construction_vector() {
+        with_vector_model(|tx| {
+            let mut out = Vec::new();
+            write_construction_data(&mut out, tx).expect("canonical construction write");
+            assert_eq!(out, vectors::CONSTRUCTION_BYTES);
+        });
+    }
+
+    #[test]
+    fn canonical_writer_rejects_source_holes_before_any_write() {
+        for hole in 0..vectors::EXPECTED_SOURCES.len() {
+            with_vector_model(|tx| {
+                tx.sources[hole] = None;
+                let mut buf = [0xaa; 2048];
+                {
+                    let mut sink = crate::types::push::SinkCursor::new(&mut buf);
+                    let err = write_construction_data(&mut sink, tx).expect_err("source hole");
+                    assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+                    assert_eq!(sink.pos(), 0, "source hole must be rejected before count");
+                }
+                assert!(buf.iter().all(|&byte| byte == 0xaa));
+            });
+        }
+    }
+
+    #[test]
+    fn canonical_writer_rejects_unknown_construction_flag_bits_before_any_write() {
+        for illegal in [4u8, 0xff] {
+            with_vector_model(|tx| {
+                tx.use_rct = illegal;
+                let mut buf = [0xaa; 2048];
+                {
+                    let mut sink = crate::types::push::SinkCursor::new(&mut buf);
+                    let err = write_construction_data(&mut sink, tx)
+                        .expect_err("illegal construction_flags");
+                    assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+                    assert_eq!(
+                        sink.pos(),
+                        0,
+                        "illegal construction_flags must be rejected before count"
+                    );
+                }
+                assert!(buf.iter().all(|&byte| byte == 0xaa));
+            });
+        }
+    }
+
+    #[test]
+    fn canonical_writer_preserves_all_known_construction_flags() {
+        let site = vectors::BOOL_SITES
+            .iter()
+            .find(|site| site.name == "use_rct")
+            .expect("generated construction_flags site");
+        let construction_offset = site.offset - 2;
+        for flags in 0..=3u8 {
+            with_vector_model(|tx| {
+                tx.use_rct = flags;
+                let mut out = Vec::new();
+                write_construction_data(&mut out, tx).expect("canonical construction write");
+                let mut expected = vectors::CONSTRUCTION_BYTES.to_vec();
+                expected[construction_offset] = flags;
+                assert_eq!(out, expected, "construction_flags={flags}");
+            });
+        }
     }
 }

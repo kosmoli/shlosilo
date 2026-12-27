@@ -2348,7 +2348,7 @@ fn sign_xmr_with_ws<'a>(
         .map_err(crate::error::ShlosiloError::from)?;
     let required = crate::chain::xmr::signed_txset::SIGNED_TX_PREFIX.len()
         + crate::chain::xmr::signed_txset::NONCE_LEN
-        + set.serialized_len()
+        + set.serialized_len()?
         + crate::chain::xmr::signed_txset::SIG_LEN;
     if output_buf.len() < required {
         return Err(ShlosiloError::with_context(

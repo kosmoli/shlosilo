@@ -135,6 +135,66 @@ fn read_bool(data: &[u8], off: &mut usize) -> Result<bool> {
     Ok(read_u8(data, off)? != 0)
 }
 
+/// Canonical ULEB128 for the construction-data contract only.  The general
+/// Monero wire readers above intentionally retain legacy tolerance.
+fn read_canonical_varint(data: &[u8], off: &mut usize) -> Result<u64> {
+    let mut value = 0u64;
+    for index in 0..10 {
+        let byte = read_u8(data, off)?;
+        // At shift 63 only bit 0 fits.  This also rejects a continuation bit
+        // on the tenth byte, so encodings longer than ten bytes fail closed.
+        if index == 9 && byte > 1 {
+            return Err(err());
+        }
+        value |= ((byte & 0x7f) as u64) << (7 * index);
+        if byte & 0x80 == 0 {
+            if index > 0 && byte == 0 {
+                return Err(err());
+            }
+            return Ok(value);
+        }
+    }
+    Err(err())
+}
+
+fn read_canonical_bool(data: &[u8], off: &mut usize) -> Result<bool> {
+    match read_u8(data, off)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(err()),
+    }
+}
+
+fn read_construction_varint(data: &[u8], off: &mut usize, strict: bool) -> Result<u64> {
+    if strict {
+        read_canonical_varint(data, off)
+    } else {
+        read_varint(data, off)
+    }
+}
+
+fn read_construction_bool(data: &[u8], off: &mut usize, strict: bool) -> Result<bool> {
+    if strict {
+        read_canonical_bool(data, off)
+    } else {
+        read_bool(data, off)
+    }
+}
+
+fn read_construction_count(
+    data: &[u8],
+    off: &mut usize,
+    strict: bool,
+    min_elem_bytes: usize,
+) -> Result<usize> {
+    let count = usize::try_from(read_construction_varint(data, off, strict)?).map_err(|_| err())?;
+    let remaining = data.len().saturating_sub(*off);
+    if count > remaining / min_elem_bytes.max(1) {
+        return Err(err());
+    }
+    Ok(count)
+}
+
 fn read_u32(data: &[u8], off: &mut usize) -> Result<u32> {
     let s = data.get(*off..*off + 4).ok_or_else(err)?;
     *off += 4;
@@ -983,7 +1043,16 @@ pub(crate) fn decrypt_unsigned_txset_with_chacha_key(
 // ============ epee deserialize ============
 
 pub(crate) fn read_destination_entry(data: &[u8], off: &mut usize) -> Result<TxDestinationEntry> {
-    let original_len = usize::try_from(read_varint(data, off)?).map_err(|_| err())?;
+    read_construction_destination_entry(data, off, false)
+}
+
+fn read_construction_destination_entry(
+    data: &[u8],
+    off: &mut usize,
+    strict: bool,
+) -> Result<TxDestinationEntry> {
+    let original_len =
+        usize::try_from(read_construction_varint(data, off, strict)?).map_err(|_| err())?;
     // Z3.1: leaf cap — over-cap address strings are invalid format (real Monero
     // addresses ≤ DEST_ORIGINAL_MAX), explicit Err before the read.
     if original_len > DEST_ORIGINAL_MAX {
@@ -994,11 +1063,11 @@ pub(crate) fn read_destination_entry(data: &[u8], off: &mut usize) -> Result<TxD
     original
         .extend_from_slice(original_src)
         .map_err(|_| err())?;
-    let amount = read_varint(data, off)?;
+    let amount = read_construction_varint(data, off, strict)?;
     let spend_public_key = read_u8_32(data, off)?;
     let view_public_key = read_u8_32(data, off)?;
-    let is_subaddress = read_bool(data, off)?;
-    let is_integrated = read_bool(data, off)?;
+    let is_subaddress = read_construction_bool(data, off, strict)?;
+    let is_integrated = read_construction_bool(data, off, strict)?;
     Ok(TxDestinationEntry {
         original,
         amount,
@@ -1009,18 +1078,31 @@ pub(crate) fn read_destination_entry(data: &[u8], off: &mut usize) -> Result<TxD
     })
 }
 
-fn read_output_entry(data: &[u8], off: &mut usize) -> Result<OutputEntry> {
-    // std::pair is a class in binary_archive, prefixed with a field-count 0x02
-    let _pair_tag = read_varint(data, off)?;
-    let index = read_varint(data, off)?;
+fn read_construction_output_entry(
+    data: &[u8],
+    off: &mut usize,
+    strict: bool,
+) -> Result<OutputEntry> {
+    // std::pair is a class in binary_archive, prefixed with a field-count 0x02.
+    // Legacy readers historically ignored this tag; the canonical construction
+    // contract requires the exact value.
+    let pair_tag = read_construction_varint(data, off, strict)?;
+    if strict && pair_tag != 2 {
+        return Err(err());
+    }
+    let index = read_construction_varint(data, off, strict)?;
     let dest = read_u8_32(data, off)?;
     let mask = read_u8_32(data, off)?;
     Ok(OutputEntry { index, dest, mask })
 }
 
-fn read_source_entry(data: &[u8], off: &mut usize) -> Result<TxSourceEntry> {
+fn read_construction_source_entry(
+    data: &[u8],
+    off: &mut usize,
+    strict: bool,
+) -> Result<TxSourceEntry> {
     // OutputEntry wire minimum = varint pair_tag(1) + varint index(1) + 64B = 66
-    let outputs_len = read_count(data, off, 66)?;
+    let outputs_len = read_construction_count(data, off, strict, 66)?;
     // Z2.3 C3c: protocol-hard ring cap (explicit Err, never truncates)
     if outputs_len > crate::types::caps::RING_MAX {
         return Err(err());
@@ -1028,13 +1110,13 @@ fn read_source_entry(data: &[u8], off: &mut usize) -> Result<TxSourceEntry> {
     let mut outputs = heapless::Vec::new();
     for _ in 0..outputs_len {
         outputs
-            .push(read_output_entry(data, off)?)
+            .push(read_construction_output_entry(data, off, strict)?)
             .map_err(|_| err())?;
     }
     let real_output = read_u64(data, off)?;
     let real_out_tx_key = zeroize::Zeroizing::new(read_u8_32(data, off)?);
     // additional tx key wire minimum = 32B
-    let additional_len = read_count(data, off, 32)?;
+    let additional_len = read_construction_count(data, off, strict, 32)?;
     let mut real_out_additional_tx_keys = heapless::Vec::new();
     for _ in 0..additional_len {
         real_out_additional_tx_keys
@@ -1043,7 +1125,7 @@ fn read_source_entry(data: &[u8], off: &mut usize) -> Result<TxSourceEntry> {
     }
     let real_output_in_tx_index = read_u64(data, off)?;
     let amount = read_u64(data, off)?; // FIELD(uint64) = 8B LE
-    let rct = read_bool(data, off)?;
+    let rct = read_construction_bool(data, off, strict)?;
     // P1-03: mask goes through SecretBytes take (the read-in buffer copy is zeroed immediately)
     let mut mask_buf = read_u8_32(data, off)?;
     let mask = crate::types::SecretBytes::take(&mut mask_buf);
@@ -1082,10 +1164,35 @@ pub(crate) fn read_tx_construction_data<'a>(
     dests_rest: &mut &'a mut [TxDestinationEntry],
     subidx_rest: &mut &'a mut [u32],
 ) -> Result<TxConstructionData<'a>> {
+    read_tx_construction_data_inner(
+        data,
+        off,
+        sources_rest,
+        splitted_rest,
+        sel_rest,
+        extra_rest,
+        dests_rest,
+        subidx_rest,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn read_tx_construction_data_inner<'a>(
+    data: &[u8],
+    off: &mut usize,
+    sources_rest: &mut &'a mut [Option<TxSourceEntry>],
+    splitted_rest: &mut &'a mut [TxDestinationEntry],
+    sel_rest: &mut &'a mut [usize],
+    extra_rest: &mut &'a mut [u8],
+    dests_rest: &mut &'a mut [TxDestinationEntry],
+    subidx_rest: &mut &'a mut [u32],
+    strict: bool,
+) -> Result<TxConstructionData<'a>> {
     // TxSourceEntry wire minimum = outputs_len(1) + outputs(66) + 8+32+1 (keys len + key + ...)
     // conservatively 100; in practice any malicious value is rejected by subsequent field reads
     // (sources_len=0 is legal: count=0 always passes the 0 > remaining/100 check, no false rejection)
-    let sources_len = read_count(data, off, 100)?;
+    let sources_len = read_construction_count(data, off, strict, 100)?;
     // Pool side: an input-feasible demand larger than the remaining pool is
     // explicit overload Err, never a split_at_mut panic (fuzz 2026-09-25).
     if sources_len > sources_rest.len() {
@@ -1096,12 +1203,12 @@ pub(crate) fn read_tx_construction_data<'a>(
     let mut sources = crate::types::SliceVec::new(chunk);
     for _ in 0..sources_len {
         sources
-            .push(Some(read_source_entry(data, off)?))
+            .push(Some(read_construction_source_entry(data, off, strict)?))
             .map_err(|_| err())?;
     }
-    let change_dts = read_destination_entry(data, off)?;
+    let change_dts = read_construction_destination_entry(data, off, strict)?;
     // TxDestinationEntry wire minimum = original_len(1) + varint amount(1) + 64 + 2 ≈ 68
-    let splitted_dsts_len = read_count(data, off, 68)?;
+    let splitted_dsts_len = read_construction_count(data, off, strict, 68)?;
     // Pool side: an input-feasible demand larger than the remaining pool is
     // explicit overload Err, never a split_at_mut panic (fuzz 2026-09-25).
     if splitted_dsts_len > splitted_rest.len() {
@@ -1112,10 +1219,10 @@ pub(crate) fn read_tx_construction_data<'a>(
     let mut splitted_dsts = crate::types::SliceVec::new(chunk);
     for _ in 0..splitted_dsts_len {
         splitted_dsts
-            .push(read_destination_entry(data, off)?)
+            .push(read_construction_destination_entry(data, off, strict)?)
             .map_err(|_| err())?;
     }
-    let selected_len = read_count(data, off, 1)?;
+    let selected_len = read_construction_count(data, off, strict, 1)?;
     // Pool side: an input-feasible demand larger than the remaining pool is
     // explicit overload Err, never a split_at_mut panic (fuzz 2026-09-25).
     if selected_len > sel_rest.len() {
@@ -1127,10 +1234,11 @@ pub(crate) fn read_tx_construction_data<'a>(
     for _ in 0..selected_len {
         // u64 → usize fallible (rejects narrowing wraps on 32-bit)
         selected_transfers
-            .push(usize::try_from(read_varint(data, off)?).map_err(|_| err())?)
+            .push(usize::try_from(read_construction_varint(data, off, strict)?).map_err(|_| err())?)
             .map_err(|_| err())?;
     }
-    let extra_len = usize::try_from(read_varint(data, off)?).map_err(|_| err())?;
+    let extra_len =
+        usize::try_from(read_construction_varint(data, off, strict)?).map_err(|_| err())?;
     // Input-side bounds first (fuzz crash-91cc406b class: a claimed length may
     // exceed the remaining input — slicing must be Err, never a range panic).
     let extra_end = (*off).checked_add(extra_len).ok_or_else(err)?;
@@ -1158,10 +1266,16 @@ pub(crate) fn read_tx_construction_data<'a>(
     }
     let unlock_time = read_u64(data, off)?;
     let use_rct = read_u8(data, off)?;
-    let version = read_varint(data, off)?;
-    let range_proof_type = read_varint(data, off)?;
-    let bp_version = read_varint(data, off)?;
-    let dests_len = read_count(data, off, 68)?;
+    // wallet2.h serializes the historical `use_rct` byte as construction_flags:
+    // bit 0 = RingCT, bit 1 = view tags.  Preserve every known value 0..=3;
+    // signing semantics separately require bit 0.
+    if strict && use_rct > 3 {
+        return Err(err());
+    }
+    let version = read_construction_varint(data, off, strict)?;
+    let range_proof_type = read_construction_varint(data, off, strict)?;
+    let bp_version = read_construction_varint(data, off, strict)?;
+    let dests_len = read_construction_count(data, off, strict, 68)?;
     // Pool side: an input-feasible demand larger than the remaining pool is
     // explicit overload Err, never a split_at_mut panic (fuzz 2026-09-25).
     if dests_len > dests_rest.len() {
@@ -1172,11 +1286,11 @@ pub(crate) fn read_tx_construction_data<'a>(
     let mut dests = crate::types::SliceVec::new(chunk);
     for _ in 0..dests_len {
         dests
-            .push(read_destination_entry(data, off)?)
+            .push(read_construction_destination_entry(data, off, strict)?)
             .map_err(|_| err())?;
     }
     let subaddr_account = read_u32(data, off)?;
-    let subaddr_indices_len = read_count(data, off, 1)?;
+    let subaddr_indices_len = read_construction_count(data, off, strict, 1)?;
     // Pool side: an input-feasible demand larger than the remaining pool is
     // explicit overload Err, never a split_at_mut panic (fuzz 2026-09-25).
     if subaddr_indices_len > subidx_rest.len() {
@@ -1188,7 +1302,7 @@ pub(crate) fn read_tx_construction_data<'a>(
     for _ in 0..subaddr_indices_len {
         // u64 → u32 fallible (rejects high-bit truncation wraps like 256→0)
         subaddr_indices
-            .push(u32::try_from(read_varint(data, off)?).map_err(|_| err())?)
+            .push(u32::try_from(read_construction_varint(data, off, strict)?).map_err(|_| err())?)
             .map_err(|_| err())?;
     }
     Ok(TxConstructionData {
@@ -1221,110 +1335,54 @@ fn put_varint<S: Sink>(out: &mut S, n: u64) -> Result<()> {
     out.put(&tmp[..pos])
 }
 
-#[allow(dead_code)] // consumed behind the gate on the alloc face
-fn write_unsigned_destination<S: Sink>(out: &mut S, e: &TxDestinationEntry) -> Result<()> {
-    // monero `tx_destination_entry`: amount is a varint on BOTH sides. (The old
-    // "signed side is u64 LE" note was wrong — that mistaken belief lived in
-    // signed_txset.rs and broke file-level interop until 2026-09-15.)
-    put_varint(out, e.original.len() as u64)?;
-    out.put(&e.original)?;
-    put_varint(out, e.amount)?;
-    out.put(&e.spend_public_key)?;
-    out.put(&e.view_public_key)?;
-    out.put_u8(e.is_subaddress as u8)?;
-    out.put_u8(e.is_integrated as u8)
-}
-
-#[allow(dead_code)] // consumed behind the gate on the alloc face
-fn write_unsigned_source<S: Sink>(out: &mut S, s: &TxSourceEntry) -> Result<()> {
-    put_varint(out, s.outputs.len() as u64)?;
-    for o in s.outputs.iter() {
-        // std::pair field-count prefix, isomorphic to read_output_entry's varint 2
-        out.put_u8(2)?;
-        put_varint(out, o.index)?;
-        out.put(&o.dest)?;
-        out.put(&o.mask)?;
-    }
-    out.put(&s.real_output.to_le_bytes())?;
-    out.put(s.real_out_tx_key.as_slice())?;
-    put_varint(out, s.real_out_additional_tx_keys.len() as u64)?;
-    for k in s.real_out_additional_tx_keys.iter() {
-        out.put(&**k)?;
-    }
-    out.put(&s.real_output_in_tx_index.to_le_bytes())?;
-    out.put(&s.amount.to_le_bytes())?;
-    out.put_u8(s.rct as u8)?;
-    out.put(s.mask.expose())?;
-    out.put(s.multisig_kLRki.k())?;
-    out.put(s.multisig_kLRki.l())?;
-    out.put(s.multisig_kLRki.r())?;
-    out.put(&s.multisig_kLRki.ki)
-}
-
-#[allow(dead_code)] // consumed behind the gate on the alloc face
-fn write_unsigned_construction<S: Sink>(out: &mut S, d: &TxConstructionData<'_>) -> Result<()> {
-    put_varint(out, d.sources.len() as u64)?;
-    for s in d.sources.iter().flatten() {
-        write_unsigned_source(out, s)?;
-    }
-    write_unsigned_destination(out, &d.change_dts)?;
-    put_varint(out, d.splitted_dsts.len() as u64)?;
-    for dst in d.splitted_dsts.iter() {
-        write_unsigned_destination(out, dst)?;
-    }
-    put_varint(out, d.selected_transfers.len() as u64)?;
-    for t in d.selected_transfers.iter() {
-        put_varint(out, *t as u64)?;
-    }
-    put_varint(out, d.extra.len() as u64)?;
-    out.put(&d.extra[..])?;
-    out.put(&d.unlock_time.to_le_bytes())?;
-    out.put_u8(d.use_rct)?;
-    put_varint(out, d.rct_config.version)?;
-    put_varint(out, d.rct_config.range_proof_type)?;
-    put_varint(out, d.rct_config.bp_version)?;
-    put_varint(out, d.dests.len() as u64)?;
-    for dest in d.dests.iter() {
-        write_unsigned_destination(out, dest)?;
-    }
-    out.put(&d.subaddr_account.to_le_bytes())?;
-    put_varint(out, d.subaddr_indices.len() as u64)?;
-    for i in d.subaddr_indices.iter() {
-        put_varint(out, *i as u64)?;
-    }
-    Ok(())
-}
-
 /// Core writer (Z2.4d-2): epee wire form of the txes segment, any `Sink`.
 #[allow(dead_code)] // consumed behind the gate on the alloc face
 fn write_unsigned_tx<S: Sink>(tx: &UnsignedTx<'_>, out: &mut S) -> Result<()> {
+    if tx.txes.iter().any(|slot| slot.is_none()) {
+        return Err(err());
+    }
+    for construction in tx.txes.iter().flatten() {
+        crate::chain::xmr::signed_txset::validate_construction_data(construction)?;
+    }
+    let txes_len = u64::try_from(tx.txes.len()).map_err(|_| err())?;
     put_varint(out, 2)?;
-    put_varint(out, tx.txes.len() as u64)?;
-    for d in tx.txes.iter().flatten() {
-        write_unsigned_construction(out, d)?;
+    put_varint(out, txes_len)?;
+    for construction in tx.txes.iter().flatten() {
+        crate::chain::xmr::signed_txset::write_construction_data(out, construction)?;
     }
     Ok(())
 }
 
-/// Serialize into a caller buffer; returns bytes written.
-/// Z2.4d-3: test-only face — production keeps the secret-bearing container as a
-/// self-zeroizing owner (`serialize_unsigned_tx`). Any user of this face owns
-/// zeroization of `out`.
-#[cfg(test)]
+/// Zero-heap fallible serialization into a caller buffer; returns bytes written.
+/// The plaintext contains mask/kLRki secret fields, so the caller retains
+/// zeroization duty for `out`. Structural/construction validation happens before
+/// the first write; a short buffer may still return `BufferTooSmall` after a
+/// partial write.
 pub fn serialize_unsigned_tx_into(tx: &UnsignedTx<'_>, out: &mut [u8]) -> Result<usize> {
     let mut w = crate::types::push::SinkCursor::new(out);
     write_unsigned_tx(tx, &mut w)?;
     Ok(w.pos())
 }
 
-/// epee serialize (dual of `deserialize_unsigned_tx`; excludes the trailing transfers segment).
-/// Audit #12 P1-02: the output contains the mask/kLRki secret fields; returns a Zeroizing owner.
-/// Staging convenience (allocates). Production paths use `serialize_unsigned_tx_into`.
+/// Fallible epee serialization (dual of `deserialize_unsigned_tx`; excludes the
+/// trailing transfers segment). The output contains mask/kLRki secret fields;
+/// the Vec is guarded by `Zeroizing` from creation, including error paths.
+/// Staging convenience (allocates). Production zero-heap paths use
+/// `serialize_unsigned_tx_into`.
+#[cfg(any(feature = "alloc-fallback", test))]
+pub fn try_serialize_unsigned_tx(tx: &UnsignedTx<'_>) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    let mut out = zeroize::Zeroizing::new(Vec::new());
+    write_unsigned_tx(tx, &mut *out)?;
+    Ok(out)
+}
+
+/// Panicking convenience wrapper around [`try_serialize_unsigned_tx`].
+/// Audit #12 P1-02: the output contains mask/kLRki secret fields and is returned
+/// as a self-zeroizing owner. Prefer the fallible or zero-heap face for invalid
+/// input; on error the guard zeroizes before this wrapper panics.
 #[cfg(any(feature = "alloc-fallback", test))]
 pub fn serialize_unsigned_tx(tx: &UnsignedTx<'_>) -> zeroize::Zeroizing<Vec<u8>> {
-    let mut out = Vec::new();
-    write_unsigned_tx(tx, &mut out).expect("Vec sink is infallible by construction");
-    zeroize::Zeroizing::new(out)
+    try_serialize_unsigned_tx(tx).expect("invalid unsigned tx construction")
 }
 
 /// Fused decrypt+parse (Z2.4d-3): the decrypted container is a forms-internal
@@ -1478,8 +1536,9 @@ fn deserialize_unsigned_tx_inner<'a>(
     } = pools;
     let mut txes = crate::types::SliceVec::new(txes_pool);
     let txes_len = read_count(bytes, &mut off, MIN_TX_CONSTRUCTION_DATA_WIRE)?;
+    let strict_construction = details_out.is_some();
     for _ in 0..txes_len {
-        let d = read_tx_construction_data(
+        let d = read_tx_construction_data_inner(
             bytes,
             &mut off,
             &mut sources,
@@ -1488,6 +1547,7 @@ fn deserialize_unsigned_tx_inner<'a>(
             &mut extra,
             &mut dests,
             &mut subaddr_indices,
+            strict_construction,
         )?;
         txes.push(Some(d)).map_err(|_| err())?;
     }
@@ -3205,5 +3265,54 @@ mod tests {
         )
         .expect("two minimal txes must parse");
         assert_eq!(tx.txes.len(), 2);
+    }
+
+    #[test]
+    fn unsigned_writer_rejects_source_holes_before_any_write() {
+        let mut storage = TestStorage::new();
+        let mut construction = storage.tx(None, &[], TxDestinationEntry::default());
+        construction.sources.push(None).unwrap();
+        let mut txes = [None];
+        let mut slots = crate::types::SliceVec::new(&mut txes);
+        slots.push(Some(construction)).unwrap();
+        let unsigned = UnsignedTx {
+            txes: slots,
+            transfers: None,
+        };
+        let mut buf = [0xaa; 64];
+        {
+            let mut sink = crate::types::push::SinkCursor::new(&mut buf);
+            let err = write_unsigned_tx(&unsigned, &mut sink).expect_err("source hole");
+            assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+            assert_eq!(
+                sink.pos(),
+                0,
+                "source hole must be rejected before version/count"
+            );
+        }
+        assert!(buf.iter().all(|&byte| byte == 0xaa));
+    }
+
+    #[test]
+    fn unsigned_writer_rejects_tx_holes_before_any_write() {
+        let mut txes = [None];
+        let mut slots = crate::types::SliceVec::new(&mut txes);
+        slots.push(None).unwrap();
+        let unsigned = UnsignedTx {
+            txes: slots,
+            transfers: None,
+        };
+        let mut buf = [0xaa; 64];
+        {
+            let mut sink = crate::types::push::SinkCursor::new(&mut buf);
+            let err = write_unsigned_tx(&unsigned, &mut sink).expect_err("tx hole");
+            assert_eq!(err.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+            assert_eq!(
+                sink.pos(),
+                0,
+                "tx hole must be rejected before version/count"
+            );
+        }
+        assert!(buf.iter().all(|&byte| byte == 0xaa));
     }
 }
