@@ -2283,11 +2283,12 @@ const PREVIEW_SHOT_LIMIT_MS: u32 = 700;
 ///   (a measured human chord landed 31 ms apart).
 ///
 /// Both keys have hold events. K1Hold ends diagnostic preview at the threshold; K2Hold is
-/// intentionally ignored until its product action is wired. The hold event owns the release,
-/// so an over-threshold `Released` is not produced by the production state machine and maps to
-/// no action here. A press whose release a chord already owns never arrives as a tap either,
-/// which keeps one deliberate gesture from doing two things. Product's scan preview is a
-/// different page: it has no short-press action and only `HOLD K1=HOME`.
+/// intentionally ignored here. Product QR pages use K2Hold for `KeyImages` Continue or
+/// final-page Home. The hold event owns the release, so an over-threshold `Released` is not
+/// produced by the production state machine and maps to no action here. A press whose release a
+/// chord already owns never arrives as a tap either, which keeps one deliberate gesture from
+/// doing two things. Product's scan preview is a different page: it has no short-press action
+/// and only `HOLD K1=HOME`.
 fn preview_action(input: &Input) -> Option<PreviewAction> {
     match *input {
         Input::Edge(event) => match (event.edge, event.hold_ms) {
@@ -3274,8 +3275,8 @@ mod tests {
 
     /// The diagnostic `--preview` key mapping, as the table it is documented as: a short tap of
     /// either key is the shutter, a K1 hold at the 700 ms threshold or the two-key chord ends the
-    /// run, and a press on its own decides nothing. K2Hold remains a no-op until its product action
-    /// is wired.
+    /// run, and a press on its own decides nothing. Diagnostic preview deliberately keeps K2Hold
+    /// as a no-op; product QR pages use it for Continue/Home.
     #[test]
     fn a_tap_is_the_shutter_and_k1_hold_or_the_chord_stops_the_preview() {
         let released = |key: KeyId, ms: u32| {

@@ -7,6 +7,9 @@
 //! On [`QrScreenKind::ExportText`], [`QrControlInput::ToggleMode`] is ignored and
 //! [`QrControlInput::Decrease`] / [`QrControlInput::Increase`] always adjust
 //! density without changing the stored mode or speed.
+//!
+//! [`QrControlInput::Home`] always returns home. [`QrControlInput::Continue`]
+//! continues only on [`QrScreenKind::KeyImages`]; on final screens it also returns home.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DensityLevel {
@@ -107,13 +110,12 @@ impl QrControls {
                 };
                 QrControlEvent::ModeChanged(self.mode)
             }
-            QrControlInput::Continue => {
-                if kind == QrScreenKind::KeyImages {
-                    QrControlEvent::Continue
-                } else {
-                    QrControlEvent::None
+            QrControlInput::Continue => match kind {
+                QrScreenKind::KeyImages => QrControlEvent::Continue,
+                QrScreenKind::SignedTx | QrScreenKind::ExportUr | QrScreenKind::ExportText => {
+                    QrControlEvent::Home
                 }
-            }
+            },
             QrControlInput::Home => QrControlEvent::Home,
         }
     }

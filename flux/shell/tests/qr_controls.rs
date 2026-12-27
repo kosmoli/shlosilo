@@ -227,13 +227,13 @@ fn export_text_density_boundary_is_noop_without_touching_speed() {
 }
 
 #[test]
-fn continue_is_only_emitted_on_key_images() {
+fn continue_is_home_on_final_screens_and_continue_on_key_images() {
     for kind in ALL_SCREENS {
         let mut controls = QrControls::default();
         let expected = if kind == QrScreenKind::KeyImages {
             QrControlEvent::Continue
         } else {
-            QrControlEvent::None
+            QrControlEvent::Home
         };
 
         assert_eq!(controls.apply(kind, QrControlInput::Continue), expected);

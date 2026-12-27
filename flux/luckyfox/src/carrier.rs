@@ -170,7 +170,8 @@ pub enum CarouselExit {
     Next,
     /// The two-key chord dismissed the carousel.
     Chord,
-    /// K1's cancel hold or a key-read failure dismissed the carousel.
+    /// K1's cancel hold, K2's Home hold on final QR pages, or a key-read failure dismissed the
+    /// carousel.
     Cancel,
     /// A fixed-cycle playback reached the end of its last pass.
     Completed,
@@ -1837,7 +1838,7 @@ impl LuckyFoxCarrier {
     /// Present a raw account-export payload through the product UR carousel.
     ///
     /// Account exports use the `ExportUr` QR controls: short keys adjust the selected
-    /// density/speed level, the chord changes mode, and long K1 returns home. Returns
+    /// density/speed level, the chord changes mode, and long K1 or K2 returns home. Returns
     /// false when framing or rendering fails.
     pub fn present_export_ur(&mut self, type_name: &str, payload: &[u8]) -> bool {
         self.frames = None;
@@ -2655,7 +2656,8 @@ impl LuckyFoxCarrier {
     /// Run a static-text product export with density-only controls.
     ///
     /// The text is never rewritten. A density change redraws the single symbol through
-    /// the same requested-to-higher fallback helper; chord and K2Hold are policy no-ops.
+    /// the same requested-to-higher fallback helper; chord is a policy no-op, while either
+    /// hold returns home.
     fn run_static_text_carousel(
         panel: &mut Panel,
         keys: &mut Keys,
@@ -2930,9 +2932,9 @@ impl LuckyFoxCarrier {
 
     /// Settle keys after a product exit without changing the operator's semantic choice.
     ///
-    /// A held K2 means "continue" even when its release misses the settle window. The next
-    /// page owns fail-closed handling of a key device that never settles; rewriting Continue
-    /// into Cancel here would tear down the session and discard the pairing records.
+    /// A held K2 may mean Continue on `KeyImages` or Home on a final QR page. The next page
+    /// owns fail-closed handling of a key device that never settles; this function preserves
+    /// whichever semantic exit the operator chose and never rewrites `Next` into `Cancel`.
     fn settle_product_exit(keys: &mut Keys, exit: CarouselExit) -> CarouselExit {
         let _ = Self::settle_product_keys(keys);
         exit
@@ -3868,6 +3870,7 @@ mod tests {
         for kind in [
             QrScreenKind::SignedTx,
             QrScreenKind::ExportUr,
+            QrScreenKind::ExportText,
             QrScreenKind::KeyImages,
         ] {
             let mut controls = default_controls();
@@ -3883,7 +3886,11 @@ mod tests {
             );
             assert_eq!(
                 controls.apply(kind, QrControlInput::ToggleMode),
-                QrControlEvent::ModeChanged(AdjustMode::Speed),
+                if kind == QrScreenKind::ExportText {
+                    QrControlEvent::None
+                } else {
+                    QrControlEvent::ModeChanged(AdjustMode::Speed)
+                },
                 "{kind:?} chord"
             );
             assert_eq!(
@@ -3896,7 +3903,7 @@ mod tests {
                 if kind == QrScreenKind::KeyImages {
                     QrControlEvent::Continue
                 } else {
-                    QrControlEvent::None
+                    QrControlEvent::Home
                 },
                 "{kind:?} long K2"
             );
@@ -4733,44 +4740,67 @@ mod tests {
     }
 
     #[test]
-    fn product_carousel_signedtx_k2_hold_is_noop_until_script_exhaustion() {
+    fn product_carousel_final_ur_k2_hold_exits_before_the_sentinel_k1_tap() {
         let k2 = KeyState {
             k2_down: true,
             ..KeyState::default()
         };
-        let idle = KeyState::default();
-        let mut keys = Keys::detached_scripted(product_hold_samples(k2));
-        let out = OutPiece {
-            type_name: "xmr-txsigned",
-            bytes: b"signed artifact",
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
         };
-        let mut controls = default_controls();
-        let mut panel = Panel::detached_ok();
+        let idle = KeyState::default();
+        for (type_name, screen) in [
+            ("xmr-txsigned", QrScreenKind::SignedTx),
+            ("crypto-hdkey", QrScreenKind::ExportUr),
+        ] {
+            let mut samples = product_hold_samples(k2);
+            samples.extend([k1, idle]);
+            let mut keys = Keys::detached_scripted(samples);
+            let out = OutPiece {
+                type_name,
+                bytes: b"final artifact",
+            };
+            let mut controls = default_controls();
+            let mut panel = Panel::detached_ok();
 
-        let (_, exit) = LuckyFoxCarrier::run_product_carousel(
-            &mut panel,
-            &mut keys,
-            &out,
-            Playback {
-                dwell_ms: 120,
-                cycles: 0,
-            },
-            QrScreenKind::SignedTx,
-            &mut controls,
-        )
-        .expect("the product carousel renders");
+            let (_, exit) = LuckyFoxCarrier::run_product_carousel(
+                &mut panel,
+                &mut keys,
+                &out,
+                Playback {
+                    dwell_ms: 120,
+                    cycles: 0,
+                },
+                screen,
+                &mut controls,
+            )
+            .expect("the product carousel renders");
 
-        assert_eq!(exit, CarouselExit::Cancel, "the scripted key stream ended");
-        assert_eq!(
-            controls.density(),
-            DensityLevel::L3,
-            "a hold must not tap first"
-        );
-        assert_eq!(controls.speed(), SpeedLevel::L2);
-        assert_eq!(controls.mode(), AdjustMode::Density);
-        assert_eq!(keys.state(), idle);
-        assert!(keys.pending().is_none());
-        assert_eq!(keys.scripted_remaining(), 0);
+            assert!(
+                keys.scripted_contains(k1),
+                "{type_name} K2Hold must leave the sentinel K1 tap untouched"
+            );
+            assert_eq!(
+                exit,
+                CarouselExit::Cancel,
+                "{type_name} K2Hold must return Home"
+            );
+            assert_eq!(
+                controls.density(),
+                DensityLevel::L3,
+                "a hold must not tap first"
+            );
+            assert_eq!(controls.speed(), SpeedLevel::L2);
+            assert_eq!(controls.mode(), AdjustMode::Density);
+            assert_eq!(keys.state(), idle);
+            assert!(keys.pending().is_none());
+            assert_eq!(
+                keys.scripted_remaining(),
+                2,
+                "the sentinel tap and release remain"
+            );
+        }
     }
 
     #[test]
@@ -4840,25 +4870,17 @@ mod tests {
     }
 
     #[test]
-    fn static_text_dwell_chord_and_k2_hold_do_not_exit_before_a_fresh_k1_tap() {
+    fn static_text_dwell_chord_is_noop_before_a_fresh_k1_tap() {
         let both = KeyState {
             k1_down: true,
             k2_down: true,
-        };
-        let k2 = KeyState {
-            k2_down: true,
-            ..KeyState::default()
         };
         let k1 = KeyState {
             k1_down: true,
             ..KeyState::default()
         };
         let idle = KeyState::default();
-        let mut samples = vec![both, idle];
-        samples.extend(vec![k2; 210]);
-        samples.push(idle);
-        samples.extend([k1, idle]);
-        let mut keys = Keys::detached_scripted(samples);
+        let mut keys = Keys::detached_scripted(vec![both, idle, k1, idle]);
         let mut controls = default_controls();
 
         let result = LuckyFoxCarrier::static_text_dwell(4000, Some(&mut keys), &mut controls);
@@ -4872,6 +4894,34 @@ mod tests {
             0,
             "the fresh K1 tap was consumed"
         );
+    }
+
+    #[test]
+    fn static_text_dwell_k2_hold_exits_before_the_sentinel_k1_tap() {
+        let k2 = KeyState {
+            k2_down: true,
+            ..KeyState::default()
+        };
+        let k1 = KeyState {
+            k1_down: true,
+            ..KeyState::default()
+        };
+        let idle = KeyState::default();
+        let mut samples = vec![k2; 210];
+        samples.extend([idle, k1, idle]);
+        let mut keys = Keys::detached_scripted(samples);
+        let mut controls = default_controls();
+
+        let result = LuckyFoxCarrier::static_text_dwell(4000, Some(&mut keys), &mut controls);
+
+        assert!(
+            keys.scripted_contains(k1),
+            "K2Hold must leave the sentinel K1 tap untouched"
+        );
+        assert_eq!(result, StaticTextDwell::Exit(CarouselExit::Cancel));
+        assert_eq!(controls.density(), DensityLevel::L3);
+        assert_eq!(controls.mode(), AdjustMode::Density);
+        assert_eq!(controls.speed(), SpeedLevel::L2);
     }
 
     #[test]

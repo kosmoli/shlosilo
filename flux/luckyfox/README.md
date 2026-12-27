@@ -130,9 +130,9 @@ holding K1 returns home. Selecting a format builds the real forms payload, then 
 key images, count and history before presentation. `crypto-account` and `crypto-hdkey` use the
 UR carousel; the Bitcoin xpub URI and the two Monero JSON shapes use one static QR. UR exports
 use the product controls below: short keys adjust the selected density/speed level, the chord
-switches mode, and long K1 returns home. A single key never dismisses them. Static text exports
-use density-only controls: short K1/K2 adjust density, chord and K2Hold are no-ops, and long K1
-returns home.
+switches mode, and long K1 or K2 returns home. Key-image replies are the sole intermediate QR:
+long K2 continues scanning and long K1 cancels. Static text exports use density-only controls:
+short K1/K2 adjust density, chord is a no-op, and long K1 or K2 returns home.
 
 ## Host product dry-run (T7)
 
@@ -519,25 +519,26 @@ replace the QR with a full-screen transient text page.
 
 | product screen | short K1 | short K2 | chord | long K1 | long K2 |
 |---|---|---|---|---|---|
-| `SignedTx` (deferred signed artifact and other product emits) | decrease | increase | Density/Speed | Home | no-op |
-| `ExportUr` (`crypto-account`, `crypto-hdkey`) | decrease | increase | Density/Speed | Home | no-op |
+| `SignedTx` (deferred signed artifact and other product emits) | decrease | increase | Density/Speed | Home | Home |
+| `ExportUr` (`crypto-account`, `crypto-hdkey`) | decrease | increase | Density/Speed | Home | Home |
 | `KeyImages` (`xmr-keyimage`) | decrease | increase | Density/Speed | Home | Continue |
-| `ExportText` (xpub URI / Monero JSON) | density down | density up | no-op | Home | no-op |
+| `ExportText` (xpub URI / Monero JSON) | density down | density up | no-op | Home | Home |
 
 A density change rebuilds the product carousel with `Carousel::new_product_with_density` /
 `Carousel::set_density` semantics and redraws frame 1. A speed change does not rebuild the
 carousel; it affects only later dwells. A mode change only selects what the short keys adjust.
 For `ExportText`, a density change redraws the single static frame through the same fallback
 helper; speed and mode are no-ops on the static page. Product board playback never uses the
-legacy `AnyKey` or chord-dismissal exit: long K1 returns
-`CarouselExit::Cancel`, and long K2 on `KeyImages` returns `CarouselExit::Next`. Product
-carousels settle both keys before drawing, draining stale single-key releases and holds with
-a 1200 ms deadline (`CANCEL_HOLD_MS` 700 ms + `SETTLE_KEYS_MS` 500 ms); an unsettled start
-returns presentation failure before any frame is drawn.
-`present_export_ur` therefore reports `false`, `flush_deferred_emit` returns `None`, and the
-product loop enters its error path with zero frames and an untouched panel. The same settle
-runs after a product exit, and an unsafe `Next` handoff is downgraded to `Cancel`. Legacy
-`settle_keys` is unchanged. Density/speed/mode changes log the live levels and frame count.
+legacy `AnyKey` or chord-dismissal exit: long K1 or K2 returns `CarouselExit::Cancel` on final
+QR pages; long K2 on `KeyImages` returns `CarouselExit::Next` so the product loop keeps the
+session/KI/history and scans the next leg. Product carousels settle both keys before drawing,
+draining stale single-key releases and holds with a 1200 ms deadline (`CANCEL_HOLD_MS` 700 ms +
+`SETTLE_KEYS_MS` 500 ms); an unsettled start returns presentation failure before any frame is
+drawn. `present_export_ur` therefore reports `false`, `flush_deferred_emit` returns `None`, and
+the product loop enters its error path with zero frames and an untouched panel. The same settle
+runs after a product exit and preserves the semantic exit; it does not downgrade `Next` to
+`Cancel`. Legacy `settle_keys` is unchanged. Density/speed/mode changes log the live levels and
+frame count.
 Frame geometry is written to stdout only on the initial pass; density restarts do not repeat it.
 
 ### Transient QR feedback
@@ -673,7 +674,7 @@ renderer; this document does not maintain a hand-written copy of those measureme
 | flag | default | meaning |
 |---|---|---|
 | `--dwell-ms MS` | 120 | legacy/diagnostic and static-text frame dwell. 0 is refused (a frame no camera can catch); the ceiling is 60000. Product UR carousels use the selected S1/S2/S3 dwell instead |
-| `--cycles N` | 0 | passes over the frame set. **Mode-dependent zero:** diagnostic `--qr-ladder` / `--qr-controls-demo` use their two-pass default; product/review carousels repeat until an exit gesture. Legacy uses its policy's dismissing key; product UR uses long K1 Home, plus long K2 Continue on `KeyImages`. A fixed count completes without interaction |
+| `--cycles N` | 0 | passes over the frame set. **Mode-dependent zero:** diagnostic `--qr-ladder` / `--qr-controls-demo` use their two-pass default; product/review carousels repeat until an exit gesture. Legacy uses its policy's dismissing key; product UR uses long K1/K2 Home, plus long K2 Continue on `KeyImages`. A fixed count completes without interaction |
 
 The last frame stays on the glass when the run ends, so what the operator is left looking at is
 the artifact itself rather than a status page. Legacy/diagnostic carousels print every frame line
@@ -716,7 +717,7 @@ product UR screens use the control table above instead.
 | K2 tap | `Next` | forward |
 | both keys down within **80 ms** | `Confirm` | confirming must not be reachable by one stray press; a human two-finger press measured 31 ms apart |
 | K1 held **>= 700 ms** | `Cancel` | above the measured taps (K1 433–447 ms, K2 434–587 ms) with about 110 ms margin; the earlier 1288–1717 ms deliberate holds now trigger hold; reported at the threshold, not on release |
-| K2 held **>= 700 ms** | `KeyImages` QR Continue; no-op elsewhere | `K2Hold` is reported and owns the release |
+| K2 held **>= 700 ms** | `KeyImages` QR Continue; Home on final QR pages | `K2Hold` is reported and owns the release |
 
 A chord, K1Hold, or K2Hold owns its release, so one gesture can never produce two actions.
 A chord keeps ownership through partial releases and re-presses until both keys are up.
@@ -1034,7 +1035,7 @@ fee. Txid:
 |---|---|---|
 | **K1 or K2 tap** (under 700 ms) | diagnostic `--preview` writes the current frame's **bare Y plane** to the next slot and shows `shot N ok` for two seconds | the measured 433–587 ms taps remain shots with about 110 ms margin |
 | **K1 held >= 700 ms** | diagnostic `--preview` ends (exit 0) | unified with product and review pages; the earlier 1288–1717 ms deliberate holds now trigger hold |
-| **K2 held >= 700 ms** | complete no-op: `K2Hold` is ignored and its release is swallowed | K2's long-hold action is not wired, so it must neither take a shot nor end diagnostic preview |
+| **K2 held >= 700 ms** | complete no-op: `K2Hold` is ignored and its release is swallowed | diagnostic preview deliberately ignores it; product QR pages use it for `KeyImages` Continue or final-page Home |
 | **both keys within 80 ms** | diagnostic `--preview` ends (exit 0) | a two-finger press is what it takes to reach the chord window, so a stray touch cannot |
 
 This shutter table belongs only to diagnostic `--preview`. Product's scan preview has no
