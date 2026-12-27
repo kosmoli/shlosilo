@@ -1742,10 +1742,24 @@ fn request_mutation_after_callback_consumes_attempt_and_publishes_no_artifact() 
     drop(handle);
     drop(_entropy_storage);
 
-    // Model the C caller mutating the borrowed request after the last callback.
-    // The production digest guard must observe it before parsing or signing.
-    let mutated = request.as_mut_ptr().wrapping_add(request.len() / 2);
-    unsafe { mutated.write_volatile(request[request.len() / 2] ^ 0x01) };
+    // Mutate the unsigned transaction's locktime, not an arbitrary PSBT map
+    // byte. This changes RequestDigest while keeping the request structurally
+    // signable, so removing every digest guard lets the signer consume the
+    // mutated request instead of rejecting it at the identity boundary.
+    const LOCKTIME_LSB: usize = 182;
+    assert_eq!(&request[..5], b"psbt\xff");
+    assert_eq!(
+        &request[5..7],
+        &[0x01, 0x00],
+        "global unsigned-transaction key"
+    );
+    assert_eq!(
+        &request[LOCKTIME_LSB..LOCKTIME_LSB + 4],
+        &[0x17, 0x0a, 0x05, 0x00],
+        "fixture locktime"
+    );
+    let mutated = request.as_mut_ptr().wrapping_add(LOCKTIME_LSB);
+    unsafe { mutated.write_volatile(request[LOCKTIME_LSB] ^ 0x01) };
 
     let sign_need = c_abi::shlosilo_sign_ws_len() as usize;
     let mut sign_storage = aligned_storage(sign_need);
