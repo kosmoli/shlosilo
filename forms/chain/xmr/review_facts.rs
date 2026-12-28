@@ -47,18 +47,20 @@ use crate::error::{ErrorContext, Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
 use crate::types::caps;
 
-/// Destinations the page itemizes. Beyond this it prints `and N more` — a fold, not a
-/// truncation: the count of what is hidden is always printed.
+/// Destinations the page itemizes. A request with more recipient groups is refused before
+/// rendering; no destination is hidden behind a summary count or fold row.
 pub const XMR_REVIEW_DESTS_MAX: usize = crate::limits::XMR_REVIEW_DESTS_MAX;
 
-// Unified's no-PID worst case is eight rows with no listed destination (no `TO:` row), or
-// nine plus two rows per listed destination. Legacy's seven fixed/detail rows fit the
-// same zero-destination bound. A present PID adds one optional row; a profile at its exact
-// bound fails closed rather than dropping the PID or a destination.
+// STANDARD-address row-cost bound: a 95 B address keeps `TO: <address>` on one semantic line,
+// so each destination costs two rows. Unified's PID-plus-change worst case is six rows with no
+// listed destination (no `TO:` row), or seven plus two rows per listed destination. Legacy's six
+// fixed/detail rows fit the same zero-destination bound. Integrated addresses can be 106 B and
+// wrap `TO:` onto two rows, making one destination cost three; this cap does not guarantee those
+// combinations fit. The checked renderer maps that line-budget overflow to BufferTooSmall.
 const _: () = assert!(
     crate::limits::REVIEW_LINES_MAX >= 8
         && (XMR_REVIEW_DESTS_MAX == 0
-            || 9 + 2 * XMR_REVIEW_DESTS_MAX <= crate::limits::REVIEW_LINES_MAX)
+            || 7 + 2 * XMR_REVIEW_DESTS_MAX <= crate::limits::REVIEW_LINES_MAX)
 );
 
 /// Longest address text one destination keeps for display (the parser's own leaf cap,
@@ -111,7 +113,7 @@ pub struct XmrReviewFacts {
     pub fee: Option<u64>,
     /// The one payment id shared by every transaction, if present.
     pub payment_id: Option<XmrPaymentIdFact>,
-    /// The first [`XMR_REVIEW_DESTS_MAX`] destinations, in wire order.
+    /// Every recipient destination up to [`XMR_REVIEW_DESTS_MAX`], in wire order.
     pub dests: [XmrDestFact; XMR_REVIEW_DESTS_MAX],
     /// How many of [`XmrReviewFacts::dests`] are filled.
     pub dests_listed: u16,
@@ -429,10 +431,14 @@ pub fn facts_from_unsigned(
         review_payment_id = current_payment_id;
         first_tx = false;
         let group_count = u16::try_from(groups.len()).map_err(|_| invalid())?;
-        facts.out_count = facts
+        let next_out_count = facts
             .out_count
             .checked_add(group_count)
             .ok_or_else(invalid)?;
+        if usize::from(next_out_count) > XMR_REVIEW_DESTS_MAX {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
+        }
+        facts.out_count = next_out_count;
         for (dest, amount) in groups {
             if usize::from(facts.dests_listed) < XMR_REVIEW_DESTS_MAX {
                 let text_len =

@@ -3188,11 +3188,11 @@ pub fn build_xmr_request_with_style(
 /// | 5 | `FEE <amount> XMR` — absent when it cannot be computed |
 /// | 6 | `PID <HEX>` — absent exactly when no transaction carries a payment id |
 /// | 7.. | `TO: <address>` then `amount <n> xmr` (a subaddress adds `sub`) |
-/// | … | `AND <N> MORE` when there are more destinations than the page itemizes |
 ///
 /// Amounts always carry the `xmr` unit (a bare number was the topic of the 2026-11-05 review
 /// page review round), and addresses are shown in full, wrapped rather than abbreviated: the
-/// operator's job is to compare the whole string with what their wallet displayed.
+/// operator's job is to compare the whole string with what their wallet displayed. Requests
+/// above [`XMR_REVIEW_DESTS_MAX`] recipient groups are refused before rendering.
 ///
 /// [`build_xmr_with_style`] additionally provides the Unified summary/detail presentation;
 /// this wrapper remains the byte-for-byte Legacy entry.
@@ -3203,11 +3203,11 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
 
 /// Render XMR facts with an explicit presentation style.
 ///
-/// Both styles share the same destination walk, exact amount formatter, fold count and
-/// refusal for an over-capacity [`XmrReviewFacts::dests_listed`]. Legacy keeps the table
-/// documented on [`build_xmr`]; Unified emits `MONERO`, counts, send total, optional fee,
-/// the first destination, then change, optional payment id, every listed destination
-/// and the fold count.
+/// Both styles share the same destination walk, exact amount formatter and refusal for
+/// inconsistent or over-capacity facts. Legacy keeps the table documented on [`build_xmr`];
+/// Unified emits `MONERO`, counts, send total, optional fee, the first destination, then change,
+/// optional payment id and every listed destination. A line-budget overflow is a capacity
+/// refusal (`BufferTooSmall`), including when integrated addresses wrap onto extra rows.
 #[cfg(feature = "chain-xmr")]
 pub fn build_xmr_with_style(
     facts: &XmrReviewFacts,
@@ -3217,10 +3217,25 @@ pub fn build_xmr_with_style(
     if usize::from(facts.dests_listed) > XMR_REVIEW_DESTS_MAX {
         return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
     }
-    match style {
+    if usize::from(facts.out_count) > XMR_REVIEW_DESTS_MAX {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
+    }
+    if facts.out_count != facts.dests_listed {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
+    }
+    let rendered = match style {
         ReviewStyle::Legacy => render_xmr_legacy(facts, addr_text),
         ReviewStyle::Unified => render_xmr_unified(facts, addr_text),
-    }
+    };
+    rendered.map_err(|error| match error.kind {
+        // The line budget is a capacity limit. Integrated addresses can wrap a destination
+        // onto more rows than the standard-address cap formula budgets, so fail closed with
+        // the same capacity error instead of leaking a generic encoding overflow.
+        ShlosiloErrorKind::EncodingBufferOverflow => {
+            ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall)
+        }
+        _ => error,
+    })
 }
 
 #[cfg(feature = "chain-xmr")]
@@ -3294,14 +3309,6 @@ fn push_xmr_destination_details(
             dest.amount,
             if dest.is_subaddress { " sub" } else { "" },
         )?;
-    }
-    if facts.out_count > facts.dests_listed {
-        // A fold, not a truncation: the number of destinations the page does not itemize is
-        // printed, and the totals above already account for every one of them.
-        view.push_fmt(format_args!(
-            "AND {} MORE",
-            facts.out_count - facts.dests_listed
-        ))?;
     }
     Ok(())
 }

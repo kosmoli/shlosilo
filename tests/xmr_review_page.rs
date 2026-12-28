@@ -22,7 +22,9 @@ mod common;
 #[path = "common/capability_sign.rs"]
 mod capability_sign;
 
-use common::xmr_lab::{lab_seed, lab_view_sk, review_span, LAB_ADDRESS, LAB_UNSIGNED};
+use common::xmr_lab::{
+    lab_seed, lab_unsigned_for_style, lab_view_sk, review_span, LAB_ADDRESS, LAB_UNSIGNED,
+};
 use shlosilo::address::xmr::XmrAddressKind;
 use shlosilo::business::review;
 use shlosilo::business::sign::{SignInput, SignWsLayout};
@@ -33,8 +35,8 @@ use shlosilo::chain::xmr::signed_txset::{
 };
 use shlosilo::chain::xmr::transaction::{TransactionPrefix, TxExtra};
 use shlosilo::chain::xmr::unsigned_txset::{
-    decrypt_unsigned_txset, deserialize_unsigned_tx, serialize_unsigned_tx, TxConstructionData,
-    TxDestinationEntry,
+    decrypt_unsigned_txset, deserialize_unsigned_tx, serialize_unsigned_tx, validate_and_sum_tx,
+    TxConstructionData, TxDestinationEntry, UnsignedTx, XMR_OUTPUTS_MAX,
 };
 use shlosilo::curve_primitive::ed25519::{
     base_mul, base_mul_raw, point_to_compressed, scalar_from_bytes,
@@ -141,7 +143,6 @@ fn no_row_carries_payload_bytes_or_a_container_name() {
             || line.starts_with("FEE ")
             || line.starts_with("PID ")
             || line.starts_with("AMOUNT ")
-            || line.starts_with("AND ")
             || line == "TO: ADDRESS UNAVAILABLE";
         let address_piece = line
             .strip_prefix("TO: ")
@@ -270,16 +271,16 @@ fn change_and_fee_rows_are_absent_when_they_cannot_be_shown() {
     );
 }
 
-/// A subaddress destination is marked, and more destinations than the page itemizes are folded
-/// with their count — never silently dropped.
+/// At capacity every destination is itemized, including the subaddress marker; there is no
+/// folded tail row to stand in for an output the operator did not see.
 #[test]
-fn subaddresses_are_marked_and_the_tail_is_counted() {
+fn subaddresses_are_marked_at_capacity_without_a_fold() {
     const MAX: usize = review_facts::XMR_REVIEW_DESTS_MAX;
     let mut facts = XmrReviewFacts {
         tx_count: 1,
         in_count: 1,
         in_total: 3_000_000_000,
-        out_count: 10,
+        out_count: MAX as u16,
         send_total: 10_000,
         change: 0,
         fee: Some(3_000_000_000 - 10_000),
@@ -296,11 +297,11 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
         facts.dests[0].is_subaddress = true;
     }
     let shown = lines(&review::build_xmr(&facts, &addr).expect("page"));
+    assert!(
+        !shown.iter().any(|line| line.starts_with("AND ")),
+        "an at-capacity page must not fold a tail: {shown:#?}"
+    );
     if MAX == 0 {
-        assert!(
-            shown.iter().any(|line| line == "AND 10 MORE"),
-            "a zero-capacity profile must fold every destination with its count ({shown:#?})"
-        );
         assert_eq!(
             shown.iter().filter(|line| line.starts_with("TO: ")).count(),
             0
@@ -310,10 +311,6 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
     assert!(shown
         .iter()
         .any(|line| line == "AMOUNT 0.000000001 XMR SUB"));
-    assert!(
-        shown.iter().any(|line| line == "AND 2 MORE"),
-        "the two destinations the page does not itemize are counted ({shown:#?})"
-    );
     assert_eq!(
         shown.iter().filter(|line| line.starts_with("TO: ")).count(),
         MAX
@@ -322,16 +319,17 @@ fn subaddresses_are_marked_and_the_tail_is_counted() {
 
 /// The profile's itemization capacity must fit both review styles it is compiled into.
 ///
-/// Legacy's no-PID worst case is seven fixed/detail rows plus two rows per listed destination.
-/// Unified is pointer-free: `MONERO`, counts, send total, fee, an optional summary
-/// destination, change, optional payment id, destination pairs, then the fold count. Its no-PID
-/// fixed overhead is seven rows with zero listed destinations and eight rows otherwise; each
-/// listed destination still costs two rows. `tiny-test` deliberately has only eight review rows,
-/// so its destination capacity must derive down to zero rather than letting a valid facts object
-/// overflow.
+/// This is the STANDARD-address row-cost formula: a 95 B address keeps `TO: <address>` on one
+/// semantic line, so each destination costs two rows. Legacy's PID-plus-change worst case is six
+/// fixed/detail rows plus two rows per listed destination. Unified is pointer-free: `MONERO`,
+/// counts, send total, fee, an optional summary destination, change, optional payment id, then
+/// destination pairs. Its PID-plus-change fixed overhead is six rows with zero listed
+/// destinations and seven otherwise; each listed destination still costs two rows. Integrated
+/// addresses can wrap onto extra rows; that overflow is covered by the separate fail-closed test.
+/// `tiny-test` deliberately has only eight review rows, so its destination capacity derives to 0.
 #[test]
 fn configured_destination_capacity_fits_the_profile_review_budget() {
-    const LEGACY_FIXED_LINES: usize = 7;
+    const LEGACY_FIXED_LINES: usize = 6;
     const DEST_LINES: usize = 2;
     const MAX: usize = review_facts::XMR_REVIEW_DESTS_MAX;
 
@@ -339,7 +337,7 @@ fn configured_destination_capacity_fits_the_profile_review_budget() {
         tx_count: 1,
         in_count: 1,
         in_total: 3_000_000,
-        out_count: (MAX + 1) as u16,
+        out_count: MAX as u16,
         send_total: 3_000_000,
         change: 1_000_000,
         fee: Some(1_000_000),
@@ -355,11 +353,20 @@ fn configured_destination_capacity_fits_the_profile_review_budget() {
 
     let expected_cap = match shlosilo::limits::REVIEW_LINES_MAX {
         8 => 0,
-        32 | 48 | 64 => 8,
+        32 => 11,
+        48 | 64 => 16,
         other => panic!(
             "REVIEW_LINES_MAX={other} is a new XMR review profile; deliberately update the capacity pin"
         ),
     };
+    println!(
+        "XMR_REVIEW_PROFILE profile={} review_lines_max={} cap={} addr_bytes={} ws_bytes={}",
+        shlosilo::limits::PROFILE,
+        shlosilo::limits::REVIEW_LINES_MAX,
+        MAX,
+        review_facts::XMR_REVIEW_ADDR_BYTES * MAX,
+        review_facts::ws_bytes(shlosilo::limits::UR_PAYLOAD_MAX),
+    );
     assert_eq!(
         facts.dests.len(),
         expected_cap,
@@ -372,23 +379,131 @@ fn configured_destination_capacity_fits_the_profile_review_budget() {
         LEGACY_FIXED_LINES + MAX * DEST_LINES,
         "the Legacy worst-case page must use exactly the budget the profile derives",
     );
-    assert_eq!(
-        legacy.lines().last().map(|line| line.as_str()),
-        Some("AND 1 MORE")
+    assert!(
+        !legacy
+            .lines()
+            .iter()
+            .any(|line| line.as_str().starts_with("AND ")),
+        "Legacy must itemize the complete at-capacity set: {:?}",
+        lines(&legacy)
     );
 
     let unified = review::build_xmr_with_style(&facts, &addr, review::ReviewStyle::Unified)
         .expect("the configured Unified page fits");
-    let unified_expected = if MAX == 0 { 7 } else { 8 + MAX * DEST_LINES };
+    let unified_expected = if MAX == 0 { 6 } else { 7 + MAX * DEST_LINES };
     assert_eq!(
         unified.lines().len(),
         unified_expected,
         "the Unified worst-case page must use exactly the budget the profile derives",
     );
-    assert_eq!(
-        unified.lines().last().map(|line| line.as_str()),
-        Some("AND 1 MORE")
+    assert!(
+        !unified
+            .lines()
+            .iter()
+            .any(|line| line.as_str().starts_with("AND ")),
+        "Unified must itemize the complete at-capacity set: {:?}",
+        lines(&unified)
     );
+}
+
+/// A renderer given more outputs than the profile can itemize refuses instead of drawing a
+/// hidden tail. The collector has its own direct regression; this pins the key-free boundary too.
+#[test]
+fn outputs_beyond_the_profile_capacity_are_refused_by_the_renderer() {
+    let max = review_facts::XMR_REVIEW_DESTS_MAX;
+    let facts = XmrReviewFacts {
+        out_count: (max + 1) as u16,
+        dests_listed: max as u16,
+        ..XmrReviewFacts::default()
+    };
+    let addr = vec![b'a'; max];
+    for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+        let result = review::build_xmr_with_style(&facts, &addr, style);
+        match result {
+            Err(error) => assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::BufferTooSmall,
+                "{style:?}: over-capacity outputs are a capacity refusal, not a folded page"
+            ),
+            Ok(view) => panic!(
+                "{style:?}: over-capacity outputs rendered a hidden tail: {:?}",
+                lines(&view)
+            ),
+        }
+    }
+}
+
+/// The renderer rejects internally inconsistent facts instead of silently itemizing a prefix.
+#[test]
+fn mismatched_out_count_and_listed_are_refused() {
+    let cap = review_facts::XMR_REVIEW_DESTS_MAX;
+    if cap < 2 {
+        // This destination-specific invariant needs two slots; tiny-test is covered by the
+        // zero-capacity and one-destination refusals elsewhere.
+        return;
+    }
+    for (out_count, dests_listed) in [(2, 1), (1, 2)] {
+        let facts = XmrReviewFacts {
+            out_count,
+            dests_listed,
+            ..XmrReviewFacts::default()
+        };
+        for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+            let error = review::build_xmr_with_style(&facts, &[], style)
+                .err()
+                .expect("mismatched output/listed counts must be refused");
+            assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::InvariantViolation,
+                "{style:?}: out_count={out_count}, dests_listed={dests_listed}"
+            );
+        }
+    }
+}
+
+/// Integrated addresses can be 106 B, so `TO: <address>` wraps to two rows and each destination
+/// costs three rows. The profile cap is a standard-address budget; overflow must fail closed.
+#[test]
+fn integrated_address_wrap_overflow_is_buffer_too_small() {
+    let cap = review_facts::XMR_REVIEW_DESTS_MAX;
+    if cap == 0 {
+        return;
+    }
+    let mut facts = XmrReviewFacts {
+        out_count: cap as u16,
+        dests_listed: cap as u16,
+        ..XmrReviewFacts::default()
+    };
+    for dest in &mut facts.dests {
+        dest.amount = 1;
+        dest.text_len = review_facts::XMR_REVIEW_ADDR_BYTES as u16;
+    }
+    let addr = vec![b'A'; review_facts::XMR_REVIEW_ADDR_BYTES * cap];
+    for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+        let expected_lines = match style {
+            review::ReviewStyle::Legacy => 4 + 3 * cap,
+            review::ReviewStyle::Unified => 6 + 3 * cap,
+        };
+        let result = review::build_xmr_with_style(&facts, &addr, style);
+        if expected_lines > shlosilo::limits::REVIEW_LINES_MAX {
+            match result {
+                Err(error) => assert_eq!(
+                    error.kind,
+                    ShlosiloErrorKind::BufferTooSmall,
+                    "{style:?}: integrated-address row overflow must be a capacity refusal"
+                ),
+                Ok(view) => panic!(
+                    "{style:?}: integrated-address overflow rendered instead of failing closed: {:?}",
+                    lines(&view)
+                ),
+            }
+        } else {
+            // stress-test has enough headroom for this maximum integrated shape. Verify the
+            // exact three-rows-per-destination result instead of inventing an overflow.
+            let view = result.expect("the profile line budget fits this integrated shape");
+            assert_eq!(view.lines().len(), expected_lines, "{style:?}");
+        }
+    }
 }
 
 /// A facts object that claims more listed destinations than the profile can hold is an
@@ -491,7 +606,8 @@ fn encrypted_lab_with(
     mutate: impl FnOnce(&mut TxConstructionData<'_>),
 ) -> zeroize::Zeroizing<Vec<u8>> {
     let view_sk = lab_view_sk();
-    let plain = decrypt_unsigned_txset(LAB_UNSIGNED, &view_sk).expect("decrypt the lab fixture");
+    let source = lab_unsigned_for_style();
+    let plain = decrypt_unsigned_txset(&source, &view_sk).expect("decrypt the lab fixture");
     let mut ws = vec![0u8; review_facts::ws_bytes(plain.len())];
     let review_facts::XmrReviewWs { pools, .. } =
         review_facts::carve(&mut ws, plain.len()).expect("carve review pools");
@@ -519,6 +635,274 @@ fn encrypted_lab_with(
     drop(ws);
     encrypt_unsigned_txset(mutated_plain, &view_sk, &mut rand_core::OsRng)
         .expect("re-encrypt the mutated fixture")
+}
+
+fn styled_page(
+    payload: &[u8],
+    style: review::ReviewStyle,
+) -> Result<review::ReviewView, shlosilo::error::ShlosiloError> {
+    let mut ws = review_span();
+    review::build_xmr_request_with_style(
+        &lab_view_sk(),
+        payload,
+        Network::MoneroStagenet,
+        &mut ws,
+        style,
+    )
+}
+
+/// Rebuild the real lab transaction as a no-change transfer to `recipient_count` distinct
+/// standard recipients. Empty address text forces review to derive each canonical address from
+/// the output keys, exactly as wallet2 does for a destination entry without display text.
+fn encrypted_lab_with_recipients(recipient_count: usize) -> zeroize::Zeroizing<Vec<u8>> {
+    assert!(recipient_count > 0 && recipient_count <= XMR_OUTPUTS_MAX);
+    encrypted_lab_with(move |tx| {
+        let input_total = tx
+            .sources
+            .iter()
+            .flatten()
+            .try_fold(0u64, |total, source| total.checked_add(source.amount))
+            .expect("small lab input total");
+        tx.change_dts.amount = 0;
+
+        // The one/two-output lab export carries wallet2's zero encrypted-PID dummy. Above two
+        // outputs that same value is a real PID, so remove only the nonce and preserve the rest.
+        let mut extra_pos = 0;
+        let mut extra = TxExtra::deserialize(&tx.extra, &mut extra_pos)
+            .expect("parse the lab transaction extra");
+        assert_eq!(extra_pos, tx.extra.len(), "the lab extra is fully parsed");
+        extra.encrypted_payment_id = None;
+        replace_extra(tx, extra);
+
+        let send_total = (1..=recipient_count as u64)
+            .try_fold(0u64, |total, index| total.checked_add(index * 1_000_000))
+            .expect("small recipient total");
+        tx.splitted_dsts.clear();
+        for index in 0..recipient_count {
+            let spend_scalar = [index as u8 + 1; 32];
+            let view_scalar = [index as u8 + 0x41; 32];
+            let dest = TxDestinationEntry {
+                original: heapless::Vec::new(),
+                amount: (index as u64 + 1) * 1_000_000,
+                spend_public_key: point_to_compressed(
+                    &base_mul_raw(&spend_scalar).expect("valid recipient spend scalar"),
+                ),
+                view_public_key: point_to_compressed(
+                    &base_mul_raw(&view_scalar).expect("valid recipient view scalar"),
+                ),
+                is_subaddress: false,
+                is_integrated: false,
+            };
+            tx.splitted_dsts
+                .push(dest)
+                .expect("expanded split capacity");
+        }
+        let amounts = validate_and_sum_tx(tx).expect("valid no-change recipient economics");
+        assert_eq!(amounts.input_total, input_total);
+        assert_eq!(amounts.send_total, send_total);
+        assert_eq!(amounts.change, 0);
+        assert_eq!(amounts.fee, input_total - send_total);
+    })
+}
+
+/// Two independently parsed copies of the same real transaction form one unsigned txset. Each
+/// transaction stays within the signer's 16-output ceiling while their cumulative recipient
+/// groups exceed the host review cap, reaching the collector's cross-transaction guard.
+fn encrypted_lab_with_two_recipient_txes(recipient_count: usize) -> zeroize::Zeroizing<Vec<u8>> {
+    let payload = encrypted_lab_with_recipients(recipient_count);
+    let view_sk = lab_view_sk();
+    let plain = decrypt_unsigned_txset(&payload, &view_sk).expect("decrypt recipient fixture");
+    let combined_plain = {
+        let mut ws_a = vec![0u8; review_facts::ws_bytes(plain.len())];
+        let mut ws_b = vec![0u8; review_facts::ws_bytes(plain.len())];
+        let review_facts::XmrReviewWs { pools: pools_a, .. } =
+            review_facts::carve(&mut ws_a, plain.len()).expect("carve first recipient tx pools");
+        let review_facts::XmrReviewWs { pools: pools_b, .. } =
+            review_facts::carve(&mut ws_b, plain.len()).expect("carve second recipient tx pools");
+        let mut unsigned_a =
+            deserialize_unsigned_tx(&plain, pools_a).expect("parse first recipient tx");
+        let mut unsigned_b =
+            deserialize_unsigned_tx(&plain, pools_b).expect("parse second recipient tx");
+        let mut slots: [Option<TxConstructionData>; 2] = core::array::from_fn(|_| None);
+        let mut txes = shlosilo::types::SliceVec::new(&mut slots);
+        txes.push(Some(unsigned_a.txes[0].take().expect("first tx slot")))
+            .expect("first combined tx");
+        txes.push(Some(unsigned_b.txes[0].take().expect("second tx slot")))
+            .expect("second combined tx");
+        let combined = UnsignedTx {
+            txes,
+            transfers: None,
+        };
+        serialize_unsigned_tx(&combined)
+    };
+    encrypt_unsigned_txset(combined_plain, &view_sk, &mut rand_core::OsRng)
+        .expect("re-encrypt the two-transaction recipient fixture")
+}
+
+fn direct_facts(payload: &[u8]) -> Result<(XmrReviewFacts, usize), shlosilo::error::ShlosiloError> {
+    let mut ws = review_span();
+    let review_facts::XmrReviewWs {
+        scratch,
+        pools,
+        addr,
+    } = review_facts::carve(&mut ws, payload.len()).expect("carve direct facts workspace");
+    review_facts::facts_from_unsigned(
+        &lab_view_sk(),
+        payload,
+        Network::MoneroStagenet,
+        scratch,
+        pools,
+        addr,
+    )
+}
+
+fn assert_recipients_itemized(payload: &[u8], recipient_count: usize) {
+    for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+        let view = styled_page(payload, style).expect("in-capacity recipient fixture reviews");
+        let shown = lines(&view);
+        assert!(
+            !shown.iter().any(|line| line.starts_with("AND ")),
+            "{style:?}: no recipient may be folded: {shown:#?}"
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|line| line.starts_with("AMOUNT "))
+                .count(),
+            recipient_count,
+            "{style:?}: every recipient amount must be itemized: {shown:#?}"
+        );
+        let to_rows = shown
+            .iter()
+            .filter_map(|line| line.strip_prefix("TO: "))
+            .collect::<Vec<_>>();
+        match style {
+            review::ReviewStyle::Legacy => assert_eq!(
+                to_rows.len(),
+                recipient_count,
+                "Legacy must show every recipient address: {shown:#?}"
+            ),
+            review::ReviewStyle::Unified => {
+                assert_eq!(
+                    to_rows.len(),
+                    recipient_count + 1,
+                    "Unified repeats the first recipient in its summary: {shown:#?}"
+                );
+                let distinct = to_rows
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(distinct.len(), recipient_count);
+            }
+        }
+        for index in 1..=recipient_count {
+            let amount = format!("AMOUNT {} XMR", format_xmr_micros(index));
+            assert!(
+                shown.contains(&amount),
+                "{style:?}: missing recipient {index} amount {amount}: {shown:#?}"
+            );
+        }
+    }
+}
+
+fn format_xmr_micros(micros: usize) -> String {
+    format!("0.{:06}", micros).trim_end_matches('0').to_string()
+}
+
+fn assert_recipient_count_refused_by_renderer(recipient_count: usize) {
+    let cap = review_facts::XMR_REVIEW_DESTS_MAX;
+    let facts = XmrReviewFacts {
+        out_count: recipient_count as u16,
+        dests_listed: cap as u16,
+        ..XmrReviewFacts::default()
+    };
+    let addr = vec![b'a'; cap];
+    for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+        let error = review::build_xmr_with_style(&facts, &addr, style)
+            .err()
+            .expect("the renderer must refuse outputs above the profile cap");
+        assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall, "{style:?}");
+    }
+}
+
+#[test]
+fn nine_recipients_are_itemized_or_refused_by_profile_capacity() {
+    let payload = encrypted_lab_with_recipients(9);
+    let cap = review_facts::XMR_REVIEW_DESTS_MAX;
+    if payload.len() > shlosilo::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN {
+        // tiny-test cannot transport this real container; its zero-cap renderer contract is
+        // exercised with the same output count instead of misclassifying a transport refusal.
+        assert_recipient_count_refused_by_renderer(9);
+        return;
+    }
+    if shlosilo::limits::REVIEW_LINES_MAX >= 48 {
+        assert!(
+            cap >= 9,
+            "48/64-row profiles must keep nine-recipient visibility, got cap {cap}"
+        );
+        assert_recipients_itemized(&payload, 9);
+    } else if cap < 9 {
+        for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+            let error = styled_page(&payload, style)
+                .err()
+                .expect("nine recipients exceed this profile's review cap");
+            assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall, "{style:?}");
+        }
+    } else {
+        assert_recipients_itemized(&payload, 9);
+    }
+}
+
+#[test]
+fn sixteen_recipients_are_itemized_only_at_full_capacity() {
+    let payload = encrypted_lab_with_recipients(16);
+    let cap = review_facts::XMR_REVIEW_DESTS_MAX;
+    if payload.len() > shlosilo::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN {
+        // tiny-test cannot transport this real container; its zero-cap renderer contract is
+        // exercised with the same output count instead of misclassifying a transport refusal.
+        assert_recipient_count_refused_by_renderer(16);
+        return;
+    }
+    if shlosilo::limits::REVIEW_LINES_MAX >= 48 {
+        assert!(
+            cap >= 16,
+            "48/64-row profiles must keep sixteen-recipient visibility, got cap {cap}"
+        );
+        assert_recipients_itemized(&payload, 16);
+    } else if cap < 16 {
+        for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+            let error = styled_page(&payload, style)
+                .err()
+                .expect("sixteen recipients exceed this profile's review cap");
+            assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall, "{style:?}");
+        }
+    } else {
+        assert_recipients_itemized(&payload, 16);
+    }
+}
+
+#[test]
+fn facts_from_unsigned_refuses_cumulative_recipients_over_capacity() {
+    if review_facts::XMR_REVIEW_DESTS_MAX == 0 {
+        let payload = lab_unsigned_for_style();
+        let error = direct_facts(&payload)
+            .expect_err("a zero-capacity profile must refuse even one recipient");
+        assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall);
+        return;
+    }
+    let payload = encrypted_lab_with_two_recipient_txes(9);
+    if payload.len() > shlosilo::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN {
+        // The direct collector regression is a host/full-payload probe; tiny-test cannot
+        // transport this two-transaction fixture and rejects it at the parser budget first.
+        return;
+    }
+    let error = direct_facts(&payload)
+        .expect_err("the collector must refuse cumulative recipient groups above its cap");
+    assert_eq!(
+        error.kind,
+        ShlosiloErrorKind::BufferTooSmall,
+        "the direct collector guard must reject the second transaction before copying a hidden tail"
+    );
 }
 
 fn signed_prefix(signed_artifact: &[u8]) -> TransactionPrefix {
@@ -2135,7 +2519,7 @@ fn review_aggregates_split_outputs_to_the_same_recipient() {
 }
 
 #[test]
-fn review_validates_recipients_beyond_the_display_prefix() {
+fn review_validates_recipients_within_the_profile_capacity() {
     let mutated = encrypted_lab_with(|tx| {
         tx.splitted_dsts.clear();
         for index in 0..9u8 {
@@ -2156,7 +2540,7 @@ fn review_validates_recipients_beyond_the_display_prefix() {
     assert!(
         review::build_xmr_request(&lab_view_sk(), &mutated, Network::MoneroStagenet, &mut ws)
             .is_err(),
-        "the ninth recipient is folded out of the page but must still be validated"
+        "the ninth recipient is still within the profile capacity and must be validated"
     );
 }
 
