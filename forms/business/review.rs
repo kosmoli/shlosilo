@@ -3132,6 +3132,7 @@ pub fn build_eth(payload: &[u8], ws: &mut [u8]) -> Result<ReviewView> {
 struct EthTxFacts<'a> {
     scheme: crate::chain::eth::scheme::EthScheme,
     chain_id: u64,
+    nonce: u64,
     destination: Option<[u8; 20]>,
     amount: u128,
     gas_limit: u64,
@@ -3206,6 +3207,7 @@ fn collect_eth_tx_facts<'a>(
             Ok(EthTxFacts {
                 scheme,
                 chain_id: tx.chain_id,
+                nonce: tx.nonce,
                 destination: tx.destination,
                 amount: tx.amount,
                 gas_limit: tx.gas_limit,
@@ -3231,6 +3233,7 @@ fn collect_eth_tx_facts<'a>(
             Ok(EthTxFacts {
                 scheme,
                 chain_id: tx.chain_id,
+                nonce: tx.nonce,
                 destination: tx.destination,
                 amount: tx.amount,
                 gas_limit: tx.gas_limit,
@@ -3268,6 +3271,7 @@ fn render_eth_tx_legacy(facts: &EthTxFacts<'_>) -> Result<ReviewView> {
     let mut view = ReviewView::new();
     view.push_str("ETH SEND REQUEST")?;
     push_chain(&mut view, facts.chain_id)?;
+    view.push_fmt(format_args!("NONCE {}", facts.nonce))?;
     push_destination(&mut view, facts.destination)?;
     push_wei(&mut view, "VALUE", facts.amount)?;
     view.push_fmt(format_args!("GAS LIMIT {}", facts.gas_limit))?;
@@ -3286,6 +3290,7 @@ fn render_eth_tx_summary(facts: &EthTxFacts<'_>, flags: u16) -> Result<ReviewVie
     let mut summary = ReviewView::new();
     summary.push_str("ETHEREUM")?;
     push_chain_unified(&mut summary, facts.chain_id)?;
+    summary.push_fmt(format_args!("NONCE {}", facts.nonce))?;
     summary.push_str(match facts.scheme {
         crate::chain::eth::scheme::EthScheme::Legacy
         | crate::chain::eth::scheme::EthScheme::FeeMarket => {
@@ -4452,22 +4457,23 @@ mod erc20_transfer_layout_pins {
         let payload = transfer_request();
         let view = build_eth_ws(&payload).expect("review");
         let texts: alloc::vec::Vec<&str> = view.lines().iter().map(|l| l.as_str()).collect();
-        assert_eq!(texts.len(), 15, "the send view is 15 lines: {texts:?}");
+        assert_eq!(texts.len(), 16, "the send view is 16 lines: {texts:?}");
 
         let mask = view.break_mask();
-        assert_eq!(page_count(15, mask, 12), 2, "two pages");
-        assert_eq!(page_span(15, mask, 12, 0), (0, 11), "page 1: {texts:?}");
-        assert_eq!(page_span(15, mask, 12, 1), (11, 4), "page 2: {texts:?}");
+        assert_eq!(page_count(16, mask, 12), 2, "two pages");
+        assert_eq!(page_span(16, mask, 12, 0), (0, 12), "page 1: {texts:?}");
+        assert_eq!(page_span(16, mask, 12, 1), (12, 4), "page 2: {texts:?}");
 
         // page 1 ends on the calldata label; its value pair opens page 2
-        assert_eq!(texts[10], "ERC20 TRANSFER");
-        assert_eq!(texts[11], "RECIPIENT");
-        assert_eq!(texts[12], "0xd00387de9f68C9642e25d4c194d6e1cE233633C0");
-        assert_eq!(texts[13], "AMOUNT");
-        assert_eq!(texts[14], "1000000");
+        assert_eq!(texts[11], "ERC20 TRANSFER");
+        assert_eq!(texts[12], "RECIPIENT");
+        assert_eq!(texts[13], "0xd00387de9f68C9642e25d4c194d6e1cE233633C0");
+        assert_eq!(texts[14], "AMOUNT");
+        assert_eq!(texts[15], "1000000");
         // …and the destination pair sits together on page 1
-        assert_eq!(texts[2], "TO:");
-        assert_eq!(texts[3], "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
+        assert_eq!(texts[2], "NONCE 2");
+        assert_eq!(texts[3], "TO:");
+        assert_eq!(texts[4], "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48");
     }
 }
 

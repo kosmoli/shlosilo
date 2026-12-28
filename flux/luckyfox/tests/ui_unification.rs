@@ -403,21 +403,30 @@ fn luckyfox_dump_pages_uses_unified_eth_review_and_two_footers() {
     let output = run_dump_pages(request.path(), "mainnet", None);
     let pages = successful_pages(&output);
     assert_two_footer_layout(&pages);
-    assert_unified_page_receipt(&pages, "ETHEREUM", &[10, 5]);
-
     let summary = first_page_body(&pages);
+    assert_eq!(
+        summary.get(2).map(String::as_str),
+        Some("NONCE 0"),
+        "LuckyFox must render the real fixture nonce immediately after CHAIN: {summary:#?}"
+    );
+    assert_unified_page_receipt(&pages, "ETHEREUM", &[10, 6]);
     assert_eq!(summary[0], "CHAIN 1 ETHEREUM", "summary: {summary:#?}");
     assert_eq!(summary[1], "MAINNET", "summary: {summary:#?}");
-    assert_eq!(summary[2], "CALL 1", "summary: {summary:#?}");
-    assert_eq!(summary[3], "VALUE 999 WEI", "summary: {summary:#?}");
-    assert_eq!(summary[4], "MAX COST", "summary: {summary:#?}");
-    assert_eq!(summary[5], "42000000000999 WEI", "summary: {summary:#?}");
-    assert_eq!(summary[6], "TO:", "summary: {summary:#?}");
-    let destination_rows = take_wrapped_value(&summary[7..], ETH_DESTINATION);
-    let after_destination = &summary[7 + destination_rows..];
+    assert_eq!(summary[3], "CALL 1", "summary: {summary:#?}");
+    assert_eq!(summary[4], "VALUE 999 WEI", "summary: {summary:#?}");
+    assert_eq!(summary[5], "MAX COST", "summary: {summary:#?}");
+    assert_eq!(summary[6], "42000000000999 WEI", "summary: {summary:#?}");
+    assert_eq!(summary[7], "TO:", "summary: {summary:#?}");
+    let destination_rows = take_wrapped_value(&summary[8..], ETH_DESTINATION);
     assert_eq!(
-        after_destination[0], "GAS LIMIT 21000",
-        "summary: {summary:#?}"
+        summary.len(),
+        8 + destination_rows,
+        "the added nonce must move details to page two without splitting the destination: {summary:#?}"
+    );
+    assert_eq!(
+        pages[1].rows[1], "GAS LIMIT 21000",
+        "details must begin on page two: {:#?}",
+        pages[1]
     );
 }
 

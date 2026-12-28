@@ -1225,6 +1225,7 @@ fn review_open_returns_exact_eth_lines_flags_and_handle() {
         vec![
             "ETH SEND REQUEST",
             "CHAIN 1 ethereum mainnet",
+            "NONCE 0",
             "TO:",
             "0x2222222222222222222222222222222222222222",
             "VALUE 999 WEI",
@@ -1235,7 +1236,7 @@ fn review_open_returns_exact_eth_lines_flags_and_handle() {
             "DATA: NONE",
         ]
     );
-    assert_eq!(handle.count, 10);
+    assert_eq!(handle.count, 11);
     assert_eq!(handle.flags, 0);
     assert_eq!(handle.in_out, 0);
     assert_ne!(handle.break_mask, 0, "label/value rows must be glued");

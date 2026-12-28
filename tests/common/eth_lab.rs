@@ -337,11 +337,35 @@ pub fn fee_market_request(
     priority_fee: u128,
     calldata: &[u8],
 ) -> Vec<u8> {
+    fee_market_request_with_nonce(
+        chain_id,
+        0,
+        destination,
+        amount,
+        gas_limit,
+        max_fee,
+        priority_fee,
+        calldata,
+    )
+}
+
+/// Encode an unsigned EIP-1559 request with an explicit transaction nonce.
+#[allow(clippy::too_many_arguments)] // Explicit fixture facts stay readable at call sites.
+pub fn fee_market_request_with_nonce(
+    chain_id: u64,
+    nonce: u64,
+    destination: Option<[u8; 20]>,
+    amount: u128,
+    gas_limit: u64,
+    max_fee: u128,
+    priority_fee: u128,
+    calldata: &[u8],
+) -> Vec<u8> {
     use shlosilo::chain::eth::rlp;
 
     let fields = alloc::vec![
         rlp::encode_uint(u128::from(chain_id)),
-        rlp::encode_uint(0),
+        rlp::encode_uint(u128::from(nonce)),
         rlp::encode_uint(priority_fee),
         rlp::encode_uint(max_fee),
         rlp::encode_uint(u128::from(gas_limit)),
@@ -367,11 +391,32 @@ pub fn legacy_request(
     gas_price: u128,
     calldata: &[u8],
 ) -> Vec<u8> {
+    legacy_request_with_nonce(
+        chain_id,
+        0,
+        destination,
+        amount,
+        gas_limit,
+        gas_price,
+        calldata,
+    )
+}
+
+/// Encode an EIP-155 legacy signing request with an explicit transaction nonce.
+pub fn legacy_request_with_nonce(
+    chain_id: u64,
+    nonce: u64,
+    destination: Option<[u8; 20]>,
+    amount: u128,
+    gas_limit: u64,
+    gas_price: u128,
+    calldata: &[u8],
+) -> Vec<u8> {
     use shlosilo::chain::eth::eip155::{self, Eip155Transaction};
 
     let raw = eip155::signing_preimage(&Eip155Transaction {
         chain_id,
-        nonce: 0,
+        nonce,
         gas_price,
         gas_limit,
         destination,

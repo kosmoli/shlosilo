@@ -280,6 +280,7 @@ fn eth_transaction_review_renders_eip55_destination() {
         vec![
             "ETH SEND REQUEST".to_string(),
             "CHAIN 1 ethereum mainnet".to_string(),
+            "NONCE 0".to_string(),
             "TO:".to_string(),
             "0x2222222222222222222222222222222222222222".to_string(),
             // Every amount line states its unit — a bare number next to a `wei` line

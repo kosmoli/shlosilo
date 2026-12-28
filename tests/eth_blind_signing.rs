@@ -168,6 +168,60 @@ fn unknown_calldata_renders_every_byte_and_commits_to_digest_line() {
 }
 
 #[test]
+fn blind_calldata_nonce_preserves_bytes_digest_and_confirmation_flags() {
+    let data = hex_decode("deadbeef00");
+    for fee_market in [false, true] {
+        for style in [ReviewStyle::Legacy, ReviewStyle::Unified] {
+            let view = review_of(&data, fee_market, Some(DESTINATION), style).expect("review");
+            let rendered_lines = view
+                .lines()
+                .iter()
+                .map(|line| line.as_str())
+                .collect::<Vec<_>>();
+            let chain_line = match style {
+                ReviewStyle::Legacy => "CHAIN 1 ethereum mainnet",
+                ReviewStyle::Unified => "CHAIN 1 ETHEREUM MAINNET",
+            };
+            assert_eq!(rendered_lines[1], chain_line, "{rendered_lines:?}");
+            assert_eq!(
+                rendered_lines.get(2),
+                Some(&"NONCE 7"),
+                "blind calldata must retain its transaction nonce after CHAIN: {rendered_lines:?}"
+            );
+            assert_eq!(rendered_calldata_hex(&view), hex(&data));
+            assert_eq!(
+                digest_line(&view),
+                Some("ee8733d8516271d7bf174ba28d71ac84174472979cb7731a1e900d76397af602")
+            );
+            assert_eq!(
+                view.calldata_confirmation_line(),
+                Some(
+                    "CALLDATA KECCAK256 ee8733d8516271d7bf174ba28d71ac84174472979cb7731a1e900d76397af602"
+                ),
+                "the independent confirmation must still use the calldata digest line"
+            );
+            assert_eq!(
+                view.flags & (review::flag::CALLDATA_CONFIRM | review::flag::UNKNOWN_CALLDATA),
+                review::flag::CALLDATA_CONFIRM | review::flag::UNKNOWN_CALLDATA
+            );
+            let text = rendered(&view);
+            assert!(text.contains("VALUE 1 WEI"), "{text}");
+            if fee_market {
+                assert!(text.contains("MAX COST 120000000000001 WEI"), "{text}");
+                assert!(text.contains("MAX FEE 2000000000 WEI"), "{text}");
+                assert!(text.contains("PRIORITY FEE 1000000000 WEI"), "{text}");
+                assert!(!text.contains("GAS PRICE"), "{text}");
+            } else {
+                assert!(text.contains("MAX COST 60000000000001 WEI"), "{text}");
+                assert!(text.contains("GAS PRICE 1000000000 WEI"), "{text}");
+                assert!(!text.contains("MAX FEE"), "{text}");
+                assert!(!text.contains("PRIORITY FEE"), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn calldata_confirmation_line_is_the_last_digest_only_for_blind_calls() {
     let blind = review_of(
         &hex_decode("deadbeef00"),

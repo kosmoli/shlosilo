@@ -9,13 +9,13 @@ mod common;
 
 use alloc::vec::Vec;
 use common::eth_lab::{
-    eight_line_summary_typed_data, fee_market_request, five_line_summary_typed_data,
-    legacy_request, long_name_unfolded_array_doc, long_scalar_nested_doc,
-    long_scalar_nested_doc_with_domain_name, one_field_typed_data, permit, personal_request,
-    real_request_payload, review_ws, typed_data_capacity_doc, typed_data_domain_name_doc,
-    typed_data_full_domain_doc, typed_data_no_chain_or_contract_doc,
-    typed_data_physical_boundary_doc_with_value_len, typed_data_request,
-    typed_data_request_with_chain, typed_data_two_field_doc,
+    eight_line_summary_typed_data, fee_market_request, fee_market_request_with_nonce,
+    five_line_summary_typed_data, legacy_request, legacy_request_with_nonce,
+    long_name_unfolded_array_doc, long_scalar_nested_doc, long_scalar_nested_doc_with_domain_name,
+    one_field_typed_data, permit, personal_request, real_request_payload, review_ws,
+    typed_data_capacity_doc, typed_data_domain_name_doc, typed_data_full_domain_doc,
+    typed_data_no_chain_or_contract_doc, typed_data_physical_boundary_doc_with_value_len,
+    typed_data_request, typed_data_request_with_chain, typed_data_two_field_doc,
 };
 use shlosilo::business::review::{self, ReviewKeys, ReviewStyle, ReviewWorkspace};
 use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
@@ -106,6 +106,167 @@ fn assert_no_details_pointers(rendered: &[&str]) {
         !rendered.iter().any(|line| line.contains("MORE IN DETAILS")),
         "Unified must not point additional destinations to details: {rendered:?}"
     );
+}
+
+fn assert_nonce_row_after_chain(view: &review::ReviewView, chain_line: &str, nonce: u64) {
+    let rendered = lines(view);
+    assert_eq!(rendered[1], chain_line, "chain row changed: {rendered:?}");
+    let expected = alloc::format!("NONCE {nonce}");
+    assert_eq!(
+        rendered.get(2),
+        Some(&expected.as_str()),
+        "NONCE row must immediately follow CHAIN: {rendered:?}"
+    );
+    assert_eq!(
+        rendered
+            .iter()
+            .filter(|line| line.starts_with("NONCE "))
+            .count(),
+        1,
+        "transaction nonce must appear exactly once: {rendered:?}"
+    );
+}
+
+#[test]
+fn eth_legacy_eip1559_nonce_renders_after_chain_and_keeps_fee_facts() {
+    for nonce in [1, 4_294_967_296, u64::MAX] {
+        let payload = fee_market_request_with_nonce(
+            99_999,
+            nonce,
+            Some([0x86; 20]),
+            7,
+            21_000,
+            2_000_000_000,
+            1_000_000_000,
+            &[],
+        );
+        let view = legacy(&payload);
+        assert_nonce_row_after_chain(&view, "CHAIN 99999", nonce);
+        let expected_nonce = alloc::format!("NONCE {nonce}");
+        assert_eq!(
+            lines(&view),
+            [
+                "ETH SEND REQUEST",
+                "CHAIN 99999",
+                expected_nonce.as_str(),
+                "TO:",
+                "0x8686868686868686868686868686868686868686",
+                "VALUE 7 WEI",
+                "GAS LIMIT 21000",
+                "MAX FEE 2000000000 WEI",
+                "PRIORITY FEE 1000000000 WEI",
+                "MAX COST 42000000000007 WEI",
+                "DATA: NONE",
+            ],
+            "Legacy EIP-1559 nonce must not disturb value/fee separation"
+        );
+    }
+}
+
+#[test]
+fn eth_unified_eip1559_nonce_renders_after_chain_and_keeps_fee_facts() {
+    for nonce in [1, 4_294_967_296, u64::MAX] {
+        let payload = fee_market_request_with_nonce(
+            99_999,
+            nonce,
+            Some([0x86; 20]),
+            7,
+            21_000,
+            2_000_000_000,
+            1_000_000_000,
+            &[],
+        );
+        let view = direct(ReviewStyle::Unified, &payload);
+        assert_nonce_row_after_chain(&view, "CHAIN 99999", nonce);
+        let expected_nonce = alloc::format!("NONCE {nonce}");
+        assert_eq!(
+            lines(&view),
+            [
+                "ETHEREUM",
+                "CHAIN 99999",
+                expected_nonce.as_str(),
+                "CALL 1",
+                "VALUE 7 WEI",
+                "MAX COST 42000000000007 WEI",
+                "TO:",
+                "0x8686868686868686868686868686868686868686",
+                "GAS LIMIT 21000",
+                "MAX FEE 2000000000 WEI",
+                "PRIORITY FEE 1000000000 WEI",
+                "DATA: NONE",
+            ],
+            "Unified EIP-1559 nonce must not disturb value/fee separation"
+        );
+    }
+}
+
+#[test]
+fn eth_legacy_eip155_nonce_renders_after_chain_and_keeps_fee_facts() {
+    for nonce in [1, 4_294_967_296, u64::MAX] {
+        let payload = legacy_request_with_nonce(
+            99_999,
+            nonce,
+            Some([0x86; 20]),
+            7,
+            21_000,
+            2_000_000_000,
+            &[],
+        );
+        let view = legacy(&payload);
+        assert_nonce_row_after_chain(&view, "CHAIN 99999", nonce);
+        let expected_nonce = alloc::format!("NONCE {nonce}");
+        assert_eq!(
+            lines(&view),
+            [
+                "ETH SEND REQUEST",
+                "CHAIN 99999",
+                expected_nonce.as_str(),
+                "TO:",
+                "0x8686868686868686868686868686868686868686",
+                "VALUE 7 WEI",
+                "GAS LIMIT 21000",
+                "GAS PRICE 2000000000 WEI",
+                "MAX COST 42000000000007 WEI",
+                "DATA: NONE",
+            ],
+            "Legacy EIP-155 nonce must not disturb value/fee separation"
+        );
+    }
+}
+
+#[test]
+fn eth_unified_eip155_nonce_renders_after_chain_and_keeps_fee_facts() {
+    for nonce in [1, 4_294_967_296, u64::MAX] {
+        let payload = legacy_request_with_nonce(
+            99_999,
+            nonce,
+            Some([0x86; 20]),
+            7,
+            21_000,
+            2_000_000_000,
+            &[],
+        );
+        let view = direct(ReviewStyle::Unified, &payload);
+        assert_nonce_row_after_chain(&view, "CHAIN 99999", nonce);
+        let expected_nonce = alloc::format!("NONCE {nonce}");
+        assert_eq!(
+            lines(&view),
+            [
+                "ETHEREUM",
+                "CHAIN 99999",
+                expected_nonce.as_str(),
+                "CALL 1",
+                "VALUE 7 WEI",
+                "MAX COST 42000000000007 WEI",
+                "TO:",
+                "0x8686868686868686868686868686868686868686",
+                "GAS LIMIT 21000",
+                "GAS PRICE 2000000000 WEI",
+                "DATA: NONE",
+            ],
+            "Unified EIP-155 nonce must not disturb value/fee separation"
+        );
+    }
 }
 
 /// Normalize only the fixed vocabulary that Unified is allowed to change. The
@@ -203,6 +364,7 @@ fn eth_legacy_outputs_match_clean_baseline() {
         &[
             "ETH SEND REQUEST",
             "CHAIN 1 ethereum mainnet",
+            "NONCE 0",
             "TO:",
             "0x2222222222222222222222222222222222222222",
             "VALUE 999 WEI",
@@ -212,7 +374,7 @@ fn eth_legacy_outputs_match_clean_baseline() {
             "MAX COST 42000000000999 WEI",
             "DATA: NONE",
         ],
-        0x8,
+        0x10,
         0,
     );
     assert_legacy_baseline(
@@ -229,6 +391,7 @@ fn eth_legacy_outputs_match_clean_baseline() {
         &[
             "ETH SEND REQUEST",
             "CHAIN 1 ethereum mainnet",
+            "NONCE 0",
             "TO: CONTRACT CREATION",
             "VALUE 0 WEI",
             "GAS LIMIT 100000",
@@ -255,6 +418,7 @@ fn eth_legacy_outputs_match_clean_baseline() {
         &[
             "ETH SEND REQUEST",
             "CHAIN 99999",
+            "NONCE 0",
             "TO:",
             "0x8686868686868686868686868686868686868686",
             "VALUE 7 WEI",
@@ -268,7 +432,7 @@ fn eth_legacy_outputs_match_clean_baseline() {
             "HEX deadbeef",
             "CALLDATA KECCAK256 faccd9c7455d40bd9de32519eedd561eb2116057d95382e67eb376c4021f96ca",
         ],
-        0x8,
+        0x10,
         review::flag::UNKNOWN_CALLDATA | review::flag::CALLDATA_CONFIRM,
     );
     assert_legacy_baseline(
@@ -277,6 +441,7 @@ fn eth_legacy_outputs_match_clean_baseline() {
         &[
             "ETH SEND REQUEST",
             "CHAIN 1 ethereum mainnet",
+            "NONCE 0",
             "TO:",
             "0x2222222222222222222222222222222222222222",
             "VALUE 999 WEI",
@@ -285,7 +450,7 @@ fn eth_legacy_outputs_match_clean_baseline() {
             "MAX COST 42000000000999 WEI",
             "DATA: NONE",
         ],
-        0x8,
+        0x10,
         0,
     );
     assert_legacy_baseline(
@@ -351,6 +516,7 @@ fn eth_unified_real_uri_summary_and_details() {
         [
             "ETHEREUM",
             "CHAIN 1 ETHEREUM MAINNET",
+            "NONCE 0",
             "CALL 1",
             "VALUE 999 WEI",
             "MAX COST 42000000000999 WEI",
@@ -397,7 +563,7 @@ fn eth_unified_contract_creation_is_deploy() {
     let rendered = lines(&unified);
     assert_no_details_pointers(&rendered);
     assert_eq!(rendered[0], "ETHEREUM");
-    assert_eq!(rendered[2], "DEPLOY 1", "{rendered:?}");
+    assert_eq!(rendered[3], "DEPLOY 1", "{rendered:?}");
     assert!(rendered.contains(&"TO: CONTRACT CREATION"), "{rendered:?}");
     let details_start = rendered
         .iter()
@@ -419,7 +585,7 @@ fn eth_unified_empty_calldata_contract_creation_keeps_deploy_verdict() {
     let unified = direct(ReviewStyle::Unified, &payload);
     let rendered = lines(&unified);
     assert_no_details_pointers(&rendered);
-    assert_eq!(rendered[2], "DEPLOY 1", "{rendered:?}");
+    assert_eq!(rendered[3], "DEPLOY 1", "{rendered:?}");
     let details_start = rendered
         .iter()
         .position(|line| line.starts_with("GAS LIMIT "))
@@ -434,6 +600,7 @@ fn eth_unified_empty_calldata_contract_creation_keeps_deploy_verdict() {
         &[
             "ETH SEND REQUEST",
             "CHAIN 1 ethereum mainnet",
+            "NONCE 0",
             "TO: CONTRACT CREATION",
             "VALUE 0 WEI",
             "GAS LIMIT 100000",
