@@ -6,7 +6,7 @@ mod common;
 
 use common::xmr_lab::{lab_seed, lab_unsigned_for_style, lab_view_sk, review_span, LAB_ADDRESS};
 use shlosilo::business::review::{self, ReviewKeys, ReviewStyle, ReviewWorkspace};
-use shlosilo::chain::xmr::review_facts::{self, XmrDestFact, XmrReviewFacts};
+use shlosilo::chain::xmr::review_facts::{self, XmrDestFact, XmrReviewFacts, XmrTxReviewFacts};
 use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
 use shlosilo::network::Network;
 use shlosilo::ur::ur_encode::UrTypeTag;
@@ -126,6 +126,7 @@ fn facts_with_dests(
     let dest_count = dest_count.min(review_facts::XMR_REVIEW_DESTS_MAX);
     let mut facts = XmrReviewFacts {
         tx_count: 1,
+        txs: [XmrTxReviewFacts::default(); review_facts::XMR_REVIEW_TXES_MAX],
         in_count: 1,
         in_total: 0,
         out_count,
@@ -156,6 +157,102 @@ fn facts_with_dests(
         .and_then(|total| total.checked_add(fee.unwrap_or(0)))
         .expect("small total");
     (facts, addr_text, texts)
+}
+
+fn synthetic_multi_tx_facts() -> XmrReviewFacts {
+    let mut facts = XmrReviewFacts {
+        tx_count: 2,
+        txs: [XmrTxReviewFacts::default(); review_facts::XMR_REVIEW_TXES_MAX],
+        in_count: 3,
+        in_total: 362,
+        out_count: 2,
+        send_total: 300,
+        change: 50,
+        fee: Some(12),
+        payment_id: None,
+        dests: [XmrDestFact::default(); review_facts::XMR_REVIEW_DESTS_MAX],
+        dests_listed: 0,
+    };
+    facts.txs[0] = XmrTxReviewFacts {
+        in_count: 1,
+        out_count: 1,
+        send_total: 100,
+        change: 20,
+        fee: 5,
+        first_dest: 0,
+    };
+    facts.txs[1] = XmrTxReviewFacts {
+        in_count: 2,
+        out_count: 1,
+        send_total: 200,
+        change: 30,
+        fee: 7,
+        first_dest: 1,
+    };
+    if review_facts::XMR_REVIEW_DESTS_MAX >= 2 {
+        facts.dests[0] = XmrDestFact {
+            amount: 100,
+            text_len: 1,
+            is_subaddress: false,
+        };
+        facts.dests[1] = XmrDestFact {
+            amount: 200,
+            text_len: 1,
+            is_subaddress: false,
+        };
+        facts.dests_listed = 2;
+    }
+    facts
+}
+
+#[test]
+fn unified_multi_tx_uses_per_transaction_summary_order() {
+    if review_facts::XMR_REVIEW_DESTS_MAX < 2 {
+        return;
+    }
+    let facts = synthetic_multi_tx_facts();
+    let view = review::build_xmr_with_style(&facts, b"AB", ReviewStyle::Unified)
+        .expect("two short-address transactions fit the Unified profile");
+    assert_eq!(
+        lines(&view),
+        [
+            "MONERO",
+            "IN 3 / OUT 2",
+            "TX 1/2",
+            "IN 1 / OUT 1",
+            "SEND 0.0000000001 XMR",
+            "FEE 0.000000000005 XMR",
+            "TO: A",
+            "CHANGE 0.00000000002 XMR",
+            "TO: A",
+            "AMOUNT 0.0000000001 XMR",
+            "TX 2/2",
+            "IN 2 / OUT 1",
+            "SEND 0.0000000002 XMR",
+            "FEE 0.000000000007 XMR",
+            "TO: B",
+            "CHANGE 0.00000000003 XMR",
+            "TO: B",
+            "AMOUNT 0.0000000002 XMR",
+        ]
+    );
+    assert_no_details_pointers(&lines(&view));
+}
+
+#[test]
+fn unified_multi_tx_tiny_profile_refuses_instead_of_truncating() {
+    let facts = synthetic_multi_tx_facts();
+    let result = review::build_xmr_with_style(&facts, b"AB", ReviewStyle::Unified);
+    if review_facts::XMR_REVIEW_DESTS_MAX < 2 || shlosilo::limits::REVIEW_LINES_MAX < 18 {
+        assert_eq!(
+            error_kind(result),
+            ShlosiloErrorKind::BufferTooSmall,
+            "tiny profiles must refuse the complete multi-tx view"
+        );
+    } else {
+        let view = result.expect("the profile budget fits the complete multi-tx view");
+        assert_eq!(view.lines().len(), 18);
+    }
 }
 
 #[test]

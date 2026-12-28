@@ -23,6 +23,40 @@ for profile in host luckyfox forgebox pico2 stress-test tiny-test; do
     fi
     grep 'test result:' "${log}"
 
+    if ! CARGO_TERM_COLOR=never SHLOSILO_LIMITS="${profile}" cargo test --offline --locked --test xmr_review_page \
+        multi_tx_capacity_matches_the_profile_review_budget -- --exact >"${log}" 2>&1; then
+        cat "${log}"
+        exit 1
+    fi
+    if ! grep -q 'test result: ok\. 1 passed; 0 failed;' "${log}"; then
+        cat "${log}"
+        echo "ERROR: ${profile} did not run exactly one XMR multi-tx capacity test" >&2
+        exit 1
+    fi
+    grep 'test result:' "${log}"
+
+    case "${profile}" in
+        tiny-test) expected_branch="tiny-synthetic-refusal" ;;
+        *) expected_branch="real-fixture" ;;
+    esac
+    if ! CARGO_TERM_COLOR=never SHLOSILO_LIMITS="${profile}" cargo test --offline --locked --test xmr_review_page \
+        multi_tx_real_fixture_profile_matrix -- --exact --nocapture >"${log}" 2>&1; then
+        cat "${log}"
+        exit 1
+    fi
+    if ! grep -q 'test result: ok\. 1 passed; 0 failed;' "${log}"; then
+        cat "${log}"
+        echo "ERROR: ${profile} did not run exactly one XMR real-fixture profile matrix test" >&2
+        exit 1
+    fi
+    if ! grep -Fq "branch=${expected_branch} " "${log}"; then
+        cat "${log}"
+        echo "ERROR: ${profile} did not report expected branch=${expected_branch}" >&2
+        exit 1
+    fi
+    grep 'branch=' "${log}"
+    grep 'test result:' "${log}"
+
     if ! CARGO_TERM_COLOR=never SHLOSILO_LIMITS="${profile}" cargo test --offline --locked --test xmr_review_style \
         >"${log}" 2>&1; then
         cat "${log}"

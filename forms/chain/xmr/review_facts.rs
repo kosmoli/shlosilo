@@ -51,6 +51,9 @@ use crate::types::caps;
 /// rendering; no destination is hidden behind a summary count or fold row.
 pub const XMR_REVIEW_DESTS_MAX: usize = crate::limits::XMR_REVIEW_DESTS_MAX;
 
+/// Transactions the review facts can retain, aligned with the signing workspace.
+pub const XMR_REVIEW_TXES_MAX: usize = caps::SIGN_WS_TXES;
+
 // STANDARD-address row-cost bound: a 95 B address keeps `TO: <address>` on one semantic line,
 // so each destination costs two rows. Unified's PID-plus-change worst case is six rows with no
 // listed destination (no `TO:` row), or seven plus two rows per listed destination. Legacy's six
@@ -90,6 +93,23 @@ pub struct XmrPaymentIdFact {
     pub bytes: [u8; 8],
 }
 
+/// One transaction's contribution to the review, in unsigned-txset ordinal order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct XmrTxReviewFacts {
+    /// Inputs (sources) in this transaction.
+    pub in_count: u16,
+    /// Recipient groups in this transaction, after removing change.
+    pub out_count: u16,
+    /// Money paid to this transaction's recipients, with change excluded.
+    pub send_total: u64,
+    /// Money coming back to this wallet in this transaction.
+    pub change: u64,
+    /// This transaction's validated fee.
+    pub fee: u64,
+    /// Cumulative destination index of this transaction's first recipient.
+    pub first_dest: u16,
+}
+
 /// Everything the XMR page may show, derived from the parsed unsigned-txset model.
 ///
 /// Amounts are **piconero** (the wire unit) — the renderer converts once, so no rounding
@@ -99,6 +119,8 @@ pub struct XmrPaymentIdFact {
 pub struct XmrReviewFacts {
     /// Transactions in the container (summed: a txset may carry more than one).
     pub tx_count: u16,
+    /// Per-transaction facts in ordinal order.
+    pub txs: [XmrTxReviewFacts; XMR_REVIEW_TXES_MAX],
     /// Inputs (sources) across every transaction.
     pub in_count: u16,
     /// `Σ sources[i].amount`.
@@ -123,6 +145,7 @@ impl Default for XmrReviewFacts {
     fn default() -> Self {
         XmrReviewFacts {
             tx_count: 0,
+            txs: [XmrTxReviewFacts::default(); XMR_REVIEW_TXES_MAX],
             in_count: 0,
             in_total: 0,
             out_count: 0,
@@ -410,6 +433,7 @@ pub fn facts_from_unsigned(
     let mut review_payment_id: Option<XmrPaymentIdFact> = None;
     let mut first_tx = true;
     for tx in unsigned.txes.iter().flatten() {
+        ensure_tx_review_capacity(facts.tx_count)?;
         let amounts = validate_and_sum_tx(tx)?;
         facts.tx_count = facts.tx_count.checked_add(1).ok_or_else(invalid)?;
         let source_count =
@@ -431,6 +455,7 @@ pub fn facts_from_unsigned(
         review_payment_id = current_payment_id;
         first_tx = false;
         let group_count = u16::try_from(groups.len()).map_err(|_| invalid())?;
+        let first_dest = facts.dests_listed;
         let next_out_count = facts
             .out_count
             .checked_add(group_count)
@@ -439,6 +464,14 @@ pub fn facts_from_unsigned(
             return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
         }
         facts.out_count = next_out_count;
+        facts.txs[usize::from(facts.tx_count) - 1] = XmrTxReviewFacts {
+            in_count: source_count,
+            out_count: group_count,
+            send_total: amounts.send_total,
+            change: amounts.change,
+            fee: amounts.fee,
+            first_dest,
+        };
         for (dest, amount) in groups {
             if usize::from(facts.dests_listed) < XMR_REVIEW_DESTS_MAX {
                 let text_len =
@@ -473,6 +506,14 @@ pub fn facts_from_unsigned(
 
 fn invalid() -> ShlosiloError {
     ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)
+}
+
+/// Refuse a ninth transaction before the collector indexes its fixed per-tx array.
+fn ensure_tx_review_capacity(tx_count: u16) -> Result<()> {
+    if tx_count >= XMR_REVIEW_TXES_MAX as u16 {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
+    }
+    Ok(())
 }
 
 fn payment_id_fact(payment_id: TxPaymentId) -> XmrPaymentIdFact {
@@ -540,6 +581,14 @@ fn copy_address_bytes(text: &[u8], addr: &mut [u8], used: usize) -> Result<u16> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tx_capacity_guard_refuses_ninth_transaction() {
+        assert!(ensure_tx_review_capacity((XMR_REVIEW_TXES_MAX - 1) as u16).is_ok());
+        let error = ensure_tx_review_capacity(XMR_REVIEW_TXES_MAX as u16)
+            .expect_err("the ninth transaction must exceed the fixed facts array");
+        assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall);
+    }
 
     fn integrated_dest() -> TxDestinationEntry {
         TxDestinationEntry {

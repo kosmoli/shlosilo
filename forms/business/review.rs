@@ -68,7 +68,9 @@ use crate::chain::btc::psbt::{self, KvRec, Psbt};
 #[cfg(feature = "chain-eth")]
 use crate::chain::eth::eip712_pool::{self, Eip712Node, Eip712Pool, KIND_ARRAY, KIND_STRUCT};
 #[cfg(feature = "chain-xmr")]
-use crate::chain::xmr::review_facts::{XmrReviewFacts, XMR_REVIEW_DESTS_MAX};
+use crate::chain::xmr::review_facts::{
+    XmrReviewFacts, XmrTxReviewFacts, XMR_REVIEW_DESTS_MAX, XMR_REVIEW_TXES_MAX,
+};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::network::Network;
 use crate::rng::identity::ReviewDigest;
@@ -3192,7 +3194,9 @@ pub fn build_xmr_request_with_style(
 /// Amounts always carry the `xmr` unit (a bare number was the topic of the 2026-11-05 review
 /// page review round), and addresses are shown in full, wrapped rather than abbreviated: the
 /// operator's job is to compare the whole string with what their wallet displayed. Requests
-/// above [`XMR_REVIEW_DESTS_MAX`] recipient groups are refused before rendering.
+/// above [`XMR_REVIEW_DESTS_MAX`] recipient groups are refused before rendering. A
+/// multi-transaction request keeps the aggregate counts and optional payment id, then repeats
+/// the per-transaction amounts and destinations in ordinal order.
 ///
 /// [`build_xmr_with_style`] additionally provides the Unified summary/detail presentation;
 /// this wrapper remains the byte-for-byte Legacy entry.
@@ -3204,16 +3208,21 @@ pub fn build_xmr(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView>
 /// Render XMR facts with an explicit presentation style.
 ///
 /// Both styles share the same destination walk, exact amount formatter and refusal for
-/// inconsistent or over-capacity facts. Legacy keeps the table documented on [`build_xmr`];
-/// Unified emits `MONERO`, counts, send total, optional fee, the first destination, then change,
-/// optional payment id and every listed destination. A line-budget overflow is a capacity
-/// refusal (`BufferTooSmall`), including when integrated addresses wrap onto extra rows.
+/// inconsistent or over-capacity facts. Single-transaction Legacy keeps the table documented
+/// on [`build_xmr`]; single-transaction Unified emits `MONERO`, counts, send total, optional
+/// fee, the first destination, then change, optional payment id and every listed destination.
+/// Multi-transaction views keep aggregate counts/payment id and render each transaction's
+/// section in ordinal order. A line-budget overflow is a capacity refusal (`BufferTooSmall`),
+/// including when integrated addresses wrap onto extra rows.
 #[cfg(feature = "chain-xmr")]
 pub fn build_xmr_with_style(
     facts: &XmrReviewFacts,
     addr_text: &[u8],
     style: ReviewStyle,
 ) -> Result<ReviewView> {
+    if facts.tx_count > XMR_REVIEW_TXES_MAX as u16 {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall));
+    }
     if usize::from(facts.dests_listed) > XMR_REVIEW_DESTS_MAX {
         return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
     }
@@ -3222,6 +3231,9 @@ pub fn build_xmr_with_style(
     }
     if facts.out_count != facts.dests_listed {
         return Err(ShlosiloError::new(ShlosiloErrorKind::InvariantViolation));
+    }
+    if facts.tx_count > 1 {
+        validate_xmr_multi_tx(facts)?;
     }
     let rendered = match style {
         ReviewStyle::Legacy => render_xmr_legacy(facts, addr_text),
@@ -3238,6 +3250,57 @@ pub fn build_xmr_with_style(
     })
 }
 
+/// Validate the redundant per-transaction representation before it reaches the screen.
+#[cfg(feature = "chain-xmr")]
+fn validate_xmr_multi_tx(facts: &XmrReviewFacts) -> Result<()> {
+    let invalid = || ShlosiloError::new(ShlosiloErrorKind::InvariantViolation);
+    if !(2..=XMR_REVIEW_TXES_MAX as u16).contains(&facts.tx_count) {
+        return Err(invalid());
+    }
+    let mut first_dest = 0u16;
+    let mut in_count = 0u16;
+    let mut out_count = 0u16;
+    let mut send_total = 0u64;
+    let mut change = 0u64;
+    let mut fee_sum = 0u64;
+    for tx in &facts.txs[..usize::from(facts.tx_count)] {
+        if tx.first_dest != first_dest {
+            return Err(invalid());
+        }
+        let next_dest = first_dest.checked_add(tx.out_count).ok_or_else(invalid)?;
+        if next_dest > facts.dests_listed {
+            return Err(invalid());
+        }
+        first_dest = next_dest;
+        in_count = in_count.checked_add(tx.in_count).ok_or_else(invalid)?;
+        out_count = out_count.checked_add(tx.out_count).ok_or_else(invalid)?;
+        send_total = send_total.checked_add(tx.send_total).ok_or_else(invalid)?;
+        change = change.checked_add(tx.change).ok_or_else(invalid)?;
+        fee_sum = fee_sum.checked_add(tx.fee).ok_or_else(invalid)?;
+    }
+    if first_dest != facts.dests_listed
+        || in_count != facts.in_count
+        || out_count != facts.out_count
+        || send_total != facts.send_total
+        || change != facts.change
+    {
+        return Err(invalid());
+    }
+    let fee = facts.fee.ok_or_else(invalid)?;
+    if fee_sum != fee {
+        return Err(invalid());
+    }
+    let total = facts
+        .send_total
+        .checked_add(facts.change)
+        .and_then(|total| total.checked_add(fee))
+        .ok_or_else(invalid)?;
+    if total != facts.in_total {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 #[cfg(feature = "chain-xmr")]
 fn render_xmr_legacy(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
     let mut view = ReviewView::new();
@@ -3249,6 +3312,25 @@ fn render_xmr_legacy(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewV
         "in {} / out {}",
         facts.in_count, facts.out_count
     ))?;
+    if facts.tx_count > 1 {
+        push_xmr_payment_id(&mut view, facts)?;
+        for (index, tx) in facts.txs[..usize::from(facts.tx_count)].iter().enumerate() {
+            push_xmr_tx_header(&mut view, tx, index + 1, facts.tx_count)?;
+            push_xmr_amount(&mut view, "SEND", tx.send_total, "")?;
+            if tx.change != 0 {
+                push_xmr_amount(&mut view, "CHANGE", tx.change, "")?;
+            }
+            push_xmr_amount(&mut view, "FEE", tx.fee, "")?;
+            push_xmr_destination_range(
+                &mut view,
+                facts,
+                addr_text,
+                usize::from(tx.first_dest),
+                usize::from(tx.out_count),
+            )?;
+        }
+        return Ok(view);
+    }
     push_xmr_amount(&mut view, "SEND", facts.send_total, "")?;
     if facts.change != 0 {
         push_xmr_amount(&mut view, "CHANGE", facts.change, "")?;
@@ -3279,6 +3361,17 @@ fn push_xmr_payment_id(view: &mut ReviewView, facts: &XmrReviewFacts) -> Result<
     view.push_str(text.as_str())
 }
 
+#[cfg(feature = "chain-xmr")]
+fn push_xmr_tx_header(
+    view: &mut ReviewView,
+    tx: &XmrTxReviewFacts,
+    ordinal: usize,
+    tx_count: u16,
+) -> Result<()> {
+    view.push_fmt(format_args!("tx {}/{}", ordinal, tx_count))?;
+    view.push_fmt(format_args!("in {} / out {}", tx.in_count, tx.out_count))
+}
+
 /// Destinations in wire order, shared by Legacy and Unified details. The address texts sit
 /// back to back in `addr_text` in the same order (each destination owns `text_len` bytes).
 #[cfg(feature = "chain-xmr")]
@@ -3287,8 +3380,28 @@ fn push_xmr_destination_details(
     facts: &XmrReviewFacts,
     addr_text: &[u8],
 ) -> Result<()> {
-    let mut at = 0usize;
-    for dest in facts.dests[..usize::from(facts.dests_listed)].iter() {
+    push_xmr_destination_range(view, facts, addr_text, 0, usize::from(facts.dests_listed))
+}
+
+#[cfg(feature = "chain-xmr")]
+fn push_xmr_destination_range(
+    view: &mut ReviewView,
+    facts: &XmrReviewFacts,
+    addr_text: &[u8],
+    start: usize,
+    count: usize,
+) -> Result<()> {
+    let end = start
+        .checked_add(count)
+        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::InvariantViolation))?;
+    let dests = facts
+        .dests
+        .get(start..end)
+        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::InvariantViolation))?;
+    let mut at = facts.dests[..start].iter().fold(0usize, |used, dest| {
+        used.saturating_add(usize::from(dest.text_len))
+    });
+    for dest in dests {
         let end = at.saturating_add(usize::from(dest.text_len));
         let text = addr_text.get(at..end).unwrap_or(&[]);
         at = end;
@@ -3339,11 +3452,73 @@ fn render_xmr_summary(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<Review
     Ok(summary)
 }
 
+#[cfg(feature = "chain-xmr")]
+fn push_xmr_destination_summary(
+    view: &mut ReviewView,
+    facts: &XmrReviewFacts,
+    addr_text: &[u8],
+    index: usize,
+) -> Result<()> {
+    let dest = facts
+        .dests
+        .get(index)
+        .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::InvariantViolation))?;
+    let start = facts.dests[..index].iter().fold(0usize, |used, dest| {
+        used.saturating_add(usize::from(dest.text_len))
+    });
+    let end = start.saturating_add(usize::from(dest.text_len));
+    let text = addr_text.get(start..end).unwrap_or(&[]);
+    let address = core::str::from_utf8(text)
+        .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+    if address.is_empty() {
+        view.push_str("TO: ADDRESS UNAVAILABLE")?;
+    } else {
+        view.push_prefixed_wrapped("TO: ", address)?;
+    }
+    Ok(())
+}
+
 /// Unified XMR: a summary followed by the same complete destination facts Legacy
 /// renders. The first destination intentionally appears in both the summary and details;
-/// every additional listed destination is itemized in details.
+/// every additional listed destination is itemized in details. Multi-transaction requests
+/// use the same summary-first order inside each transaction section.
 #[cfg(feature = "chain-xmr")]
 fn render_xmr_unified(facts: &XmrReviewFacts, addr_text: &[u8]) -> Result<ReviewView> {
+    if facts.tx_count > 1 {
+        let mut view = ReviewView::new();
+        view.push_str("MONERO")?;
+        view.push_fmt(format_args!(
+            "in {} / out {}",
+            facts.in_count, facts.out_count
+        ))?;
+        push_xmr_payment_id(&mut view, facts)?;
+        for (index, tx) in facts.txs[..usize::from(facts.tx_count)].iter().enumerate() {
+            push_xmr_tx_header(&mut view, tx, index + 1, facts.tx_count)?;
+            push_xmr_amount(&mut view, "SEND", tx.send_total, "")?;
+            push_xmr_amount(&mut view, "FEE", tx.fee, "")?;
+            if tx.out_count > 0 {
+                push_xmr_destination_summary(
+                    &mut view,
+                    facts,
+                    addr_text,
+                    usize::from(tx.first_dest),
+                )?;
+            }
+            if tx.change != 0 {
+                push_xmr_amount(&mut view, "CHANGE", tx.change, "")?;
+            }
+            push_xmr_destination_range(
+                &mut view,
+                facts,
+                addr_text,
+                usize::from(tx.first_dest),
+                usize::from(tx.out_count),
+            )?;
+        }
+        view.input_count = u8::try_from(facts.in_count).unwrap_or(u8::MAX);
+        view.output_count = u8::try_from(facts.out_count).unwrap_or(u8::MAX);
+        return Ok(view);
+    }
     let summary = render_xmr_summary(facts, addr_text)?;
 
     let mut view = ReviewView::new();
@@ -4947,6 +5122,7 @@ mod case_policy_pins {
         const ADDRESS: &str = "59XTb28LSyCW8V1vMQZcfLFNuVUTTm8rp23NRiULyUbdQ8eWa4kNygGdCMjuTF8yHW7kySrSq7qbQLfkaPAycvEBDdVAWtX";
         let facts = XmrReviewFacts {
             tx_count: 1,
+            txs: [XmrTxReviewFacts::default(); XMR_REVIEW_TXES_MAX],
             in_count: 1,
             in_total: 1_000_000,
             out_count: 1,

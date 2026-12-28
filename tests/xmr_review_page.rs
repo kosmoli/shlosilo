@@ -28,7 +28,9 @@ use common::xmr_lab::{
 use shlosilo::address::xmr::XmrAddressKind;
 use shlosilo::business::review;
 use shlosilo::business::sign::{SignInput, SignWsLayout};
-use shlosilo::chain::xmr::review_facts::{self, XmrDestFact, XmrPaymentIdFact, XmrReviewFacts};
+use shlosilo::chain::xmr::review_facts::{
+    self, XmrDestFact, XmrPaymentIdFact, XmrReviewFacts, XmrTxReviewFacts,
+};
 use shlosilo::chain::xmr::signed_txset::{
     decrypt_signed_txset, deserialize_signed_plain, encrypt_unsigned_txset, PendingTx,
     SignedTxSetPools, TxKeyImageEntry,
@@ -57,6 +59,606 @@ fn lines(view: &review::ReviewView) -> Vec<String> {
         .iter()
         .map(|line| line.as_str().to_string())
         .collect()
+}
+
+const MULTI_TX_UNSIGNED: &[u8] = include_bytes!("fixtures/xmr_multi_tx_unsigned.bin");
+const MULTI_TX_SEED_HEX: &str = include_str!("fixtures/xmr_multi_tx_test2_seed.hex");
+const MULTI_TX_ADDRESS: &str =
+    "42mEVMNnQKqSeoBePfdrnaj6aPY55H6YSPJ4ZDuFraQzN31X7a2ysoLWY2h3y3rSdCWmes3YccRXzXBtcoTwrryyJcmEscr";
+
+fn multi_tx_seed() -> [u8; 64] {
+    let seed_hex = MULTI_TX_SEED_HEX.trim();
+    assert_eq!(seed_hex.len(), 128, "published TEST2 seed fixture length");
+    let mut seed = [0u8; 64];
+    for (index, byte) in seed.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&seed_hex[index * 2..index * 2 + 2], 16)
+            .expect("published TEST2 seed hex");
+    }
+    seed
+}
+
+fn multi_tx_view_sk() -> [u8; 32] {
+    let key_pair = shlosilo::derivation::monero_reduce_scalar::derive(
+        &multi_tx_seed(),
+        &shlosilo::derivation::monero_reduce_scalar::MoneroPath::mainnet(0),
+    )
+    .expect("derive the published TEST2 view key");
+    shlosilo::curve_primitive::ed25519::scalar_to_bytes(key_pair.view_priv())
+}
+
+fn multi_tx_result(
+    style: review::ReviewStyle,
+    payload: &[u8],
+) -> Result<review::ReviewView, shlosilo::error::ShlosiloError> {
+    let mut ws = review_span();
+    review::build_xmr_request_with_style(
+        &multi_tx_view_sk(),
+        payload,
+        Network::MoneroMainnet,
+        &mut ws,
+        style,
+    )
+}
+
+fn multi_tx_page(style: review::ReviewStyle) -> review::ReviewView {
+    multi_tx_result(style, MULTI_TX_UNSIGNED).expect("the real two-transaction fixture reviews")
+}
+
+fn multi_tx_direct_facts(
+    payload: &[u8],
+) -> Result<(XmrReviewFacts, usize), shlosilo::error::ShlosiloError> {
+    let mut ws = review_span();
+    let review_facts::XmrReviewWs {
+        scratch,
+        pools,
+        addr,
+    } = review_facts::carve(&mut ws, payload.len()).expect("carve multi-tx facts workspace");
+    review_facts::facts_from_unsigned(
+        &multi_tx_view_sk(),
+        payload,
+        Network::MoneroMainnet,
+        scratch,
+        pools,
+        addr,
+    )
+}
+
+fn assert_exact_lines(actual: &[String], expected: &[&str]) {
+    assert_eq!(actual.len(), expected.len(), "exact review line count");
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(actual, expected, "review line {}", index + 1);
+    }
+}
+
+fn assert_no_multi_tx_aggregate_only_rows(shown: &[String]) {
+    for stale in [
+        "SEND 0.0006 XMR",
+        "CHANGE 0.00648442 XMR",
+        "FEE 0.0002089 XMR",
+    ] {
+        assert!(
+            !shown.iter().any(|line| line == stale),
+            "multi-tx review must not retain the aggregate-only row {stale}: {shown:#?}"
+        );
+    }
+}
+
+/// The real wallet2 fixture must attribute every amount and destination to its transaction.
+#[test]
+fn multi_tx_fixture_legacy_has_exact_transaction_sections() {
+    println!(
+        "XmrReviewFacts size={} ws_bytes(payload={})={}",
+        core::mem::size_of::<XmrReviewFacts>(),
+        MULTI_TX_UNSIGNED.len(),
+        review_facts::ws_bytes(MULTI_TX_UNSIGNED.len())
+    );
+    let view = multi_tx_page(review::ReviewStyle::Legacy);
+    let shown = lines(&view);
+    let to = format!("TO: {MULTI_TX_ADDRESS}");
+    assert_exact_lines(
+        &shown,
+        &[
+            "XMR SEND",
+            "IN 3 / OUT 2",
+            "TX 1/2",
+            "IN 1 / OUT 1",
+            "SEND 0.0001 XMR",
+            "CHANGE 0.00086926 XMR",
+            "FEE 0.00003074 XMR",
+            &to,
+            "AMOUNT 0.0001 XMR",
+            "TX 2/2",
+            "IN 2 / OUT 1",
+            "SEND 0.0005 XMR",
+            "CHANGE 0.00561516 XMR",
+            "FEE 0.00017816 XMR",
+            &to,
+            "AMOUNT 0.0005 XMR",
+        ],
+    );
+    assert_eq!(view.input_count, 3);
+    assert_eq!(view.output_count, 2);
+    assert_no_multi_tx_aggregate_only_rows(&shown);
+}
+
+/// Unified keeps the same transaction facts while using its summary-first per-tx order.
+#[test]
+fn multi_tx_fixture_unified_has_exact_transaction_sections() {
+    let view = multi_tx_page(review::ReviewStyle::Unified);
+    let shown = lines(&view);
+    let to = format!("TO: {MULTI_TX_ADDRESS}");
+    assert_exact_lines(
+        &shown,
+        &[
+            "MONERO",
+            "IN 3 / OUT 2",
+            "TX 1/2",
+            "IN 1 / OUT 1",
+            "SEND 0.0001 XMR",
+            "FEE 0.00003074 XMR",
+            &to,
+            "CHANGE 0.00086926 XMR",
+            &to,
+            "AMOUNT 0.0001 XMR",
+            "TX 2/2",
+            "IN 2 / OUT 1",
+            "SEND 0.0005 XMR",
+            "FEE 0.00017816 XMR",
+            &to,
+            "CHANGE 0.00561516 XMR",
+            &to,
+            "AMOUNT 0.0005 XMR",
+        ],
+    );
+    assert_eq!(view.input_count, 3);
+    assert_eq!(view.output_count, 2);
+    assert_no_multi_tx_aggregate_only_rows(&shown);
+}
+
+#[test]
+fn multi_tx_fixture_collector_records_each_transaction_and_aggregate_sums() {
+    if review_facts::XMR_REVIEW_DESTS_MAX == 0 {
+        let error = multi_tx_direct_facts(MULTI_TX_UNSIGNED)
+            .expect_err("a zero-capacity profile must refuse the real multi-tx recipients");
+        assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall);
+        return;
+    }
+    let (facts, addr_used) =
+        multi_tx_direct_facts(MULTI_TX_UNSIGNED).expect("collect the real multi-tx facts");
+    assert_eq!(facts.tx_count, 2);
+    assert_eq!(
+        facts.txs[0],
+        XmrTxReviewFacts {
+            in_count: 1,
+            out_count: 1,
+            send_total: 100_000_000,
+            change: 869_260_000,
+            fee: 30_740_000,
+            first_dest: 0,
+        }
+    );
+    assert_eq!(
+        facts.txs[1],
+        XmrTxReviewFacts {
+            in_count: 2,
+            out_count: 1,
+            send_total: 500_000_000,
+            change: 5_615_160_000,
+            fee: 178_160_000,
+            first_dest: 1,
+        }
+    );
+    assert_eq!(facts.in_count, 3);
+    assert_eq!(facts.in_total, 7_293_320_000);
+    assert_eq!(facts.out_count, 2);
+    assert_eq!(facts.dests_listed, 2);
+    assert_eq!(facts.send_total, 600_000_000);
+    assert_eq!(facts.change, 6_484_420_000);
+    assert_eq!(facts.fee, Some(208_900_000));
+    assert_eq!(facts.dests[0].amount, 100_000_000);
+    assert_eq!(facts.dests[1].amount, 500_000_000);
+    assert_eq!(
+        addr_used,
+        facts.dests[..2]
+            .iter()
+            .map(|dest| usize::from(dest.text_len))
+            .sum::<usize>()
+    );
+}
+
+fn multi_tx_with_distinct_destination() -> (zeroize::Zeroizing<Vec<u8>>, TxDestinationEntry) {
+    let view_sk = multi_tx_view_sk();
+    let plain = decrypt_unsigned_txset(MULTI_TX_UNSIGNED, &view_sk)
+        .expect("decrypt the real same-address multi-tx fixture");
+    let replacement_spend = point(51);
+    let replacement_view = point(52);
+    let replacement_address = shlosilo::address::xmr::encode_compressed(
+        &replacement_spend,
+        &replacement_view,
+        Network::MoneroMainnet,
+        XmrAddressKind::Standard,
+        None,
+    )
+    .expect("encode a valid distinct mainnet standard address");
+    let replacement = TxDestinationEntry {
+        original: heapless::Vec::from_slice(replacement_address.as_ref().as_bytes())
+            .expect("fixed-cap distinct address text"),
+        amount: 500_000_000,
+        spend_public_key: replacement_spend,
+        view_public_key: replacement_view,
+        is_subaddress: false,
+        is_integrated: false,
+    };
+    let mutated_plain = {
+        let mut ws = review_span();
+        let review_facts::XmrReviewWs { pools, .. } =
+            review_facts::carve(&mut ws, plain.len()).expect("carve distinct-destination pools");
+        let mut unsigned =
+            deserialize_unsigned_tx(&plain, pools).expect("parse the real multi-tx fixture");
+        let first_recipient = unsigned.txes[0]
+            .as_ref()
+            .expect("first real transaction")
+            .splitted_dsts
+            .iter()
+            .find(|dest| dest.amount == 100_000_000)
+            .expect("first transaction recipient");
+        assert_eq!(
+            first_recipient.original.as_slice(),
+            MULTI_TX_ADDRESS.as_bytes(),
+            "the source fixture's first recipient is the published address"
+        );
+
+        let second = unsigned.txes[1].as_mut().expect("second real transaction");
+        let before = validate_and_sum_tx(second).expect("source second-transaction economics");
+        let before_amounts = (
+            before.input_total,
+            before.send_total,
+            before.change,
+            before.fee,
+        );
+        let change = second.change_dts.clone();
+        let recipient = second
+            .splitted_dsts
+            .iter_mut()
+            .find(|dest| dest.amount == 500_000_000)
+            .expect("second transaction recipient");
+        assert_eq!(
+            recipient.original.as_slice(),
+            MULTI_TX_ADDRESS.as_bytes(),
+            "the source fixture's second recipient starts at the same address"
+        );
+        assert_ne!(
+            recipient.amount, change.amount,
+            "the selected 500000000-piconero output must not be the change output"
+        );
+        *recipient = replacement.clone();
+        let after = validate_and_sum_tx(second).expect("mutated second-transaction economics");
+        assert_eq!(
+            (after.input_total, after.send_total, after.change, after.fee),
+            before_amounts,
+            "changing only the recipient identity must preserve the economic shape"
+        );
+        assert_eq!(second.change_dts.amount, change.amount);
+        assert_eq!(second.change_dts.spend_public_key, change.spend_public_key);
+        assert_eq!(second.change_dts.view_public_key, change.view_public_key);
+        assert_eq!(
+            second.change_dts.original.as_slice(),
+            change.original.as_slice()
+        );
+        assert_eq!(second.change_dts.is_subaddress, change.is_subaddress);
+        assert_eq!(second.change_dts.is_integrated, change.is_integrated);
+        serialize_unsigned_tx(&unsigned)
+    };
+    (
+        encrypt_unsigned_txset(mutated_plain, &view_sk, &mut rand_core::OsRng)
+            .expect("re-encrypt the distinct-destination multi-tx fixture"),
+        replacement,
+    )
+}
+
+fn assert_distinct_second_destination_observed(payload: &[u8], expected: &TxDestinationEntry) {
+    let view_sk = multi_tx_view_sk();
+    let plain =
+        decrypt_unsigned_txset(payload, &view_sk).expect("decrypt the mutated multi-tx fixture");
+    let mut ws = review_span();
+    let review_facts::XmrReviewWs { pools, .. } =
+        review_facts::carve(&mut ws, plain.len()).expect("carve parser-observation pools");
+    let unsigned =
+        deserialize_unsigned_tx(&plain, pools).expect("production parser observes mutation");
+    let first_recipient = unsigned.txes[0]
+        .as_ref()
+        .expect("first parsed transaction")
+        .splitted_dsts
+        .iter()
+        .find(|dest| dest.amount == 100_000_000)
+        .expect("first parsed recipient");
+    assert_eq!(
+        first_recipient.original.as_slice(),
+        MULTI_TX_ADDRESS.as_bytes(),
+        "the first transaction must keep the original address"
+    );
+    let second = unsigned.txes[1]
+        .as_ref()
+        .expect("second parsed transaction");
+    let second_recipient = second
+        .splitted_dsts
+        .iter()
+        .find(|dest| dest.amount == 500_000_000)
+        .expect("second parsed recipient");
+    assert_eq!(
+        second_recipient.original.as_slice(),
+        expected.original.as_slice(),
+        "the production parser must observe the replacement address text"
+    );
+    assert_eq!(
+        second_recipient.spend_public_key, expected.spend_public_key,
+        "the production parser must observe the replacement spend key"
+    );
+    assert_eq!(
+        second_recipient.view_public_key, expected.view_public_key,
+        "the production parser must observe the replacement view key"
+    );
+    assert_eq!(second_recipient.amount, expected.amount);
+    assert_eq!(second_recipient.is_subaddress, expected.is_subaddress);
+    assert_eq!(second_recipient.is_integrated, expected.is_integrated);
+    assert_eq!(second.change_dts.amount, 5_615_160_000);
+    let amounts = validate_and_sum_tx(second).expect("parsed second-transaction economics");
+    assert_eq!(amounts.send_total, 500_000_000);
+    assert_eq!(amounts.change, 5_615_160_000);
+    assert_eq!(amounts.fee, 178_160_000);
+}
+
+fn multi_tx_sections(shown: &[String]) -> (&[String], &[String]) {
+    let first = shown
+        .iter()
+        .position(|line| line == "TX 1/2")
+        .expect("first transaction section");
+    let second = shown
+        .iter()
+        .position(|line| line == "TX 2/2")
+        .expect("second transaction section");
+    assert!(first < second, "transaction sections keep ordinal order");
+    (&shown[first..second], &shown[second..])
+}
+
+fn assert_distinct_destination_sections(payload: &[u8], replacement: &TxDestinationEntry) {
+    let new_address = core::str::from_utf8(&replacement.original)
+        .expect("the replacement address is printable UTF-8");
+    let old_to = format!("TO: {MULTI_TX_ADDRESS}");
+    let new_to = format!("TO: {new_address}");
+    assert_ne!(
+        old_to, new_to,
+        "the real-container destinations must differ"
+    );
+    for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+        let view = multi_tx_result(style, payload).expect("distinct-destination fixture reviews");
+        let shown = lines(&view);
+        let (first_section, second_section) = multi_tx_sections(&shown);
+        let per_section = match style {
+            review::ReviewStyle::Legacy => 1,
+            review::ReviewStyle::Unified => 2,
+        };
+        assert_eq!(
+            first_section
+                .iter()
+                .filter(|line| line.as_str() == old_to)
+                .count(),
+            per_section,
+            "{style:?}: TX 1/2 must contain only the original destination"
+        );
+        assert_eq!(
+            first_section
+                .iter()
+                .filter(|line| line.as_str() == new_to)
+                .count(),
+            0,
+            "{style:?}: TX 1/2 must not contain the replacement destination"
+        );
+        assert_eq!(
+            second_section
+                .iter()
+                .filter(|line| line.as_str() == new_to)
+                .count(),
+            per_section,
+            "{style:?}: TX 2/2 must contain only the replacement destination"
+        );
+        assert_eq!(
+            second_section
+                .iter()
+                .filter(|line| line.as_str() == old_to)
+                .count(),
+            0,
+            "{style:?}: TX 2/2 must not contain the original destination"
+        );
+        assert_eq!(
+            shown.iter().filter(|line| line.as_str() == old_to).count(),
+            per_section,
+            "{style:?}: original destination total"
+        );
+        assert_eq!(
+            shown.iter().filter(|line| line.as_str() == new_to).count(),
+            per_section,
+            "{style:?}: replacement destination total"
+        );
+    }
+}
+
+#[test]
+fn multi_tx_fixture_distinct_destinations_are_attributed_to_their_transaction() {
+    if review_facts::XMR_REVIEW_DESTS_MAX < 2 {
+        return;
+    }
+    let (mutated, replacement) = multi_tx_with_distinct_destination();
+    assert_distinct_second_destination_observed(&mutated, &replacement);
+    let new_address = core::str::from_utf8(&replacement.original)
+        .expect("the replacement address is printable UTF-8");
+
+    let mut ws = review_span();
+    let review_facts::XmrReviewWs {
+        scratch,
+        pools,
+        addr,
+    } = review_facts::carve(&mut ws, mutated.len()).expect("carve distinct-destination facts");
+    let (facts, addr_used) = review_facts::facts_from_unsigned(
+        &multi_tx_view_sk(),
+        &mutated,
+        Network::MoneroMainnet,
+        scratch,
+        pools,
+        addr,
+    )
+    .expect("collect distinct-destination facts");
+    assert_eq!(facts.dests_listed, 2);
+    let first_len = usize::from(facts.dests[0].text_len);
+    let second_len = usize::from(facts.dests[1].text_len);
+    assert_eq!(addr_used, first_len + second_len);
+    let first_text = core::str::from_utf8(&addr[..first_len]).expect("first destination text");
+    let second_text =
+        core::str::from_utf8(&addr[first_len..addr_used]).expect("second destination text");
+    assert_eq!(first_text, MULTI_TX_ADDRESS);
+    assert_eq!(second_text, new_address);
+    assert_ne!(
+        first_text, second_text,
+        "collector address texts must differ"
+    );
+    assert_distinct_destination_sections(&mutated, &replacement);
+}
+
+#[test]
+fn multi_tx_real_fixture_profile_matrix() {
+    let transport_cap = shlosilo::ur::ur_multipart::MULTIPART_PAYLOAD_MAX_LEN;
+    if MULTI_TX_UNSIGNED.len() > transport_cap {
+        let facts = synthetic_multi_tx_facts();
+        for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+            let error = review::build_xmr_with_style(&facts, b"AB", style)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("{style:?}: tiny profile rendered synthetic multi-tx facts")
+                });
+            assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::BufferTooSmall,
+                "{style:?}: tiny profile must refuse the complete synthetic multi-tx view"
+            );
+        }
+        println!(
+            "multi_tx_real_fixture_profile_matrix profile={} branch=tiny-synthetic-refusal payload={} transport_cap={}",
+            shlosilo::limits::PROFILE,
+            MULTI_TX_UNSIGNED.len(),
+            transport_cap
+        );
+        return;
+    }
+
+    for (style, expected_lines) in [
+        (review::ReviewStyle::Legacy, 16),
+        (review::ReviewStyle::Unified, 18),
+    ] {
+        let view = multi_tx_page(style);
+        let shown = lines(&view);
+        assert_eq!(view.lines().len(), expected_lines, "{style:?}");
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|line| line.as_str() == "TX 1/2")
+                .count(),
+            1,
+            "{style:?}: first real transaction section"
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|line| line.as_str() == "TX 2/2")
+                .count(),
+            1,
+            "{style:?}: second real transaction section"
+        );
+        for fee in ["FEE 0.00003074 XMR", "FEE 0.00017816 XMR"] {
+            assert_eq!(
+                shown.iter().filter(|line| line.as_str() == fee).count(),
+                1,
+                "{style:?}: missing or duplicate per-tx fee {fee}"
+            );
+        }
+        assert!(!shown
+            .iter()
+            .any(|line| line.as_str() == "FEE 0.0002089 XMR"));
+    }
+
+    let (mutated, replacement) = multi_tx_with_distinct_destination();
+    assert_distinct_second_destination_observed(&mutated, &replacement);
+    assert_distinct_destination_sections(&mutated, &replacement);
+    println!(
+        "multi_tx_real_fixture_profile_matrix profile={} branch=real-fixture payload={} transport_cap={}",
+        shlosilo::limits::PROFILE,
+        MULTI_TX_UNSIGNED.len(),
+        transport_cap
+    );
+}
+
+fn multi_tx_with_unlock_time(ordinal: usize, unlock_time: u64) -> zeroize::Zeroizing<Vec<u8>> {
+    let view_sk = multi_tx_view_sk();
+    let plain = decrypt_unsigned_txset(MULTI_TX_UNSIGNED, &view_sk)
+        .expect("decrypt the real multi-tx fixture");
+    let mutated_plain = {
+        let mut ws = review_span();
+        let review_facts::XmrReviewWs { pools, .. } =
+            review_facts::carve(&mut ws, plain.len()).expect("carve multi-tx mutation pools");
+        let mut unsigned =
+            deserialize_unsigned_tx(&plain, pools).expect("parse the real multi-tx fixture");
+        let tx = unsigned.txes[ordinal]
+            .as_mut()
+            .expect("selected real multi-tx transaction");
+        assert_eq!(
+            tx.unlock_time, 0,
+            "the source fixture transaction is unlocked"
+        );
+        tx.unlock_time = unlock_time;
+        assert_eq!(
+            tx.unlock_time, unlock_time,
+            "the mutation must reach the selected transaction before serialization"
+        );
+        serialize_unsigned_tx(&unsigned)
+    };
+    encrypt_unsigned_txset(mutated_plain, &view_sk, &mut rand_core::OsRng)
+        .expect("re-encrypt the mutated real multi-tx fixture")
+}
+
+#[test]
+fn multi_tx_nonzero_unlock_time_is_refused_in_either_transaction() {
+    for ordinal in 0..2 {
+        let unlock_time = 12_345 + ordinal as u64;
+        let mutated = multi_tx_with_unlock_time(ordinal, unlock_time);
+        let view_sk = multi_tx_view_sk();
+        let plain = decrypt_unsigned_txset(&mutated, &view_sk)
+            .expect("decrypt the re-encrypted unlock-time fixture");
+        let mut ws = review_span();
+        let review_facts::XmrReviewWs { pools, .. } =
+            review_facts::carve(&mut ws, plain.len()).expect("carve unlock-time parser readback");
+        let unsigned = deserialize_unsigned_tx(&plain, pools)
+            .expect("production parser reads the re-encrypted unlock-time fixture");
+        assert_eq!(
+            unsigned.txes[ordinal]
+                .as_ref()
+                .expect("selected parsed transaction")
+                .unlock_time,
+            unlock_time,
+            "the production parser must observe the mutated unlock_time after re-encryption"
+        );
+        let direct_error = multi_tx_direct_facts(&mutated)
+            .expect_err("the collector must refuse a non-zero unlock time");
+        assert_eq!(direct_error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+        for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+            let error = multi_tx_result(style, &mutated)
+                .err()
+                .unwrap_or_else(|| panic!("{style:?}: transaction {ordinal} must be refused"));
+            assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::EncodingInvalidFormat,
+                "{style:?}: transaction {ordinal} with unlock_time={unlock_time}"
+            );
+        }
+    }
 }
 
 /// §9 pin 2 — the page's numbers are the wallet's numbers, to the piconero.
@@ -223,6 +825,7 @@ fn a_tampered_container_is_refused() {
 fn change_and_fee_rows_are_absent_when_they_cannot_be_shown() {
     let mut facts = XmrReviewFacts {
         tx_count: 1,
+        txs: [XmrTxReviewFacts::default(); review_facts::XMR_REVIEW_TXES_MAX],
         in_count: 1,
         in_total: 1_000_000,
         out_count: 1,
@@ -278,6 +881,7 @@ fn subaddresses_are_marked_at_capacity_without_a_fold() {
     const MAX: usize = review_facts::XMR_REVIEW_DESTS_MAX;
     let mut facts = XmrReviewFacts {
         tx_count: 1,
+        txs: [XmrTxReviewFacts::default(); review_facts::XMR_REVIEW_TXES_MAX],
         in_count: 1,
         in_total: 3_000_000_000,
         out_count: MAX as u16,
@@ -335,6 +939,7 @@ fn configured_destination_capacity_fits_the_profile_review_budget() {
 
     let facts = XmrReviewFacts {
         tx_count: 1,
+        txs: [XmrTxReviewFacts::default(); review_facts::XMR_REVIEW_TXES_MAX],
         in_count: 1,
         in_total: 3_000_000,
         out_count: MAX as u16,
@@ -457,6 +1062,253 @@ fn mismatched_out_count_and_listed_are_refused() {
                 ShlosiloErrorKind::InvariantViolation,
                 "{style:?}: out_count={out_count}, dests_listed={dests_listed}"
             );
+        }
+    }
+}
+
+fn synthetic_multi_tx_facts() -> XmrReviewFacts {
+    let mut facts = XmrReviewFacts {
+        tx_count: 2,
+        txs: [XmrTxReviewFacts::default(); review_facts::XMR_REVIEW_TXES_MAX],
+        in_count: 3,
+        in_total: 362,
+        out_count: 2,
+        send_total: 300,
+        change: 50,
+        fee: Some(12),
+        payment_id: None,
+        dests: [XmrDestFact::default(); review_facts::XMR_REVIEW_DESTS_MAX],
+        dests_listed: 0,
+    };
+    facts.txs[0] = XmrTxReviewFacts {
+        in_count: 1,
+        out_count: 1,
+        send_total: 100,
+        change: 20,
+        fee: 5,
+        first_dest: 0,
+    };
+    facts.txs[1] = XmrTxReviewFacts {
+        in_count: 2,
+        out_count: 1,
+        send_total: 200,
+        change: 30,
+        fee: 7,
+        first_dest: 1,
+    };
+    if review_facts::XMR_REVIEW_DESTS_MAX >= 2 {
+        facts.dests[0] = XmrDestFact {
+            amount: 100,
+            text_len: 1,
+            is_subaddress: false,
+        };
+        facts.dests[1] = XmrDestFact {
+            amount: 200,
+            text_len: 1,
+            is_subaddress: false,
+        };
+        facts.dests_listed = 2;
+    }
+    facts
+}
+
+#[test]
+fn eight_tx_short_destinations_enforce_the_line_budget() {
+    const TXES: usize = 8;
+    if review_facts::XMR_REVIEW_DESTS_MAX < TXES {
+        return;
+    }
+    let mut facts = XmrReviewFacts {
+        tx_count: TXES as u16,
+        txs: [XmrTxReviewFacts::default(); review_facts::XMR_REVIEW_TXES_MAX],
+        in_count: TXES as u16,
+        in_total: (TXES as u64) * 105,
+        out_count: TXES as u16,
+        send_total: (TXES as u64) * 100,
+        change: 0,
+        fee: Some((TXES as u64) * 5),
+        payment_id: None,
+        dests: [XmrDestFact {
+            amount: 100,
+            text_len: 1,
+            is_subaddress: false,
+        }; review_facts::XMR_REVIEW_DESTS_MAX],
+        dests_listed: TXES as u16,
+    };
+    for (index, tx) in facts.txs.iter_mut().enumerate().take(TXES) {
+        *tx = XmrTxReviewFacts {
+            in_count: 1,
+            out_count: 1,
+            send_total: 100,
+            change: 0,
+            fee: 5,
+            first_dest: index as u16,
+        };
+    }
+
+    for (style, expected_lines) in [
+        (review::ReviewStyle::Legacy, 50),
+        (review::ReviewStyle::Unified, 58),
+    ] {
+        let fits = expected_lines <= shlosilo::limits::REVIEW_LINES_MAX;
+        println!(
+            "eight_tx_short_destinations_enforce_the_line_budget profile={} style={style:?} expected_lines={expected_lines} review_lines_max={} branch={}",
+            shlosilo::limits::PROFILE,
+            shlosilo::limits::REVIEW_LINES_MAX,
+            if fits { "exact-fit" } else { "buffer-too-small" }
+        );
+        let result = review::build_xmr_with_style(&facts, b"ABCDEFGH", style);
+        if !fits {
+            let error = result.err().unwrap_or_else(|| {
+                panic!("{style:?}: over-budget eight-tx view rendered instead of refusing")
+            });
+            assert_eq!(
+                error.kind,
+                ShlosiloErrorKind::BufferTooSmall,
+                "{style:?}: cumulative line overflow must be a capacity refusal"
+            );
+        } else {
+            let view = result.expect("the profile line budget fits the exact eight-tx view");
+            assert_eq!(view.lines().len(), expected_lines, "{style:?}");
+        }
+    }
+}
+
+fn assert_multi_tx_invariant(facts: &XmrReviewFacts, case: &str) {
+    for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+        let error = review::build_xmr_with_style(facts, b"AB", style)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: {style:?} accepted inconsistent multi-tx facts"));
+        assert_eq!(
+            error.kind,
+            ShlosiloErrorKind::InvariantViolation,
+            "{case}: {style:?}"
+        );
+    }
+}
+
+#[test]
+fn multi_tx_invariants_reject_gaps_overlaps_and_range_mismatches() {
+    if review_facts::XMR_REVIEW_DESTS_MAX < 2 {
+        return;
+    }
+    let mut gap = synthetic_multi_tx_facts();
+    gap.txs[1].first_dest = 2;
+    assert_multi_tx_invariant(&gap, "destination gap");
+
+    let mut overlap = synthetic_multi_tx_facts();
+    overlap.txs[1].first_dest = 0;
+    assert_multi_tx_invariant(&overlap, "destination overlap");
+
+    let mut range = synthetic_multi_tx_facts();
+    range.txs[1].out_count = 2;
+    assert_multi_tx_invariant(&range, "range exceeds listed destinations");
+
+    let mut uncovered = synthetic_multi_tx_facts();
+    uncovered.txs[1].out_count = 0;
+    assert_multi_tx_invariant(&uncovered, "ranges do not cover listed destinations");
+}
+
+#[test]
+fn multi_tx_invariants_reject_aggregate_and_fee_mismatches() {
+    if review_facts::XMR_REVIEW_DESTS_MAX < 2 {
+        return;
+    }
+    let mut inputs = synthetic_multi_tx_facts();
+    inputs.in_count = 4;
+    assert_multi_tx_invariant(&inputs, "aggregate input count");
+
+    let mut outputs = synthetic_multi_tx_facts();
+    outputs.out_count = 3;
+    assert_multi_tx_invariant(&outputs, "aggregate output count");
+
+    let mut send = synthetic_multi_tx_facts();
+    send.send_total = 301;
+    assert_multi_tx_invariant(&send, "aggregate send total");
+
+    let mut change = synthetic_multi_tx_facts();
+    change.change = 51;
+    assert_multi_tx_invariant(&change, "aggregate change");
+
+    let mut fee_sum = synthetic_multi_tx_facts();
+    fee_sum.fee = Some(13);
+    assert_multi_tx_invariant(&fee_sum, "aggregate fee sum");
+
+    let mut no_fee = synthetic_multi_tx_facts();
+    no_fee.fee = None;
+    assert_multi_tx_invariant(&no_fee, "missing fee");
+
+    let mut economics = synthetic_multi_tx_facts();
+    economics.in_total = 363;
+    assert_multi_tx_invariant(
+        &economics,
+        "send plus change plus fee differs from input total",
+    );
+
+    let mut send_overflow = synthetic_multi_tx_facts();
+    send_overflow.txs[0].send_total = u64::MAX;
+    send_overflow.txs[1].send_total = 1;
+    send_overflow.send_total = 0;
+    assert_multi_tx_invariant(&send_overflow, "per-tx send sum overflow");
+
+    let mut total_overflow = synthetic_multi_tx_facts();
+    total_overflow.txs[0].send_total = u64::MAX;
+    total_overflow.txs[0].change = 1;
+    total_overflow.txs[0].fee = 0;
+    total_overflow.txs[1] = XmrTxReviewFacts {
+        in_count: 2,
+        out_count: 1,
+        send_total: 0,
+        change: 0,
+        fee: 0,
+        first_dest: 1,
+    };
+    total_overflow.send_total = u64::MAX;
+    total_overflow.change = 1;
+    total_overflow.fee = Some(0);
+    total_overflow.in_total = 0;
+    assert_multi_tx_invariant(&total_overflow, "send plus change overflow");
+
+    let mut fee_overflow = synthetic_multi_tx_facts();
+    fee_overflow.txs[0].fee = u64::MAX;
+    fee_overflow.txs[1].fee = 1;
+    fee_overflow.fee = Some(0);
+    assert_multi_tx_invariant(&fee_overflow, "per-tx fee sum overflow");
+}
+
+#[test]
+fn multi_tx_count_above_eight_is_buffer_too_small() {
+    let mut facts = synthetic_multi_tx_facts();
+    facts.tx_count = review_facts::XMR_REVIEW_TXES_MAX as u16 + 1;
+    for style in [review::ReviewStyle::Legacy, review::ReviewStyle::Unified] {
+        let error = review::build_xmr_with_style(&facts, b"AB", style)
+            .err()
+            .expect("more than eight transactions must be a capacity refusal");
+        assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall, "{style:?}");
+    }
+}
+
+/// The multi-tx fixed rows must fit exactly where the profile budget permits them.
+#[test]
+fn multi_tx_capacity_matches_the_profile_review_budget() {
+    let facts = synthetic_multi_tx_facts();
+    for (style, expected_lines) in [
+        (review::ReviewStyle::Legacy, 16),
+        (review::ReviewStyle::Unified, 18),
+    ] {
+        let result = review::build_xmr_with_style(&facts, b"AB", style);
+        if review_facts::XMR_REVIEW_DESTS_MAX < 2
+            || expected_lines > shlosilo::limits::REVIEW_LINES_MAX
+        {
+            let error = result
+                .err()
+                .unwrap_or_else(|| panic!("{style:?}: over-budget multi-tx facts rendered"));
+            assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall, "{style:?}");
+        } else {
+            let view = result.expect("the profile budget fits the exact multi-tx view");
+            assert_eq!(view.lines().len(), expected_lines, "{style:?}");
+            assert!(view.lines().iter().any(|line| line.as_str() == "TX 1/2"));
+            assert!(view.lines().iter().any(|line| line.as_str() == "TX 2/2"));
         }
     }
 }
