@@ -1060,6 +1060,8 @@ mod tests {
 
         struct OneRequest {
             taken: bool,
+            page: usize,
+            pages: usize,
         }
         impl Carrier for OneRequest {
             fn next_request(&mut self) -> Option<Request<'_>> {
@@ -1072,9 +1074,16 @@ mod tests {
                     payload: PAYLOAD,
                 })
             }
-            fn draw(&mut self, _page: &Page<'_>) {}
+            fn draw(&mut self, page: &Page<'_>) {
+                self.page = page.page;
+                self.pages = page.pages;
+            }
             fn action(&mut self) -> Action {
-                Action::Confirm
+                if self.page == self.pages {
+                    Action::Confirm
+                } else {
+                    Action::Next
+                }
             }
             fn emit(&mut self, _out: &OutPiece<'_>) {}
         }
@@ -1098,7 +1107,11 @@ mod tests {
             dedupe_exchange: false,
             wire_view: WireView::Indexed,
         };
-        let mut carrier = OneRequest { taken: false };
+        let mut carrier = OneRequest {
+            taken: false,
+            page: 0,
+            pages: 0,
+        };
         let mut workspaces = Workspaces::owned();
         let mut ki_count = 0;
         OBSERVED_REVIEW_DIGEST.with(|slot| *slot.borrow_mut() = None);
@@ -1116,14 +1129,19 @@ mod tests {
         let mut recs =
             vec![shlosilo::chain::btc::psbt::KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
         let mut typed = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
-        let expected_view = review::build(
+        let expected_view = review::build_request_with_style(
+            review::ReviewKeys::Session(&session),
             UrTypeTag::CryptoPsbt,
             PAYLOAD,
             Network::BitcoinTestnet,
+            ReviewStyle::Legacy,
             None,
-            &mut arena,
-            &mut recs,
-            &mut typed,
+            review::ReviewWorkspace {
+                arena: &mut arena,
+                recs: &mut recs,
+                typed_data: &mut typed,
+                sign_ws: &mut [],
+            },
         )
         .expect("independent production review view");
         let observed = observed_review_digest().expect("flow observed its review digest");

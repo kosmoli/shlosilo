@@ -124,6 +124,12 @@ pub mod flag {
     pub const FEE_UNVERIFIED: u16 = 1 << 9;
     /// EVM: blind/unfinished calldata was fully rendered and needs independent confirmation.
     pub const CALLDATA_CONFIRM: u16 = 1 << 10;
+    /// BTC: an external input has only an unbound witness UTXO declaration.
+    pub const UNVERIFIED_EXTERNAL_INPUT: u16 = 1 << 11;
+    /// BTC: proved internal inputs do not share one account path.
+    pub const MULTIPLE_ACCOUNTS: u16 = 1 << 12;
+    /// BTC: more than the approved two change outputs were classified.
+    pub const EXCESS_CHANGE: u16 = 1 << 13;
 }
 
 /// Fee (in sats) above which we always warn: 0.01 BTC.
@@ -975,6 +981,12 @@ const BTC_DETAIL_OUTPUTS_MAX: usize = REVIEW_OUTPUTS_MAX;
 struct BtcReviewFacts {
     in_count: usize,
     out_count: usize,
+    internal_count: usize,
+    external_count: usize,
+    unverified_external_count: usize,
+    presigned_external_count: usize,
+    account_path: crate::derivation::path::DerivationPath,
+    multiple_accounts: bool,
     flags: u16,
     rbf: bool,
     fee: BtcFee,
@@ -1113,6 +1125,215 @@ fn collect_btc_facts_keyed(
 }
 
 #[cfg(feature = "chain-btc")]
+#[derive(Clone, Copy)]
+enum BtcInputDerivationKey {
+    Compressed([u8; 33]),
+    XOnly([u8; 32]),
+}
+
+#[cfg(feature = "chain-btc")]
+fn parse_standard_input_derivation(
+    key: &[u8],
+    value: &[u8],
+) -> Option<(
+    [u8; 4],
+    crate::derivation::path::DerivationPath,
+    BtcInputDerivationKey,
+)> {
+    use crate::derivation::path::DerivationPath;
+
+    if key.len() != 34 || value.len() < 4 || !(value.len() - 4).is_multiple_of(4) {
+        return None;
+    }
+    let mut compressed = [0u8; 33];
+    compressed.copy_from_slice(&key[1..34]);
+    crate::curve_primitive::secp256k1::point_from_compressed(&compressed).ok()?;
+    let mut fingerprint = [0u8; 4];
+    fingerprint.copy_from_slice(&value[..4]);
+    let path = DerivationPath::from_flat(
+        value[4..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| u32::from_le_bytes(*chunk)),
+    )
+    .ok()?;
+    Some((
+        fingerprint,
+        path,
+        BtcInputDerivationKey::Compressed(compressed),
+    ))
+}
+
+#[cfg(feature = "chain-btc")]
+fn btc_input_is_presigned(map: psbt::KvMap<'_>) -> bool {
+    use crate::chain::btc::psbt::input_type;
+
+    map.iter().any(|kv| {
+        matches!(
+            kv.key.first(),
+            Some(
+                &input_type::PARTIAL_SIG
+                    | &input_type::FINAL_SCRIPT_SIG
+                    | &input_type::FINAL_SCRIPTWITNESS
+                    | &input_type::TAP_KEY_SIG
+                    | &input_type::TAP_SCRIPT_SIG
+            )
+        )
+    })
+}
+
+#[cfg(feature = "chain-btc")]
+fn btc_input_path_is_internal(path: &crate::derivation::path::DerivationPath) -> bool {
+    let elements = path.as_slice();
+    elements.len() >= 2 && matches!(elements[elements.len() - 2].value(), 0 | 1)
+}
+
+#[cfg(feature = "chain-btc")]
+fn btc_input_account_path(
+    path: &crate::derivation::path::DerivationPath,
+) -> crate::derivation::path::DerivationPath {
+    use crate::derivation::path::DerivationPath;
+
+    let account_len = path.len().saturating_sub(2);
+    DerivationPath::from_indices(&path.as_slice()[..account_len]).unwrap_or(DerivationPath::empty())
+}
+
+#[cfg(feature = "chain-btc")]
+fn note_internal_input_account(
+    path: &crate::derivation::path::DerivationPath,
+    common_account: &mut Option<crate::derivation::path::DerivationPath>,
+    multiple_accounts: &mut bool,
+) {
+    let account = btc_input_account_path(path);
+    match *common_account {
+        None => *common_account = Some(account),
+        Some(previous) if previous != account => *multiple_accounts = true,
+        Some(_) => {}
+    }
+}
+
+/// Prove one possibly-owned input record from seed to recorded public key and
+/// then to the complete spent script. Fingerprint-only classification is kept
+/// only on the explicit legacy unkeyed path.
+#[cfg(feature = "chain-btc")]
+fn prove_btc_input_derivation(
+    key: BtcInputDerivationKey,
+    path: &crate::derivation::path::DerivationPath,
+    spent_script: &[u8],
+    proof: &BtcOwnershipProof<'_>,
+) -> Result<()> {
+    let secret = zeroize::Zeroizing::new(crate::derivation::bip32_secp256k1::derive_from_seed(
+        proof.seed, path,
+    )?);
+    let derived = crate::curve_primitive::secp256k1::point_to_compressed(
+        &crate::curve_primitive::secp256k1::base_mul(&secret),
+    );
+    match key {
+        BtcInputDerivationKey::Compressed(record_key) => {
+            if derived != record_key {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
+            }
+            prove_compressed_output_script(spent_script, &derived)
+        }
+        BtcInputDerivationKey::XOnly(record_key) => {
+            if derived[1..] != record_key {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
+            }
+            prove_xonly_output_script(spent_script, &record_key)
+        }
+    }
+}
+
+/// Classify one input and fold every proved internal record into the common
+/// account summary. `false` means external; the caller applies the approved
+/// presigned / verified / unverified precedence.
+#[cfg(feature = "chain-btc")]
+fn classify_btc_input(
+    map: psbt::KvMap<'_>,
+    spent_script: &[u8],
+    master_fingerprint: Option<&[u8; 4]>,
+    ownership_proof: Option<BtcOwnershipProof<'_>>,
+    common_account: &mut Option<crate::derivation::path::DerivationPath>,
+    multiple_accounts: &mut bool,
+) -> Result<bool> {
+    use crate::chain::btc::psbt::input_type;
+    use crate::derivation::path::DerivationPath;
+
+    if ownership_proof.is_none() && master_fingerprint.is_none() {
+        return Ok(false);
+    }
+    let possibly_owned = |fingerprint: [u8; 4]| match ownership_proof {
+        Some(proof) => fingerprint == [0u8; 4] || fingerprint == proof.master_fingerprint,
+        None => {
+            master_fingerprint.is_some_and(|ours| fingerprint == [0u8; 4] || fingerprint == *ours)
+        }
+    };
+    let mut internal = false;
+    let mut note = |path: &DerivationPath| {
+        internal = true;
+        note_internal_input_account(path, common_account, multiple_accounts);
+    };
+
+    if crate::chain::btc::spent::is_p2tr(spent_script) {
+        // The shared Taproot parser intentionally selects the keypath record.
+        // Validate every 0x16 key shape first so a bare/oversized record cannot
+        // disappear through that parser's selection filter.
+        for kv in map
+            .iter()
+            .filter(|kv| kv.key.first() == Some(&input_type::TAP_BIP32_DERIVATION))
+        {
+            if kv.key.len() != 33 {
+                return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+            }
+            let mut compressed = [0u8; 33];
+            compressed[0] = 0x02;
+            compressed[1..].copy_from_slice(&kv.key[1..33]);
+            crate::curve_primitive::secp256k1::point_from_compressed(&compressed)
+                .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        }
+        let Some((fingerprint, tap)) = psbt::get_tap_bip32_derivation(map)? else {
+            return Ok(false);
+        };
+        if !possibly_owned(fingerprint) {
+            return Ok(false);
+        }
+        let path = DerivationPath::from_flat(tap.elements[..tap.depth as usize].iter().copied())
+            .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        if let Some(proof) = ownership_proof {
+            prove_btc_input_derivation(
+                BtcInputDerivationKey::XOnly(tap.key_x),
+                &path,
+                spent_script,
+                &proof,
+            )?;
+        }
+        if btc_input_path_is_internal(&path) {
+            note(&path);
+        }
+        return Ok(internal);
+    }
+
+    for kv in map
+        .iter()
+        .filter(|kv| kv.key.first() == Some(&input_type::BIP32_DERIVATION))
+    {
+        let (fingerprint, path, key) = parse_standard_input_derivation(kv.key, kv.value)
+            .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
+        if !possibly_owned(fingerprint) {
+            continue;
+        }
+        if let Some(proof) = ownership_proof {
+            prove_btc_input_derivation(key, &path, spent_script, &proof)?;
+        }
+        if btc_input_path_is_internal(&path) {
+            note(&path);
+        }
+    }
+    Ok(internal)
+}
+
+#[cfg(feature = "chain-btc")]
 fn collect_btc_facts_impl(
     psbt: &Psbt<'_>,
     network: Network,
@@ -1134,13 +1355,19 @@ fn collect_btc_facts_impl(
     let mut total_in = 0u64;
     let mut any_amount_declared = false;
     let mut rbf = false;
+    let mut internal_count = 0usize;
+    let mut external_count = 0usize;
+    let mut unverified_external_count = 0usize;
+    let mut presigned_external_count = 0usize;
+    let mut common_account = None;
+    let mut multiple_accounts = false;
     for i in 0..in_count {
         let map = psbt
             .input_map_checked(i)
             .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
         let prev_out = psbt.unsigned_tx.inputs[i].prev_out.clone();
         // One resolver decides both provenance and dual-field consistency.
-        let (amount, evidence, _spent_script) = resolve_review_utxo(map, &prev_out, policy)?;
+        let (amount, evidence, spent_script) = resolve_review_utxo(map, &prev_out, policy)?;
         if evidence == psbt::UtxoEvidence::DeclaredWitness {
             // Declared amounts can only understate the input total, so the fee is a lower bound.
             any_amount_declared = true;
@@ -1151,6 +1378,30 @@ fn collect_btc_facts_impl(
         if psbt.unsigned_tx.inputs[i].sequence < 0xffff_fffe {
             rbf = true;
         }
+
+        let internal = classify_btc_input(
+            map,
+            crate::types::wire_bytes::wire_slice(&spent_script),
+            master_fingerprint,
+            ownership_proof,
+            &mut common_account,
+            &mut multiple_accounts,
+        )?;
+        if internal {
+            internal_count += 1;
+        } else if btc_input_is_presigned(map) {
+            presigned_external_count += 1;
+        } else if evidence == psbt::UtxoEvidence::VerifiedNonWitness {
+            external_count += 1;
+        } else {
+            unverified_external_count += 1;
+        }
+    }
+    if unverified_external_count > 0 {
+        flags |= flag::UNVERIFIED_EXTERNAL_INPUT;
+    }
+    if multiple_accounts {
+        flags |= flag::MULTIPLE_ACCOUNTS;
     }
 
     // Outputs: aggregate every accepted output, retain all of them for both
@@ -1283,6 +1534,12 @@ fn collect_btc_facts_impl(
     Ok(BtcReviewFacts {
         in_count,
         out_count,
+        internal_count,
+        external_count,
+        unverified_external_count,
+        presigned_external_count,
+        account_path: common_account.unwrap_or(crate::derivation::path::DerivationPath::empty()),
+        multiple_accounts,
         flags,
         rbf,
         fee,
@@ -1299,6 +1556,32 @@ fn collect_btc_facts_impl(
         unclassified_count,
         totals_overflow,
     })
+}
+
+#[cfg(feature = "chain-btc")]
+fn btc_facts_flags(facts: &BtcReviewFacts) -> u16 {
+    facts.flags
+        | if facts.change_count > 2 {
+            flag::EXCESS_CHANGE
+        } else {
+            0
+        }
+}
+
+#[cfg(feature = "chain-btc")]
+fn push_btc_input_facts(view: &mut ReviewView, facts: &BtcReviewFacts) -> Result<()> {
+    view.push_fmt(format_args!(
+        "inputs internal {} external {} unverified {} presigned {}",
+        facts.internal_count,
+        facts.external_count,
+        facts.unverified_external_count,
+        facts.presigned_external_count
+    ))?;
+    if facts.multiple_accounts || facts.internal_count == 0 {
+        view.push_str("account unknown")
+    } else {
+        view.push_fmt(format_args!("account {:?}", facts.account_path))
+    }
 }
 
 #[cfg(feature = "chain-btc")]
@@ -1379,17 +1662,19 @@ fn push_btc_output_details(
 #[cfg(feature = "chain-btc")]
 fn render_btc_legacy(facts: &BtcReviewFacts) -> Result<ReviewView> {
     let mut view = ReviewView::new();
+    let flags = btc_facts_flags(facts);
     view.push_fmt(format_args!(
         "in {} / out {}",
         facts.in_count, facts.out_count
     ))?;
+    push_btc_input_facts(&mut view, facts)?;
     push_btc_fee_line(&mut view, facts.fee)?;
     push_btc_fee_rate(&mut view, facts.fee_rate_hundredths)?;
     push_btc_locktime(&mut view, facts.locktime)?;
     push_btc_replaceable(&mut view, facts.rbf)?;
-    push_btc_warnings(&mut view, facts.flags)?;
+    push_btc_warnings(&mut view, flags)?;
     push_btc_output_details(&mut view, facts, BTC_DETAIL_OUTPUTS_MAX)?;
-    view.flags = facts.flags;
+    view.flags = flags;
     view.input_count = facts.in_count as u8;
     view.output_count = facts.out_count as u8;
     Ok(view)
@@ -1404,6 +1689,7 @@ fn render_btc_summary(facts: &BtcReviewFacts, unified_flags: u16) -> Result<Revi
         "in {} / out {}",
         facts.in_count, facts.out_count
     ))?;
+    push_btc_input_facts(&mut summary, facts)?;
     if facts.foreign_count > 0 {
         summary.push_fmt(format_args!("SEND {} SATS", facts.foreign))?;
     }
@@ -1435,7 +1721,7 @@ fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
     if facts.totals_overflow {
         return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
     }
-    let summary = render_btc_summary(facts, facts.flags)?;
+    let summary = render_btc_summary(facts, btc_facts_flags(facts))?;
 
     let mut view = ReviewView::new();
     for line in summary.lines() {
@@ -1447,7 +1733,7 @@ fn render_btc_unified(facts: &BtcReviewFacts) -> Result<ReviewView> {
     push_btc_locktime(&mut view, facts.locktime)?;
     push_btc_replaceable(&mut view, facts.rbf)?;
     push_btc_output_details(&mut view, facts, REVIEW_OUTPUTS_MAX)?;
-    view.flags = facts.flags;
+    view.flags = btc_facts_flags(facts);
     view.input_count = facts.in_count as u8;
     view.output_count = facts.out_count as u8;
     Ok(view)
@@ -1654,7 +1940,7 @@ pub fn locktime_domain(lock_time: u32) -> LocktimeDomain {
 /// kind of risk", not a rendered payload field. Ordering is fixed so the eye
 /// finds the same warning in the same place on every transaction.
 #[cfg(any(feature = "chain-btc", feature = "chain-eth"))]
-fn warn_lines(flags: u16) -> [Option<&'static str>; 5] {
+fn warn_lines(flags: u16) -> [Option<&'static str>; 8] {
     [
         if flags & flag::SIGHASH_UNSAFE != 0 {
             Some("WARN: SIGHASH NOT ALL")
@@ -1678,6 +1964,21 @@ fn warn_lines(flags: u16) -> [Option<&'static str>; 5] {
         },
         if flags & flag::MANY_OUTPUTS != 0 {
             Some("WARN: OUTPUTS NOT LISTED")
+        } else {
+            None
+        },
+        if flags & flag::UNVERIFIED_EXTERNAL_INPUT != 0 {
+            Some("WARN: UNVERIFIED EXTERNAL INPUT")
+        } else {
+            None
+        },
+        if flags & flag::MULTIPLE_ACCOUNTS != 0 {
+            Some("WARN: MULTIPLE ACCOUNTS")
+        } else {
+            None
+        },
+        if flags & flag::EXCESS_CHANGE != 0 {
+            Some("WARN: EXCESS CHANGE OUTPUTS")
         } else {
             None
         },
@@ -1782,19 +2083,25 @@ fn keyed_output_ownership(
             if derived[1..] != record_key {
                 return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
             }
-            let output_key = crate::chain::btc::taproot::compute_output_key(&record_key)?;
-            let output_compressed =
-                crate::curve_primitive::secp256k1::point_to_compressed(&output_key);
-            let mut expected = [0u8; 34];
-            expected[0] = 0x51;
-            expected[1] = 0x20;
-            expected[2..].copy_from_slice(&output_compressed[1..]);
-            if script_pubkey != expected {
-                return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
-            }
+            prove_xonly_output_script(script_pubkey, &record_key)?;
         }
     }
     Ok(ownership_from_path(&record.path))
+}
+
+/// Reconstruct the keypath-only P2TR script named by an x-only record.
+#[cfg(feature = "chain-btc")]
+fn prove_xonly_output_script(script_pubkey: &[u8], record_key: &[u8; 32]) -> Result<()> {
+    let output_key = crate::chain::btc::taproot::compute_output_key(record_key)?;
+    let output_compressed = crate::curve_primitive::secp256k1::point_to_compressed(&output_key);
+    let mut expected = [0u8; 34];
+    expected[0] = 0x51;
+    expected[1] = 0x20;
+    expected[2..].copy_from_slice(&output_compressed[1..]);
+    if script_pubkey != expected {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::PsbtOwnershipMismatch));
+    }
+    Ok(())
 }
 
 /// Reconstruct the single-key script forms supported by keyed BTC review.
@@ -3707,6 +4014,54 @@ mod btc_total_overflow_pins {
             .err()
             .expect("Unified must refuse an overflowed aggregate");
         assert_eq!(error.kind, ShlosiloErrorKind::EncodingInvalidFormat);
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "chain-btc")]
+mod btc_excess_change_pins {
+    use super::*;
+
+    const SPARROW_PSBT: &[u8] = include_bytes!("../../tests/fixtures/sparrow_signet_12k.psbt");
+
+    #[test]
+    fn synthetic_excess_change_warns_only_above_approved_threshold() {
+        let mut arena = [0u8; 16 * 1024];
+        let mut recs = [psbt::KvRec::EMPTY; 128];
+        let psbt = psbt::parse_psbt_any(SPARROW_PSBT, Some(&mut arena), Some(&mut recs))
+            .expect("the real Sparrow PSBT parses");
+        let mut facts = collect_btc_facts(&psbt, Network::BitcoinTestnet, None)
+            .expect("the real Sparrow facts collect");
+
+        facts.change_count = 2;
+        for view in [
+            render_btc_legacy(&facts).expect("at-threshold Legacy facts render"),
+            render_btc_unified(&facts).expect("at-threshold Unified facts render"),
+        ] {
+            assert!(!view
+                .lines()
+                .iter()
+                .any(|line| line.as_str() == "WARN: EXCESS CHANGE OUTPUTS"));
+            assert_eq!(view.flags & flag::EXCESS_CHANGE, 0);
+        }
+
+        facts.change_count = 3;
+        for view in [
+            render_btc_legacy(&facts).expect("synthetic excess-change Legacy facts render"),
+            render_btc_unified(&facts).expect("synthetic excess-change Unified facts render"),
+        ] {
+            assert!(
+                view.lines()
+                    .iter()
+                    .any(|line| line.as_str() == "WARN: EXCESS CHANGE OUTPUTS"),
+                "approved >2 threshold must render the fixed warning: {:?}",
+                view.lines()
+                    .iter()
+                    .map(|line| line.as_str())
+                    .collect::<alloc::vec::Vec<_>>()
+            );
+            assert_ne!(view.flags & flag::EXCESS_CHANGE, 0);
+        }
     }
 }
 

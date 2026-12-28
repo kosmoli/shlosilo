@@ -118,6 +118,8 @@ fn bitcoin_unified_summary_and_details() {
         [
             "BITCOIN",
             "IN 1 / OUT 2",
+            "INPUTS INTERNAL 1 EXTERNAL 0 UNVERIFIED 0 PRESIGNED 0",
+            "ACCOUNT M/84'/1'/0'",
             "SEND 1000 SATS",
             "FEE 70 SATS",
             "TO:",
@@ -444,10 +446,12 @@ fn bitcoin_unified_change_only_summary_has_no_details_pointer() {
     let rendered = lines(&unified);
     assert_no_details_pointers(&rendered);
     assert_eq!(
-        &rendered[..4],
+        &rendered[..6],
         [
             "BITCOIN",
             "IN 1 / OUT 1",
+            "INPUTS INTERNAL 1 EXTERNAL 0 UNVERIFIED 0 PRESIGNED 0",
+            "ACCOUNT M/84'/1'/0'",
             "FEE 1070 SATS",
             "CHANGE 650087 SATS",
         ],
@@ -627,6 +631,8 @@ fn legacy_build_with_style_matches_the_wrapper() {
         lines(&expected),
         [
             "IN 1 / OUT 2",
+            "INPUTS INTERNAL 1 EXTERNAL 0 UNVERIFIED 0 PRESIGNED 0",
+            "ACCOUNT M/84'/1'/0'",
             "FEE 70 SATS",
             "FEE RATE ~0.50 SAT/VB",
             "LOCKTIME 319336 HEIGHT",

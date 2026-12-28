@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use shlosilo::business::review::{self, ReviewStyle};
+use shlosilo::business::review::{self, ReviewKeys, ReviewStyle, ReviewWorkspace};
 use shlosilo::chain::btc::psbt::KvRec;
 use shlosilo::network::Network;
 use shlosilo::rng::identity::SessionIdentity;
@@ -159,14 +159,19 @@ fn explicit_legacy_style_keeps_full_lines_and_six_line_spans() {
 
     let mut arena = [0u8; shlosilo::limits::PSBT_ARENA_BYTES];
     let mut recs = [KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
-    let expected = review::build(
+    let mut typed_data = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
+    let expected = review::build_request(
+        ReviewKeys::Seed(&seed),
         UrTypeTag::CryptoPsbt,
         UNSIGNED_PSBT,
         Network::BitcoinTestnet,
         None,
-        &mut arena,
-        &mut recs,
-        &mut vec![0u8; shlosilo::ffi::c_abi::review_ws_len()],
+        ReviewWorkspace {
+            arena: &mut arena,
+            recs: &mut recs,
+            typed_data: &mut typed_data,
+            sign_ws: &mut [],
+        },
     )
     .expect("the original BTC review builds");
     let expected_lines: Vec<&str> = expected.lines().iter().map(|line| line.as_str()).collect();
@@ -247,7 +252,7 @@ fn unified_style_requires_six_rows_and_layout_before_side_effects() {
 #[test]
 fn unified_style_separates_title_and_uses_physical_row_budget() {
     let seed = seed();
-    let body_rows = 4;
+    let body_rows = 7;
     let config = ShellConfig {
         keys: ShellKeys::Seed(&seed),
         network: Network::BitcoinTestnet,
@@ -268,13 +273,20 @@ fn unified_style_separates_title_and_uses_physical_row_budget() {
 
     let mut arena = [0u8; shlosilo::limits::PSBT_ARENA_BYTES];
     let mut recs = [KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
-    let view = review::build_btc_with_style(
+    let mut typed_data = vec![0u8; shlosilo::ffi::c_abi::review_ws_len()];
+    let view = review::build_request_with_style(
+        ReviewKeys::Seed(&seed),
+        UrTypeTag::CryptoPsbt,
         UNSIGNED_PSBT,
         Network::BitcoinTestnet,
-        None,
-        &mut arena,
-        &mut recs,
         ReviewStyle::Unified,
+        None,
+        ReviewWorkspace {
+            arena: &mut arena,
+            recs: &mut recs,
+            typed_data: &mut typed_data,
+            sign_ws: &mut [],
+        },
     )
     .expect("the Unified BTC review builds");
     assert_eq!(view.lines()[0].as_str(), "BITCOIN");

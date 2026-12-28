@@ -6,6 +6,7 @@ use shlosilo::business::review::ReviewStyle;
 use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, process_output_export_with_entropy_keys,
 };
+use shlosilo::chain::btc::psbt;
 use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive as derive_monero, MoneroPath};
 use shlosilo::network::Network;
@@ -21,7 +22,7 @@ use shlosilo_flux_shell::{
 const BTC_ECDSA: &[u8] =
     include_bytes!("../../../tests/fixtures/core_regtest_p2sh_p2wpkh_331b.psbt");
 const BTC_TAPROOT: &[u8] =
-    include_bytes!("../../../tests/fixtures/keystone_p2tr_keypath_288b.psbt");
+    include_bytes!("../../../tests/fixtures/sparrow_signet_b3_p2tr_2in2out.psbt");
 const XMR_UNSIGNED: &[u8] = include_bytes!("../../../tests/fixtures/xmr_stagenet_lab_unsigned.bin");
 const CAKE_FRAMES: &str = include_str!("../../../tests/fixtures/cake_real_frames.txt");
 const SESSION_A: SessionIdentity = SessionIdentity([0xa1; 32]);
@@ -114,13 +115,30 @@ fn btc_seed() -> [u8; 64] {
     out
 }
 
-fn keystone_seed() -> [u8; 64] {
-    const HEX: &str = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
-    let mut out = [0u8; 64];
-    for (index, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&HEX[index * 2..index * 2 + 2], 16).unwrap();
+fn taproot_with_unspecified_fingerprint(bytes: &[u8]) -> Vec<u8> {
+    let mut arena = vec![0u8; shlosilo::limits::PSBT_ARENA_BYTES];
+    let mut recs = vec![psbt::KvRec::EMPTY; shlosilo::limits::PSBT_RECS_MAX];
+    let mut parsed = psbt::parse_psbt_any(bytes, Some(&mut arena), Some(&mut recs))
+        .expect("Taproot PSBT parses");
+    let mut records = 0usize;
+    for input in 0..parsed.unsigned_tx.inputs.len() {
+        let entries: Vec<(Vec<u8>, Vec<u8>)> = parsed
+            .input_map(input)
+            .iter()
+            .filter(|kv| kv.key.first() == Some(&0x16))
+            .map(|kv| (kv.key.to_vec(), kv.value.to_vec()))
+            .collect();
+        for (key, mut value) in entries {
+            assert_eq!(value[0], 0, "keypath record has no leaf hashes");
+            value[1..5].copy_from_slice(&[0; 4]);
+            parsed
+                .set_input_kv(input, &key, &value)
+                .expect("zero fingerprint hint");
+            records += 1;
+        }
     }
-    out
+    assert!(records > 0, "fixture must carry Taproot derivation records");
+    psbt::serialize_psbt(&parsed).expect("serialize unspecified-fingerprint Taproot fixture")
 }
 
 fn cake_seed() -> [u8; 64] {
@@ -619,11 +637,13 @@ fn undersized_output_fails_classification_before_entropy_or_signing() {
 }
 
 #[test]
-fn signing_failure_after_entropy_finishes_without_emit_and_retry_reads_again() {
+fn ownership_refusal_before_entropy_emits_nothing_and_retry_reads_again() {
     let stale_root = [0x55; 32];
     let fresh_root = [0x66; 32];
     let wrong_seed = [0u8; 64];
-    let mut failed = LifecycleCarrier::request("crypto-psbt", BTC_TAPROOT, [Some(stale_root)]);
+    let wrong_seed_fixture = taproot_with_unspecified_fingerprint(BTC_TAPROOT);
+    let mut failed =
+        LifecycleCarrier::request("crypto-psbt", &wrong_seed_fixture, [Some(stale_root)]);
     let mut failed_ws = Workspaces::owned();
     let mut ki_count = 0;
     assert_eq!(
@@ -640,14 +660,15 @@ fn signing_failure_after_entropy_finishes_without_emit_and_retry_reads_again() {
         Err(ShellError::Refused)
     );
     assert_eq!(
-        failed.fill_calls, 1,
-        "preflight passed before the signer refused ownership"
+        failed.fill_calls, 0,
+        "ownership refusal must precede entropy acquisition"
     );
-    assert_eq!(count(&failed.events, "sign_finished"), 1);
+    assert!(failed.entropy_reads.is_empty());
+    assert_eq!(count(&failed.events, "sign_finished"), 0);
     assert_eq!(count(&failed.events, "emit"), 0);
     assert!(failed.emitted.is_empty());
 
-    let seed = keystone_seed();
+    let seed = btc_seed();
     let mut retry = LifecycleCarrier::request("crypto-psbt", BTC_TAPROOT, [Some(fresh_root)]);
     let mut retry_ws = Workspaces::owned();
     assert_eq!(

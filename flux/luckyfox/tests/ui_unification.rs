@@ -267,17 +267,17 @@ fn assert_two_footer_layout(pages: &[DumpPage]) {
     }
 }
 
-fn assert_unified_two_page_receipt(pages: &[DumpPage], title: &str, body_rows: [usize; 2]) {
+fn assert_unified_page_receipt(pages: &[DumpPage], title: &str, body_rows: &[usize]) {
     assert_eq!(
         pages.len(),
-        2,
-        "Unified receipt must have two pages: {pages:#?}"
+        body_rows.len(),
+        "Unified receipt page count drifted: {pages:#?}"
     );
     for (page, expected_rows) in pages.iter().zip(body_rows) {
         assert_eq!(page.rows[0], title, "page {} title: {page:#?}", page.number);
         assert_eq!(
             page.rows.len() - 1,
-            expected_rows,
+            *expected_rows,
             "page {} body rows: {page:#?}",
             page.number
         );
@@ -370,18 +370,30 @@ fn luckyfox_dump_pages_uses_unified_btc_review_and_two_footers() {
     let output = run_dump_pages(request.path(), "testnet", Some("f3b9960b"));
     let pages = successful_pages(&output);
     assert_two_footer_layout(&pages);
-    assert_unified_two_page_receipt(&pages, "BITCOIN", [10, 7]);
+    assert_unified_page_receipt(&pages, "BITCOIN", &[8, 9, 5]);
 
     let summary = first_page_body(&pages);
-    assert_eq!(summary[0], "IN 1 / OUT 2", "summary: {summary:#?}");
-    assert_eq!(summary[1], "SEND 1000 SATS", "summary: {summary:#?}");
-    assert_eq!(summary[2], "FEE 70 SATS", "summary: {summary:#?}");
-    assert_eq!(summary[3], "TO:", "summary: {summary:#?}");
-    let destination_rows = take_wrapped_value(&summary[4..], SPARROW_FOREIGN_ADDRESS);
-    let after_destination = &summary[4 + destination_rows..];
+    assert_eq!(
+        &summary[..8],
+        [
+            "IN 1 / OUT 2",
+            "INPUTS INTERNAL 1",
+            "EXTERNAL 0",
+            "UNVERIFIED 0",
+            "PRESIGNED 0",
+            "ACCOUNT M/84'/1'/0'",
+            "SEND 1000 SATS",
+            "FEE 70 SATS",
+        ],
+        "summary: {summary:#?}"
+    );
+    let destination_page = &pages[1].rows[1..];
+    assert_eq!(destination_page[0], "TO:", "summary: {destination_page:#?}");
+    let destination_rows = take_wrapped_value(&destination_page[1..], SPARROW_FOREIGN_ADDRESS);
+    let after_destination = &destination_page[1 + destination_rows..];
     assert_eq!(
         after_destination[0], "CHANGE 650087 SATS",
-        "summary: {summary:#?}"
+        "summary: {destination_page:#?}"
     );
 }
 
@@ -391,7 +403,7 @@ fn luckyfox_dump_pages_uses_unified_eth_review_and_two_footers() {
     let output = run_dump_pages(request.path(), "mainnet", None);
     let pages = successful_pages(&output);
     assert_two_footer_layout(&pages);
-    assert_unified_two_page_receipt(&pages, "ETHEREUM", [10, 5]);
+    assert_unified_page_receipt(&pages, "ETHEREUM", &[10, 5]);
 
     let summary = first_page_body(&pages);
     assert_eq!(summary[0], "CHAIN 1 ETHEREUM", "summary: {summary:#?}");

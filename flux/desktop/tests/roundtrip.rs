@@ -394,6 +394,8 @@ fn the_review_pages_through_when_the_screen_is_small() {
             Action::Next,
             Action::Next,
             Action::Next,
+            Action::Next,
+            Action::Next,
             Action::Confirm,
         ],
     );
@@ -409,7 +411,7 @@ fn the_review_pages_through_when_the_screen_is_small() {
         "a one-row screen needs several pages, drew {drawn}"
     );
     // Page 1, 2, 3, then back to 2, then 3 again: the remaining Next actions walk to
-    // page 6, where Confirm is allowed to sign.
+    // page 8, where Confirm is allowed to sign.
     for (i, page) in carrier.pages.iter().enumerate() {
         println!("--- page {i} ---\n{page}");
     }
@@ -443,7 +445,7 @@ fn the_review_pages_through_when_the_screen_is_small() {
             .pages
             .last()
             .expect("a final page")
-            .starts_with("[page 6/6]"),
+            .starts_with("[page 8/8]"),
         "Confirm signs only after the final page: {:?}",
         carrier.pages.last()
     );

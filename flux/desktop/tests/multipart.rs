@@ -385,9 +385,9 @@ fn psbt_43_inputs_assembles_reviews_signs_and_frames_the_signed_artifact() {
     let request = write_frames(&dir, "request.ur", &frames, "psbt_43_inputs");
 
     let reply = dir.join("reply.ur");
-    // The 43-input review fits one page (`IN 43 / OUT 1` plus the fee block), so a plain
-    // confirm is the whole keystroke script.
-    let output = run(&request, &reply, "y\n");
+    // The 43-input review spans two pages after the BTC input/account facts were added.
+    // Advance once, then confirm the final page; `y` on a non-final page does not paginate.
+    let output = run(&request, &reply, "n\ny\n");
     let stdout = stdout_of(&output);
     let stderr = stderr_of(&output);
     println!(

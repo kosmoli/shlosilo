@@ -156,6 +156,21 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  */
 #define CALLDATA_CONFIRM (1 << 10)
 
+/**
+ * BTC: an external input has only an unbound witness UTXO declaration.
+ */
+#define UNVERIFIED_EXTERNAL_INPUT (1 << 11)
+
+/**
+ * BTC: proved internal inputs do not share one account path.
+ */
+#define MULTIPLE_ACCOUNTS (1 << 12)
+
+/**
+ * BTC: more than the approved two change outputs were classified.
+ */
+#define EXCESS_CHANGE (1 << 13)
+
 #if defined(SHLOSILO_CHAIN_BTC)
 #define UNSIGNED_TX 0
 #endif

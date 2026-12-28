@@ -88,6 +88,11 @@ fn btc_psbt_review_summarizes_real_sparrow_fixture() {
 
     let l = lines(&view);
     assert_eq!(l[0], "IN 1 / OUT 2", "lines = {l:?}");
+    assert_eq!(
+        l[1], "INPUTS INTERNAL 0 EXTERNAL 1 UNVERIFIED 0 PRESIGNED 0",
+        "lines = {l:?}"
+    );
+    assert_eq!(l[2], "ACCOUNT UNKNOWN", "lines = {l:?}");
     // Fixture oracle (comment in tests/p63_btc_psbt.rs): 1 input of 651157 sat,
     // outputs 1000 + 650087 sat -> fee 70 sat
     //
@@ -95,7 +100,7 @@ fn btc_psbt_review_summarizes_real_sparrow_fixture() {
     // NON_WITNESS_UTXO and WITNESS_UTXO. The full transaction binds to the
     // outpoint and both fields agree on amount/script, so the fee is verified
     // and must not be marked unverified.
-    assert_eq!(l[1], "FEE 70 SATS", "lines = {l:?}");
+    assert_eq!(l[3], "FEE 70 SATS", "lines = {l:?}");
     assert_eq!(
         view.flags & review::flag::FEE_UNVERIFIED,
         0,
@@ -792,12 +797,17 @@ fn btc_legacy_p2pkh_review_shows_fee_and_rate() {
 
     let l = lines(&view);
     assert_eq!(l[0], "IN 1 / OUT 1", "lines = {l:?}");
+    assert_eq!(
+        l[1], "INPUTS INTERNAL 0 EXTERNAL 1 UNVERIFIED 0 PRESIGNED 0",
+        "lines = {l:?}"
+    );
+    assert_eq!(l[2], "ACCOUNT UNKNOWN", "lines = {l:?}");
     // regtest fixture: 50,000,000 sat in, 49,990,000 sat out -> fee 10,000 sat
     //
     // Control for the line above: this input carries NON_WITNESS_UTXO, whose transaction is hashed
     // against the outpoint, so the amount is VERIFIED and the fee stays an exact figure with no
     // risk bit. Without this pair, "always print >=" would pass the test above unnoticed.
-    assert_eq!(l[1], "FEE 10000 SATS", "lines = {l:?}");
+    assert_eq!(l[3], "FEE 10000 SATS", "lines = {l:?}");
     assert_eq!(
         view.flags & review::flag::FEE_UNVERIFIED,
         0,
