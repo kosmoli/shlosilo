@@ -2232,16 +2232,17 @@ pub(crate) fn typed_data_fold_gate(pool: &Eip712Pool<'_>) -> Result<()> {
 /// value.
 #[cfg(feature = "chain-eth")]
 pub(crate) fn typed_data_request_chain_gate(req_chain_id: Option<i128>, json: &[u8]) -> Result<()> {
-    let Some(envelope_chain) = req_chain_id else {
-        return Ok(());
-    };
-    let Some(domain_chain) = crate::chain::eth::eip712_pool::domain_chain_id(json)? else {
-        return Ok(());
-    };
-    if envelope_chain != i128::from(domain_chain) {
-        return Err(ShlosiloError::new(ShlosiloErrorKind::NetworkUnrecognized));
+    use crate::chain::eth::chain_id;
+
+    chain_id::validate_envelope_chain_id(req_chain_id)?;
+    let domain_chain = crate::chain::eth::eip712_pool::domain_chain_id(json)?;
+    match (req_chain_id, domain_chain) {
+        (Some(envelope_chain), Some(domain_chain)) => {
+            chain_id::check_envelope_payload(Some(envelope_chain), domain_chain)
+        }
+        (None, Some(domain_chain)) => chain_id::validate_nonzero(domain_chain),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Push through the optional view: `None` is the gate's face, where the walk runs for its
@@ -2859,12 +2860,7 @@ fn eth_calldata_handle<'a>(
 /// never confirms a network the device will not sign for.
 #[cfg(feature = "chain-eth")]
 fn check_eth_request_chain(req_chain: Option<i128>, tx_chain: u64) -> Result<()> {
-    if let Some(req_chain) = req_chain {
-        if req_chain != tx_chain as i128 {
-            return Err(ShlosiloError::new(ShlosiloErrorKind::NetworkUnrecognized));
-        }
-    }
-    Ok(())
+    crate::chain::eth::chain_id::check_envelope_payload(req_chain, tx_chain)
 }
 
 /// The worst case is gas limit times fee per gas plus value. An overflowing
@@ -3078,6 +3074,7 @@ pub fn build_eth_with_style(
         }
         EthScheme::Personal => {
             // This scheme IS signed (EIP-191), so the operator has to see the message.
+            crate::chain::eth::chain_id::validate_envelope_chain_id(req.chain_id)?;
             let mut view = ReviewView::new();
             match style {
                 ReviewStyle::Legacy => view.push_str("ETH MESSAGE SIGN")?,

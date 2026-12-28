@@ -739,8 +739,10 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  * by two trailing `u32` fields, changing the public retention struct layout.
  * 2026-12-24 (standalone plaintext PID removal): 10 -> 11. Review/sign now
  * reject obsolete plaintext 8/32-byte PIDs, changing accepted-input semantics.
+ * 2026-12-28 (EVM chain-ID decoupling): 11 -> 12. `RequestIdentity` gains
+ * `evm_chain_id`, changing reviewed-request identity and FFI payload layout.
  */
-#define SHLOSILO_CABI_VERSION_MINOR 11
+#define SHLOSILO_CABI_VERSION_MINOR 12
 
 #define SHLOSILO_CABI_VERSION_PATCH 0
 

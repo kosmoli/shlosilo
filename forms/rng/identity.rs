@@ -107,6 +107,8 @@ pub struct RequestIdentity<'a> {
     pub chain_id: u8,
     /// Network discriminant reused from [`Network`].
     pub network_id: u8,
+    /// Real EIP-155 chain ID, or zero for chainless/non-ETH requests.
+    pub evm_chain_id: u64,
     /// Algorithm discriminant encoded as `u16 LE` in the request digest.
     pub algorithm_id: u16,
     /// Tail-view discriminant; see [`registry::TAIL_VIEW_INDEXED`].
@@ -130,6 +132,8 @@ pub enum IdentityError {
     UnknownChainId(u8),
     /// Network discriminant is not defined by [`Network`].
     UnknownNetworkId(u8),
+    /// A nonzero EVM chain ID was supplied for a non-ETH chain family.
+    EvmChainIdOnNonEthChain(u64),
     /// Algorithm discriminant is unknown or reserved for a future implementation.
     UnknownAlgorithmId(u16),
     /// Tail-view discriminant is outside the registry.
@@ -186,6 +190,9 @@ impl<'a> RequestIdentity<'a> {
 
         if !matches!(self.chain_id, CHAIN_ID_BTC | CHAIN_ID_ETH | CHAIN_ID_XMR) {
             return Err(IdentityError::UnknownChainId(self.chain_id));
+        }
+        if self.evm_chain_id != 0 && self.chain_id != CHAIN_ID_ETH {
+            return Err(IdentityError::EvmChainIdOnNonEthChain(self.evm_chain_id));
         }
         if Network::from_u8(self.network_id).is_none() {
             return Err(IdentityError::UnknownNetworkId(self.network_id));
@@ -261,6 +268,10 @@ impl<'a> RequestIdentity<'a> {
         sink.absorb(self.type_tag);
         sink.absorb(&lengths.payload.to_le_bytes());
         sink.absorb(self.payload);
+        if self.evm_chain_id != 0 {
+            sink.absorb(b"shlosilo/request/v2/evm-chain-id");
+            sink.absorb(&self.evm_chain_id.to_le_bytes());
+        }
         Ok(RequestDigest(sink.finalize()))
     }
 }

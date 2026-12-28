@@ -238,6 +238,7 @@ fn btc_ecdsa_fixture_classifies_deterministic_ecdsa() {
         registry::ALGORITHM_ID_ECDSA
     );
     assert_eq!(reviewed.identity().chain_id, registry::CHAIN_ID_BTC);
+    assert_eq!(reviewed.identity().evm_chain_id, 0);
     assert_eq!(
         reviewed.identity().network_id,
         Network::BitcoinTestnet as u8
@@ -560,6 +561,7 @@ fn xmr_real_fixture_classifies_randomized_clsag_and_selected_tail() {
         .expect("real XMR classification");
         assert_eq!(requirement, EntropyRequirement::Once);
         assert_eq!(reviewed.identity().network_id, Network::MoneroMainnet as u8);
+        assert_eq!(reviewed.identity().evm_chain_id, 0);
         assert_eq!(
             reviewed.identity().algorithm_id,
             registry::ALGORITHM_ID_CLSAG
@@ -711,13 +713,13 @@ fn eth_typed_data_domain_network_beats_a_btc_fallback() {
 
 #[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]
 #[test]
-fn unknown_eth_chain_id_is_refused() {
-    // The same shipped fixture family carries Polygon (137), which has no Network
-    // mapping in the frozen three-network Ethereum registry.
+fn unknown_eth_chain_id_is_accepted_with_neutral_network() {
+    // Polygon has no dedicated Network variant; the real chain ID remains in
+    // the identity while EthereumMainnet is only the family fallback.
     let raw =
         hex_bytes("e5078506fc23ac00825208941111111111111111111111111111111111111111808081898080");
     let payload = common::eth_lab::request_map(&raw, 1, Some(137));
-    let error = classify(
+    let (reviewed, requirement) = classify(
         &payload,
         context(
             UrTypeTag::EthSignRequest,
@@ -729,8 +731,13 @@ fn unknown_eth_chain_id_is_refused() {
         ),
         SignInput::Seed { seed: &ZERO_SEED },
     )
-    .expect_err("unknown Ethereum chain IDs must not inherit the fallback");
-    assert_eq!(error.kind, ShlosiloErrorKind::NetworkUnrecognized);
+    .expect("unknown nonzero Ethereum chain IDs remain valid");
+    assert_eq!(requirement, EntropyRequirement::None);
+    assert_eq!(
+        reviewed.identity().network_id,
+        Network::EthereumMainnet as u8
+    );
+    assert_eq!(reviewed.identity().evm_chain_id, 137);
 }
 
 #[cfg(all(feature = "chain-eth", feature = "alloc-fallback"))]

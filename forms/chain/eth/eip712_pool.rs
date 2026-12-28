@@ -2579,7 +2579,7 @@ pub(crate) fn parse_in<'a>(wire: &'a [u8], ws: &'a mut [u8]) -> Result<Eip712Poo
 /// The `chainId` a typed-data document declares in its top-level `domain`, if it has
 /// one this device can read.
 ///
-/// This is the no-workspace scan used by `sign::eth_payload_network` and
+/// This is the no-workspace scan used by `sign::eth_payload_identity` and
 /// capability classification: it walks the document with the same [`Scanner`]
 /// the parser uses but fills no pool. `Ok(None)` means "nothing to compare"
 /// (no `domain`, no `chainId`, or a value that is not a non-negative integer

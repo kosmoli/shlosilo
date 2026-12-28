@@ -2131,6 +2131,7 @@ mod tests {
         let identity = RequestIdentity {
             chain_id: 0,
             network_id: 1,
+            evm_chain_id: 0,
             algorithm_id: 2,
             tail_view: 255,
             key_source_id: registry::KEY_SOURCE_SEED,
@@ -2821,6 +2822,7 @@ mod tests {
         let identity = RequestIdentity {
             chain_id: 0,
             network_id: 1,
+            evm_chain_id: 0,
             algorithm_id: 2,
             tail_view: 255,
             key_source_id: 255,
@@ -2861,6 +2863,7 @@ mod tests {
         let identity = RequestIdentity {
             chain_id: 0,
             network_id: 1,
+            evm_chain_id: 0,
             algorithm_id: 2,
             tail_view: 255,
             key_source_id: 255,

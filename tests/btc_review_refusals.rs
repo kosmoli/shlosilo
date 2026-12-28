@@ -361,6 +361,7 @@ fn preflight_psbt(bytes: &[u8], taproot: bool) -> Result<EntropyRequirement, Shl
     let identity = RequestIdentity {
         chain_id: registry::CHAIN_ID_BTC,
         network_id: Network::BitcoinTestnet as u8,
+        evm_chain_id: 0,
         algorithm_id: if taproot {
             registry::ALGORITHM_ID_BIP340
         } else {

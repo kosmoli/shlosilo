@@ -226,22 +226,24 @@ pub struct SigningRequestContext<'a> {
 struct RequestClassification {
     chain_id: u8,
     network: Network,
+    evm_chain_id: u64,
     algorithm_id: u16,
     tail_view: u8,
     requirement: EntropyRequirement,
 }
 
-/// Extract the effective Ethereum network from the same payload fields used
-/// by capability classification. Envelope and transaction/domain chain IDs
-/// must agree; personal messages and typed data without a domain chain have no
-/// payload network.
+/// Extract the effective Ethereum network and real EIP-155 chain ID from the
+/// same payload fields used by capability classification. Envelope and
+/// transaction/domain chain IDs must agree; personal messages and typed data
+/// without a domain chain have no payload chain identity.
 #[cfg(feature = "chain-eth")]
-fn eth_payload_network(payload: &[u8], fallback: Network) -> Result<Network> {
+fn eth_payload_identity(payload: &[u8], fallback: Network) -> Result<(Network, u64)> {
+    use crate::chain::eth::chain_id;
     use crate::chain::eth::scheme::EthScheme;
     use crate::ur::codec::eth_sign_request::EthSignDataType;
 
     let req = crate::ur::codec::eth_sign_request::parse_eth_sign_request(payload)?;
-    let chain_id = match req.data_type {
+    let payload_chain_id = match req.data_type {
         EthSignDataType::Transaction => {
             crate::chain::eth::from_rlp::parse_eip155_signing_request(req.sign_data)?.chain_id
         }
@@ -253,33 +255,22 @@ fn eth_payload_network(payload: &[u8], fallback: Network) -> Result<Network> {
             _ => return Err(err(ShlosiloErrorKind::EncodingInvalidFormat)),
         },
         EthSignDataType::TypedData => {
+            chain_id::validate_envelope_chain_id(req.chain_id)?;
             match crate::chain::eth::eip712_pool::domain_chain_id(req.sign_data)? {
                 Some(id) => id,
-                None => return Ok(fallback_eth_network(fallback)),
+                None => return Ok((chain_id::fallback_network(fallback), 0)),
             }
         }
-        EthSignDataType::PersonalMessage => return Ok(fallback_eth_network(fallback)),
-    };
-    if let Some(envelope_chain) = req.chain_id {
-        if envelope_chain != chain_id as i128 {
-            return Err(err(ShlosiloErrorKind::NetworkUnrecognized));
+        EthSignDataType::PersonalMessage => {
+            chain_id::validate_envelope_chain_id(req.chain_id)?;
+            return Ok((chain_id::fallback_network(fallback), 0));
         }
-    }
-    match chain_id {
-        1 => Ok(Network::EthereumMainnet),
-        11_155_111 => Ok(Network::EthereumSepolia),
-        5 => Ok(Network::EthereumGoerli),
-        _ => Err(err(ShlosiloErrorKind::NetworkUnrecognized)),
-    }
-}
-
-#[cfg(feature = "chain-eth")]
-fn fallback_eth_network(fallback: Network) -> Network {
-    if fallback.chain_kind() == crate::types::chain_kind::ChainKind::Eth {
-        fallback
-    } else {
-        Network::EthereumMainnet
-    }
+    };
+    chain_id::check_envelope_payload(req.chain_id, payload_chain_id)?;
+    Ok((
+        chain_id::network_for_chain(payload_chain_id)?,
+        payload_chain_id,
+    ))
 }
 
 /// Shared normalization, output policy, tail validation, and BTC input scan.
@@ -345,6 +336,7 @@ fn classify_template<'a>(
             Ok(RequestClassification {
                 chain_id: registry::CHAIN_ID_BTC,
                 network,
+                evm_chain_id: 0,
                 algorithm_id: if has_p2tr {
                     registry::ALGORITHM_ID_BIP340
                 } else {
@@ -359,13 +351,17 @@ fn classify_template<'a>(
             })
         }
         #[cfg(feature = "chain-eth")]
-        crate::types::chain_kind::ChainKind::Eth => Ok(RequestClassification {
-            chain_id: registry::CHAIN_ID_ETH,
-            network: eth_payload_network(template.payload, fallback_network)?,
-            algorithm_id: registry::ALGORITHM_ID_ECDSA,
-            tail_view: registry::TAIL_VIEW_NOT_APPLICABLE,
-            requirement: EntropyRequirement::None,
-        }),
+        crate::types::chain_kind::ChainKind::Eth => {
+            let (network, evm_chain_id) = eth_payload_identity(template.payload, fallback_network)?;
+            Ok(RequestClassification {
+                chain_id: registry::CHAIN_ID_ETH,
+                network,
+                evm_chain_id,
+                algorithm_id: registry::ALGORITHM_ID_ECDSA,
+                tail_view: registry::TAIL_VIEW_NOT_APPLICABLE,
+                requirement: EntropyRequirement::None,
+            })
+        }
         #[cfg(feature = "chain-xmr")]
         crate::types::chain_kind::ChainKind::Xmr => Ok(RequestClassification {
             chain_id: registry::CHAIN_ID_XMR,
@@ -374,6 +370,7 @@ fn classify_template<'a>(
             } else {
                 Network::MoneroMainnet
             },
+            evm_chain_id: 0,
             algorithm_id: registry::ALGORITHM_ID_CLSAG,
             tail_view: if tail.key_images
                 == crate::canonical::KeyImagesPositionalView::WalletIndexedFull
@@ -444,6 +441,7 @@ pub fn preflight<'a>(
     let identity = reviewed.identity();
     if classification.chain_id != identity.chain_id
         || classification.network as u8 != identity.network_id
+        || classification.evm_chain_id != identity.evm_chain_id
         || classification.algorithm_id != identity.algorithm_id
         || classification.tail_view != identity.tail_view
     {
@@ -506,6 +504,7 @@ pub fn review_and_classify<'a>(
     let identity = RequestIdentity {
         chain_id: classification.chain_id,
         network_id: classification.network as u8,
+        evm_chain_id: classification.evm_chain_id,
         algorithm_id: classification.algorithm_id,
         tail_view: classification.tail_view,
         key_source_id: context.key_source_id,

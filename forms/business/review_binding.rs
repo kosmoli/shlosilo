@@ -120,6 +120,7 @@ mod tests {
         let identity = RequestIdentity {
             chain_id: registry::CHAIN_ID_XMR,
             network_id: registry::NETWORK_ID_MONERO_MAINNET,
+            evm_chain_id: 0,
             algorithm_id: registry::ALGORITHM_ID_CLSAG,
             tail_view: registry::TAIL_VIEW_KEYED,
             key_source_id: registry::KEY_SOURCE_SEED,
@@ -198,6 +199,7 @@ mod tests {
         let identity = RequestIdentity {
             chain_id: registry::CHAIN_ID_BTC,
             network_id: registry::NETWORK_ID_BITCOIN_MAINNET,
+            evm_chain_id: 0,
             algorithm_id: registry::ALGORITHM_ID_ECDSA,
             tail_view: registry::TAIL_VIEW_NOT_APPLICABLE,
             key_source_id: registry::KEY_SOURCE_SEED,
@@ -235,6 +237,7 @@ mod tests {
         let identity = RequestIdentity {
             chain_id: registry::CHAIN_ID_XMR,
             network_id: crate::network::Network::MoneroMainnet as u8,
+            evm_chain_id: 0,
             algorithm_id: registry::ALGORITHM_ID_CLSAG,
             tail_view: registry::TAIL_VIEW_KEYED,
             key_source_id: registry::KEY_SOURCE_SEED,
@@ -392,6 +395,94 @@ mod tests {
             &mut out,
         )
         .expect_err("an invalid mutated identity must be refused");
+
+        assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
+        assert!(out.iter().all(|byte| *byte == 0xa5));
+    }
+
+    #[cfg(feature = "chain-eth")]
+    #[test]
+    fn sign_prepared_revalidates_evm_chain_id_at_independent_preflight() {
+        use crate::business::sign::{sign_prepared, SignInput};
+        use crate::canonical::TailView;
+        use crate::error::ShlosiloErrorKind;
+        use crate::rng::identity::{registry, RequestIdentity, SessionIdentity};
+        use crate::rng::request::PreparedAttempt;
+        use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+        use alloc::vec;
+
+        let fields = vec![
+            crate::chain::eth::rlp::encode_uint(137),
+            crate::chain::eth::rlp::encode_uint(0),
+            crate::chain::eth::rlp::encode_uint(1),
+            crate::chain::eth::rlp::encode_uint(100),
+            crate::chain::eth::rlp::encode_uint(21_000),
+            crate::chain::eth::rlp::encode_bytes(&[0x11; 20]),
+            crate::chain::eth::rlp::encode_uint(1),
+            crate::chain::eth::rlp::encode_bytes(&[]),
+            crate::chain::eth::rlp::encode_list(&[]),
+        ];
+        let mut raw = vec![0x02];
+        raw.extend_from_slice(&crate::chain::eth::rlp::encode_list(&fields));
+        let request = crate::encoding::cbor::encode_map(&[
+            (
+                crate::encoding::cbor::encode_uint(1),
+                crate::encoding::cbor::encode_tag(
+                    37,
+                    &crate::encoding::cbor::encode_bytes(&[0x9b; 16]),
+                ),
+            ),
+            (
+                crate::encoding::cbor::encode_uint(2),
+                crate::encoding::cbor::encode_bytes(&raw),
+            ),
+            (
+                crate::encoding::cbor::encode_uint(3),
+                crate::encoding::cbor::encode_uint(4),
+            ),
+            (
+                crate::encoding::cbor::encode_uint(4),
+                crate::encoding::cbor::encode_uint(137),
+            ),
+        ]);
+        let identity = RequestIdentity {
+            chain_id: registry::CHAIN_ID_ETH,
+            network_id: crate::network::Network::EthereumMainnet as u8,
+            evm_chain_id: 137,
+            algorithm_id: registry::ALGORITHM_ID_ECDSA,
+            tail_view: registry::TAIL_VIEW_NOT_APPLICABLE,
+            key_source_id: registry::KEY_SOURCE_SEED,
+            account_id: Some([0x11; 32]),
+            derivation_path: &[],
+            type_tag: b"eth-sign-request",
+            payload: &request,
+        };
+        let seed = [0u8; 64];
+        let mut reviewed = ReviewedRequest::review(
+            &request,
+            identity,
+            SignInput::Seed { seed: &seed },
+            TailView::CAKE,
+            b"evm-chain-id-preflight",
+            SessionIdentity([0x36; 32]),
+            0,
+        )
+        .expect("valid Ethereum review");
+
+        reviewed.identity_mut().evm_chain_id = 138;
+        // Refresh the stored digest so the independent preflight comparison is
+        // the guard that rejects this identity mutation.
+        *reviewed.request_digest_mut() = reviewed.identity().request_digest().unwrap();
+
+        let mut out = [0xa5u8; SIGN_OUTPUT_BUF_MAX_LEN];
+        let error = sign_prepared(
+            PreparedAttempt::Deterministic(reviewed),
+            &[],
+            None,
+            None,
+            &mut out,
+        )
+        .expect_err("preflight must compare the real EVM chain ID");
 
         assert_eq!(error.kind, ShlosiloErrorKind::InvariantViolation);
         assert!(out.iter().all(|byte| *byte == 0xa5));

@@ -29,6 +29,7 @@ fn identity_for(payload: &[u8]) -> RequestIdentity<'_> {
     RequestIdentity {
         chain_id: 0,
         network_id: 0,
+        evm_chain_id: 0,
         algorithm_id: 1,
         tail_view: 0,
         key_source_id: 0,

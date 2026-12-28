@@ -71,6 +71,11 @@ fn identity<'a>(
     RequestIdentity {
         chain_id,
         network_id,
+        evm_chain_id: if chain_id == registry::CHAIN_ID_ETH {
+            1
+        } else {
+            0
+        },
         algorithm_id,
         tail_view,
         key_source_id: registry::KEY_SOURCE_SEED,

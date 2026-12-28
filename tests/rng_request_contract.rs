@@ -26,6 +26,7 @@ fn review<'a>(
     let identity = RequestIdentity {
         chain_id: registry::CHAIN_ID_XMR,
         network_id: Network::MoneroStagenet as u8,
+        evm_chain_id: 0,
         algorithm_id: registry::ALGORITHM_ID_CLSAG,
         tail_view: registry::TAIL_VIEW_INDEXED,
         key_source_id,

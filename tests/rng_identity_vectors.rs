@@ -38,6 +38,7 @@ fn check_request(
     let identity = RequestIdentity {
         chain_id,
         network_id,
+        evm_chain_id: 0,
         algorithm_id,
         tail_view,
         key_source_id,
@@ -54,6 +55,7 @@ fn valid_identity() -> RequestIdentity<'static> {
     RequestIdentity {
         chain_id: 0,
         network_id: 0,
+        evm_chain_id: 0,
         algorithm_id: 1,
         tail_view: 0,
         key_source_id: 0,
@@ -376,4 +378,56 @@ fn existing_network_discriminants_are_accepted_at_the_upper_boundary() {
         ..valid_identity()
     };
     assert!(identity.request_digest().is_ok());
+}
+
+fn evm_identity(evm_chain_id: u64) -> RequestIdentity<'static> {
+    RequestIdentity {
+        chain_id: 1,
+        network_id: Network::EthereumMainnet as u8,
+        evm_chain_id,
+        type_tag: b"eth-sign-request",
+        ..valid_identity()
+    }
+}
+
+#[test]
+fn zero_evm_chain_id_preserves_the_v2_request_digest() {
+    assert_eq!(
+        evm_identity(0).request_digest().unwrap().0,
+        array32("2e7d1ac49844f4d558edcd5a504d4cc6e28fa7da8b54df68e9e722fd2f9d517c")
+    );
+}
+
+#[test]
+fn evm_chain_id_137_matches_independent_pycryptodome_keccak() {
+    // Independent PyCryptodome Keccak-256 over the unchanged v2 bytes followed by
+    // b"shlosilo/request/v2/evm-chain-id" || 137u64.to_le_bytes().
+    assert_eq!(
+        evm_identity(137).request_digest().unwrap().0,
+        array32("ddaf8f31a03a4c5fc01fa9fe37c8e5a4992afdaec5f3338542e6d8fa4045aa31")
+    );
+}
+
+#[test]
+fn evm_chain_id_changes_the_request_digest() {
+    let chainless = evm_identity(0).request_digest().unwrap();
+    let polygon = evm_identity(137).request_digest().unwrap();
+    let next = evm_identity(138).request_digest().unwrap();
+    assert_ne!(chainless, polygon);
+    assert_ne!(polygon, next);
+}
+
+#[test]
+fn nonzero_evm_chain_id_is_rejected_on_non_eth_chains() {
+    for chain_id in [0, 9] {
+        let identity = RequestIdentity {
+            chain_id,
+            evm_chain_id: 137,
+            ..valid_identity()
+        };
+        assert_eq!(
+            identity.request_digest(),
+            Err(IdentityError::EvmChainIdOnNonEthChain(137))
+        );
+    }
 }

@@ -77,7 +77,7 @@ pub fn review_and_classify<'a>(
 
 `review_and_classify` owns algorithm classification and identity construction so carriers do not duplicate PSBT rules. BTC uses the ECDSA algorithm ID for ECDSA-only inputs and the BIP-340 ID whenever any input is P2TR; the complete payload still distinguishes mixed from all-Taproot requests. The shell profile leaves `derivation_path` empty because the complete payload is authoritative. `account_id = None` means the high-level signing API derives a stable account commitment from the bound `SignInput` and `key_source_id`; it does not select the low-level accountless domain. The commitment is `Keccak256("shlosilo/account/v1" || key_source_id || seed)`. `type_tag_bytes` preserves the raw UR type bytes.
 
-`SigningRequestContext.network` is a fallback, not the identity value. The effective identity network is request-derived: BTC uses the same PSBT derivation coin-type inference as the review face; ETH transaction/typed-data requests use their payload chain ID and reject unknown IDs; XMR uses the selected network. When the request carries no network, the fallback is used only if it belongs to the same chain, otherwise the chain default (BTC mainnet, ETH mainnet, XMR mainnet) is used. This keeps the identity consistent with the review and signer instead of committing a cross-chain fallback.
+`SigningRequestContext.network` is a fallback, not the identity value. The effective identity network is request-derived: BTC uses the same PSBT derivation coin-type inference as the review face; ETH transaction/typed-data requests accept any nonzero payload chain ID, store the real EIP-155 ID in `RequestIdentity.evm_chain_id`, and keep known IDs `1`, `11155111`, and `5` mapped to EthereumMainnet, EthereumSepolia, and EthereumGoerli. Other nonzero IDs use EthereumMainnet as a neutral chain-family fallback while `evm_chain_id` carries the real identity. Chain ID `0` and envelope/payload chain-ID mismatches are rejected with `NetworkUnrecognized`. Personal-sign requests and typed data without `domain.chainId` remain chainless (`evm_chain_id = 0`). XMR uses the selected network. When the request carries no network, the fallback is used only if it belongs to the same chain, otherwise the chain default (BTC mainnet, ETH mainnet, XMR mainnet) is used. This keeps the identity consistent with the review and signer instead of committing a cross-chain fallback.
 
 `ReviewDigest::from_canonical_segments` hashes `shlosilo/review/v2 || u64_le(len) || segment` for each segment. `business::review::review_digest(&ReviewView)` applies it to the exact displayed lines. Non-review-gated requests use the empty segment list; authorization remains the shell flow's decision.
 
@@ -164,7 +164,8 @@ Existing `ReviewedPayloadMismatch=-17`, `BufferTooSmall=-20`, and `InvariantViol
 ## 5. Identity registry
 
 - `chain_id`: existing `ChainKind` (`Btc=0`, `Eth=1`, `Xmr=9`).
-- `network_id`: existing `Network` discriminants.
+- `network_id`: existing `Network` discriminants; for ETH this is only the chain-family fallback, not the EIP-155 identity.
+- `evm_chain_id: u64`: `0` for non-ETH, personal-sign, or typed data without `domain.chainId`; otherwise the real EIP-155 chain ID. Unknown nonzero IDs are accepted, known `1`/`11155111`/`5` keep their EthereumMainnet/Sepolia/Goerli mappings, and other nonzero IDs use EthereumMainnet as a neutral fallback. Chain `0` and envelope/payload mismatches are rejected.
 - `algorithm_id`: ECDSA `1`, BIP-340 `2`, CLSAG `3`, Monero Schnorr `4`, MuSig2 `5` (future/rejected).
 - `tail_view`: Indexed `0`, Keyed `1`, N/A `255`.
 - `key_source_id`: seed `0`, session `1`, SE `2`, physical/dice `3`, N/A `255`.

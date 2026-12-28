@@ -210,7 +210,11 @@ request_digest =
          || type_tag_len(u32 LE)
          || type_tag
          || payload_len(u64 LE)
-         || payload)
+         || payload
+         || IF evm_chain_id != 0 THEN
+              "shlosilo/request/v2/evm-chain-id"
+              || evm_chain_id(u64 LE)
+            END)
 ```
 
 `AccountIdentity` is a stable 32-byte identity committed to the key source and account index. `SessionIdentity` is a separate per-session value used for attempt/handle lifetime, not as a substitute for account identity. `key_source_id` explicitly identifies the provenance class; `account_id` commits to the concrete source/account binding.
@@ -227,8 +231,14 @@ request_digest_no_account =
          || type_tag_len(u32 LE)
          || type_tag
          || payload_len(u64 LE)
-         || payload)
+         || payload
+         || IF evm_chain_id != 0 THEN
+              "shlosilo/request/v2/evm-chain-id"
+              || evm_chain_id(u64 LE)
+            END)
 ```
+
+`evm_chain_id` is the real EIP-155 chain ID, separate from the `Network` family discriminant. Zero means no payload EVM chain ID: non-ETH requests, personal-sign requests, and typed data without `domain.chainId`. A nonzero value is accepted even when the chain ID is unknown; `network_id` is then only a chain-family fallback (EthereumMainnet for unknown nonzero IDs), not the EVM chain identity. Known IDs `1`, `11155111`, and `5` retain their EthereumMainnet, EthereumSepolia, and EthereumGoerli mappings. Chain ID `0` and any envelope/payload chain-ID mismatch are rejected with `NetworkUnrecognized`.
 
 Numeric registries, derivation-path encoding, account/key-source rules, and the `ReviewDigest` domain are defined in Appendix B.
 
