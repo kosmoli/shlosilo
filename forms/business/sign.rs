@@ -3387,7 +3387,8 @@ mod tests {
         )
         .expect("review and classify real multi-tx fixture");
         assert_eq!(requirement, EntropyRequirement::Once);
-        let entropy = RequestEntropy::from_platform([0x77; 32], reviewed.attempt_id());
+        let entropy =
+            RequestEntropy::from_platform(SecretBytes::new([0x77; 32]), reviewed.attempt_id());
         let attempt = PreparedAttempt::prepare(reviewed, requirement, Some(entropy))
             .expect("prepare real multi-tx signing attempt");
 

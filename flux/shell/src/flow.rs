@@ -750,10 +750,7 @@ fn run_loop<C: Carrier>(
                     .fill_entropy()
                     .ok_or(ShellError::EntropyUnavailable)?;
                 let root = SecretBytes::take(&mut root);
-                Some(RequestEntropy::from_platform(
-                    *root.expose(),
-                    reviewed.attempt_id(),
-                ))
+                Some(RequestEntropy::from_platform(root, reviewed.attempt_id()))
             }
         };
         let attempt = match PreparedAttempt::prepare(reviewed, requirement, entropy) {
@@ -848,10 +845,9 @@ fn pairing_leg<C: Carrier>(
         .fill_entropy()
         .ok_or(ShellError::EntropyUnavailable)?;
     let root = SecretBytes::take(&mut root);
-    let entropy = RequestEntropy::from_platform(*root.expose(), attempt_id);
-    // Only the request-bound capability crosses into forms; the platform root
+    let entropy = RequestEntropy::from_platform(root, attempt_id);
+    // Only the request-bound capability crosses into forms; the moved root
     // owner has no later consumer. Forms parses the payload after acquisition.
-    drop(root);
     let outcome = match process_output_export_with_entropy_keys(
         keys.view.expose(),
         keys.spend.expose(),

@@ -10,6 +10,7 @@ use shlosilo::rng::request::{
     EntropyRequirement, PrepareError, PreparedAttempt, RequestEntropy, ReviewedRequest,
 };
 use shlosilo::types::key_session::KeySession;
+use shlosilo::types::SecretBytes;
 
 const REQUEST: &[u8] = include_bytes!("fixtures/xmr_stagenet_lab_unsigned.bin");
 const SESSION_ID: SessionIdentity = SessionIdentity([0x36; 32]);
@@ -52,7 +53,7 @@ fn assert_cross_attempt_rejected(
     expected: AttemptId,
     entropy_attempt: AttemptId,
 ) {
-    let entropy = RequestEntropy::from_platform(ROOT, entropy_attempt);
+    let entropy = RequestEntropy::from_platform(SecretBytes::new(ROOT), entropy_attempt);
     let error = PreparedAttempt::prepare(reviewed, EntropyRequirement::Once, Some(entropy))
         .expect_err("entropy bound to another identity must be rejected");
     assert_eq!(
@@ -98,7 +99,7 @@ fn account_identity_changes_request_and_attempt_and_rejects_cross_account_entrop
     assert_ne!(digest_a, digest_b, "account id is part of RequestDigest");
     assert_ne!(attempt_a, attempt_b, "account id changes AttemptId");
 
-    let entropy_a = RequestEntropy::from_platform(ROOT, attempt_a);
+    let entropy_a = RequestEntropy::from_platform(SecretBytes::new(ROOT), attempt_a);
     let prepared_a = PreparedAttempt::prepare(account_a, EntropyRequirement::Once, Some(entropy_a))
         .expect("matching account-A entropy prepares account A");
     assert_eq!(prepared_a.reviewed().request_digest(), digest_a);
@@ -134,7 +135,7 @@ fn key_source_identity_changes_request_and_attempt_and_rejects_cross_source_entr
         "key-source id changes AttemptId"
     );
 
-    let entropy = RequestEntropy::from_platform(ROOT, seed_attempt);
+    let entropy = RequestEntropy::from_platform(SecretBytes::new(ROOT), seed_attempt);
     let prepared = PreparedAttempt::prepare(seed_source, EntropyRequirement::Once, Some(entropy))
         .expect("matching seed-source entropy prepares the seed-source review");
     assert_eq!(prepared.reviewed().request_digest(), seed_digest);

@@ -13,6 +13,7 @@ use shlosilo::network::Network;
 use shlosilo::rng::identity::{AttemptId, SessionIdentity};
 use shlosilo::rng::request::RequestEntropy;
 use shlosilo::types::key_session::KeySession;
+use shlosilo::types::SecretBytes;
 use shlosilo::ur::ur_multipart::UrMultipartDecoder;
 use shlosilo_flux_shell::{
     run_once_single, run_once_single_with_history, Action, Carrier, ExchangeHistory, OutPiece,
@@ -412,7 +413,7 @@ fn pairing_reads_entropy_once_and_matches_forms_keys_consumer() {
         SESSION_A,
         0,
         attempt_id,
-        RequestEntropy::from_platform(root, attempt_id),
+        RequestEntropy::from_platform(SecretBytes::new(root), attempt_id),
         &mut ws,
         &mut expected_out,
         &mut [],

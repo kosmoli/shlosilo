@@ -16,6 +16,7 @@ use shlosilo::rng::request::{
     EntropyRequirement, PreparedAttempt, RequestEntropy, ReviewError, ReviewedRequest,
 };
 use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+use shlosilo::types::SecretBytes;
 
 const REVIEW_MODEL: &[u8] = b"rng-preflight-contract-review";
 const SESSION: SessionIdentity = SessionIdentity([0x31; 32]);
@@ -837,7 +838,8 @@ fn randomized_taproot_sign_prepared_matches_frozen_bytes() {
         SignInput::Seed { seed: &seed },
     )
     .expect("valid Taproot review");
-    let entropy = RequestEntropy::from_platform([0x42; 32], reviewed.attempt_id());
+    let entropy =
+        RequestEntropy::from_platform(SecretBytes::new([0x42; 32]), reviewed.attempt_id());
     let attempt = PreparedAttempt::prepare(reviewed, EntropyRequirement::Once, Some(entropy))
         .expect("randomized Taproot preparation");
 
@@ -885,7 +887,8 @@ fn randomized_sign_prepared_matches_frozen_stagenet_xmr_golden_and_decrypts() {
         },
     )
     .expect("valid XMR review");
-    let entropy = RequestEntropy::from_platform([0x22; 32], reviewed.attempt_id());
+    let entropy =
+        RequestEntropy::from_platform(SecretBytes::new([0x22; 32]), reviewed.attempt_id());
     let attempt = PreparedAttempt::prepare(reviewed, EntropyRequirement::Once, Some(entropy))
         .expect("randomized preparation");
 
@@ -992,7 +995,8 @@ fn deterministic_algorithm_rejects_randomized_variant() {
         },
     )
     .expect("valid BTC review");
-    let entropy = RequestEntropy::from_platform([0x42; 32], reviewed.attempt_id());
+    let entropy =
+        RequestEntropy::from_platform(SecretBytes::new([0x42; 32]), reviewed.attempt_id());
     let attempt = PreparedAttempt::Randomized { reviewed, entropy };
     let mut backing = vec![0u8; SignWsLayout::compute().total];
     let mut ws = carve_sign_ws(&mut backing).expect("workspace");
@@ -1023,7 +1027,7 @@ fn direct_randomized_attempt_with_mismatched_id_is_rejected_before_signer() {
     .expect("valid XMR review");
     let mismatched = AttemptId::derive(reviewed.request_digest(), SESSION, ATTEMPT_NONCE + 1);
     assert_ne!(mismatched, reviewed.attempt_id());
-    let entropy = RequestEntropy::from_platform([0x22; 32], mismatched);
+    let entropy = RequestEntropy::from_platform(SecretBytes::new([0x22; 32]), mismatched);
     let attempt = PreparedAttempt::Randomized { reviewed, entropy };
     let mut backing = vec![0u8; SignWsLayout::compute().total];
     let mut ws = carve_sign_ws(&mut backing).expect("workspace");

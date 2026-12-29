@@ -37,6 +37,7 @@ use crate::rng::request::{
 };
 use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
 use crate::types::key_session::KeySession;
+use crate::types::SecretBytes;
 use crate::ur::ur_encode::UrTypeTag;
 
 const TYPE_TAG_MAX: usize = 64;
@@ -619,7 +620,7 @@ pub unsafe extern "C" fn shlosilo_request_entropy_acquire_ffi(
     if guard
         .payload_write(RequestEntropyPayload {
             handle: output_handle,
-            entropy: RequestEntropy::from_platform(*root, AttemptId(id)),
+            entropy: RequestEntropy::from_platform(SecretBytes::take(&mut root), AttemptId(id)),
         })
         .is_err()
     {
@@ -2554,7 +2555,7 @@ mod tests {
             )
         };
         let reviewed = simple_reviewed(request, type_tag, seed);
-        let entropy = RequestEntropy::from_platform(root, reviewed.attempt_id());
+        let entropy = RequestEntropy::from_platform(SecretBytes::new(root), reviewed.attempt_id());
         payload.attempt =
             PreparedAttempt::prepare(reviewed, EntropyRequirement::Once, Some(entropy))
                 .expect("P2TR request prepares with request entropy");

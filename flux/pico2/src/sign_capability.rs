@@ -117,8 +117,7 @@ fn review_and_prepare_input_with_nonce<'a>(
                 .ok_or_else(|| ShlosiloError::new(ShlosiloErrorKind::EntropyInjectionInvalid))?;
             let mut root = SecretBytes::<32>::zeroed();
             root.expose_mut().copy_from_slice(&supplied[..32]);
-            let request_entropy =
-                RequestEntropy::from_platform(*root.expose(), reviewed.attempt_id());
+            let request_entropy = RequestEntropy::from_platform(root, reviewed.attempt_id());
             PreparedAttempt::prepare(reviewed, requirement, Some(request_entropy))
                 .map_err(map_prepare_error)
         }

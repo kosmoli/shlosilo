@@ -25,6 +25,7 @@ use shlosilo::network::Network;
 use shlosilo::rng::identity::{registry, ReviewDigest, SessionIdentity};
 use shlosilo::rng::request::{EntropyRequirement, PrepareError, PreparedAttempt, RequestEntropy};
 use shlosilo::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
+use shlosilo::types::SecretBytes;
 use shlosilo::ur::ur_encode::UrTypeTag;
 
 /// Fixed non-secret session identity used by deterministic test/examples.
@@ -196,7 +197,10 @@ fn prepare_with_workspace<'a>(
         EntropyRequirement::None => None,
         EntropyRequirement::Once => {
             let root = Scrub32::from_slice(entropy)?;
-            Some(RequestEntropy::from_platform(root.0, reviewed.attempt_id()))
+            Some(RequestEntropy::from_platform(
+                SecretBytes::new(root.0),
+                reviewed.attempt_id(),
+            ))
         }
     };
 

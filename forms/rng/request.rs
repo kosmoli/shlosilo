@@ -7,9 +7,9 @@
 use core::fmt;
 
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
 
 use crate::canonical::TailView;
+use crate::types::secret_bytes::SecretBytes;
 use crate::types::sign_input::SignInput;
 use crate::ur::ur_encode::UrTypeTag;
 
@@ -49,7 +49,7 @@ pub enum EntropyRequirement {
 /// responsible for obtaining fresh bytes for each attempt. The owned root is
 /// zeroized on drop as a best-effort secret-lifetime measure.
 pub struct RequestEntropy {
-    root: Zeroizing<[u8; 32]>,
+    root: SecretBytes<32>,
     attempt_id: AttemptId,
 }
 
@@ -58,11 +58,8 @@ impl RequestEntropy {
     ///
     /// This is the only production constructor. It binds the supplied root to
     /// `attempt_id` but does not establish that the root is fresh.
-    pub fn from_platform(root: [u8; 32], attempt_id: AttemptId) -> Self {
-        Self {
-            root: Zeroizing::new(root),
-            attempt_id,
-        }
+    pub fn from_platform(root: SecretBytes<32>, attempt_id: AttemptId) -> Self {
+        Self { root, attempt_id }
     }
 
     /// Return the attempt identifier to which this entropy is bound.
@@ -72,7 +69,7 @@ impl RequestEntropy {
 
     /// Borrow the root for the crate-internal signer.
     pub(crate) fn root(&self) -> &[u8; 32] {
-        &self.root
+        self.root.expose()
     }
 }
 
@@ -382,12 +379,14 @@ pub enum PrepareError {
 mod tests {
     use super::RequestEntropy;
     use crate::rng::identity::AttemptId;
+    use crate::types::SecretBytes;
 
     #[test]
-    fn request_entropy_root_is_available_to_the_crate_signer() {
+    fn request_entropy_from_platform_consumes_secret_bytes_owner() {
         let root = [0x5a; 32];
         let attempt_id = AttemptId([0x24; 32]);
-        let entropy = RequestEntropy::from_platform(root, attempt_id);
+        let entropy = RequestEntropy::from_platform(SecretBytes::new(root), attempt_id);
+        assert!(core::mem::needs_drop::<RequestEntropy>());
         assert_eq!(entropy.root(), &root);
         assert_eq!(entropy.attempt_id(), attempt_id);
     }

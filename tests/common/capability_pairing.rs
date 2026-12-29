@@ -18,6 +18,7 @@ use shlosilo::error::{ShlosiloError, ShlosiloErrorKind};
 use shlosilo::rng::identity::{AttemptId, SessionIdentity};
 use shlosilo::rng::request::RequestEntropy;
 use shlosilo::types::phase_trace::PhaseTrace;
+use shlosilo::types::SecretBytes;
 
 /// Derive the canonical pairing attempt identifier from public context.
 pub fn attempt_id(payload: &[u8], session_id: SessionIdentity, attempt_nonce: u64) -> AttemptId {
@@ -99,7 +100,7 @@ pub fn pair_with_workspace_traced(
 ) -> Result<OutputExportOutcome, PairingEntropyError> {
     let expected = attempt_id(payload, session_id, attempt_nonce);
     let root = Scrub32::from_slice(entropy).map_err(PairingEntropyError::Business)?;
-    let entropy = RequestEntropy::from_platform(root.0, expected);
+    let entropy = RequestEntropy::from_platform(SecretBytes::new(root.0), expected);
     process_output_export_with_entropy_keys(
         view_sk,
         spend_sk,

@@ -471,6 +471,7 @@ pub const REQUEST_MAGIC: &[u8] = OUTPUT_EXPORT_MAGIC;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::types::SecretBytes;
 
     /// A2-03 (external audit 2026-11-19): the workspace base is aligned up before any
     /// offset is applied. A caller handing in a deliberately misaligned sub-slice
@@ -837,7 +838,7 @@ pub(crate) mod tests {
             session_identity,
             0,
             attempt_id,
-            RequestEntropy::from_platform(root, attempt_id),
+            RequestEntropy::from_platform(SecretBytes::new(root), attempt_id),
             &mut wa,
             &mut out_a,
             &mut ki_a,
@@ -852,7 +853,7 @@ pub(crate) mod tests {
             session_identity,
             0,
             attempt_id,
-            RequestEntropy::from_platform(root, attempt_id),
+            RequestEntropy::from_platform(SecretBytes::new(root), attempt_id),
             &mut wb,
             &mut out_b,
             &mut ki_b,
@@ -915,7 +916,7 @@ pub(crate) mod tests {
                         session_identity,
                         0,
                         expected,
-                        RequestEntropy::from_platform([0x42; 32], bound),
+                        RequestEntropy::from_platform(SecretBytes::new([0x42; 32]), bound),
                         &mut ws,
                         &mut out,
                         &mut ki,
@@ -930,7 +931,7 @@ pub(crate) mod tests {
                         session_identity,
                         0,
                         expected,
-                        RequestEntropy::from_platform([0x42; 32], bound),
+                        RequestEntropy::from_platform(SecretBytes::new([0x42; 32]), bound),
                         &mut ws,
                         &mut out,
                         &mut ki,

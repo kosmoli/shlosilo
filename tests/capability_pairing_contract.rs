@@ -46,6 +46,7 @@ use shlosilo::types::key_session::KeySession;
 use shlosilo::types::phase_trace::{
     PHASE_CN_DONE, PHASE_DECRYPT_IN, PHASE_OWNERSHIP, PHASE_PARSED, PHASE_SIG_OK, PHASE_SIG_VERIFY,
 };
+use shlosilo::types::SecretBytes;
 #[cfg(feature = "alloc-fallback")]
 use shlosilo::types::SliceVec;
 
@@ -429,7 +430,7 @@ fn pairing_attempt_mismatch_has_no_output_or_retention_side_effects() {
         let mut out = vec![0xa5; SIGN_OUTPUT_BUF_MAX_LEN];
         let mut retained = sentinel_records();
         let mut retained_len = 0xdead_beef;
-        let entropy = RequestEntropy::from_platform(ROOT, entropy_id);
+        let entropy = RequestEntropy::from_platform(SecretBytes::new(ROOT), entropy_id);
         let error = process_output_export_with_entropy_keys(
             &view_sk,
             &spend_sk,

@@ -11,6 +11,7 @@ use shlosilo::rng::identity::{
 use shlosilo::rng::request::{
     EntropyRequirement, PrepareError, PreparedAttempt, RequestEntropy, ReviewError, ReviewedRequest,
 };
+use shlosilo::types::SecretBytes;
 use static_assertions::assert_not_impl_any;
 
 const REQUEST_A: &[u8] = b"request-A";
@@ -24,6 +25,8 @@ static ZERO_SEED: [u8; 64] = [0u8; 64];
 assert_not_impl_any!(RequestEntropy: Clone, Copy);
 assert_not_impl_any!(ReviewedRequest<'static>: Clone, Copy);
 assert_not_impl_any!(PreparedAttempt<'static>: Clone, Copy);
+
+const _: fn(SecretBytes<32>, AttemptId) -> RequestEntropy = RequestEntropy::from_platform;
 
 fn identity_for(payload: &[u8]) -> RequestIdentity<'_> {
     RequestIdentity {
@@ -252,7 +255,7 @@ fn deterministic_preparation_exposes_exact_review_without_entropy() {
 fn randomized_preparation_exposes_exact_review_and_matching_entropy() {
     let reviewed = review(REQUEST_A).expect("valid review");
     let attempt_id = reviewed.attempt_id();
-    let entropy = RequestEntropy::from_platform([0x42; 32], attempt_id);
+    let entropy = RequestEntropy::from_platform(SecretBytes::new([0x42; 32]), attempt_id);
     let prepared = PreparedAttempt::prepare(reviewed, EntropyRequirement::Once, Some(entropy))
         .expect("randomized");
     assert!(matches!(&prepared, PreparedAttempt::Randomized { .. }));
@@ -266,7 +269,8 @@ fn randomized_preparation_exposes_exact_review_and_matching_entropy() {
 #[test]
 fn deterministic_preparation_rejects_unexpected_entropy() {
     let reviewed = review(REQUEST_A).expect("valid review");
-    let entropy = RequestEntropy::from_platform([0x42; 32], reviewed.attempt_id());
+    let entropy =
+        RequestEntropy::from_platform(SecretBytes::new([0x42; 32]), reviewed.attempt_id());
     let error = PreparedAttempt::prepare(reviewed, EntropyRequirement::None, Some(entropy))
         .expect_err("deterministic preparation must not consume entropy");
     assert_eq!(error, PrepareError::UnexpectedEntropy);
@@ -276,7 +280,7 @@ fn deterministic_preparation_rejects_unexpected_entropy() {
 fn requirement_error_precedes_attempt_mismatch() {
     let reviewed = review(REQUEST_A).expect("valid review");
     let actual = AttemptId::derive(reviewed.request_digest(), SESSION, ATTEMPT_NONCE + 1);
-    let entropy = RequestEntropy::from_platform([0x42; 32], actual);
+    let entropy = RequestEntropy::from_platform(SecretBytes::new([0x42; 32]), actual);
     let error = PreparedAttempt::prepare(reviewed, EntropyRequirement::None, Some(entropy))
         .expect_err("unexpected entropy must be rejected before attempt matching");
     assert_eq!(error, PrepareError::UnexpectedEntropy);
@@ -296,7 +300,7 @@ fn randomized_preparation_rejects_mismatched_attempt_id() {
     let expected = reviewed.attempt_id();
     let actual = AttemptId::derive(reviewed.request_digest(), SESSION, ATTEMPT_NONCE + 1);
     assert_ne!(expected, actual);
-    let entropy = RequestEntropy::from_platform([0x42; 32], actual);
+    let entropy = RequestEntropy::from_platform(SecretBytes::new([0x42; 32]), actual);
     let error = PreparedAttempt::prepare(reviewed, EntropyRequirement::Once, Some(entropy))
         .expect_err("entropy from another attempt must be rejected");
     assert_eq!(error, PrepareError::AttemptMismatch { expected, actual });
@@ -313,7 +317,10 @@ fn debug_output_redacts_request_payload_and_entropy_root() {
     let prepared_debug = format!("{prepared:?}");
     assert!(!prepared_debug.contains("secret-request-payload"));
 
-    let entropy = RequestEntropy::from_platform([0xa5; 32], prepared.reviewed().attempt_id());
+    let entropy = RequestEntropy::from_platform(
+        SecretBytes::new([0xa5; 32]),
+        prepared.reviewed().attempt_id(),
+    );
     let entropy_debug = format!("{entropy:?}");
     assert!(!entropy_debug.contains(&format!("{:?}", [0xa5; 32])));
 }
