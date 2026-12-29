@@ -719,21 +719,13 @@ mod tests {
         let rest = &source[start..];
         let end = rest.find("\n    }\n").expect("process end");
         let body = &rest[..end + 6];
-        assert!(body.contains("let secret_command = matches!(cmd, b\"entropy\" | b\"xmrseed\");"));
-        let condition = body
-            .find("if secret_command {")
-            .expect("redaction condition");
-        let else_branch = body[condition..]
-            .find("} else {")
-            .map(|offset| condition + offset)
-            .expect("normal echo else branch");
-        let redacted = body
-            .find("[redacted secret command]")
-            .expect("redacted branch");
-        let echo = body
-            .find("log::info!(\"[rx] {}B {:?}\"")
-            .expect("normal echo branch");
-        assert!(condition < redacted && redacted < else_branch && else_branch < echo);
+        assert!(body.contains("console_log::classify_rx(line, cmd)"));
+        assert!(body.contains("\"[rx] {}B [redacted {}]\""));
+        assert!(body.contains("line.len(), kind.label()"));
+        assert!(!body.contains("from_utf8"));
+        assert!(!body.contains("\"[rx] {}B {:?}\""));
+        assert!(body.contains("\"[err] unknown command (try: help)\""));
+        assert!(!body.contains("unknown command: {echo}"));
     }
 
     #[test]

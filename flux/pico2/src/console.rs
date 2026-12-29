@@ -40,6 +40,7 @@ use shlosilo::ur::ur_decode;
 use shlosilo::ur::ur_encode::UrTypeTag;
 use shlosilo::ur::ur_multipart::{UrMultipartDecoder, UrMultipartEncoder};
 
+use crate::console_log;
 use crate::console_session::{ConsoleLine, ConsoleSession};
 use crate::sign_smoke;
 #[cfg(feature = "bench")]
@@ -216,17 +217,8 @@ impl ConsoleState {
         }
 
         let (cmd, args) = split_first_word(line);
-        let secret_command = matches!(cmd, b"entropy" | b"xmrseed");
-
-        // Bench instrumentation: echo what reached the command parser, but never
-        // echo key-material commands; the payload is the mnemonic entropy itself.
-        if secret_command {
-            log::info!("[rx] {}B [redacted secret command]", line.len());
-        } else {
-            let n = line.len().min(56);
-            let s = core::str::from_utf8(&line[..n]).unwrap_or("<bin>");
-            log::info!("[rx] {}B {:?}", line.len(), s);
-        }
+        let kind = console_log::classify_rx(line, cmd);
+        log::info!("[rx] {}B [redacted {}]", line.len(), kind.label());
 
         if line.starts_with(b"ur:") {
             return self.handle_ur(line);
@@ -310,10 +302,7 @@ impl ConsoleState {
                 log::info!("[bootsel] resetting into the USB bootloader");
                 embassy_rp::rom_data::reset_to_usb_boot(0, 0);
             }
-            _ => {
-                let echo = core::str::from_utf8(cmd).unwrap_or("<non-utf8>");
-                log::info!("[err] unknown command: {echo} (try: help)");
-            }
+            _ => log::info!("[err] unknown command (try: help)"),
         }
         None
     }
