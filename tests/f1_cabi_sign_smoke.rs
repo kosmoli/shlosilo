@@ -143,8 +143,10 @@ fn test2_records() -> (Vec<WalletKiRecord>, usize) {
     let path = shlosilo::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
     let kp =
         shlosilo::derivation::monero_reduce_scalar::derive(seed.as_ref(), &path).expect("derive");
-    let spend_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
-    let view_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
+    let spend_sec =
+        *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose();
+    let view_sec =
+        *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose();
     let spend_pub = (curve25519_dalek::constants::ED25519_BASEPOINT_TABLE
         * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(spend_sec))
         .compress()
@@ -999,13 +1001,13 @@ fn test2_keys_match_bip39_derivation() {
     let kp =
         shlosilo::derivation::monero_reduce_scalar::derive(seed.as_ref(), &path).expect("derive");
     assert_eq!(
-        shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv()),
-        TEST2_SPEND_SK,
+        shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose(),
+        &TEST2_SPEND_SK,
         "pinned spend key must equal the BIP-39 derivation"
     );
     assert_eq!(
-        shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv()),
-        TEST2_VIEW_SK,
+        shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose(),
+        &TEST2_VIEW_SK,
         "pinned view key must equal the BIP-39 derivation"
     );
 }

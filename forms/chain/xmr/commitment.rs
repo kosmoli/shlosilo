@@ -125,10 +125,10 @@ pub fn verify(commitment_point: &CommitmentPoint, mask: &[u8; SCALAR_LEN], amoun
 
 /// Compute a commitment from an Ed25519Scalar mask (convenience API)
 pub fn commit_from_scalar(mask: &Ed25519Scalar, amount: u64) -> Result<CommitmentPoint> {
-    let raw_bytes = crate::curve_primitive::ed25519::scalar_to_bytes(mask);
-    let mut arr = [0u8; SCALAR_LEN];
-    arr.copy_from_slice(&raw_bytes);
-    commit(&arr, amount)
+    commit(
+        crate::curve_primitive::ed25519::scalar_to_secret_bytes(mask).expose(),
+        amount,
+    )
 }
 
 /// Verify the zero commitment (amount = 0, mask = 0 → commitment = identity)
@@ -204,9 +204,9 @@ mod tests {
         let sk = crate::curve_primitive::ed25519::scalar_from_bytes(&sk_bytes).unwrap();
         let c1 = commit_from_scalar(&sk, 50).unwrap();
         // verified via direct commit calls
-        let arr = crate::curve_primitive::ed25519::scalar_to_bytes(&sk);
+        let arr = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&sk);
         let mut bytes = [0u8; 32];
-        bytes.copy_from_slice(&arr);
+        bytes.copy_from_slice(arr.expose());
         let c2 = commit(&bytes, 50).unwrap();
         assert_eq!(c1.to_bytes(), c2.to_bytes());
     }

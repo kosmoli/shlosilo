@@ -83,7 +83,7 @@ fn multi_tx_view_sk() -> [u8; 32] {
         &shlosilo::derivation::monero_reduce_scalar::MoneroPath::mainnet(0),
     )
     .expect("derive the published TEST2 view key");
-    shlosilo::curve_primitive::ed25519::scalar_to_bytes(key_pair.view_priv())
+    *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(key_pair.view_priv()).expose()
 }
 
 fn multi_tx_result(
@@ -2292,10 +2292,10 @@ fn direct_sign_lab_payload(payload: &[u8]) -> Result<Vec<u8>, shlosilo::error::S
         &shlosilo::derivation::monero_reduce_scalar::MoneroPath::mainnet(0),
     )
     .expect("lab Monero derivation");
-    let spend_sk = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
+    let spend_sk = shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv());
     shlosilo::chain::xmr::tx_signer::sign_tx_from_construction(
         tx,
-        &spend_sk,
+        spend_sk.expose(),
         &view_sk,
         &mut rand_core::OsRng,
     )

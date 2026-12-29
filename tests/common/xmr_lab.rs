@@ -29,7 +29,7 @@ pub fn lab_seed() -> [u8; 64] {
 /// (`derivation::monero_reduce_scalar` over the seed, account 0).
 pub fn lab_view_sk() -> [u8; 32] {
     let kp = derive(&lab_seed(), &MoneroPath::mainnet(0)).expect("monero derivation");
-    shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv())
+    *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose()
 }
 
 /// A workspace the size of the span the session lends the review (the sign workspace).

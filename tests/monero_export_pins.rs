@@ -15,7 +15,7 @@
 
 use shlosilo::business::export_format::{build, ExportFormat, ExportLabels};
 use shlosilo::curve_primitive::ed25519::{
-    base_mul, base_mul_raw, point_to_compressed, scalar_to_bytes,
+    base_mul, base_mul_raw, point_to_compressed, scalar_to_secret_bytes,
 };
 use shlosilo::derivation::monero_reduce_scalar::{self, MoneroPath};
 use shlosilo::network::Network;
@@ -130,16 +130,16 @@ fn exported_monero_pair_passes_moneros_own_keyvalid() {
 
     // --- what we derived ---
     let kp = monero_reduce_scalar::derive(&seed(), &MoneroPath::mainnet(0)).expect("derive");
-    let spend_bytes = scalar_to_bytes(kp.spend_priv());
-    let view_bytes = scalar_to_bytes(kp.view_priv());
+    let spend_bytes = scalar_to_secret_bytes(kp.spend_priv());
+    let view_bytes = scalar_to_secret_bytes(kp.view_priv());
     assert_eq!(
         view_hex,
-        hex(&view_bytes),
+        hex(view_bytes.expose()),
         "exported view key is the raw scalar"
     );
 
-    let raw_spend = point_to_compressed(&base_mul_raw(&spend_bytes).expect("spend"));
-    let raw_view = point_to_compressed(&base_mul_raw(&view_bytes).expect("view"));
+    let raw_spend = point_to_compressed(&base_mul_raw(spend_bytes.expose()).expect("spend"));
+    let raw_view = point_to_compressed(&base_mul_raw(view_bytes.expose()).expect("view"));
     assert_eq!(
         spend_pub_in_addr,
         &raw_spend[..],
@@ -149,7 +149,8 @@ fn exported_monero_pair_passes_moneros_own_keyvalid() {
 
     // --- and the keygen primitive would NOT match: keep the two apart ---
     let clamped_view = point_to_compressed(&base_mul(
-        &shlosilo::curve_primitive::ed25519::scalar_from_bytes(&view_bytes).expect("scalar"),
+        &shlosilo::curve_primitive::ed25519::scalar_from_bytes(view_bytes.expose())
+            .expect("scalar"),
     ));
     assert_ne!(
         view_pub_in_addr,

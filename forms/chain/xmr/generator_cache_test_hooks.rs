@@ -47,10 +47,10 @@ pub fn prove_tiny_bp_plus() {
     use monero_ed25519::Commitment as MoneroCommitment;
 
     let mut rng = rand_core::OsRng;
-    let mask_bytes = crate::curve_primitive::ed25519::scalar_to_bytes(
+    let mask_bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(
         &crate::chain::xmr::reduce_scalar::reduce_scalar(&[0x42u8; 32]).expect("scalar"),
     );
-    let mask = crate::chain::xmr::transaction::bytes_to_monerod_scalar(&mask_bytes);
+    let mask = crate::chain::xmr::transaction::bytes_to_monerod_scalar(mask_bytes.expose());
     let commitments: Vec<MoneroCommitment> = [
         MoneroCommitment::new(mask, 100_000_000),
         MoneroCommitment::new(mask, 200_000_000),

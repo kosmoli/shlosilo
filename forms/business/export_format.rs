@@ -25,7 +25,7 @@
 #[cfg(all(feature = "prim-scalar-reduce", feature = "prim-base58-monero"))]
 use crate::address::xmr as xmr_address;
 #[cfg(all(feature = "prim-scalar-reduce", feature = "prim-base58-monero"))]
-use crate::curve_primitive::ed25519::{base_mul_raw, scalar_to_bytes};
+use crate::curve_primitive::ed25519::{base_mul_raw, scalar_to_secret_bytes};
 use crate::derivation::bip32_secp256k1::{master_fingerprint_from_seed, xpub_from_seed};
 #[cfg(all(feature = "prim-scalar-reduce", feature = "prim-base58-monero"))]
 use crate::derivation::monero_reduce_scalar::{self, MoneroPath};
@@ -102,12 +102,12 @@ fn monero_material(
     // Monero semantics: pub = s*G with the reduced scalar used as-is. The Ed25519
     // keygen primitive (`base_mul`) hashes and clamps, which yields an address whose
     // embedded view key no wallet can match - Feather and Cake both refused it.
-    let spend_pub = base_mul_raw(&scalar_to_bytes(kp.spend_priv()))?;
-    let view_pub = base_mul_raw(&scalar_to_bytes(kp.view_priv()))?;
+    let spend_pub = base_mul_raw(scalar_to_secret_bytes(kp.spend_priv()).expose())?;
+    let view_pub = base_mul_raw(scalar_to_secret_bytes(kp.view_priv()).expose())?;
     let addr = xmr_address::encode(&spend_pub, &view_pub, network)?;
     let mut s: heapless::String<112> = heapless::String::new();
     s.push_str(addr.as_ref()).map_err(|_| err())?;
-    let mut view_hex = hex32(&scalar_to_bytes(kp.view_priv()));
+    let mut view_hex = hex32(scalar_to_secret_bytes(kp.view_priv()).expose());
     Ok((s, crate::types::SecretBytes::take(&mut view_hex)))
 }
 

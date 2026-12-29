@@ -48,7 +48,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::chain::xmr::clsag::derive_key_image;
-use crate::curve_primitive::ed25519::{scalar_to_bytes, Ed25519Scalar as ShlosiloScalar};
+use crate::curve_primitive::ed25519::{scalar_to_secret_bytes, Ed25519Scalar as ShlosiloScalar};
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
 use crate::types::caps::{RING_MAX, TX_EXTRA_NONCE_MAX, TX_EXTRA_PUBKEYS_MAX};
 use monero_ed25519::{CompressedPoint, Scalar};
@@ -1090,9 +1090,9 @@ pub fn shlosilo_scalar_to_monerod(s: &ShlosiloScalar) -> Scalar {
     // stored the canonical bytes unchanged. `from_canonical_bytes` + the same
     // expect message preserves both halves; `Scalar::from` stores the same
     // bytes for canonical input.
-    let bytes = scalar_to_bytes(s);
+    let bytes = scalar_to_secret_bytes(s);
     let canonical = Option::<curve25519_dalek::Scalar>::from(
-        curve25519_dalek::Scalar::from_canonical_bytes(bytes),
+        curve25519_dalek::Scalar::from_canonical_bytes(*bytes.expose()),
     )
     .expect("shlosilo scalar is reduced");
     Scalar::from(canonical)
@@ -1679,8 +1679,9 @@ mod tests {
         let monerod_scalar = shlosilo_scalar_to_monerod(&shlosilo_scalar);
         let bytes = monerod_scalar_to_bytes(&monerod_scalar);
         // the bytes should equal the shlosilo scalar's 32-byte representation
-        let shlosilo_bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&shlosilo_scalar);
-        assert_eq!(bytes, shlosilo_bytes);
+        let shlosilo_bytes =
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&shlosilo_scalar);
+        assert_eq!(bytes, *shlosilo_bytes.expose());
     }
 
     /// Encoded prefix byte structure sanity check

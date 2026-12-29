@@ -86,7 +86,7 @@ fn sign_xmr_business_end_to_end() {
     let test_seed = [0x42u8; 64];
     let path = MoneroPath::mainnet(0);
     let kp = derive(&test_seed, &path).unwrap();
-    let view_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
+    let view_sec = shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv());
 
     // A minimal legal txset: sources=0 would be rejected by sign_tx_from_construction (needs ≥1 input),
     // but the decrypt/serialize layers allow it — here we only verify the determinism of the "encrypt → business sign → encrypted output" pipeline.
@@ -103,7 +103,8 @@ fn sign_xmr_business_end_to_end() {
     let mut enc_rng = rand_chacha::ChaCha20Rng::from_seed([0xABu8; 32]);
     // Reuse the unsigned-side encryption: hand-written (magic + nonce + chacha + sig isomorphic to encrypt_signed_txset
     // but with a different magic — use the unsigned_txset module's symmetric implementation)
-    let encrypted_for_self = encrypt_unsigned_with_self_view(&plain_txset, &view_sec, &mut enc_rng);
+    let encrypted_for_self =
+        encrypt_unsigned_with_self_view(&plain_txset, view_sec.expose(), &mut enc_rng);
 
     let entropy_full = [0x77u8; 32];
     let entropy_short = [0x77u8; 31];
@@ -168,7 +169,7 @@ fn sign_xmr_business_end_to_end() {
     }
 
     // ---- (c) pipeline reachability: decrypt the self-encrypted blob to confirm the encryption format is correct ----
-    let dec = decrypt_unsigned_txset(&encrypted_for_self, &view_sec).unwrap();
+    let dec = decrypt_unsigned_txset(&encrypted_for_self, view_sec.expose()).unwrap();
     assert_eq!(*dec, plain_txset);
 
     let _ = (&mut plain_txset, SIGNED_TX_PREFIX, decrypt_signed_txset);

@@ -22,7 +22,7 @@ use common::{ETH_SIGN_REQUEST_URI, SPARROW_MFP, USDC};
 use shlosilo::business::review::{self, ReviewKeys, ReviewView, ReviewWorkspace};
 use shlosilo::business::sign::SignWsLayout;
 use shlosilo::chain::btc::psbt::KvRec;
-use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
+use shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::encoding::cbor;
 use shlosilo::error::{ShlosiloErrorCode, ShlosiloErrorKind};
@@ -142,11 +142,11 @@ fn xmr_seed_matches_build_xmr_request() {
     let session = lab_session();
     let key_pair = derive(session.seed().expose(), &MoneroPath::mainnet(0))
         .expect("the lab seed derives Monero keys");
-    let view_sk = scalar_to_bytes(key_pair.view_priv());
+    let view_sk = scalar_to_secret_bytes(key_pair.view_priv());
     for tag in [UrTypeTag::XmrTxUnsigned, UrTypeTag::CryptoMoneroTx] {
         let mut ws = Workspace::new();
         let expected = review::build_xmr_request(
-            &view_sk,
+            view_sk.expose(),
             XMR_LAB_UNSIGNED,
             Network::MoneroStagenet,
             &mut ws.sign_ws,

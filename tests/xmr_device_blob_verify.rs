@@ -48,7 +48,7 @@ fn smoke_view_key() -> [u8; 32] {
     let mut seed = [0u8; 64];
     shlosilo::business::restore_seed::restore_seed(&m, &[], &mut seed).expect("restore");
     let kp = derive(&seed, &MoneroPath::mainnet(0)).expect("derive");
-    shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv())
+    *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose()
 }
 
 /// The built-in dice fixture's view key (the production default wallet;
@@ -75,7 +75,7 @@ fn dice_view_key() -> [u8; 32] {
     let mut seed = [0u8; 64];
     shlosilo::business::restore_seed::restore_seed(&m, &[], &mut seed).expect("restore");
     let kp = derive(&seed, &MoneroPath::mainnet(0)).expect("derive");
-    shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv())
+    *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose()
 }
 
 #[test]

@@ -73,7 +73,7 @@ use crate::chain::xmr::transaction::{monero_encode_varint, Transaction};
 use crate::chain::xmr::view_tag::{
     derive_view_tag, eight_ra, encrypt_payment_id, payment_id_xor, stealth_address,
 };
-use crate::curve_primitive::ed25519::scalar_to_bytes;
+use crate::curve_primitive::ed25519::scalar_to_secret_bytes;
 use crate::error::Result;
 // Consumers live behind alloc-fallback / cfg(test); unused on the no-alloc face.
 #[allow(unused_imports)]
@@ -99,8 +99,7 @@ impl TxKeyPair {
         rng.fill_bytes(&mut secret_bytes);
         // reduce to valid scalar
         let reduced = reduce_scalar(&secret_bytes)?;
-        let mut reduced_bytes = scalar_to_bytes(&reduced);
-        Self::from_secret(SecretBytes::take(&mut reduced_bytes))
+        Self::from_secret(scalar_to_secret_bytes(&reduced))
     }
 
     /// Construct from an already-reduced secret (takes ownership, zero copies)
@@ -663,41 +662,42 @@ mod tests {
     /// TxKeyPair derivation + verify
     // P1-03: TxInputSpec/TxOutputSpec contain SecretBytes (not Clone) — helpers rebuild instead of clone
     fn mk_input_spec() -> TxInputSpec {
-        let spend_key = scalar_to_bytes(&rs(&[0x11u8; 32]).unwrap());
-        let real_mask = scalar_to_bytes(&rs(&[0x22u8; 32]).unwrap());
-        let spend_dalek = DScalar::from_bytes_mod_order(spend_key);
+        let spend_key = scalar_to_secret_bytes(&rs(&[0x11u8; 32]).unwrap());
+        let real_mask = scalar_to_secret_bytes(&rs(&[0x22u8; 32]).unwrap());
+        let spend_dalek = DScalar::from_bytes_mod_order(*spend_key.expose());
         let real_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &spend_dalek)
                 .compress()
                 .to_bytes(),
         );
         let real_commit =
-            MoneroCommitment::new(bytes_to_monerod_scalar(&real_mask), 100_000_000_000);
-        let decoy_dalek =
-            DScalar::from_bytes_mod_order(scalar_to_bytes(&rs(&[0x99u8; 32]).unwrap()));
+            MoneroCommitment::new(bytes_to_monerod_scalar(real_mask.expose()), 100_000_000_000);
+        let decoy_dalek = DScalar::from_bytes_mod_order(
+            *scalar_to_secret_bytes(&rs(&[0x99u8; 32]).unwrap()).expose(),
+        );
         let decoy_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &decoy_dalek)
                 .compress()
                 .to_bytes(),
         );
         let decoy_commit = MoneroCommitment::new(
-            bytes_to_monerod_scalar(&scalar_to_bytes(&rs(&[0xaau8; 32]).unwrap())),
+            bytes_to_monerod_scalar(scalar_to_secret_bytes(&rs(&[0xaau8; 32]).unwrap()).expose()),
             100_000_000_000,
         );
         TxInputSpec {
             key_offsets: heapless::Vec::from_slice(&[1, 2]).unwrap(),
             real_index: 0,
-            spend_key: SecretBytes::new(spend_key),
-            real_mask: SecretBytes::new(real_mask),
+            spend_key,
+            real_mask,
             ring_pubkeys: vec![real_pub, decoy_pub],
             ring_commitments: vec![real_commit, decoy_commit],
-            pseudo_mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x33u8; 32]).unwrap())),
+            pseudo_mask: scalar_to_secret_bytes(&rs(&[0x33u8; 32]).unwrap()),
         }
     }
     fn mk_output_spec() -> TxOutputSpec {
         TxOutputSpec {
             amount: 99_999_900_000,
-            mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x44u8; 32]).unwrap())),
+            mask: scalar_to_secret_bytes(&rs(&[0x44u8; 32]).unwrap()),
             stealth_address: [0xccu8; 32],
             dest_view_pub: None,
             dest_spend_pub: None,
@@ -743,12 +743,12 @@ mod tests {
         let mut rng = OsRng;
 
         // 1. Real spend key
-        let spend_key = scalar_to_bytes(&rs(&[0x11u8; 32]).unwrap());
-        let real_mask = scalar_to_bytes(&rs(&[0x22u8; 32]).unwrap());
-        let pseudo_mask = scalar_to_bytes(&rs(&[0x33u8; 32]).unwrap());
+        let spend_key = scalar_to_secret_bytes(&rs(&[0x11u8; 32]).unwrap());
+        let real_mask = scalar_to_secret_bytes(&rs(&[0x22u8; 32]).unwrap());
+        let pseudo_mask = scalar_to_secret_bytes(&rs(&[0x33u8; 32]).unwrap());
 
         // 2. Real pubkey = spend * G
-        let spend_dalek = DScalar::from_bytes_mod_order(spend_key);
+        let spend_dalek = DScalar::from_bytes_mod_order(*spend_key.expose());
         let real_pub_point = ED25519_BASEPOINT_TABLE * &spend_dalek;
         let real_pub = CompressedPoint::from(real_pub_point.compress().to_bytes());
 
@@ -756,37 +756,37 @@ mod tests {
         let amount_in: u64 = 100_000_000_000; // 100 XMR
         let amount_out: u64 = 99_999_900_000; // 100 XMR - 0.0001 fee
         let fee: u64 = amount_in - amount_out;
-        let real_mask_scalar = bytes_to_monerod_scalar(&real_mask);
+        let real_mask_scalar = bytes_to_monerod_scalar(real_mask.expose());
         let real_commit = MoneroCommitment::new(real_mask_scalar, amount_in);
 
         // 4. 1 decoy
-        let decoy_spend = scalar_to_bytes(&rs(&[0x99u8; 32]).unwrap());
+        let decoy_spend = *scalar_to_secret_bytes(&rs(&[0x99u8; 32]).unwrap()).expose();
         let decoy_dalek = DScalar::from_bytes_mod_order(decoy_spend);
         let decoy_pub_point = ED25519_BASEPOINT_TABLE * &decoy_dalek;
         let decoy_pub = CompressedPoint::from(decoy_pub_point.compress().to_bytes());
         let decoy_mask_scalar =
-            bytes_to_monerod_scalar(&scalar_to_bytes(&rs(&[0xaau8; 32]).unwrap()));
+            bytes_to_monerod_scalar(scalar_to_secret_bytes(&rs(&[0xaau8; 32]).unwrap()).expose());
         let decoy_commit = MoneroCommitment::new(decoy_mask_scalar, amount_in);
 
         // 5. Output
-        let out_mask = scalar_to_bytes(&rs(&[0x44u8; 32]).unwrap());
+        let out_mask = scalar_to_secret_bytes(&rs(&[0x44u8; 32]).unwrap());
         let stealth_address = [0xccu8; 32];
 
         // 6. TxInputSpec
         let _input_spec = TxInputSpec {
             key_offsets: heapless::Vec::from_slice(&[1, 2]).unwrap(),
             real_index: 0,
-            spend_key: SecretBytes::new(spend_key),
-            real_mask: SecretBytes::new(real_mask),
+            spend_key,
+            real_mask,
             ring_pubkeys: vec![real_pub, decoy_pub],
             ring_commitments: vec![real_commit.clone(), decoy_commit],
-            pseudo_mask: SecretBytes::new(pseudo_mask),
+            pseudo_mask,
         };
 
         // 7. TxOutputSpec
         let _output_spec = TxOutputSpec {
             amount: amount_out,
-            mask: SecretBytes::new(out_mask),
+            mask: out_mask,
             stealth_address,
             dest_view_pub: None,
             dest_spend_pub: None,
@@ -954,37 +954,37 @@ mod tests {
     fn tx_serialize_round_trip() {
         let mut rng = OsRng;
 
-        let spend_key = scalar_to_bytes(&rs(&[0x11u8; 32]).unwrap());
-        let real_mask = scalar_to_bytes(&rs(&[0x22u8; 32]).unwrap());
-        let pseudo_mask = scalar_to_bytes(&rs(&[0x33u8; 32]).unwrap());
+        let spend_key = scalar_to_secret_bytes(&rs(&[0x11u8; 32]).unwrap());
+        let real_mask = scalar_to_secret_bytes(&rs(&[0x22u8; 32]).unwrap());
+        let pseudo_mask = scalar_to_secret_bytes(&rs(&[0x33u8; 32]).unwrap());
 
-        let spend_dalek = DScalar::from_bytes_mod_order(spend_key);
+        let spend_dalek = DScalar::from_bytes_mod_order(*spend_key.expose());
         let real_pub_point = ED25519_BASEPOINT_TABLE * &spend_dalek;
         let real_pub = CompressedPoint::from(real_pub_point.compress().to_bytes());
-        let real_mask_scalar = bytes_to_monerod_scalar(&real_mask);
+        let real_mask_scalar = bytes_to_monerod_scalar(real_mask.expose());
         let real_commit = MoneroCommitment::new(real_mask_scalar, 1000);
 
-        let decoy_spend = scalar_to_bytes(&rs(&[0x99u8; 32]).unwrap());
+        let decoy_spend = *scalar_to_secret_bytes(&rs(&[0x99u8; 32]).unwrap()).expose();
         let decoy_dalek = DScalar::from_bytes_mod_order(decoy_spend);
         let decoy_pub_point = ED25519_BASEPOINT_TABLE * &decoy_dalek;
         let decoy_pub = CompressedPoint::from(decoy_pub_point.compress().to_bytes());
         let decoy_mask_scalar =
-            bytes_to_monerod_scalar(&scalar_to_bytes(&rs(&[0xaau8; 32]).unwrap()));
+            bytes_to_monerod_scalar(scalar_to_secret_bytes(&rs(&[0xaau8; 32]).unwrap()).expose());
         let decoy_commit = MoneroCommitment::new(decoy_mask_scalar, 1000);
 
         let input_spec = TxInputSpec {
             key_offsets: heapless::Vec::from_slice(&[1]).unwrap(),
             real_index: 0,
-            spend_key: SecretBytes::new(spend_key),
-            real_mask: SecretBytes::new(real_mask),
+            spend_key,
+            real_mask,
             ring_pubkeys: vec![real_pub, decoy_pub],
             ring_commitments: vec![real_commit, decoy_commit],
-            pseudo_mask: SecretBytes::new(pseudo_mask),
+            pseudo_mask,
         };
 
         let output_spec = TxOutputSpec {
             amount: 900,
-            mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x44u8; 32]).unwrap())),
+            mask: scalar_to_secret_bytes(&rs(&[0x44u8; 32]).unwrap()),
             stealth_address: [0xcc; 32],
             dest_view_pub: None,
             dest_spend_pub: None,
@@ -1039,37 +1039,37 @@ mod tests {
     fn multi_output_bulletproof_plus() {
         let mut rng = OsRng;
 
-        let spend_key = scalar_to_bytes(&rs(&[0x11u8; 32]).unwrap());
-        let real_mask = scalar_to_bytes(&rs(&[0x22u8; 32]).unwrap());
-        let pseudo_mask = scalar_to_bytes(&rs(&[0x33u8; 32]).unwrap());
+        let spend_key = scalar_to_secret_bytes(&rs(&[0x11u8; 32]).unwrap());
+        let real_mask = scalar_to_secret_bytes(&rs(&[0x22u8; 32]).unwrap());
+        let pseudo_mask = scalar_to_secret_bytes(&rs(&[0x33u8; 32]).unwrap());
 
-        let spend_dalek = DScalar::from_bytes_mod_order(spend_key);
+        let spend_dalek = DScalar::from_bytes_mod_order(*spend_key.expose());
         let real_pub_point = ED25519_BASEPOINT_TABLE * &spend_dalek;
         let real_pub = CompressedPoint::from(real_pub_point.compress().to_bytes());
-        let real_mask_scalar = bytes_to_monerod_scalar(&real_mask);
+        let real_mask_scalar = bytes_to_monerod_scalar(real_mask.expose());
         let real_commit = MoneroCommitment::new(real_mask_scalar, 2000);
 
-        let decoy_spend = scalar_to_bytes(&rs(&[0x99u8; 32]).unwrap());
+        let decoy_spend = *scalar_to_secret_bytes(&rs(&[0x99u8; 32]).unwrap()).expose();
         let decoy_dalek = DScalar::from_bytes_mod_order(decoy_spend);
         let decoy_pub_point = ED25519_BASEPOINT_TABLE * &decoy_dalek;
         let decoy_pub = CompressedPoint::from(decoy_pub_point.compress().to_bytes());
         let decoy_mask_scalar =
-            bytes_to_monerod_scalar(&scalar_to_bytes(&rs(&[0xaau8; 32]).unwrap()));
+            bytes_to_monerod_scalar(scalar_to_secret_bytes(&rs(&[0xaau8; 32]).unwrap()).expose());
         let decoy_commit = MoneroCommitment::new(decoy_mask_scalar, 2000);
 
         let input_spec = TxInputSpec {
             key_offsets: heapless::Vec::from_slice(&[1]).unwrap(),
             real_index: 0,
-            spend_key: SecretBytes::new(spend_key),
-            real_mask: SecretBytes::new(real_mask),
+            spend_key,
+            real_mask,
             ring_pubkeys: vec![real_pub, decoy_pub],
             ring_commitments: vec![real_commit, decoy_commit],
-            pseudo_mask: SecretBytes::new(pseudo_mask),
+            pseudo_mask,
         };
 
         let out1 = TxOutputSpec {
             amount: 800,
-            mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x44u8; 32]).unwrap())),
+            mask: scalar_to_secret_bytes(&rs(&[0x44u8; 32]).unwrap()),
             stealth_address: [0xcc; 32],
             dest_view_pub: None,
             dest_spend_pub: None,
@@ -1079,7 +1079,7 @@ mod tests {
         };
         let out2 = TxOutputSpec {
             amount: 1100,
-            mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x55u8; 32]).unwrap())),
+            mask: scalar_to_secret_bytes(&rs(&[0x55u8; 32]).unwrap()),
             stealth_address: [0xdd; 32],
             dest_view_pub: None,
             dest_spend_pub: None,
@@ -1130,17 +1130,17 @@ mod tests {
         };
 
         let mut rng = OsRng;
-        let spend_key = scalar_to_bytes(&rs(&[0x11u8; 32]).unwrap());
-        let real_mask = scalar_to_bytes(&rs(&[0x22u8; 32]).unwrap());
-        let pseudo_mask = scalar_to_bytes(&rs(&[0x33u8; 32]).unwrap());
-        let spend_dalek = DScalar::from_bytes_mod_order(spend_key);
+        let spend_key = scalar_to_secret_bytes(&rs(&[0x11u8; 32]).unwrap());
+        let real_mask = scalar_to_secret_bytes(&rs(&[0x22u8; 32]).unwrap());
+        let pseudo_mask = scalar_to_secret_bytes(&rs(&[0x33u8; 32]).unwrap());
+        let spend_dalek = DScalar::from_bytes_mod_order(*spend_key.expose());
         let real_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &spend_dalek)
                 .compress()
                 .to_bytes(),
         );
-        let real_commit = MoneroCommitment::new(bytes_to_monerod_scalar(&real_mask), 1000);
-        let decoy_spend = scalar_to_bytes(&rs(&[0x99u8; 32]).unwrap());
+        let real_commit = MoneroCommitment::new(bytes_to_monerod_scalar(real_mask.expose()), 1000);
+        let decoy_spend = *scalar_to_secret_bytes(&rs(&[0x99u8; 32]).unwrap()).expose();
         let decoy_dalek = DScalar::from_bytes_mod_order(decoy_spend);
         let decoy_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &decoy_dalek)
@@ -1148,7 +1148,7 @@ mod tests {
                 .to_bytes(),
         );
         let decoy_commit = MoneroCommitment::new(
-            bytes_to_monerod_scalar(&scalar_to_bytes(&rs(&[0xaau8; 32]).unwrap())),
+            bytes_to_monerod_scalar(scalar_to_secret_bytes(&rs(&[0xaau8; 32]).unwrap()).expose()),
             1000,
         );
         let dest_view = TxKeyPair::from_secret(SecretBytes::new([9u8; 32])).unwrap();
@@ -1167,15 +1167,15 @@ mod tests {
             &[TxInputSpec {
                 key_offsets: heapless::Vec::from_slice(&[1]).unwrap(),
                 real_index: 0,
-                spend_key: SecretBytes::new(spend_key),
-                real_mask: SecretBytes::new(real_mask),
+                spend_key,
+                real_mask,
                 ring_pubkeys: vec![real_pub, decoy_pub],
                 ring_commitments: vec![real_commit, decoy_commit],
-                pseudo_mask: SecretBytes::new(pseudo_mask),
+                pseudo_mask,
             }],
             &[TxOutputSpec {
                 amount: 900,
-                mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x44u8; 32]).unwrap())),
+                mask: scalar_to_secret_bytes(&rs(&[0x44u8; 32]).unwrap()),
                 stealth_address: [0u8; 32],
                 dest_view_pub: Some(dest_view.public),
                 dest_spend_pub: Some(dest_spend.public),
@@ -1225,17 +1225,17 @@ mod tests {
         use crate::encoding::keccak256::hash;
 
         let mut rng = OsRng;
-        let spend_key = scalar_to_bytes(&rs(&[0x11u8; 32]).unwrap());
-        let real_mask = scalar_to_bytes(&rs(&[0x22u8; 32]).unwrap());
-        let pseudo_mask = scalar_to_bytes(&rs(&[0x33u8; 32]).unwrap());
-        let spend_dalek = DScalar::from_bytes_mod_order(spend_key);
+        let spend_key = scalar_to_secret_bytes(&rs(&[0x11u8; 32]).unwrap());
+        let real_mask = scalar_to_secret_bytes(&rs(&[0x22u8; 32]).unwrap());
+        let pseudo_mask = scalar_to_secret_bytes(&rs(&[0x33u8; 32]).unwrap());
+        let spend_dalek = DScalar::from_bytes_mod_order(*spend_key.expose());
         let real_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &spend_dalek)
                 .compress()
                 .to_bytes(),
         );
-        let real_commit = MoneroCommitment::new(bytes_to_monerod_scalar(&real_mask), 1000);
-        let decoy_spend = scalar_to_bytes(&rs(&[0x99u8; 32]).unwrap());
+        let real_commit = MoneroCommitment::new(bytes_to_monerod_scalar(real_mask.expose()), 1000);
+        let decoy_spend = *scalar_to_secret_bytes(&rs(&[0x99u8; 32]).unwrap()).expose();
         let decoy_dalek = DScalar::from_bytes_mod_order(decoy_spend);
         let decoy_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &decoy_dalek)
@@ -1243,7 +1243,7 @@ mod tests {
                 .to_bytes(),
         );
         let decoy_commit = MoneroCommitment::new(
-            bytes_to_monerod_scalar(&scalar_to_bytes(&rs(&[0xaau8; 32]).unwrap())),
+            bytes_to_monerod_scalar(scalar_to_secret_bytes(&rs(&[0xaau8; 32]).unwrap()).expose()),
             1000,
         );
         let dest_view = TxKeyPair::from_secret(SecretBytes::new([9u8; 32])).unwrap();
@@ -1260,15 +1260,15 @@ mod tests {
             &[TxInputSpec {
                 key_offsets: heapless::Vec::from_slice(&[1]).unwrap(),
                 real_index: 0,
-                spend_key: SecretBytes::new(spend_key),
-                real_mask: SecretBytes::new(real_mask),
+                spend_key,
+                real_mask,
                 ring_pubkeys: vec![real_pub, decoy_pub],
                 ring_commitments: vec![real_commit, decoy_commit],
-                pseudo_mask: SecretBytes::new(pseudo_mask),
+                pseudo_mask,
             }],
             &[TxOutputSpec {
                 amount: 900,
-                mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x44u8; 32]).unwrap())),
+                mask: scalar_to_secret_bytes(&rs(&[0x44u8; 32]).unwrap()),
                 stealth_address: [0u8; 32],
                 dest_view_pub: Some(dest_view.public),
                 dest_spend_pub: Some(
@@ -1320,17 +1320,17 @@ mod tests {
         use crate::chain::xmr::subaddress::hash_to_scalar;
 
         let mut rng = OsRng;
-        let spend_key = scalar_to_bytes(&rs(&[0x11u8; 32]).unwrap());
-        let real_mask = scalar_to_bytes(&rs(&[0x22u8; 32]).unwrap());
-        let pseudo_mask = scalar_to_bytes(&rs(&[0x33u8; 32]).unwrap());
-        let spend_dalek = DScalar::from_bytes_mod_order(spend_key);
+        let spend_key = scalar_to_secret_bytes(&rs(&[0x11u8; 32]).unwrap());
+        let real_mask = scalar_to_secret_bytes(&rs(&[0x22u8; 32]).unwrap());
+        let pseudo_mask = scalar_to_secret_bytes(&rs(&[0x33u8; 32]).unwrap());
+        let spend_dalek = DScalar::from_bytes_mod_order(*spend_key.expose());
         let real_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &spend_dalek)
                 .compress()
                 .to_bytes(),
         );
-        let real_commit = MoneroCommitment::new(bytes_to_monerod_scalar(&real_mask), 1000);
-        let decoy_spend = scalar_to_bytes(&rs(&[0x99u8; 32]).unwrap());
+        let real_commit = MoneroCommitment::new(bytes_to_monerod_scalar(real_mask.expose()), 1000);
+        let decoy_spend = *scalar_to_secret_bytes(&rs(&[0x99u8; 32]).unwrap()).expose();
         let decoy_dalek = DScalar::from_bytes_mod_order(decoy_spend);
         let decoy_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &decoy_dalek)
@@ -1338,7 +1338,7 @@ mod tests {
                 .to_bytes(),
         );
         let decoy_commit = MoneroCommitment::new(
-            bytes_to_monerod_scalar(&scalar_to_bytes(&rs(&[0xaau8; 32]).unwrap())),
+            bytes_to_monerod_scalar(scalar_to_secret_bytes(&rs(&[0xaau8; 32]).unwrap()).expose()),
             1000,
         );
         let dest_view = TxKeyPair::from_secret(SecretBytes::new([9u8; 32])).unwrap();
@@ -1356,15 +1356,15 @@ mod tests {
             &[TxInputSpec {
                 key_offsets: heapless::Vec::from_slice(&[1]).unwrap(),
                 real_index: 0,
-                spend_key: SecretBytes::new(spend_key),
-                real_mask: SecretBytes::new(real_mask),
+                spend_key,
+                real_mask,
                 ring_pubkeys: vec![real_pub, decoy_pub],
                 ring_commitments: vec![real_commit, decoy_commit],
-                pseudo_mask: SecretBytes::new(pseudo_mask),
+                pseudo_mask,
             }],
             &[TxOutputSpec {
                 amount: 900,
-                mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x44u8; 32]).unwrap())),
+                mask: scalar_to_secret_bytes(&rs(&[0x44u8; 32]).unwrap()),
                 stealth_address: [0u8; 32],
                 dest_view_pub: Some(dest_view.public),
                 dest_spend_pub: Some(dest_spend.public),
@@ -1404,17 +1404,17 @@ mod tests {
     #[test]
     fn single_subaddress_dest_tweaks_tx_pub_no_table() {
         let mut rng = OsRng;
-        let spend_key = scalar_to_bytes(&rs(&[0x11u8; 32]).unwrap());
-        let real_mask = scalar_to_bytes(&rs(&[0x22u8; 32]).unwrap());
-        let pseudo_mask = scalar_to_bytes(&rs(&[0x33u8; 32]).unwrap());
-        let spend_dalek = DScalar::from_bytes_mod_order(spend_key);
+        let spend_key = scalar_to_secret_bytes(&rs(&[0x11u8; 32]).unwrap());
+        let real_mask = scalar_to_secret_bytes(&rs(&[0x22u8; 32]).unwrap());
+        let pseudo_mask = scalar_to_secret_bytes(&rs(&[0x33u8; 32]).unwrap());
+        let spend_dalek = DScalar::from_bytes_mod_order(*spend_key.expose());
         let real_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &spend_dalek)
                 .compress()
                 .to_bytes(),
         );
-        let real_commit = MoneroCommitment::new(bytes_to_monerod_scalar(&real_mask), 1000);
-        let decoy_spend = scalar_to_bytes(&rs(&[0x99u8; 32]).unwrap());
+        let real_commit = MoneroCommitment::new(bytes_to_monerod_scalar(real_mask.expose()), 1000);
+        let decoy_spend = *scalar_to_secret_bytes(&rs(&[0x99u8; 32]).unwrap()).expose();
         let decoy_dalek = DScalar::from_bytes_mod_order(decoy_spend);
         let decoy_pub = CompressedPoint::from(
             (ED25519_BASEPOINT_TABLE * &decoy_dalek)
@@ -1422,7 +1422,7 @@ mod tests {
                 .to_bytes(),
         );
         let decoy_commit = MoneroCommitment::new(
-            bytes_to_monerod_scalar(&scalar_to_bytes(&rs(&[0xaau8; 32]).unwrap())),
+            bytes_to_monerod_scalar(scalar_to_secret_bytes(&rs(&[0xaau8; 32]).unwrap()).expose()),
             1000,
         );
         // Subaddress = main address + m·G; an independent key pair simulates the subaddress (A_s, B_s) here
@@ -1441,15 +1441,15 @@ mod tests {
             &[TxInputSpec {
                 key_offsets: heapless::Vec::from_slice(&[1]).unwrap(),
                 real_index: 0,
-                spend_key: SecretBytes::new(spend_key),
-                real_mask: SecretBytes::new(real_mask),
+                spend_key,
+                real_mask,
                 ring_pubkeys: vec![real_pub, decoy_pub],
                 ring_commitments: vec![real_commit, decoy_commit],
-                pseudo_mask: SecretBytes::new(pseudo_mask),
+                pseudo_mask,
             }],
             &[TxOutputSpec {
                 amount: 900,
-                mask: SecretBytes::new(scalar_to_bytes(&rs(&[0x44u8; 32]).unwrap())),
+                mask: scalar_to_secret_bytes(&rs(&[0x44u8; 32]).unwrap()),
                 stealth_address: [0u8; 32],
                 dest_view_pub: Some(dest_view.public),
                 dest_spend_pub: Some(dest_spend.public),

@@ -158,8 +158,8 @@ fn monero_keys_from_entropy(entropy: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     shlosilo::business::restore_seed::restore_seed(&m, b"", &mut seed).expect("restore seed");
     let kp = derive(&seed, &MoneroPath::mainnet(0)).expect("derive monero keys");
     (
-        shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv()),
-        shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv()),
+        *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose(),
+        *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose(),
     )
 }
 

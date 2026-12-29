@@ -672,10 +672,15 @@ pub fn build_request_with_style(
                     seed,
                     &crate::derivation::monero_reduce_scalar::MoneroPath::mainnet(0),
                 )?;
-                let view_sk = zeroize::Zeroizing::new(
-                    crate::curve_primitive::ed25519::scalar_to_bytes(key_pair.view_priv()),
+                let view_sk =
+                    crate::curve_primitive::ed25519::scalar_to_secret_bytes(key_pair.view_priv());
+                return build_xmr_request_with_style(
+                    view_sk.expose(),
+                    payload,
+                    network,
+                    ws.sign_ws,
+                    style,
                 );
-                return build_xmr_request_with_style(&view_sk, payload, network, ws.sign_ws, style);
             }
             ReviewKeys::None => {}
         }

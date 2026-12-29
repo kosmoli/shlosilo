@@ -27,7 +27,7 @@
 use shlosilo::address::xmr::encode;
 use shlosilo::business::restore_seed::restore_seed;
 use shlosilo::canonical::TailView;
-use shlosilo::curve_primitive::ed25519::{point_to_compressed, scalar_to_bytes};
+use shlosilo::curve_primitive::ed25519::{point_to_compressed, scalar_to_secret_bytes};
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::entropy::mnemonic::Mnemonic;
 use shlosilo::network::Network;
@@ -98,15 +98,21 @@ fn gen_deterministic_wallet() {
     // ::base_mul uses); that one computes clamp(SHA512(seed))*G and produces
     // wrong keys for Monero-style raw scalars. Use curve25519_dalek directly
     // (same pattern as tests/xmr_device_peak_fixture.rs).
-    let spend_pub = monero_pub(&scalar_to_bytes(kp.spend_priv()));
-    let view_pub = monero_pub(&scalar_to_bytes(kp.view_priv()));
+    let spend_pub = monero_pub(scalar_to_secret_bytes(kp.spend_priv()).expose());
+    let view_pub = monero_pub(scalar_to_secret_bytes(kp.view_priv()).expose());
     let addr = encode(&spend_pub, &view_pub, Network::MoneroMainnet).expect("address encode");
 
     println!("== deterministic device wallet ==");
     println!("entropy_hex = {entropy_hex}");
     println!("words       = {:?}", m.word_count());
-    println!("spend_priv  = {}", hex(&scalar_to_bytes(kp.spend_priv())));
-    println!("view_priv   = {}", hex(&scalar_to_bytes(kp.view_priv())));
+    println!(
+        "spend_priv  = {}",
+        hex(scalar_to_secret_bytes(kp.spend_priv()).expose())
+    );
+    println!(
+        "view_priv   = {}",
+        hex(scalar_to_secret_bytes(kp.view_priv()).expose())
+    );
     println!("spend_pub   = {}", hex(&point_to_compressed(&spend_pub)));
     println!("view_pub    = {}", hex(&point_to_compressed(&view_pub)));
     println!("address     = {addr}");

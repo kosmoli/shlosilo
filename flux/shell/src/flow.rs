@@ -47,7 +47,7 @@ use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, process_output_export_with_entropy_keys, PairingEntropyError,
 };
 use shlosilo::canonical::TailView;
-use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
+use shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive as derive_monero, MoneroPath};
 use shlosilo::encoding::sha256;
 use shlosilo::error::{ErrorContext, ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
@@ -887,11 +887,9 @@ fn pairing_leg<C: Carrier>(
 /// both variants.
 fn monero_keys(seed: &[u8; 64]) -> Result<MoneroKeys, ShlosiloError> {
     let keypair = derive_monero(seed, &MoneroPath::mainnet(0))?;
-    let mut spend = scalar_to_bytes(keypair.spend_priv());
-    let mut view = scalar_to_bytes(keypair.view_priv());
     Ok(MoneroKeys {
-        spend: SecretBytes::take(&mut spend),
-        view: SecretBytes::take(&mut view),
+        spend: scalar_to_secret_bytes(keypair.spend_priv()),
+        view: scalar_to_secret_bytes(keypair.view_priv()),
     })
 }
 

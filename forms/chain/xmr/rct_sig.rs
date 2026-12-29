@@ -432,8 +432,8 @@ mod tests {
     fn commitment_construction() {
         let scalar_bytes = reduce_scalar(&[0x55u8; 32]).unwrap();
         let mask = {
-            let bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&scalar_bytes);
-            crate::chain::xmr::transaction::bytes_to_monerod_scalar(&bytes)
+            let bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&scalar_bytes);
+            crate::chain::xmr::transaction::bytes_to_monerod_scalar(bytes.expose())
         };
         let amount: u64 = 1000;
         let c = make_commitment(&mask, amount);
@@ -452,8 +452,8 @@ mod tests {
     fn pseudo_out() {
         let scalar_bytes = reduce_scalar(&[0x77u8; 32]).unwrap();
         let pseudo_mask = {
-            let bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&scalar_bytes);
-            crate::chain::xmr::transaction::bytes_to_monerod_scalar(&bytes)
+            let bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&scalar_bytes);
+            crate::chain::xmr::transaction::bytes_to_monerod_scalar(bytes.expose())
         };
         let bytes = pseudo_out_commitment(&pseudo_mask);
         assert_eq!(bytes.len(), 32);
@@ -466,8 +466,8 @@ mod tests {
         let mut rng = OsRng;
         let scalar_bytes = reduce_scalar(&[0x33u8; 32]).unwrap();
         let mask = {
-            let bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&scalar_bytes);
-            crate::chain::xmr::transaction::bytes_to_monerod_scalar(&bytes)
+            let bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&scalar_bytes);
+            crate::chain::xmr::transaction::bytes_to_monerod_scalar(bytes.expose())
         };
         let commitments = vec![MoneroCommitment::new(mask, 100_000_000)];
         let bp = prove_bp_test(&mut rng, &commitments).unwrap();
@@ -475,7 +475,7 @@ mod tests {
         // Verify with commitments
         let verify_mask_bytes = reduce_scalar(&[0x33u8; 32]).unwrap();
         let verify_mask = crate::chain::xmr::transaction::bytes_to_monerod_scalar(
-            &crate::curve_primitive::ed25519::scalar_to_bytes(&verify_mask_bytes),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&verify_mask_bytes).expose(),
         );
         let verify_commitment = MoneroCommitment::new(verify_mask, 100_000_000);
         let compressed = verify_commitment.commit().compress();
@@ -500,8 +500,8 @@ mod tests {
         for i in 0u64..4 {
             let scalar_bytes = reduce_scalar(&[i as u8 + 1; 32]).unwrap();
             let mask = {
-                let bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&scalar_bytes);
-                crate::chain::xmr::transaction::bytes_to_monerod_scalar(&bytes)
+                let bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&scalar_bytes);
+                crate::chain::xmr::transaction::bytes_to_monerod_scalar(bytes.expose())
             };
             commitments.push(MoneroCommitment::new(mask, (i + 1) * 1000));
         }
@@ -536,8 +536,8 @@ mod tests {
             // MAX_COMMITMENTS+1 = 17, should fail
             let scalar_bytes = reduce_scalar(&[i as u8; 32]).unwrap();
             let mask = {
-                let bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&scalar_bytes);
-                crate::chain::xmr::transaction::bytes_to_monerod_scalar(&bytes)
+                let bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&scalar_bytes);
+                crate::chain::xmr::transaction::bytes_to_monerod_scalar(bytes.expose())
             };
             commitments.push(MoneroCommitment::new(mask, i));
         }
@@ -573,20 +573,20 @@ mod tests {
         let mut rng = OsRng;
 
         // 1. Build the ring (real + 1 decoy)
-        let real_sk_arr = crate::curve_primitive::ed25519::scalar_to_bytes(
+        let real_sk_arr = crate::curve_primitive::ed25519::scalar_to_secret_bytes(
             &reduce_scalar(&[0x11u8; 32]).unwrap(),
         );
 
-        let real_sk_dalek = DScalar::from_bytes_mod_order(real_sk_arr);
+        let real_sk_dalek = DScalar::from_bytes_mod_order(*real_sk_arr.expose());
         let real_pub_point: curve25519_dalek::EdwardsPoint =
             ED25519_BASEPOINT_TABLE * &real_sk_dalek;
         let real_pub_bytes = real_pub_point.compress().to_bytes();
         let real_pub = CompressedPoint::from(real_pub_bytes);
 
-        let decoy_sk_arr = crate::curve_primitive::ed25519::scalar_to_bytes(
+        let decoy_sk_arr = crate::curve_primitive::ed25519::scalar_to_secret_bytes(
             &reduce_scalar(&[0x22u8; 32]).unwrap(),
         );
-        let decoy_sk_dalek = DScalar::from_bytes_mod_order(decoy_sk_arr);
+        let decoy_sk_dalek = DScalar::from_bytes_mod_order(*decoy_sk_arr.expose());
         let decoy_pub_point: curve25519_dalek::EdwardsPoint =
             ED25519_BASEPOINT_TABLE * &decoy_sk_dalek;
         let decoy_pub_bytes = decoy_pub_point.compress().to_bytes();
@@ -594,13 +594,13 @@ mod tests {
 
         let real_mask_bytes = reduce_scalar(&[0x33u8; 32]).unwrap();
         let real_mask = crate::chain::xmr::transaction::bytes_to_monerod_scalar(
-            &crate::curve_primitive::ed25519::scalar_to_bytes(&real_mask_bytes),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&real_mask_bytes).expose(),
         );
         let real_commit = MoneroCommitment::new(real_mask, 1000);
 
         let decoy_mask_bytes = reduce_scalar(&[0x44u8; 32]).unwrap();
         let decoy_mask = crate::chain::xmr::transaction::bytes_to_monerod_scalar(
-            &crate::curve_primitive::ed25519::scalar_to_bytes(&decoy_mask_bytes),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&decoy_mask_bytes).expose(),
         );
         let decoy_commit = MoneroCommitment::new(decoy_mask, 1000);
 
@@ -614,18 +614,20 @@ mod tests {
 
         // 2. Build the pseudo_mask (different from real_mask)
         let pseudo_mask_bytes = reduce_scalar(&[0x55u8; 32]).unwrap();
-        let pseudo_mask = crate::curve_primitive::ed25519::scalar_to_bytes(&pseudo_mask_bytes);
+        let pseudo_mask =
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&pseudo_mask_bytes);
         let msg_hash: [u8; 32] = [0x99u8; 32];
 
         // 3. Call v8 clsag.sign
-        let real_mask_arr = crate::curve_primitive::ed25519::scalar_to_bytes(&real_mask_bytes);
+        let real_mask_arr =
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&real_mask_bytes);
         let sign_result = clsag_mod::sign(
-            &real_sk_arr,
+            real_sk_arr.expose(),
             &ring,
             0, // real index
-            &real_mask_arr,
+            real_mask_arr.expose(),
             1000, // amount
-            &pseudo_mask,
+            pseudo_mask.expose(),
             &msg_hash,
             &mut rng,
         );
@@ -699,8 +701,8 @@ mod tests {
         let mut rng = OsRng;
         let scalar_bytes = reduce_scalar(&[0x33u8; 32]).unwrap();
         let mask = {
-            let bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&scalar_bytes);
-            crate::chain::xmr::transaction::bytes_to_monerod_scalar(&bytes)
+            let bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&scalar_bytes);
+            crate::chain::xmr::transaction::bytes_to_monerod_scalar(bytes.expose())
         };
         let bp = prove_bp_test(&mut rng, &[MoneroCommitment::new(mask, 100_000_000)]).unwrap();
 

@@ -63,7 +63,7 @@ pub(crate) fn hash_to_scalar_zeroizing(data: &[u8]) -> Result<zeroize::Zeroizing
     hasher.finalize(&mut *out);
     let scalar = zeroize::Zeroizing::new(reduce_scalar(&out[..])?);
     Ok(zeroize::Zeroizing::new(
-        crate::curve_primitive::ed25519::scalar_to_bytes(&scalar),
+        *crate::curve_primitive::ed25519::scalar_to_secret_bytes(&scalar).expose(),
     ))
 }
 
@@ -516,18 +516,24 @@ mod tests {
     /// Main key pair generation (for testing subaddress derivation)
     fn make_test_keypair(seed_byte: u8) -> ([u8; 32], [u8; 32], [u8; 32], [u8; 32]) {
         let spend_sec_ed = reduce_scalar(&[seed_byte; 32]).unwrap();
-        let spend_sec_bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&spend_sec_ed);
-        let spend_sec_dalek = reduce_scalar_to_dalek(&spend_sec_bytes);
+        let spend_sec_bytes =
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&spend_sec_ed);
+        let spend_sec_dalek = reduce_scalar_to_dalek(spend_sec_bytes.expose());
         let spend_pub_point = ED25519_BASEPOINT_TABLE * &spend_sec_dalek;
         let spend_pub = spend_pub_point.compress().to_bytes();
 
         let view_sec_ed = reduce_scalar(&[seed_byte.wrapping_add(0x55); 32]).unwrap();
-        let view_sec_bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&view_sec_ed);
-        let view_sec_dalek = reduce_scalar_to_dalek(&view_sec_bytes);
+        let view_sec_bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&view_sec_ed);
+        let view_sec_dalek = reduce_scalar_to_dalek(view_sec_bytes.expose());
         let view_pub_point = ED25519_BASEPOINT_TABLE * &view_sec_dalek;
         let view_pub = view_pub_point.compress().to_bytes();
 
-        (spend_sec_bytes, view_sec_bytes, spend_pub, view_pub)
+        (
+            *spend_sec_bytes.expose(),
+            *view_sec_bytes.expose(),
+            spend_pub,
+            view_pub,
+        )
     }
 
     /// Full subaddress derivation round-trip

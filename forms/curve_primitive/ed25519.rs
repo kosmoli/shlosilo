@@ -18,6 +18,7 @@ use ed25519_dalek::{SigningKey, VerifyingKey, PUBLIC_KEY_LENGTH, SECRET_KEY_LENG
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::error::{Result, ShlosiloError, ShlosiloErrorKind};
+use crate::types::SecretBytes;
 
 /// ed25519 scalar length (32 bytes)
 pub(crate) const SCALAR_LEN: usize = SECRET_KEY_LENGTH;
@@ -122,9 +123,10 @@ pub fn scalar_from_bytes(bytes: &[u8]) -> Result<Ed25519Scalar> {
     Ok(Ed25519Scalar { inner: sk })
 }
 
-/// ed25519 scalar → 32 bytes
-pub fn scalar_to_bytes(s: &Ed25519Scalar) -> [u8; SCALAR_LEN] {
-    s.inner.to_bytes()
+/// ed25519 scalar → owned secret bytes
+pub fn scalar_to_secret_bytes(s: &Ed25519Scalar) -> SecretBytes<SCALAR_LEN> {
+    let mut bytes = s.inner.to_bytes();
+    SecretBytes::take(&mut bytes)
 }
 
 /// ed25519 point → 32-byte compression
@@ -147,20 +149,65 @@ pub fn point_from_compressed(bytes: &[u8]) -> Result<Ed25519Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::SecretBytes;
 
     // type-signature shape verification
     const _: fn() -> Ed25519Point = generator;
     const _: fn(&Ed25519Scalar) -> Ed25519Point = base_mul;
     const _: fn() -> Ed25519Scalar = scalar_zero;
+    const _: fn(&Ed25519Scalar) -> SecretBytes<SCALAR_LEN> = scalar_to_secret_bytes;
+
+    #[test]
+    fn scalar_to_secret_bytes_returns_owner_with_seed_bytes() {
+        let bytes = [0x5au8; SCALAR_LEN];
+        let scalar = scalar_from_bytes(&bytes).expect("scalar");
+        let secret = scalar_to_secret_bytes(&scalar);
+        assert_eq!(secret.expose(), &bytes);
+        assert!(core::mem::needs_drop::<SecretBytes<32>>());
+    }
+
+    #[test]
+    fn scalar_to_secret_bytes_body_takes_and_wipes_stack_buffer() {
+        let source = include_str!("ed25519.rs");
+        let production = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production source");
+        let body = production
+            .split("pub fn scalar_to_secret_bytes")
+            .nth(1)
+            .expect("scalar_to_secret_bytes definition")
+            .split("\n}")
+            .next()
+            .expect("scalar_to_secret_bytes body");
+        assert!(
+            body.contains("let mut bytes = s.inner.to_bytes();"),
+            "scalar_to_secret_bytes must materialize the real stack buffer"
+        );
+        assert!(
+            body.contains("SecretBytes::take(&mut bytes)"),
+            "scalar_to_secret_bytes must consume and wipe the stack buffer"
+        );
+        assert!(
+            !body.contains("SecretBytes::new"),
+            "scalar_to_secret_bytes must not copy through SecretBytes::new"
+        );
+    }
 
     #[test]
     fn scalar_zeroize_installs_zero_seed_and_is_idempotent() {
         let mut scalar = scalar_from_bytes(&[0x11; SECRET_KEY_LENGTH]).expect("scalar");
-        assert_eq!(scalar_to_bytes(&scalar), [0x11; SECRET_KEY_LENGTH]);
+        assert_eq!(
+            scalar_to_secret_bytes(&scalar).expose(),
+            &[0x11; SECRET_KEY_LENGTH]
+        );
         scalar.zeroize();
-        assert_eq!(scalar_to_bytes(&scalar), [0u8; SECRET_KEY_LENGTH]);
+        assert_eq!(
+            scalar_to_secret_bytes(&scalar).expose(),
+            &[0u8; SECRET_KEY_LENGTH]
+        );
         scalar.zeroize();
-        assert_eq!(scalar_to_bytes(&scalar), [0u8; SCALAR_LEN]);
+        assert_eq!(scalar_to_secret_bytes(&scalar).expose(), &[0u8; SCALAR_LEN]);
     }
 
     #[test]
@@ -176,8 +223,8 @@ mod tests {
     #[test]
     fn scalar_zero_works() {
         let s = scalar_zero();
-        let out = scalar_to_bytes(&s);
-        assert_eq!(out, [0u8; SCALAR_LEN]);
+        let out = scalar_to_secret_bytes(&s);
+        assert_eq!(out.expose(), &[0u8; SCALAR_LEN]);
     }
 
     /// scalar_from_bytes round-trip
@@ -186,7 +233,7 @@ mod tests {
         let mut bytes = [0u8; 32];
         bytes[31] = 1;
         let s = scalar_from_bytes(&bytes).unwrap();
-        assert_eq!(scalar_to_bytes(&s), bytes);
+        assert_eq!(scalar_to_secret_bytes(&s).expose(), &bytes);
     }
 
     /// base_mul(s) = verifying_key

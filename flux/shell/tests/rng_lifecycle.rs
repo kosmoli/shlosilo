@@ -7,7 +7,7 @@ use shlosilo::business::xmr_pairing::{
     carve_pairing_ws, pairing_ws_len, process_output_export_with_entropy_keys,
 };
 use shlosilo::chain::btc::psbt;
-use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
+use shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive as derive_monero, MoneroPath};
 use shlosilo::network::Network;
 use shlosilo::rng::identity::{AttemptId, SessionIdentity};
@@ -152,8 +152,8 @@ fn cake_seed() -> [u8; 64] {
 fn pairing_keys(seed: &[u8; 64]) -> ([u8; 32], [u8; 32]) {
     let keys = derive_monero(seed, &MoneroPath::mainnet(0)).expect("derive lab wallet keys");
     (
-        scalar_to_bytes(keys.view_priv()),
-        scalar_to_bytes(keys.spend_priv()),
+        *scalar_to_secret_bytes(keys.view_priv()).expose(),
+        *scalar_to_secret_bytes(keys.spend_priv()).expose(),
     )
 }
 

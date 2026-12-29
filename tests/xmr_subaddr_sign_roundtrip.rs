@@ -626,13 +626,13 @@ fn sign_real_fixture_for_wallet2_compare() {
         shlosilo::business::restore_seed::restore_seed(&m, b"", &mut seed).expect("seed");
         let kp = shlosilo::derivation::monero_reduce_scalar::derive(&seed, &path).expect("derive");
         assert_eq!(
-            shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv()),
-            spend_sk,
+            shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose(),
+            &spend_sk,
             "mnemonic [0x22;32] must reproduce SHLOSILO_TEST_XMR_SPEND_SK"
         );
         assert_eq!(
-            shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv()),
-            view_sk,
+            shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose(),
+            &view_sk,
             "mnemonic [0x22;32] must reproduce SHLOSILO_TEST_XMR_VIEW_SK"
         );
     }

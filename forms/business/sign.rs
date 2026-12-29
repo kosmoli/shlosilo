@@ -169,12 +169,12 @@ pub fn wallet_fingerprint_from_seed(seed: &[u8]) -> [u8; 8] {
     let path = crate::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
     let kp = crate::derivation::monero_reduce_scalar::derive(seed, &path)
         .expect("monero derive from seed");
-    let spend_sec = crate::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
-    let view_sec = crate::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
-    let spend_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(spend_sec))
+    let spend_sec = crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv());
+    let view_sec = crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv());
+    let spend_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*spend_sec.expose()))
         .compress()
         .to_bytes();
-    let view_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(view_sec))
+    let view_pub = (ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*view_sec.expose()))
         .compress()
         .to_bytes();
     wallet_fingerprint(&spend_pub, &view_pub)
@@ -1720,19 +1720,16 @@ fn sign_xmr_with_ws<'a>(
     // 1. seed → Monero keypair (v2 §2.7: MoneroPath is not BIP-32; account 0 = main wallet)
     let path = crate::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
     let kp = crate::derivation::monero_reduce_scalar::derive(seed, &path)?;
-    // Audit #6 P1-01: master key bytes go through Zeroizing (zeroed on drop on all return paths)
-    let spend_sec = zeroize::Zeroizing::new(crate::curve_primitive::ed25519::scalar_to_bytes(
-        kp.spend_priv(),
-    ));
-    let view_sec = zeroize::Zeroizing::new(crate::curve_primitive::ed25519::scalar_to_bytes(
-        kp.view_priv(),
-    ));
+    // Audit #6 P1-01: scalar conversion returns the zeroizing secret owner directly.
+    let spend_sec = crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv());
+    let view_sec = crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv());
     // fix37 wallet fingerprint of THIS session's wallet: retention records are
     // bound to it on the pairing leg; records with a foreign fingerprint are
     // ignored below (conservative filler covers).
     let our_spend_pub =
-        crate::types::secret_scalar::SecretScalar::from_slice(&spend_sec).mul_basepoint();
-    let view_pub = crate::types::secret_scalar::SecretScalar::from_slice(&view_sec).mul_basepoint();
+        crate::types::secret_scalar::SecretScalar::from_slice(spend_sec.expose()).mul_basepoint();
+    let view_pub =
+        crate::types::secret_scalar::SecretScalar::from_slice(view_sec.expose()).mul_basepoint();
     let session_fp = wallet_fingerprint(&our_spend_pub, &view_pub);
     // CN computed only once for the same view_sk (shared by decrypt + encrypt; the 2MB scratchpad dominates on device)
     // Audit #12 P1-02: the CN key is an owner from creation (Zeroizing); the helper returns the owner.
@@ -1741,7 +1738,8 @@ fn sign_xmr_with_ws<'a>(
     // return/Err/unwind path; abort/fault paths end in a warm reset, which
     // scrubs SRAM on this chip).
     let mut cn = ws.bp_overlay.enter_cn();
-    let cn_key = crate::chain::xmr::unsigned_txset::chacha_key_from_view_sk(&view_sec, &mut cn)?;
+    let cn_key =
+        crate::chain::xmr::unsigned_txset::chacha_key_from_view_sk(view_sec.expose(), &mut cn)?;
     drop(cn);
 
     // 2. Decrypt (signature verified internally; view key mismatch → Err)
@@ -1758,7 +1756,7 @@ fn sign_xmr_with_ws<'a>(
     let mut unsigned_tx =
         crate::chain::xmr::unsigned_txset::decrypt_and_parse_unsigned_tx_with_transfers(
             encrypted_unsigned,
-            &view_sec,
+            view_sec.expose(),
             &cn_key,
             core::mem::take(&mut ws.plain),
             crate::chain::xmr::unsigned_txset::UnsignedTxPools {
@@ -2045,13 +2043,13 @@ fn sign_xmr_with_ws<'a>(
                     ki_records,
                     session_fp,
                     &our_spend_pub,
-                    &view_sec,
+                    view_sec.expose(),
                     &tx_data.change_dts,
                 ),
                 crate::canonical::TxKeyImagesView::AllPlusRetained => {
                     crate::chain::xmr::subaddress::destination_subaddress_index(
                         &our_spend_pub,
-                        &view_sec,
+                        view_sec.expose(),
                         &tx_data.change_dts,
                     )
                 }
@@ -2064,8 +2062,8 @@ fn sign_xmr_with_ws<'a>(
         }
         let tx_bytes_len = crate::chain::xmr::tx_signer::sign_tx_from_construction_with_rngs_into(
             &tx_data,
-            &spend_sec,
-            &view_sec,
+            spend_sec.expose(),
+            view_sec.expose(),
             &r_bytes,
             &mut bp_rng,
             &mut clsag_rng,
@@ -2116,8 +2114,8 @@ fn sign_xmr_with_ws<'a>(
             .zip(tx_data.selected_transfers.iter())
         {
             let (ki, _off) = crate::chain::xmr::subaddress::derive_input_from_source_owned(
-                &view_sec,
-                &spend_sec,
+                view_sec.expose(),
+                spend_sec.expose(),
                 src,
                 tx_data.subaddr_account,
                 &tx_data.subaddr_indices,
@@ -2201,7 +2199,9 @@ fn sign_xmr_with_ws<'a>(
         #[cfg(feature = "tx-phase-timing-ffi")]
         let mut px13 = PhaseProbe::start(13);
         let output_plan = Some(crate::chain::xmr::tx_signer::plan_output_derivations(
-            &tx_data, &view_sec, &r_bytes,
+            &tx_data,
+            view_sec.expose(),
+            &r_bytes,
         )?);
         for (i, dest) in tx_data.splitted_dsts.iter().enumerate() {
             let is_change = is_change_destination(&tx_data, dest);
@@ -2214,7 +2214,7 @@ fn sign_xmr_with_ws<'a>(
                     ki_records,
                     session_fp,
                     &our_spend_pub,
-                    &view_sec,
+                    view_sec.expose(),
                     dest,
                 ),
                 crate::canonical::TxKeyImagesView::AllPlusRetained => None,
@@ -2228,8 +2228,8 @@ fn sign_xmr_with_ws<'a>(
                 .as_ref()
                 .map(|prefix| prefix.outputs[i].stealth_address);
             let (stealth, image) = derive_output_key_image_for_destination(
-                &spend_sec,
-                &view_sec,
+                spend_sec.expose(),
+                view_sec.expose(),
                 &r_bytes,
                 dest,
                 i as u64,
@@ -2290,11 +2290,13 @@ fn sign_xmr_with_ws<'a>(
     if tail.tx_key_images == crate::canonical::TxKeyImagesView::AllPlusRetained {
         if let Some(transfers) = unsigned_tx.transfers.as_ref() {
             let spend_sk = zeroize::Zeroizing::new(
-                curve25519_dalek::scalar::Scalar::from_bytes_mod_order(*spend_sec),
+                curve25519_dalek::scalar::Scalar::from_bytes_mod_order(*spend_sec.expose()),
             );
             for detail in transfers.details.iter() {
                 let key_image = crate::chain::xmr::key_image_export::compute_key_image(
-                    &view_sec, &spend_sk, detail,
+                    view_sec.expose(),
+                    &spend_sk,
+                    detail,
                 )?;
                 push_tki_dedup(
                     &mut tki_sv,
@@ -2368,7 +2370,7 @@ fn sign_xmr_with_ws<'a>(
     }
     #[cfg(feature = "tx-phase-timing-ffi")]
     let mut px7 = PhaseProbe::start(7);
-    let n = set.encrypt_signed_txset_into(&view_sec, &cn_key, &mut enc_rng, output_buf)?;
+    let n = set.encrypt_signed_txset_into(view_sec.expose(), &cn_key, &mut enc_rng, output_buf)?;
     #[cfg(feature = "tx-phase-timing-ffi")]
     if let Some(p) = px7.as_mut() {
         p.end();
@@ -3298,7 +3300,7 @@ mod tests {
             decrypt_unsigned_txset, deserialize_unsigned_tx, TxDestinationEntry, TxSourceEntry,
             UnsignedTxPools,
         };
-        use crate::curve_primitive::ed25519::scalar_to_bytes;
+        use crate::curve_primitive::ed25519::scalar_to_secret_bytes;
         use crate::derivation::monero_reduce_scalar::{derive, MoneroPath};
         use crate::rng::request::RequestEntropy;
         use crate::types::caps::SIGN_OUTPUT_BUF_MAX_LEN;
@@ -3313,11 +3315,11 @@ mod tests {
                 .expect("TEST2 seed hex");
         }
         let kp = derive(&seed, &MoneroPath::mainnet(0)).expect("TEST2 Monero keys");
-        let view_sk = scalar_to_bytes(kp.view_priv());
+        let view_sk = scalar_to_secret_bytes(kp.view_priv());
 
         // Prove the real fixture has the exact two-transaction shape that
         // exposed the workspace bug: tx0 has one input, tx1 has two.
-        let plain = decrypt_unsigned_txset(MULTI_TX_UNSIGNED, &view_sk)
+        let plain = decrypt_unsigned_txset(MULTI_TX_UNSIGNED, view_sk.expose())
             .expect("decrypt real multi-tx fixture");
         let mut txes = core::array::from_fn::<_, 8, _>(|_| None);
         let mut sources = core::array::from_fn::<Option<TxSourceEntry>, 32, _>(|_| None);
@@ -3402,7 +3404,7 @@ mod tests {
             .expect("two-transaction prepared sign must produce both signed transactions");
         assert!(written > 0);
 
-        let signed_plain = decrypt_signed_txset(&output[..written], &view_sk)
+        let signed_plain = decrypt_signed_txset(&output[..written], view_sk.expose())
             .expect("decrypt signed multi-tx artifact");
         let mut ptx = core::array::from_fn::<Option<PendingTx<'_>>, 2, _>(|_| None);
         let mut sel = [0u8; 256];

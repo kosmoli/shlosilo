@@ -1775,8 +1775,10 @@ mod guard_tests {
         let test_seed = [0x42u8; 64];
         let path = crate::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
         let kp = crate::derivation::monero_reduce_scalar::derive(&test_seed, &path).unwrap();
-        let spend_sec = crate::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
-        let view_sec = crate::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
+        let spend_sec =
+            *crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose();
+        let view_sec =
+            *crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose();
 
         let source = TxSourceEntry {
             outputs: heapless::Vec::from_slice(&[OutputEntry {
@@ -1857,8 +1859,8 @@ fn test_wallet_keys() -> ([u8; 32], [u8; 32]) {
     let path = crate::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
     let kp = crate::derivation::monero_reduce_scalar::derive(&test_seed, &path).unwrap();
     (
-        crate::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv()),
-        crate::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv()),
+        *crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose(),
+        *crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose(),
     )
 }
 
@@ -2221,8 +2223,10 @@ fn signer_clsag_failure_populates_then_drops_owner() {
     let test_seed = [0x42u8; 64];
     let path = crate::derivation::monero_reduce_scalar::MoneroPath::mainnet(0);
     let kp = crate::derivation::monero_reduce_scalar::derive(&test_seed, &path).unwrap();
-    let spend_sec = crate::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
-    let view_sec = crate::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
+    let spend_sec =
+        *crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose();
+    let view_sec =
+        *crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose();
 
     // valid curve point (decompressible): 1·G
     let pt =

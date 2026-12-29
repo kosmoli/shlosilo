@@ -9,7 +9,7 @@ use shlosilo::chain::xmr::unsigned_txset::{
     decrypt_unsigned_txset, deserialize_unsigned_tx, validate_txset_semantics, TxDestinationEntry,
     UnsignedTxPools,
 };
-use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
+use shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::encoding::keccak256;
 use shlosilo::network::Network;
@@ -31,7 +31,7 @@ fn test2_seed() -> [u8; 64] {
 
 fn test2_view_sk() -> [u8; 32] {
     let kp = derive(&test2_seed(), &MoneroPath::mainnet(0)).expect("monero derivation");
-    scalar_to_bytes(kp.view_priv())
+    *scalar_to_secret_bytes(kp.view_priv()).expose()
 }
 
 fn review_span() -> Vec<u8> {

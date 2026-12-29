@@ -61,8 +61,8 @@ fn wallet_keys() -> ([u8; 32], [u8; 32]) {
     restore_seed(&m, b"", &mut seed).expect("restore seed");
     let kp = derive(&seed, &MoneroPath::mainnet(0)).expect("derive monero path");
     (
-        shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv()),
-        shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv()),
+        *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose(),
+        *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose(),
     )
 }
 

@@ -112,8 +112,8 @@ pub fn derive(seed: &[u8], path: &MoneroPath) -> Result<MoneroKeyPair> {
     let spend_priv = crate::curve_primitive::scalar_reduce::reduce_scalar(&spend_hash)?;
 
     // 3. view = Hs(spend)
-    let spend_bytes = crate::curve_primitive::ed25519::scalar_to_bytes(&spend_priv);
-    let view_hash = crate::encoding::keccak256::hash(&spend_bytes)?;
+    let spend_bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&spend_priv);
+    let view_hash = crate::encoding::keccak256::hash(spend_bytes.expose())?;
     let view_priv = crate::curve_primitive::scalar_reduce::reduce_scalar(&view_hash)?;
 
     Ok(MoneroKeyPair {
@@ -127,8 +127,8 @@ pub fn derive(seed: &[u8], path: &MoneroPath) -> Result<MoneroKeyPair> {
 /// view = Hs(spend_private) (the second step of monero generate_keys)
 #[cfg(feature = "prim-scalar-reduce")]
 pub fn derive_view_key(spend_private: &Ed25519Scalar) -> Result<Ed25519Scalar> {
-    let spend_bytes = crate::curve_primitive::ed25519::scalar_to_bytes(spend_private);
-    let view_hash = crate::encoding::keccak256::hash(&spend_bytes)?;
+    let spend_bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(spend_private);
+    let view_hash = crate::encoding::keccak256::hash(spend_bytes.expose())?;
     crate::curve_primitive::scalar_reduce::reduce_scalar(&view_hash)
 }
 
@@ -160,12 +160,12 @@ mod tests {
         let kp1 = derive(&seed, &path).unwrap();
         let kp2 = derive(&seed, &path).unwrap();
         assert_eq!(
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp1.spend_priv()),
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp2.spend_priv())
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp1.spend_priv()),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp2.spend_priv())
         );
         assert_eq!(
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp1.view_priv()),
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp2.view_priv())
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp1.view_priv()),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp2.view_priv())
         );
     }
 
@@ -177,8 +177,8 @@ mod tests {
         let kp = derive(&seed, &path).unwrap();
         let view = derive_view_key(kp.spend_priv()).unwrap();
         assert_eq!(
-            crate::curve_primitive::ed25519::scalar_to_bytes(&view),
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv())
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&view),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv())
         );
     }
 
@@ -189,8 +189,8 @@ mod tests {
         let kp0 = derive(&seed, &MoneroPath::mainnet(0)).unwrap();
         let kp1 = derive(&seed, &MoneroPath::mainnet(1)).unwrap();
         assert_ne!(
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp0.spend_priv()),
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp1.spend_priv())
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp0.spend_priv()),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp1.spend_priv())
         );
     }
 
@@ -199,8 +199,8 @@ mod tests {
         let seed = [0x77u8; 64];
         let kp = derive(&seed, &MoneroPath::mainnet(0)).unwrap();
         assert_ne!(
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv()),
-            crate::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv())
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv())
         );
     }
 }

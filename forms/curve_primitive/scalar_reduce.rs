@@ -61,8 +61,8 @@ pub fn reduce_scalar(bytes: &[u8]) -> Result<Ed25519Scalar> {
 /// Used for XMR amount commitment computation:
 /// - H_amount(amt) = amt * INV_EIGHT  (clears small-order subgroups)
 pub fn ed25519_scalar_to_xmr_reduced(s: &Ed25519Scalar) -> [u8; SCALAR_LEN] {
-    let raw_bytes = crate::curve_primitive::ed25519::scalar_to_bytes(s);
-    let arr: [u8; 32] = raw_bytes;
+    let raw_bytes = crate::curve_primitive::ed25519::scalar_to_secret_bytes(s);
+    let arr: [u8; 32] = *raw_bytes.expose();
     // ed25519-dalek::SigningKey is already reduced (Ed25519 spec)
     // but to_scalar_bytes is the raw sk, which may need another reduce mod L
     let scalar = Scalar::from_bytes_mod_order(arr);
@@ -84,8 +84,8 @@ mod tests {
     fn reduce_scalar_zero() {
         let zero = [0u8; 32];
         let s = reduce_scalar(&zero).unwrap();
-        let out = crate::curve_primitive::ed25519::scalar_to_bytes(&s);
-        assert_eq!(out, [0u8; 32]);
+        let out = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&s);
+        assert_eq!(out.expose(), &[0u8; 32]);
     }
 
     #[test]
@@ -93,9 +93,9 @@ mod tests {
         let mut one = [0u8; 32];
         one[31] = 1;
         let s = reduce_scalar(&one).unwrap();
-        let out = crate::curve_primitive::ed25519::scalar_to_bytes(&s);
+        let out = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&s);
         // 1 mod L = 1 (curve order L < 2^255; 1 is already canonical)
-        assert_eq!(out[31], 1);
+        assert_eq!(out.expose()[31], 1);
     }
 
     #[test]
@@ -104,11 +104,11 @@ mod tests {
         // Non-zero after reduce mod L
         let bytes = [0xFFu8; 32];
         let s = reduce_scalar(&bytes).unwrap();
-        let out = crate::curve_primitive::ed25519::scalar_to_bytes(&s);
+        let out = crate::curve_primitive::ed25519::scalar_to_secret_bytes(&s);
         // Should not equal the input (proves the reduce took effect)
-        assert_ne!(out, [0xFFu8; 32]);
+        assert_ne!(out.expose(), &[0xFFu8; 32]);
         // Should be non-zero (curve order L < 2^255; the u256 max is non-zero after reduce)
-        assert_ne!(out, [0u8; 32]);
+        assert_ne!(out.expose(), &[0u8; 32]);
     }
 
     #[test]
@@ -125,8 +125,8 @@ mod tests {
         let s1 = reduce_scalar(&bytes).unwrap();
         let s2 = reduce_scalar(&bytes).unwrap();
         assert_eq!(
-            crate::curve_primitive::ed25519::scalar_to_bytes(&s1),
-            crate::curve_primitive::ed25519::scalar_to_bytes(&s2)
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&s1),
+            crate::curve_primitive::ed25519::scalar_to_secret_bytes(&s2)
         );
     }
 

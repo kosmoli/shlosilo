@@ -109,8 +109,10 @@ fn owned_source_ring16(
 /// Shared by the idx12 test and the dice-wallet (production-path) test.
 fn build_fixture(seed: &[u8; 64]) -> (String, zeroize::Zeroizing<Vec<u8>>) {
     let kp = derive(seed, &MoneroPath::mainnet(0)).unwrap();
-    let spend_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.spend_priv());
-    let view_sec = shlosilo::curve_primitive::ed25519::scalar_to_bytes(kp.view_priv());
+    let spend_sec =
+        *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.spend_priv()).expose();
+    let view_sec =
+        *shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes(kp.view_priv()).expose();
 
     let dest_pt = point_of(1);
     let change = main_dest(400, &spend_sec, &view_sec);

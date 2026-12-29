@@ -16,7 +16,7 @@
 // gated: without `prim-scalar-reduce` (hence without `prim-ed25519`) `from_entropy` answers
 // the pre-existing `FeatureNotImplemented` instead of deriving.
 #[cfg(feature = "prim-scalar-reduce")]
-use crate::curve_primitive::ed25519::scalar_to_bytes;
+use crate::curve_primitive::ed25519::scalar_to_secret_bytes;
 #[cfg(feature = "prim-scalar-reduce")]
 use crate::derivation::monero_reduce_scalar::derive as monero_derive;
 use crate::derivation::monero_reduce_scalar::MoneroPath;
@@ -129,12 +129,10 @@ impl KeySession {
             // zeroizes the 64 bytes — with the old order they stayed on the stack.
             let seed_sb = SecretBytes::take(&mut seed_buf);
             let kp = monero_derive(seed_sb.expose(), &MoneroPath::mainnet(0))?;
-            let mut spend_bytes = scalar_to_bytes(kp.spend_priv());
-            let mut view_bytes = scalar_to_bytes(kp.view_priv());
             Ok(Self {
                 seed: seed_sb,
-                spend_sk: SecretBytes::take(&mut spend_bytes),
-                view_sk: SecretBytes::take(&mut view_bytes),
+                spend_sk: scalar_to_secret_bytes(kp.spend_priv()),
+                view_sk: scalar_to_secret_bytes(kp.view_priv()),
                 path: MoneroPath::mainnet(0),
                 profile_id: 0,
             })
@@ -179,9 +177,37 @@ mod tests {
     fn expect_derived(seed: &[u8; 64]) -> ([u8; 32], [u8; 32]) {
         let kp = monero_derive(seed, &MoneroPath::mainnet(0)).expect("derive");
         (
-            scalar_to_bytes(kp.spend_priv()),
-            scalar_to_bytes(kp.view_priv()),
+            *scalar_to_secret_bytes(kp.spend_priv()).expose(),
+            *scalar_to_secret_bytes(kp.view_priv()).expose(),
         )
+    }
+
+    #[test]
+    fn constructor_assigns_scalar_secret_owners_directly() {
+        let source = include_str!("key_session.rs");
+        let production = source
+            .split("#[cfg(all(test, feature = \"prim-scalar-reduce\"))]")
+            .next()
+            .expect("production source");
+        let constructor = production
+            .split("pub fn from_mnemonic")
+            .nth(1)
+            .expect("from_mnemonic constructor")
+            .split("\n    /// WP1 I5:")
+            .next()
+            .expect("constructor body");
+        assert!(
+            constructor.contains("spend_sk: scalar_to_secret_bytes(kp.spend_priv()),"),
+            "spend_sk must take the scalar secret owner directly"
+        );
+        assert!(
+            constructor.contains("view_sk: scalar_to_secret_bytes(kp.view_priv()),"),
+            "view_sk must take the scalar secret owner directly"
+        );
+        assert!(
+            !constructor.contains("SecretBytes::new"),
+            "constructor must not re-wrap exposed scalar bytes"
+        );
     }
 
     #[test]

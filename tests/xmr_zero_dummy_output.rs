@@ -29,7 +29,7 @@ use shlosilo::chain::xmr::unsigned_txset::{
     decrypt_unsigned_txset, deserialize_unsigned_tx, same_address, serialize_unsigned_tx,
     TxDestinationEntry, UnsignedTxPools,
 };
-use shlosilo::curve_primitive::ed25519::scalar_to_bytes;
+use shlosilo::curve_primitive::ed25519::scalar_to_secret_bytes;
 use shlosilo::derivation::monero_reduce_scalar::{derive, MoneroPath};
 use shlosilo::network::Network;
 use shlosilo::types::caps;
@@ -52,17 +52,17 @@ fn test2_seed() -> [u8; 64] {
 
 fn test2_material() -> ([u8; 32], [u8; 32], [u8; 32], [u8; 32]) {
     let kp = derive(&test2_seed(), &MoneroPath::mainnet(0)).expect("derive TEST2");
-    let spend_sec = scalar_to_bytes(kp.spend_priv());
-    let view_sec = scalar_to_bytes(kp.view_priv());
+    let spend_sec = scalar_to_secret_bytes(kp.spend_priv());
+    let view_sec = scalar_to_secret_bytes(kp.view_priv());
     let spend_pub = (curve25519_dalek::constants::ED25519_BASEPOINT_TABLE
-        * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(spend_sec))
+        * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(*spend_sec.expose()))
         .compress()
         .to_bytes();
     let view_pub = (curve25519_dalek::constants::ED25519_BASEPOINT_TABLE
-        * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(view_sec))
+        * &curve25519_dalek::scalar::Scalar::from_bytes_mod_order(*view_sec.expose()))
         .compress()
         .to_bytes();
-    (spend_sec, view_sec, spend_pub, view_pub)
+    (*spend_sec.expose(), *view_sec.expose(), spend_pub, view_pub)
 }
 
 fn real_cake_selected_zero(
