@@ -1244,12 +1244,32 @@ def check_pairing(code: str, raw_src: str) -> None:
         and not has_call(acquire_failure_text, "hold_failure_page"),
     )
 
+    ki_merges = iter_calls(body, "shlosilo_ki_store_merge_ffi")
     pin(
         "pairing_run: KI merge remains on successful prepared pairing",
-        has_call(body, "shlosilo_ki_store_merge_ffi")
-        and re.search(r"if\s*\(\s*rc\s*==\s*0\s*\)", body) is not None,
+        len(ki_merges) == 1
+        and compact(containing_if_condition(body, ki_merges[0])) == "rc==0",
+        f"merges={len(ki_merges)}",
     )
-    ki_merges = iter_calls(body, "shlosilo_ki_store_merge_ffi")
+    ki_merge_rc = assignment_var_for_call(body, ki_merges[0]) if len(ki_merges) == 1 else None
+    merge_failure = failure_span_for_call(body, ki_merges[0]) if len(ki_merges) == 1 else None
+    merge_failure_text = body[merge_failure.start : merge_failure.end] if merge_failure else ""
+    merge_failure_scope = expand_local_helpers(code, merge_failure_text)
+    pin(
+        "pairing_run: KI merge rejection propagates through the existing rc",
+        ki_merge_rc == "rc",
+        f"assignment={ki_merge_rc}",
+    )
+    pin(
+        "pairing_run: nonzero KI merge rc takes failure cleanup and emits no artifact",
+        merge_failure is not None
+        and has_call(merge_failure_scope, WIPE_NAME)
+        and has_call(merge_failure_scope, "ExtFree")
+        and has_call(merge_failure_scope, "ur_intake_reset")
+        and has_call(merge_failure_scope, "crash_bb_phase_clear")
+        and not has_call(merge_failure_scope, "UiGotoPage")
+        and re.search(r"\bg_pairing_qr\s*=\s*1\s*;", merge_failure_scope) is None,
+    )
     post_pairing_busy_clears = [
         match
         for match in re.finditer(r"\bg_sign_busy\s*=\s*0\s*;", body)

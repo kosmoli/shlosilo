@@ -45,6 +45,7 @@ macro_rules! ffi_catch_unwind {
 }
 
 use crate::business;
+use crate::business::ki_store::KiStoreMergeError;
 use crate::derivation::path::DerivationPath;
 use crate::entropy::mnemonic::{Mnemonic, WordCount};
 use crate::error::{ShlosiloError, ShlosiloErrorCode, ShlosiloErrorKind};
@@ -1499,10 +1500,10 @@ pub mod r3 {
     /// Pairing retention store merge (pool §53 extraction, 2026-10-21): the
     /// fix37 store policy as a thin C-ABI pass-through to
     /// [`crate::business::ki_store::merge_pairing_records`]. The policy
-    /// (I1 wallet-change clear / I2 (fp,idx) overwrite / I3 append-or-drop /
-    /// I3b batch truncation / I4 first-element homogeneity) is host-tested in
-    /// forms; the forgebox glue owns only the storage arrays — no merge
-    /// semantics live in C anymore.
+    /// (I1 any-live-record wallet-change clear / I2 (fp,idx) overwrite / I3
+    /// append-or-drop / I3b post-validation batch truncation / I4 whole-batch
+    /// fingerprint and index validation) is host-tested in forms; the forgebox
+    /// glue owns only the storage arrays — no merge semantics live in C anymore.
     ///
     /// Contract:
     /// - `store` / `store_cap`: caller array of repr(C) `WalletKiRecord`
@@ -1514,7 +1515,9 @@ pub mod r3 {
     ///   never triggers the I1 wallet-change clear).
     ///
     /// Returns 0 = Ok; negative = error code (`ERR_NULL_POINTER` on a null
-    /// argument, `ERR_BUFFER_TOO_SMALL` on `*len > store_cap`).
+    /// argument, mixed incoming fingerprints, or duplicate incoming indices;
+    /// `ERR_BUFFER_TOO_SMALL` on `*len > store_cap`). `*len` is written only on
+    /// success; every rejection leaves both the store bytes and `*len` unchanged.
     ///
     /// # Safety
     ///
@@ -1574,7 +1577,13 @@ pub mod r3 {
         if len_v > store_slice.len() {
             return ERR_BUFFER_TOO_SMALL;
         }
-        crate::business::ki_store::merge_pairing_records(store_slice, &mut len_v, inc_slice);
+        match crate::business::ki_store::merge_pairing_records(store_slice, &mut len_v, inc_slice) {
+            Ok(_) => {}
+            Err(KiStoreMergeError::InvalidLength) => return ERR_BUFFER_TOO_SMALL,
+            Err(KiStoreMergeError::MixedFingerprint | KiStoreMergeError::DuplicateIndex) => {
+                return ERR_NULL_POINTER;
+            }
+        }
         unsafe { *len = len_v as c_uint };
         OK
     }
@@ -2762,6 +2771,25 @@ mod tests {
             subaddress_major: idx,
             subaddress_minor: u32::from(ki),
         };
+        let assert_store_eq = |actual: &[WalletKiRecord; 4], expected: &[WalletKiRecord; 4]| {
+            for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                assert_eq!(
+                    actual.transfer_idx, expected.transfer_idx,
+                    "record {index} idx"
+                );
+                assert_eq!(actual.wallet_fp, expected.wallet_fp, "record {index} fp");
+                assert_eq!(actual.key_image, expected.key_image, "record {index} ki");
+                assert_eq!(actual.out_pub, expected.out_pub, "record {index} out_pub");
+                assert_eq!(
+                    actual.subaddress_major, expected.subaddress_major,
+                    "record {index} major"
+                );
+                assert_eq!(
+                    actual.subaddress_minor, expected.subaddress_minor,
+                    "record {index} minor"
+                );
+            }
+        };
         let mut store = [mk(0xEE, 0xFFFF_FFFF, 0xEE); 4];
         let mut len: c_uint = 0;
 
@@ -2794,16 +2822,101 @@ mod tests {
         assert_eq!(rc, OK);
         assert_eq!(len, 1);
 
+        // Mixed fingerprints and duplicate indices are rejected before any write.
+        let before = store;
+        let before_len = len;
+        let mixed = [mk(0xB0, 8, 0xB8), mk(0xA0, 9, 0xA9)];
+        let rc = unsafe {
+            r3::shlosilo_ki_store_merge_ffi(store.as_mut_ptr(), 4, &mut len, mixed.as_ptr(), 2)
+        };
+        assert_eq!(rc, ERR_NULL_POINTER, "mixed fingerprint rc");
+        assert_eq!(len, before_len, "mixed fingerprint len");
+        assert_store_eq(&store, &before);
+
+        let duplicate = [mk(0xB0, 8, 0xB8), mk(0xB0, 8, 0xB9)];
+        let rc = unsafe {
+            r3::shlosilo_ki_store_merge_ffi(
+                store.as_mut_ptr(),
+                4,
+                &mut len,
+                duplicate.as_ptr(),
+                duplicate.len() as c_uint,
+            )
+        };
+        assert_eq!(rc, ERR_NULL_POINTER, "duplicate index rc");
+        assert_eq!(len, before_len, "duplicate index len");
+        assert_store_eq(&store, &before);
+
+        // Validation covers incoming records beyond the store capacity too.
+        let mixed_tail = [
+            mk(0xB0, 10, 0x10),
+            mk(0xB0, 11, 0x11),
+            mk(0xB0, 12, 0x12),
+            mk(0xB0, 13, 0x13),
+            mk(0xA0, 14, 0x14),
+        ];
+        let rc = unsafe {
+            r3::shlosilo_ki_store_merge_ffi(
+                store.as_mut_ptr(),
+                4,
+                &mut len,
+                mixed_tail.as_ptr(),
+                mixed_tail.len() as c_uint,
+            )
+        };
+        assert_eq!(rc, ERR_NULL_POINTER, "beyond-capacity mixed tail rc");
+        assert_eq!(len, before_len, "beyond-capacity mixed tail len");
+        assert_store_eq(&store, &before);
+
+        let duplicate_tail = [
+            mk(0xB0, 10, 0x10),
+            mk(0xB0, 11, 0x11),
+            mk(0xB0, 12, 0x12),
+            mk(0xB0, 13, 0x13),
+            mk(0xB0, 13, 0x14),
+        ];
+        let rc = unsafe {
+            r3::shlosilo_ki_store_merge_ffi(
+                store.as_mut_ptr(),
+                4,
+                &mut len,
+                duplicate_tail.as_ptr(),
+                duplicate_tail.len() as c_uint,
+            )
+        };
+        assert_eq!(rc, ERR_NULL_POINTER, "beyond-capacity duplicate tail rc");
+        assert_eq!(len, before_len, "beyond-capacity duplicate tail len");
+        assert_store_eq(&store, &before);
+
+        // A foreign record after store[0] still forces a whole-store clear.
+        store[0] = mk(0xB0, 0, 0xB0);
+        store[1] = mk(0xA0, 1, 0xA1);
+        len = 2;
+        let legacy_mixed = mk(0xB0, 2, 0xB2);
+        let rc = unsafe {
+            r3::shlosilo_ki_store_merge_ffi(store.as_mut_ptr(), 4, &mut len, &legacy_mixed, 1)
+        };
+        assert_eq!(rc, OK);
+        assert_eq!(len, 1);
+        assert_eq!(store[0].key_image, [0xB2; 32]);
+        assert_eq!(
+            store[1].key_image, [0xA1; 32],
+            "clear does not scrub stale slots"
+        );
+
         // guards
         let rc = unsafe {
             r3::shlosilo_ki_store_merge_ffi(core::ptr::null_mut(), 4, &mut len, a.as_ptr(), 1)
         };
         assert_eq!(rc, ERR_NULL_POINTER);
         let mut bad_len: c_uint = 9;
+        let before_bad_len = store;
         let rc = unsafe {
             r3::shlosilo_ki_store_merge_ffi(store.as_mut_ptr(), 4, &mut bad_len, a.as_ptr(), 1)
         };
         assert_eq!(rc, ERR_BUFFER_TOO_SMALL);
+        assert_eq!(bad_len, 9, "invalid length must remain untouched");
+        assert_store_eq(&store, &before_bad_len);
     }
 
     #[test]

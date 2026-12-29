@@ -66,7 +66,10 @@ pub const SHLOSILO_CABI_VERSION_MAJOR: u16 = 0;
 /// reject obsolete plaintext 8/32-byte PIDs, changing accepted-input semantics.
 /// 2026-12-28 (EVM chain-ID decoupling): 11 -> 12. `RequestIdentity` gains
 /// `evm_chain_id`, changing reviewed-request identity and FFI payload layout.
-pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 12;
+/// 2026-12-29 (fail-closed KI retention merge): 12 -> 13. Pairing retention
+/// merge now rejects mixed-wallet batches and duplicate transfer indices before
+/// mutation, changing accepted-input semantics under strict equality.
+pub const SHLOSILO_CABI_VERSION_MINOR: u16 = 13;
 pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 
 /// C ABI version string (NUL-terminated)
@@ -101,7 +104,9 @@ pub const SHLOSILO_CABI_VERSION_PATCH: u16 = 0;
 /// reject obsolete plaintext 8/32-byte PIDs, changing accepted-input semantics.
 /// **EVM chain-ID decoupling (2026-12-28)**: 0.11.0 → 0.12.0 —
 /// `RequestIdentity` gains `evm_chain_id`, changing the FFI payload layout.
-pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.12.0\0";
+/// **Fail-closed KI retention merge (2026-12-29)**: 0.12.0 → 0.13.0 —
+/// mixed-wallet batches and duplicate transfer indices are rejected before mutation.
+pub const SHLOSILO_CABI_VERSION_STRING: &str = "v0.13.0\0";
 
 /// extern "C" returning the version string (C side strdups it before use)
 #[no_mangle]
@@ -159,10 +164,11 @@ mod tests {
         // Retained subaddress indices (2026-12-20): 0.9.0 → 0.10.0 (WalletKiRecord grows by two u32 fields)
         // Standalone plaintext PID removal (2026-12-24): 0.10.0 → 0.11.0 (review/sign semantics change)
         // EVM chain-ID decoupling (2026-12-28): 0.11.0 → 0.12.0 (RequestIdentity/FFI payload layout)
+        // Fail-closed KI retention merge (2026-12-29): 0.12.0 → 0.13.0 (accepted-input semantics)
         assert_eq!(SHLOSILO_CABI_VERSION_MAJOR, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 12);
+        assert_eq!(SHLOSILO_CABI_VERSION_MINOR, 13);
         assert_eq!(SHLOSILO_CABI_VERSION_PATCH, 0);
-        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.12.0\0");
+        assert_eq!(SHLOSILO_CABI_VERSION_STRING, "v0.13.0\0");
     }
 
     #[test]

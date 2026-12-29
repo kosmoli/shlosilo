@@ -2230,18 +2230,21 @@ static void pairing_run(const uint8_t *payload, unsigned plen)
     pairing_entropy_cleanup(rc, &entropy);
     if (rc == 0) {
         /* Union-merge by (wallet fingerprint, wallet transfer index) — the
-         * fix37 store policy lives in forms (business::ki_store: I1 wallet-
-         * change clear / I2 (fp,idx) overwrite / I3 append-or-drop / I3b
-         * batch truncation / I4 homogeneity assumption), host-tested and CI-
-         * pinned; this call is a thin array pass-through and the glue owns
+         * fail-closed store policy lives in forms (business::ki_store: I1
+         * any-live-record wallet-change clear / I2 (fp,idx) overwrite / I3
+         * append-or-drop / I3b post-validation batch truncation / I4 whole-
+         * batch fingerprint and duplicate-index validation), host-tested and
+         * CI-pinned; this call is a thin array pass-through and the glue owns
          * only the storage. A partial export scanned after a full one must
          * not drop coverage; a scan from a DIFFERENT wallet (plate swapped
          * without a power cycle) voids the stale store first (the sign leg
-         * additionally filters by the session fingerprint). Keep the merge
-         * inside the legacy watchdog/timing window. */
-        shlosilo_ki_store_merge_ffi(g_pairing_ki, (unsigned int)PAIRING_KI_MAX,
-                                    &g_pairing_ki_n,
-                                    g_pairing_ki_tmp, pair_n);
+         * additionally filters by the session fingerprint). A rejected merge
+         * replaces `rc` so the existing pairing failure cleanup runs and no
+         * key-image artifact is emitted. Keep the merge inside the legacy
+         * watchdog/timing window. */
+        rc = shlosilo_ki_store_merge_ffi(g_pairing_ki, (unsigned int)PAIRING_KI_MAX,
+                                        &g_pairing_ki_n,
+                                        g_pairing_ki_tmp, pair_n);
     }
     g_sign_busy = 0;
     crash_bb_phase(CRASH_PHASE_PAIR_FFI_OUT);   /* 4 = ffi back (3 is marked

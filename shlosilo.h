@@ -758,8 +758,11 @@ typedef struct UrMultipartEncoder UrMultipartEncoder;
  * reject obsolete plaintext 8/32-byte PIDs, changing accepted-input semantics.
  * 2026-12-28 (EVM chain-ID decoupling): 11 -> 12. `RequestIdentity` gains
  * `evm_chain_id`, changing reviewed-request identity and FFI payload layout.
+ * 2026-12-29 (fail-closed KI retention merge): 12 -> 13. Pairing retention
+ * merge now rejects mixed-wallet batches and duplicate transfer indices before
+ * mutation, changing accepted-input semantics under strict equality.
  */
-#define SHLOSILO_CABI_VERSION_MINOR 12
+#define SHLOSILO_CABI_VERSION_MINOR 13
 
 #define SHLOSILO_CABI_VERSION_PATCH 0
 
@@ -1910,10 +1913,10 @@ int shlosilo_session_free_ffi(struct KeySession **session);
  * Pairing retention store merge (pool §53 extraction, 2026-10-21): the
  * fix37 store policy as a thin C-ABI pass-through to
  * [`crate::business::ki_store::merge_pairing_records`]. The policy
- * (I1 wallet-change clear / I2 (fp,idx) overwrite / I3 append-or-drop /
- * I3b batch truncation / I4 first-element homogeneity) is host-tested in
- * forms; the forgebox glue owns only the storage arrays — no merge
- * semantics live in C anymore.
+ * (I1 any-live-record wallet-change clear / I2 (fp,idx) overwrite / I3
+ * append-or-drop / I3b post-validation batch truncation / I4 whole-batch
+ * fingerprint and index validation) is host-tested in forms; the forgebox
+ * glue owns only the storage arrays — no merge semantics live in C anymore.
  *
  * Contract:
  * - `store` / `store_cap`: caller array of repr(C) `WalletKiRecord`
@@ -1925,7 +1928,9 @@ int shlosilo_session_free_ffi(struct KeySession **session);
  *   never triggers the I1 wallet-change clear).
  *
  * Returns 0 = Ok; negative = error code (`ERR_NULL_POINTER` on a null
- * argument, `ERR_BUFFER_TOO_SMALL` on `*len > store_cap`).
+ * argument, mixed incoming fingerprints, or duplicate incoming indices;
+ * `ERR_BUFFER_TOO_SMALL` on `*len > store_cap`). `*len` is written only on
+ * success; every rejection leaves both the store bytes and `*len` unchanged.
  *
  * # Safety
  *
