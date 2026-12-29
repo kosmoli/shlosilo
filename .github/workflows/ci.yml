@@ -258,7 +258,7 @@ jobs:
           path: probes/noalloc/z6_report.json
 
   fuzz-smoke:
-    name: Fuzz smoke (4 targets x 30s)
+    name: Fuzz smoke (production no-alloc multipart surface; 4 targets x 30s)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -269,7 +269,7 @@ jobs:
           workspaces: fuzz
       # fuzz_run.sh 内部固定 nightly-2026-05-22(RUSTUP_TOOLCHAIN 覆盖),
       # rustup 会按需自动安装该工具链
-      - name: Run smoke
+      - name: Run smoke (production no-alloc multipart surface)
         run: bash scripts/fuzz_run.sh 30
 
   # S2/B-8 (G17): the keystone SDK is the parser real wallets use, and it is

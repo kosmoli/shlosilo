@@ -30,6 +30,22 @@ NIGHTLY="nightly-2026-05-22"
 SECS="${1:-90}"
 SEED="${SEED:-20260902}"
 
+# The source/corpus gate is mandatory and runs before any fuzz target. Keep the
+# self-test and real-tree check as separate commands so a broken negative
+# control cannot be hidden by a green corpus snapshot.
+python3 scripts/check_fuzz_multipart_surface.py --self-test
+rc=$?
+if [ $rc -ne 0 ]; then
+    echo "FAIL: multipart fuzz surface self-test exited $rc" >&2
+    exit $rc
+fi
+python3 scripts/check_fuzz_multipart_surface.py
+rc=$?
+if [ $rc -ne 0 ]; then
+    echo "FAIL: multipart fuzz surface/corpus check exited $rc" >&2
+    exit $rc
+fi
+
 TARGETS=(parse_psbt multipart_decoder cbor_eth_sign xmr_unsigned_txset)
 rc_total=0
 
@@ -37,11 +53,14 @@ for t in "${TARGETS[@]}"; do
     echo "=== fuzz: $t (${SECS}s) ==="
     # Seed corpus (libFuzzer has no -seed_corpus flag; the working corpus dir is
     # persistent, so every run includes the deterministic starting point once the
-    # seeds are copied in; corpus/ itself is not checked in)
+    # seeds are copied in; corpus/ itself is not checked in). README is
+    # documentation, not a libFuzzer input.
     mkdir -p "fuzz/corpus/$t"
-    if compgen -G "fuzz/seedcorpus/$t/*" > /dev/null; then
-        cp fuzz/seedcorpus/"$t"/* "fuzz/corpus/$t/"
-    fi
+    for seed in fuzz/seedcorpus/"$t"/*; do
+        [ -f "$seed" ] || continue
+        [ "${seed##*/}" = "README.md" ] && continue
+        cp "$seed" "fuzz/corpus/$t/"
+    done
     if [ "$SECS" = "0" ]; then
         RUSTUP_TOOLCHAIN="$NIGHTLY" cargo fuzz run "$t" -- -seed="$SEED" -rss_limit_mb=2560
     else
