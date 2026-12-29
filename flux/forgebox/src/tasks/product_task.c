@@ -41,6 +41,7 @@
  * to shlosilo.h for this carrier only). The C side never chooses these numbers; it
  * mirrors them, and the fingerprint below proves both halves came from one profile. */
 #include "shlosilo_limits.h"
+#include "shlosilo_build_identity.h"
 #include "crash_blackbox.h"
 #include "crash_noinit.h"
 #include "crash_store.h"
@@ -524,18 +525,43 @@ static int limits_profile_matches(void)
     return 0;
 }
 
+/* One firmware image, one ABI/profile/chain set: reject a stale or mixed C host
+ * before crash replay, peripheral setup, UI, or any key/sign path can run. */
+static int product_identity_matches(void)
+{
+    if (shlosilo_cabi_check(SHLOSILO_CABI_VERSION_MAJOR,
+                            SHLOSILO_CABI_VERSION_MINOR,
+                            SHLOSILO_CABI_VERSION_PATCH) != 0) {
+        printf("build identity: C ABI mismatch - rebuild\r\n");
+        return 0;
+    }
+    if (!limits_profile_matches()) {
+        return 0;
+    }
+    if (shlosilo_build_chain_mask_ffi() != SHLOSILO_BUILD_CHAIN_MASK) {
+        printf("build identity: chain mask mismatch - rebuild\r\n");
+        return 0;
+    }
+    return 1;
+}
+
+static void product_identity_hold(void)
+{
+    UiSetLast("build identity mismatch - rebuild");
+    for (;;) {
+        WDT_ReloadCounter();
+        osDelay(1000);
+    }
+}
+
 static void ProductTask(void *argument)
 {
     (void)argument;
 
     printf("product UI task started\r\n");
     WDT_ReloadCounter();
-    if (!limits_profile_matches()) {
-        UiSetLast("limits profile mismatch - rebuild");
-        for (;;) {
-            WDT_ReloadCounter();
-            osDelay(1000);
-        }
+    if (!product_identity_matches()) {
+        product_identity_hold();
     }
     fault_record_peek();
     /* Crash forensics: the Rust side forwards its per-output-loop phase

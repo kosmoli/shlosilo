@@ -194,6 +194,7 @@ build_shlosilo() {
     # An ordinary build already IS that dir, and cp refuses to copy a file onto itself.
     if [[ "$SHLOSILO_DIR" != "$APP_ROOT/shlosilo" ]]; then
         cp "$APP_ROOT/shlosilo/shlosilo_limits.h" "$SHLOSILO_DIR/shlosilo_limits.h"
+        cp "$APP_ROOT/shlosilo/shlosilo_build_identity.h" "$SHLOSILO_DIR/shlosilo_build_identity.h"
     fi
     echo "    header OK (tracked == regen)"
 }
