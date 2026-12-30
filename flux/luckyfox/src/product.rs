@@ -7,12 +7,10 @@
 use core::ffi::CStr;
 
 use shlosilo::business::export_format;
-use shlosilo::entropy::bip39_words;
 use shlosilo::entropy::seed_qr::{self, SeedQrClass};
 use shlosilo::failure_text;
 use shlosilo::types::key_session::KeySession;
 use shlosilo_flux_shell::WireView;
-use zeroize::Zeroizing;
 
 use crate::keys::{Input, KeyEdge, KeyId};
 use crate::scan::TextAction;
@@ -322,59 +320,6 @@ pub fn map_product_input(page: ProductPage, input: Input) -> ProductInput {
     }
 }
 
-/// Mnemonic word indices are secret-equivalent and must be wiped with the entropy.
-type PlateIndices = Zeroizing<[u16; 24]>;
-
-/// Decode the 12/24-word BIP-39 plate family accepted by the product scanner.
-///
-/// The checksum is verified by rebuilding the mnemonic from the recovered entropy with forms'
-/// canonical encoder. Both the entropy and the mnemonic-equivalent word indices stay in
-/// zeroizing owners for the whole decode.
-fn decode_bip39_plate(text: &[u8]) -> Option<(Zeroizing<[u8; 32]>, usize)> {
-    // This legacy phrase form is ASCII-only. CompactSeedQR's arbitrary bytes fail here without
-    // any charset guessing and continue to the byte-oriented SeedQR classifier below.
-    if !text.is_ascii() {
-        return None;
-    }
-    let mut indices = PlateIndices::new([0u16; 24]);
-    let mut count = 0usize;
-    for word in text
-        .split(|byte| byte.is_ascii_whitespace())
-        .filter(|word| !word.is_empty())
-    {
-        if count == indices.len() {
-            return None;
-        }
-        indices[count] = bip39_words::BIP39_WORDLIST
-            .iter()
-            .position(|candidate| candidate.as_bytes() == word)
-            .map(|index| index as u16)?;
-        count += 1;
-    }
-    let entropy_len = match count {
-        12 => 16,
-        24 => 32,
-        _ => return None,
-    };
-
-    let mut entropy = Zeroizing::new([0u8; 32]);
-    let mut bit = 0usize;
-    for &index in &indices[..count] {
-        for shift in (0..11).rev() {
-            if bit < entropy_len * 8 && index & (1 << shift) != 0 {
-                entropy[bit / 8] |= 1 << (7 - bit % 8);
-            }
-            bit += 1;
-        }
-    }
-    let mnemonic =
-        shlosilo::entropy::mnemonic::Mnemonic::from_entropy(&entropy[..entropy_len]).ok()?;
-    if mnemonic.indices()[..count] != indices[..count] {
-        return None;
-    }
-    Some((entropy, entropy_len))
-}
-
 /// Extract the UR type token before the first payload slash without decoding the payload.
 fn ur_type_name(bytes: &[u8]) -> Option<&str> {
     if bytes.len() < 4 || !bytes[..3].eq_ignore_ascii_case(b"ur:") {
@@ -444,12 +389,12 @@ fn import_plate(
 
 /// Classify one decoded QR payload before normal UR assembly.
 ///
-/// A valid plate creates or replaces the caller's session and stops the current scan. An
-/// identical plate leaves the session untouched and is consumed without stopping. Invalid plates
-/// leave the old session untouched. UR text is passed through only when a session exists and its
-/// type is known and supported. After XMR pairing, only `xmr-txunsigned` may enter the assembler:
-/// a stale output carousel must not latch the session's type and total before the operator
-/// switches screens.
+/// A valid SeedQR or CompactSeedQR creates or replaces the caller's session and stops the
+/// current scan. Plaintext BIP-39 mnemonics are not accepted. An identical plate leaves the
+/// session untouched and is consumed without stopping. Invalid plates leave the old session
+/// untouched. UR text is passed through only when a session exists and its type is known and
+/// supported. After XMR pairing, only `xmr-txunsigned` may enter the assembler: a stale output
+/// carousel must not latch the session's type and total before the operator switches screens.
 pub fn handle_text(
     bytes: &[u8],
     session: &mut Option<KeySession>,
@@ -458,11 +403,6 @@ pub fn handle_text(
     if state.xmr_paired && !bytes_has_ur_type(bytes, "xmr-txunsigned") {
         state.clear_notice();
         return TextAction::ConsumedWith(state.wrong_unsigned());
-    }
-    if let Some((entropy, entropy_len)) = decode_bip39_plate(bytes) {
-        let opened = KeySession::from_entropy(&entropy[..entropy_len], b"");
-        drop(entropy);
-        return import_plate(opened, session, state);
     }
     match seed_qr::classify(bytes) {
         SeedQrClass::Standard | SeedQrClass::Compact => {
@@ -512,7 +452,6 @@ mod tests {
     use crate::keys::KeyEvent;
     use shlosilo::business::export_format;
     use shlosilo::entropy::mnemonic::Mnemonic;
-    use zeroize::ZeroizeOnDrop;
 
     /// Keep the existing string fixtures readable while production consumes raw QR bytes.
     fn handle_text(
@@ -625,14 +564,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn plate_indices_use_a_zeroizing_owner() {
-        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
-        assert_zeroize_on_drop::<PlateIndices>();
-    }
-
     const PLATE_A: &str = "0123456789abcdef";
     const PLATE_B: &str = "fedcba9876543210";
+    const PLAINTEXT_12: &str =
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const PLAINTEXT_24: &str =
+        "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
     fn tap(key: KeyId) -> Input {
         Input::Edge(KeyEvent {
@@ -980,48 +917,67 @@ mod tests {
     }
 
     #[test]
-    fn bip39_plate_creates_and_replaces_a_session() {
-        const BIP39: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-        const REPLACEMENT: &str =
-            "legal winner thank year wave sausage worth useful legal winner thank yellow";
-        let mut state = ProductUiState::new();
-        state.camera();
-        let mut session = None;
+    fn plaintext_mnemonics_are_rejected_without_creating_a_session() {
+        for text in [PLAINTEXT_12, PLAINTEXT_24] {
+            assert_eq!(seed_qr::classify(text.as_bytes()), SeedQrClass::NotSeed);
+            let mut state = ProductUiState::new();
+            state.camera();
+            let mut session = None;
+            let words = state.wrong_plate();
 
-        assert_eq!(
-            handle_text(BIP39, &mut session, &mut state),
-            TextAction::Stop
-        );
-        let expected = KeySession::from_entropy(&[0u8; 16], b"").expect("zero entropy session");
-        assert_eq!(
-            session.as_ref().expect("live session").seed().expose(),
-            expected.seed().expose()
-        );
-        assert_eq!(state.page, ProductPage::Scan);
-        assert_eq!(state.notice, Some("KEY LOADED"));
-        let old_seed = session
-            .as_ref()
-            .expect("live session")
-            .seed()
-            .expose()
-            .to_vec();
-        let expected = KeySession::from_entropy(&[0x7f; 16], b"").expect("replacement entropy");
-
-        assert_eq!(
-            handle_text(REPLACEMENT, &mut session, &mut state),
-            TextAction::Stop
-        );
-        let new_seed = session.as_ref().expect("live session").seed().expose();
-        assert_ne!(
-            new_seed,
-            old_seed.as_slice(),
-            "the replacement changes the seed"
-        );
-        assert_eq!(new_seed, expected.seed().expose());
+            assert_eq!(
+                handle_text(text, &mut session, &mut state),
+                TextAction::ConsumedWith(words)
+            );
+            assert!(session.is_none());
+            assert_eq!(state.page, ProductPage::Scan);
+            assert_eq!(state.notice, Some(words));
+        }
     }
 
     #[test]
-    fn bip39_plate_with_a_bad_checksum_keeps_the_old_session() {
+    fn plaintext_mnemonics_preserve_an_existing_session() {
+        for text in [PLAINTEXT_12, PLAINTEXT_24] {
+            let mut state = ProductUiState::new();
+            state.camera();
+            let mut session = Some(expected_session(PLATE_A));
+            let words = state.wrong_qr();
+
+            assert_eq!(
+                handle_text(text, &mut session, &mut state),
+                TextAction::ConsumedWith(words)
+            );
+            assert_session(&session, PLATE_A);
+            assert_eq!(state.page, ProductPage::Scan);
+            assert_eq!(state.notice, Some(words));
+        }
+    }
+
+    #[test]
+    fn compact_plate_accepts_non_utf8_entropy() {
+        let entropy = [0xffu8; 32];
+        for len in [16, 32] {
+            let entropy = &entropy[..len];
+            let mut state = ProductUiState::new();
+            state.camera();
+            let mut session = None;
+
+            assert_eq!(
+                super::handle_text(entropy, &mut session, &mut state),
+                TextAction::Stop
+            );
+            let expected = KeySession::from_entropy(entropy, b"").expect("fixture session");
+            assert_eq!(
+                session.as_ref().expect("live session").seed().expose(),
+                expected.seed().expose()
+            );
+            assert_eq!(state.page, ProductPage::Scan);
+            assert_eq!(state.notice, Some("KEY LOADED"));
+        }
+    }
+
+    #[test]
+    fn plaintext_mnemonic_with_a_bad_checksum_is_rejected_without_changing_the_session() {
         const BAD_BIP39: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
         let mut state = ProductUiState::new();
         state.camera();

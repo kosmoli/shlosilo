@@ -48,8 +48,10 @@
 //!   `/dev/urandom` once per request and print one host-source receipt per successful read;
 //!   deterministic legs perform zero entropy reads. Its line-oriented ASCII script supplies independent FIFO
 //!   queues of `input camera|export|wire|prev|next|select|home` and `scan plate TEXT`,
-//!   `scan request PATH`, `scan cancel` events. Blank lines and lines whose first non-space
-//!   character is `#` are ignored. `--seed-hex`, `--in` and `--scan` are rejected.
+//!   `scan request PATH`, `scan cancel` events. `TEXT` is a standard SeedQR digit stream in
+//!   dry-run scripts; production camera input also accepts CompactSeedQR. Blank lines and lines
+//!   whose first non-space character is `#` are ignored. `--seed-hex`, `--in` and `--scan` are
+//!   rejected.
 //! * `--review` runs the whole flow on the board: get the request — from `--in`, a recorded
 //!   frame set, or off the camera with `--scan` — show its review pages (K2 = next, K1 =
 //!   previous, both = confirm, K1 held = cancel), sign on confirm, then hand the artifact to the
@@ -276,7 +278,8 @@ product-dry-run SCRIPT grammar (blank lines and lines whose first non-space char
   scan plate TEXT
   scan request PATH
   scan cancel
-TEXT and PATH are the remainder of their line. Inputs and scans are independent FIFO queues.";
+TEXT and PATH are the remainder of their line. Inputs and scans are independent FIFO queues.
+Plate TEXT is a standard SeedQR digit stream (48/96 ASCII digits) in dry-run scripts.";
 
 /// Largest `--dwell-ms` this carrier accepts.
 ///

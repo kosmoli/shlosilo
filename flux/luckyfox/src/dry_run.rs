@@ -12,7 +12,7 @@ use crate::product::ProductInput;
 
 use super::Options;
 
-/// One scripted scan. Plate text stays inside its zeroizing owner for its whole lifetime.
+/// One scripted scan. Standard SeedQR text stays inside its zeroizing owner for its whole lifetime.
 pub(crate) enum ScriptedScan {
     Plate(Zeroizing<String>),
     Request(PathBuf),
@@ -125,14 +125,22 @@ mod tests {
 
     use super::*;
     use crate::product::ProductInput;
+    use shlosilo::entropy::mnemonic::Mnemonic;
+    use shlosilo::entropy::seed_qr;
 
-    const PLATE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    fn standard_plate(entropy: &[u8]) -> String {
+        let mnemonic = Mnemonic::from_entropy(entropy).expect("fixture entropy");
+        let mut encoded = [0u8; seed_qr::STANDARD_MAX_LEN];
+        let len = seed_qr::encode_standard_into(&mnemonic, &mut encoded).expect("encode SeedQR");
+        String::from_utf8(encoded[..len].to_vec()).expect("SeedQR is ASCII")
+    }
 
     #[test]
     fn parser_separates_fifo_queues_and_keeps_text_remainders() {
-        let script = DryRunScript::parse(
-            "  # comment\n\ninput camera\nscan plate abandon abandon about\ninput export\nscan request path with spaces.ur\nscan cancel\n",
-        )
+        let plate = standard_plate(&[0u8; 16]);
+        let script = DryRunScript::parse(&format!(
+            "  # comment\n\ninput camera\nscan plate {plate}\ninput export\nscan request path with spaces.ur\nscan cancel\n"
+        ))
         .expect("script parses");
 
         assert_eq!(
@@ -141,7 +149,7 @@ mod tests {
         );
         assert_eq!(script.scans.len(), 3);
         match &script.scans[0] {
-            ScriptedScan::Plate(text) => assert_eq!(&**text, "abandon abandon about"),
+            ScriptedScan::Plate(text) => assert_eq!(&**text, &plate),
             _ => panic!("the first scan is a plate"),
         }
         match &script.scans[1] {
@@ -208,11 +216,12 @@ mod tests {
     }
 
     #[test]
-    fn plate_events_keep_the_complete_standard_phrase() {
-        let script =
-            DryRunScript::parse(&format!("scan plate {PLATE}\n")).expect("a standard plate parses");
+    fn plate_events_keep_the_complete_standard_seed_qr() {
+        let plate = standard_plate(&[0u8; 16]);
+        let script = DryRunScript::parse(&format!("scan plate {plate}\n"))
+            .expect("a standard SeedQR parses");
         match &script.scans[0] {
-            ScriptedScan::Plate(text) => assert_eq!(&**text, PLATE),
+            ScriptedScan::Plate(text) => assert_eq!(&**text, &plate),
             _ => panic!("the scan is a plate"),
         }
     }

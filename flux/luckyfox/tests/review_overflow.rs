@@ -7,8 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use shlosilo::business::review::{self, ReviewStyle};
 use shlosilo::encoding::cbor;
-use shlosilo::entropy::bip39_words::get_word_by_index;
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::entropy::seed_qr;
 use shlosilo::network::Network;
 use shlosilo::rng::identity::SessionIdentity;
 use shlosilo::ur::ur_encode::{encode, UrTypeTag};
@@ -77,13 +77,10 @@ fn large_value_request_path() -> PathBuf {
 }
 
 fn plate() -> String {
-    Mnemonic::from_entropy(&[7u8; 32])
-        .expect("test entropy")
-        .indices()
-        .iter()
-        .map(|&index| get_word_by_index(index).expect("BIP-39 word"))
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mnemonic = Mnemonic::from_entropy(&[7u8; 32]).expect("test entropy");
+    let mut encoded = [0u8; seed_qr::STANDARD_MAX_LEN];
+    let len = seed_qr::encode_standard_into(&mnemonic, &mut encoded).expect("encode SeedQR");
+    String::from_utf8(encoded[..len].to_vec()).expect("SeedQR is ASCII")
 }
 
 fn run_headless(mode: &str, request: &Path) -> Output {

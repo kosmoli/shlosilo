@@ -60,9 +60,9 @@ reached only 24 of 60 frames), so the default does not subsample captures.
 
 No arguments means the product MAIN page, not the diagnostic identity page. MAIN shows
 `SHLOSILI / READY` with `K1 EXPORT K2 CAMERA`: K1 opens export and K2 scans a request for
-signing. With no live session, K1 first scans a seed plate; otherwise export uses the retained
-session. `--seed-hex` and `--in` are usage errors in this mode. `--identity` remains available
-for the diagnostic page.
+signing. With no live session, K1 first scans a SeedSigner SeedQR or CompactSeedQR; plaintext
+BIP-39 mnemonics are rejected. Otherwise export uses the retained session. `--seed-hex` and
+`--in` are usage errors in this mode. `--identity` remains available for the diagnostic page.
 
 `--wire-view indexed|keyed` selects the initial XMR signed-artifact tail; **indexed is the
 default** and preserves wallet2's existing positional key-image shape. On MAIN, the two-key
@@ -92,8 +92,8 @@ frame as `--preview`, and uses six fixed rows: `SCAN QR`, context status, `FRAME
 `DECODED`/`DUP`, actual-session liveness, and the footer. The context row shows a transient fixed
 notice when present, otherwise `SCAN SEED PLATE FIRST` while no session exists, otherwise
 `POINT CAMERA AT QR` while the live session is idle, and `SCANNING` once a symbol has been
-decoded. Before XMR pairing, a plate that creates a session shows `KEY LOADED`; a different
-plate that replaces a live session shows `KEY REPLACED`. Re-scanning the same seed keeps the
+decoded. Before XMR pairing, a SeedQR or CompactSeedQR that creates a session shows `KEY LOADED`;
+a different plate that replaces a live session shows `KEY REPLACED`. Re-scanning the same seed keeps the
 session and its latched plate notice without restarting the scan, while a different seed still
 replaces immediately. After XMR pairing, plate input is not classified at all: it is rejected as
 `WRONG QR: UNSIGNED TX` before plate decoding, so it cannot replace the session or reset the
@@ -160,22 +160,23 @@ scan cancel
 ```
 
 Blank lines and lines whose first non-space character is `#` are ignored. `TEXT` is the rest of
-the line and may contain spaces (a standard 12/24-word BIP-39 plate); `PATH` is likewise the rest
-of the line. Inputs and scans form **independent FIFO queues**, each preserving its own order.
-`input wire` is the scripted equivalent of the MAIN two-key chord: it toggles indexed/keyed and
-repaints MAIN before the next queued action. The product loop decides when it asks for an input
-and when it asks for a scan, so a camera session can consume a plate followed by a request
-without another `input camera`.
+the line and must be a standard SeedQR digit stream (48 or 96 ASCII digits); the dry-run's ASCII
+script cannot carry arbitrary CompactSeedQR bytes. Plaintext BIP-39 mnemonics are rejected.
+`PATH` is likewise the rest of the line. Inputs and scans form **independent FIFO queues**, each
+preserving its own order. `input wire` is the scripted equivalent of the MAIN two-key chord: it
+toggles indexed/keyed and repaints MAIN before the next queued action. The product loop decides
+when it asks for an input and when it asks for a scan, so a camera session can consume a plate
+followed by a request without another `input camera`.
 
 A minimal signing-and-export session looks like this (the plate must own the request; a valid
-phrase for a different wallet is refused by forms):
+SeedQR for a different wallet is refused by forms):
 
 ```text
 input camera
-scan plate <12 or 24 word BIP-39 phrase>
+scan plate <standard SeedQR digit stream>
 scan request /absolute/path/to/request.ur
 input export
-scan plate <the same phrase>
+scan plate <the same SeedQR digit stream>
 input select
 ```
 

@@ -16,12 +16,31 @@ use shlosilo::chain::xmr::signed_txset::{
 use shlosilo::chain::xmr::unsigned_txset::{TxDestinationEntry, TxSourceEntry};
 use shlosilo::entropy::bip39_words::get_word_by_index;
 use shlosilo::entropy::mnemonic::Mnemonic;
+use shlosilo::entropy::seed_qr;
 use shlosilo::network::Network;
 use shlosilo::types::key_session::KeySession;
 use shlosilo::ur::ur_multipart::{ur_decode_ws_place, UrDecodeWsLayout};
 
-const ABANDON_PLATE: &str =
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+fn standard_plate(entropy: &[u8]) -> String {
+    let mnemonic = Mnemonic::from_entropy(entropy).expect("fixture entropy");
+    let mut encoded = [0u8; seed_qr::STANDARD_MAX_LEN];
+    let len = seed_qr::encode_standard_into(&mnemonic, &mut encoded).expect("encode SeedQR");
+    String::from_utf8(encoded[..len].to_vec()).expect("SeedQR is ASCII")
+}
+
+fn plaintext_mnemonic(entropy: &[u8]) -> String {
+    Mnemonic::from_entropy(entropy)
+        .expect("fixture entropy")
+        .indices()
+        .iter()
+        .map(|&index| get_word_by_index(index).expect("BIP-39 word"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn abandon_plate() -> String {
+    standard_plate(&[0u8; 16])
+}
 
 /// Golden key images for the public 1020 pairing capture (tests/golden_ki_pairing_1020.rs).
 const GOLDEN_KI_1020: [[u8; 32]; 4] = [
@@ -48,19 +67,13 @@ const GOLDEN_KI_1020: [[u8; 32]; 4] = [
 ];
 
 /// The Sparrow fixture belongs to the project test wallet, not the all-zero BIP-39 wallet.
-/// Build its public test plate from the fixture entropy documented in tests/fixtures/README.md.
+/// Build its standard SeedQR from the fixture entropy documented in tests/fixtures/README.md.
 fn fixture_plate() -> String {
     let entropy = [
         0xf2, 0x84, 0xfb, 0x6c, 0xa9, 0xf4, 0xd5, 0x83, 0x54, 0x55, 0xbe, 0x65, 0xe4, 0xb2, 0x29,
         0x16,
     ];
-    Mnemonic::from_entropy(&entropy)
-        .expect("fixture entropy")
-        .indices()
-        .iter()
-        .map(|&index| get_word_by_index(index).expect("BIP-39 word"))
-        .collect::<Vec<_>>()
-        .join(" ")
+    standard_plate(&entropy)
 }
 
 fn request_path() -> std::path::PathBuf {
@@ -93,13 +106,7 @@ fn leg3_never_paired_request_path() -> std::path::PathBuf {
 
 /// Public owner entropy for the real KI-pairing capture in golden_ki_pairing_1020.rs.
 fn ki_fixture_plate() -> String {
-    Mnemonic::from_entropy(&[0x22u8; 32])
-        .expect("KI fixture entropy")
-        .indices()
-        .iter()
-        .map(|&index| get_word_by_index(index).expect("BIP-39 word"))
-        .collect::<Vec<_>>()
-        .join(" ")
+    standard_plate(&[0x22u8; 32])
 }
 
 fn rejected_request_path() -> std::path::PathBuf {
@@ -263,7 +270,8 @@ fn assert_static_export_exact(format: ExportFormat, network: &str) {
         .position(|candidate| *candidate == format)
         .expect("static format is in the product list");
     let script = format!(
-        "input export\nscan plate {ABANDON_PLATE}\n{}input select\n",
+        "input export\nscan plate {}\n{}input select\n",
+        abandon_plate(),
         "input next\n".repeat(index)
     );
     let output = run_dry_run_with_options(&script, None, network);
@@ -310,7 +318,8 @@ fn product_dry_run_monero_labelled_static_text_is_byte_exact() {
 #[test]
 fn export_success_clears_the_session_before_the_next_export() {
     let script = format!(
-        "input export\nscan plate {ABANDON_PLATE}\ninput select\ninput export\nscan cancel\n"
+        "input export\nscan plate {}\ninput select\ninput export\nscan cancel\n",
+        abandon_plate()
     );
     let output = run_dry_run_with_options(&script, None, "monero-mainnet");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -372,8 +381,9 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
         std::process::id()
     ));
     let fixture_plate = fixture_plate();
+    let abandon_plate = abandon_plate();
     let script = format!(
-        "input camera\nscan plate {ABANDON_PLATE}\nscan plate {fixture_plate}\nscan request {}\ninput export\nscan plate {ABANDON_PLATE}\ninput select\n",
+        "input camera\nscan plate {abandon_plate}\nscan plate {fixture_plate}\nscan request {}\ninput export\nscan plate {abandon_plate}\ninput select\n",
         request.display()
     );
     fs::write(&script_path, script).expect("write the dry-run script");
@@ -555,8 +565,8 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
         "all three scripted plates, including the post-sign export plate, must be consumed"
     );
     assert!(
-        !stdout.contains(ABANDON_PLATE)
-            && !stderr.contains(ABANDON_PLATE)
+        !stdout.contains(&abandon_plate)
+            && !stderr.contains(&abandon_plate)
             && !stdout.contains(&fixture_plate)
             && !stderr.contains(&fixture_plate),
         "the dry-run leaked plate text"
@@ -579,7 +589,10 @@ fn product_dry_run_runs_the_shared_loop_through_signing_and_export() {
 
 #[test]
 fn product_dry_run_marks_the_next_export_selection_before_select() {
-    let script = format!("input export\nscan plate {ABANDON_PLATE}\ninput next\ninput select\n");
+    let script = format!(
+        "input export\nscan plate {}\ninput next\ninput select\n",
+        abandon_plate()
+    );
     let output = run_dry_run_with_options(&script, None, "monero-mainnet");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -600,7 +613,8 @@ fn product_dry_run_marks_the_next_export_selection_before_select() {
 
 fn selected_rows_after_export_nexts(next_count: usize) -> Vec<String> {
     let script = format!(
-        "input export\nscan plate {ABANDON_PLATE}\n{}input select\n",
+        "input export\nscan plate {}\n{}input select\n",
+        abandon_plate(),
         "input next\n".repeat(next_count)
     );
     let output = run_dry_run_with_options(&script, None, "monero-mainnet");
@@ -825,6 +839,58 @@ fn product_dry_run_invalid_plate_is_consumed_and_the_request_keeps_the_session()
 }
 
 #[test]
+fn product_dry_run_plaintext_mnemonics_are_rejected_before_and_after_seed_qr_import() {
+    let plaintext_12 = plaintext_mnemonic(&[0u8; 16]);
+    let seed_qr = fixture_plate();
+    let plaintext_24 = plaintext_mnemonic(&[0x7fu8; 32]);
+    let script = format!(
+        "input camera\nscan plate {plaintext_12}\nscan plate {seed_qr}\nscan plate {plaintext_24}\n"
+    );
+    let output = run_dry_run(&script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "product dry-run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+
+    let receipts = scan_receipts(&stdout);
+    assert_eq!(
+        receipts.len(),
+        3,
+        "both plaintext mnemonics and the SeedQR must be consumed:\n{stdout}"
+    );
+    assert!(
+        receipts[0].contains("001|WRONG QR: SEED PLATE")
+            && !receipts[0].contains("KEY SESSION ALIVE"),
+        "a plaintext mnemonic must not create a session:\n{}",
+        receipts[0]
+    );
+    assert!(
+        receipts[1].contains("001|KEY LOADED") && receipts[1].contains("004|KEY SESSION ALIVE"),
+        "the standard SeedQR must still import the fixture session:\n{}",
+        receipts[1]
+    );
+    assert!(
+        receipts[2].contains("001|WRONG QR") && receipts[2].contains("004|KEY SESSION ALIVE"),
+        "a plaintext mnemonic must preserve the imported session:\n{}",
+        receipts[2]
+    );
+    assert_eq!(stdout.matches("DRY-SCAN plate").count(), 3);
+    assert!(
+        !stdout.contains("emit:") && !stdout.to_ascii_lowercase().contains("cancelled"),
+        "rejected plaintext must not sign or tear down the product loop:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(&plaintext_12)
+            && !stdout.contains(&plaintext_24)
+            && !stderr.contains(&plaintext_12)
+            && !stderr.contains(&plaintext_24),
+        "the dry-run leaked plaintext mnemonic text"
+    );
+}
+
+#[test]
 fn product_dry_run_request_without_session_is_consumed_before_the_next_plate() {
     let request = request_path();
     let script = format!(
@@ -942,9 +1008,10 @@ fn product_dry_run_rejected_request_clears_plate_notice_before_repeat() {
 #[test]
 fn product_dry_run_paired_stage_rejects_plate_and_repeated_pairing() {
     let plate = ki_fixture_plate();
+    let abandon_plate = abandon_plate();
     let request = pairing_request_path();
     let script = format!(
-        "input camera\nscan plate {plate}\nscan request {}\nscan plate {ABANDON_PLATE}\nscan request {}\n",
+        "input camera\nscan plate {plate}\nscan request {}\nscan plate {abandon_plate}\nscan request {}\n",
         request.display(),
         request.display()
     );
@@ -1039,8 +1106,8 @@ fn product_dry_run_paired_stage_rejects_plate_and_repeated_pairing() {
     assert!(
         !stdout.contains(&plate)
             && !stderr.contains(&plate)
-            && !stdout.contains(ABANDON_PLATE)
-            && !stderr.contains(ABANDON_PLATE),
+            && !stdout.contains(&abandon_plate)
+            && !stderr.contains(&abandon_plate),
         "the dry-run leaked plate text"
     );
     assert!(
@@ -1101,7 +1168,8 @@ fn product_dry_run_two_distinct_randomized_requests_read_entropy_twice() {
 fn product_dry_run_wrong_seed_pairing_reports_seed_mismatch() {
     let request = pairing_request_path();
     let script = format!(
-        "input camera\nscan plate {ABANDON_PLATE}\nscan request {}\n",
+        "input camera\nscan plate {}\nscan request {}\n",
+        abandon_plate(),
         request.display()
     );
     let output = run_dry_run_with_options(&script, Some("6"), "mainnet");
@@ -1131,7 +1199,8 @@ fn product_dry_run_wrong_seed_pairing_reports_seed_mismatch() {
 fn product_dry_run_wrong_seed_unsigned_reports_seed_mismatch() {
     let request = unsigned_request_path();
     let script = format!(
-        "input camera\nscan plate {ABANDON_PLATE}\nscan request {}\n",
+        "input camera\nscan plate {}\nscan request {}\n",
+        abandon_plate(),
         request.display()
     );
     let output = run_dry_run_with_options(&script, Some("6"), "mainnet");
