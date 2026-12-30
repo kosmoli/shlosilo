@@ -566,6 +566,8 @@ pub fn sign_prepared(
     if current_request_digest != reviewed.request_digest() {
         return Err(err(ShlosiloErrorKind::ReviewedPayloadMismatch));
     }
+    let network = Network::from_u8(identity.network_id)
+        .ok_or_else(|| err(ShlosiloErrorKind::NetworkUnrecognized))?;
 
     #[cfg(feature = "chain-btc")]
     if matches!(
@@ -608,6 +610,7 @@ pub fn sign_prepared(
         tail,
         sign_input,
         type_tag,
+        network,
         request,
         ki_records,
         entropy_slice,
@@ -629,6 +632,7 @@ fn sign_with_entropy_ws_views(
     tail: crate::canonical::TailView,
     sign_input: SignInput<'_>,
     type_tag: crate::ur::ur_encode::UrTypeTag,
+    network: Network,
     ur_payload: &[u8],
     ki_records: &[WalletKiRecord],
     entropy: &[u8],
@@ -697,6 +701,7 @@ fn sign_with_entropy_ws_views(
             Some(ws) => {
                 let n = sign_xmr_with_ws(
                     tail,
+                    network,
                     ws,
                     seed.expose(),
                     payload,
@@ -712,6 +717,7 @@ fn sign_with_entropy_ws_views(
             None => {
                 let n = sign_xmr(
                     tail,
+                    network,
                     seed.expose(),
                     payload,
                     ki_records,
@@ -737,6 +743,7 @@ fn sign_with_entropy_ws_views(
                 scratch.map(|s| s.len()),
                 ki_records.len(),
                 entropy.len(),
+                network,
                 tail.key_images,
                 tail.tx_key_images,
                 output_buf.len(),
@@ -1704,6 +1711,7 @@ fn derive_output_key_image_for_destination(
 #[cfg(feature = "chain-xmr")]
 fn sign_xmr_with_ws<'a>(
     tail: crate::canonical::TailView,
+    network: Network,
     ws: &mut SignWs<'a>,
     seed: &[u8],
     encrypted_unsigned: &[u8],
@@ -1770,7 +1778,7 @@ fn sign_xmr_with_ws<'a>(
             },
             core::mem::take(&mut ws.transfers),
         )?;
-    crate::chain::xmr::unsigned_txset::validate_txset_semantics(&unsigned_tx)?;
+    crate::chain::xmr::unsigned_txset::validate_unsigned_txset(&unsigned_tx, network)?;
     #[cfg(feature = "tx-phase-timing-ffi")]
     if let Some(p) = px1.as_mut() {
         p.end();
@@ -2391,8 +2399,10 @@ fn sign_xmr_with_ws<'a>(
 /// `Some(ws)` over their own memory; this branch exists for alloc-fallback
 /// low-level tests.
 #[cfg(all(feature = "alloc-fallback", feature = "chain-xmr"))]
+#[allow(clippy::too_many_arguments)] // network joins the frozen raw signer inputs
 fn sign_xmr(
     tail: crate::canonical::TailView,
+    network: Network,
     seed: &[u8],
     encrypted_unsigned: &[u8],
     ki_records: &[WalletKiRecord],
@@ -2413,6 +2423,7 @@ fn sign_xmr(
     })?;
     sign_xmr_with_ws(
         tail,
+        network,
         &mut ws,
         seed,
         encrypted_unsigned,
@@ -3657,10 +3668,15 @@ mod tests {
     ) -> Result<usize> {
         let mut backing = alloc::vec![0u8; SignWsLayout::compute().total];
         let mut ws = carve_sign_ws(&mut backing).expect("test sign workspace fits");
+        let network = match type_tag {
+            UrTypeTag::XmrTxUnsigned => Network::MoneroStagenet,
+            _ => Network::BitcoinMainnet,
+        };
         sign_with_entropy_ws_views(
             TailView::CAKE,
             sign_input,
             type_tag,
+            network,
             ur_payload,
             &[],
             &[],
@@ -4059,6 +4075,7 @@ mod tests {
                 TailView::CAKE,
                 SignInput::Seed { seed: &seed },
                 UrTypeTag::CryptoPsbt,
+                Network::BitcoinMainnet,
                 &payload,
                 &[],
                 &[0x42; 32],
@@ -6085,6 +6102,7 @@ mod retained_ownership_tests {
             TailView::CAKE,
             input,
             UrTypeTag::XmrTxUnsigned,
+            Network::MoneroStagenet,
             encrypted,
             records,
             &[0x77; 32],
@@ -6155,6 +6173,7 @@ mod retained_ownership_tests {
                 TailView::CAKE,
                 input,
                 UrTypeTag::XmrTxUnsigned,
+                Network::MoneroStagenet,
                 &encrypted,
                 &records,
                 &[0x77; 32],
@@ -6185,6 +6204,7 @@ mod retained_ownership_tests {
                 seed: session.seed().expose(),
             },
             UrTypeTag::XmrTxUnsigned,
+            Network::MoneroStagenet,
             &encrypted,
             &records,
             &[0x77; 32],

@@ -600,10 +600,10 @@ fn destination_kind(dest: &TxDestinationEntry) -> Result<XmrAddressKind> {
     }
 }
 
-/// Validate wallet-controlled address text against the output the signer will
-/// create. `network` is optional for the low-level signer, which does not know
-/// the selected network; the review face always supplies it.
-fn validate_destination_text(
+/// Decode wallet-controlled address text and bind it to the selected network.
+/// Semantic-only callers may omit `network`; review and sign faces supply it so
+/// a wrong-network destination is rejected before any output is signed.
+fn decode_destination_network(
     dest: &TxDestinationEntry,
     network: Option<Network>,
 ) -> Result<DecodedXmrAddress> {
@@ -614,6 +614,17 @@ fn validate_destination_text(
     if network.is_some_and(|network| decoded.network != network) {
         return Err(err());
     }
+    Ok(decoded)
+}
+
+/// Validate wallet-controlled address text against the output the signer will
+/// create. Semantic-only callers may omit `network`; review and sign faces
+/// supply the selected network so a wrong-network destination is rejected.
+fn validate_destination_text(
+    dest: &TxDestinationEntry,
+    network: Option<Network>,
+) -> Result<DecodedXmrAddress> {
+    let decoded = decode_destination_network(dest, network)?;
     if decoded.spend_public_key != dest.spend_public_key
         || decoded.view_public_key != dest.view_public_key
     {
@@ -698,6 +709,19 @@ fn validate_tx_semantics_inner(
         }
     }
 
+    // Every wallet-supplied destination string is network-bound, including
+    // zero-amount privacy dummies and outputs fully claimed as change. The
+    // recipient walk below intentionally yields only positive residuals, so it
+    // cannot be the sole place that checks the network. Keep this pass
+    // network-only: funded recipients still receive the full text/key/kind
+    // validation below, and non-recipient ownership failures retain their
+    // established error kinds.
+    for dest in tx.splitted_dsts.iter() {
+        if !dest.original.is_empty() {
+            decode_destination_network(dest, network)?;
+        }
+    }
+
     let payment_id = requested_payment_id(tx)?;
     if payment_id
         .as_ref()
@@ -710,10 +734,7 @@ fn validate_tx_semantics_inner(
         return Err(err());
     }
     let mut integrated: Option<(&TxDestinationEntry, [u8; 8])> = None;
-    for (dest, residual) in recipients(tx) {
-        if residual == 0 {
-            continue;
-        }
+    for (dest, _residual) in recipients(tx) {
         let kind = destination_kind(dest)?;
         let decoded = if dest.original.is_empty() {
             // wallet2's `tx_destination_entry::address` derives the canonical

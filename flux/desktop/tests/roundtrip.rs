@@ -38,7 +38,7 @@ use shlosilo_flux_shell::{
 const UNSIGNED_PSBT: &[u8] =
     include_bytes!("../../../tests/fixtures/core_regtest_p2sh_p2wpkh_331b.psbt");
 
-/// Real Cake Wallet mainnet unsigned txset: 11 fountain frames, reassembled by the
+/// Real Cake Wallet stagenet unsigned txset: 11 fountain frames, reassembled by the
 /// scripted carrier exactly as a transport would.
 const XMR_UNSIGNED_FRAMES: &str = include_str!("../../../tests/fixtures/xmr_txunsigned_frames.txt");
 
@@ -114,7 +114,7 @@ impl ScriptedCarrier {
         Self::from_decoded(type_name.to_owned(), decoded.as_ref().to_vec(), actions)
     }
 
-    /// Reassemble the real Cake mainnet multipart request for test setup.
+    /// Reassemble the real Cake stagenet multipart request for test setup.
     fn from_frames(frames: &str, actions: impl IntoIterator<Item = Action>) -> Self {
         let frames: Vec<&str> = frames
             .lines()
@@ -245,7 +245,7 @@ fn xmr_config() -> ShellConfig<'static> {
                 .seed()
                 .expose()
         })),
-        network: Network::MoneroMainnet,
+        network: Network::MoneroStagenet,
         review_style: ReviewStyle::Legacy,
         master_fingerprint: None,
         rows_per_page: ROWS,

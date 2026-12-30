@@ -7,7 +7,7 @@
 //! "does a request exactly as Cake builds it sign on this device", and a constructed
 //! container answers a question nobody asked. `tx2_cake_real_unsigned.bin` is the Cake-built
 //! unsigned set the wallet2 gold comparisons already use (8 transfers, subaddress change) —
-//! the same bytes the four-leg mainnet run produced.
+//! the same bytes the four-leg stagenet run produced.
 //!
 //! Wire shape: the multipart encoder owns the CBOR byte-string shell (`ur_encode`'s rule since
 //! 2026-10-12), so the frames carry the container wrapped and the decode exit strips it back.

@@ -789,7 +789,13 @@ fn select_additional_tx_key(
 ///
 /// Aligned with keystone `calc_key_image_by_index` + `try_to_generate_image`:
 /// 1. Select the tx pubkey (with additional keys, use additional[internal_output_index])
-/// 2. For each subaddr minor: compute key_offset → verify output_pubkey → key image
+/// 2. For each supplied subaddr minor: compute key_offset → verify output_pubkey → key image
+///
+/// A non-empty `subaddr_indices` list is authoritative. Never silently fall
+/// back to minor 0 when none of the supplied indices reproduces the output;
+/// that would accept a tampered subaddress index instead of rejecting it.
+/// The low-level construction API historically uses an empty list to mean the
+/// main address, so that one case keeps the minor-0 default.
 pub fn derive_input_from_source_owned(
     view_sec: &[u8; 32],
     spend_sec: &[u8; 32],
@@ -820,22 +826,23 @@ pub fn derive_input_from_source_owned(
     let add = &source.real_out_additional_tx_keys;
     let keyed = select_additional_tx_key(add, idx)?;
     let candidates = [Some(&*source.real_out_tx_key), keyed];
+    let main_default = [0u32];
+    let minors = if subaddr_indices.is_empty() {
+        &main_default[..]
+    } else {
+        subaddr_indices
+    };
 
     for key in candidates.iter().flatten() {
-        // iterate subaddr minors, verifying output_pubkey
-        for &minor in subaddr_indices {
+        // A non-empty request list is authoritative; only the legacy empty
+        // construction shape uses the main-address default above.
+        for &minor in minors {
             let offset = calc_output_key_offset_owned(view_sec, key, idx, subaddr_account, minor)?;
             if let Ok(image) =
                 derive_key_image_with_offset(spend_sec, offset.expose(), &output_pubkey)
             {
                 return Ok((image, offset));
             }
-        }
-        // main-address fallback (major=0, minor=0)
-        let offset = calc_output_key_offset_owned(view_sec, key, idx, subaddr_account, 0)?;
-        if let Ok(image) = derive_key_image_with_offset(spend_sec, offset.expose(), &output_pubkey)
-        {
-            return Ok((image, offset));
         }
     }
     Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))
