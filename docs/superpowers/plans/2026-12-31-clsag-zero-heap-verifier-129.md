@@ -764,3 +764,30 @@ git commit -m "docs: record CLSAG verifier implementation evidence"
 ```
 
 **Stop condition:** 不修改 `tx_signer.rs`，不 push，不刷机。向用户报告 benchmark 与资源增量，等待生产接线批准；生产接线与 #130 统一真机回归另开执行批次。
+
+---
+
+## Task 11：checked wrapper 接入生产 tx_signer（用户已批准，2026-12-31）
+
+**Status:** ⏳ 进行中。
+
+**Objective:** 将 `clsag_mod::sign_and_verify` 接入唯一生产 CLSAG 调用点，复用 BP+ prove 刚结束的 `straus`，绑定 canonical vin 顺序的 expected key image；不设性能 cap。
+
+**Files:**
+- Modify: `forms/chain/xmr/tx_signer.rs`
+- Test: `forms/chain/xmr/tx_signer.rs` 内 `#[cfg(test)] mod clsag_wiring_tests`
+- Docs: 本计划与 Vault 决定稿/实现记录/池/交接/索引
+
+**Step 1:** 先加 source-face 回归 `production_clsag_loop_uses_checked_wrapper`：截取 `// ---- 9. CLSAG per input` 到 `// Audit #6 re-review` 之间的生产代码，断言存在 `clsag_mod::sign_and_verify(`、`&tx_inputs[i].key_image` 与 `straus`，且不存在 `clsag_mod::sign(`。当前树必须运行期红。
+
+**Step 2:** 将生产调用从 `clsag_mod::sign` 切换为 `clsag_mod::sign_and_verify`，参数依次传 `input_sk_bytes`、`ring`、`real_output`、`real_mask_bytes`、`src.amount`、`pseudo_mask_bytes`、`&msg_hash`、`&tx_inputs[i].key_image`、`straus`、`clsag_rng`。保持其余复制与发布顺序不变。
+
+**Step 3:** 复跑同名测试到绿，并跑既有固定熵/复用 scratch 回归，确认签名字节不变。
+
+**Step 4:** 做 wiring mutation：临时把生产调用换回 raw `sign`（同步删去 expected KI 与 scratch 参数），要求 source-face 测试在具名断言处运行期红；恢复后 SHA 一致并复绿。
+
+**Step 5:** 运行完整门禁与 no-panic/clippy 检查，记录实际 HEAD、step 数与任何非零项。
+
+**Step 6:** 更新 Vault 与 repo 文档：生产接线完成、无性能 cap、未 push；#130 统一真机回归仍待执行。
+
+**Stop condition:** 不 push，不刷机；生产固件验收归 #130。
