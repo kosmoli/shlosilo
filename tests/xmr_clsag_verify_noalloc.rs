@@ -11,6 +11,10 @@ use std::sync::Mutex;
 #[path = "support/clsag_kat.rs"]
 mod clsag_kat;
 
+#[allow(dead_code)]
+#[path = "support/xmr_fixture_keys.rs"]
+mod xmr_fixture_keys;
+
 struct CountingAllocator;
 
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
@@ -668,5 +672,182 @@ fn scratch_too_small_zero_alloc() {
     assert!(
         counts.is_zero(),
         "scratch-capacity path allocated: {counts:?}"
+    );
+}
+
+#[cfg(feature = "alloc-fallback")]
+fn check_real_construction(
+    plain: &[u8],
+    spend_sk: &[u8; 32],
+    view_sk: &[u8; 32],
+    expected_inputs: usize,
+) {
+    use shlosilo::chain::xmr::subaddress::{
+        derive_input_from_source_owned, derive_input_spend_key,
+    };
+    use shlosilo::chain::xmr::unsigned_txset::{
+        deserialize_unsigned_tx, TxConstructionData, TxDestinationEntry, TxSourceEntry,
+        UnsignedTxPools,
+    };
+
+    let mut p_txes = core::array::from_fn::<Option<TxConstructionData<'_>>, 8, _>(|_| None);
+    let mut p_src = core::array::from_fn::<Option<TxSourceEntry>, 32, _>(|_| None);
+    let mut p_sd =
+        core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
+    let mut p_sel = [0usize; 256];
+    let mut p_ex = [0u8; 8192];
+    let mut p_de =
+        core::array::from_fn::<TxDestinationEntry, 64, _>(|_| TxDestinationEntry::default());
+    let mut p_su = [0u32; 256];
+    let unsigned = deserialize_unsigned_tx(
+        plain,
+        UnsignedTxPools {
+            txes: &mut p_txes,
+            sources: &mut p_src,
+            splitted_dsts: &mut p_sd,
+            selected_transfers: &mut p_sel,
+            extra: &mut p_ex,
+            dests: &mut p_de,
+            subaddr_indices: &mut p_su,
+        },
+    )
+    .expect("parse real construction fixture");
+    assert_eq!(unsigned.txes.iter().flatten().count(), 1);
+    let tx = unsigned.txes.iter().flatten().next().unwrap();
+    assert_eq!(tx.sources.iter().flatten().count(), expected_inputs);
+
+    for (input_index, source) in tx.sources.iter().flatten().enumerate() {
+        let (expected_key_image, key_offset) = derive_input_from_source_owned(
+            view_sk,
+            spend_sk,
+            source,
+            tx.subaddr_account,
+            &tx.subaddr_indices,
+        )
+        .expect("derive construction input");
+        let input_sk = derive_input_spend_key(spend_sk, key_offset.expose())
+            .expect("derive one-time input spend key");
+        let ring: Vec<(CompressedPoint, CompressedPoint)> = source
+            .outputs
+            .iter()
+            .map(|output| {
+                (
+                    CompressedPoint::from(output.dest),
+                    CompressedPoint::from(output.mask),
+                )
+            })
+            .collect();
+        let real_index = u8::try_from(source.real_output).expect("real output index fits u8");
+        let real_mask = source.mask.expose();
+        let pseudo_mask = [0x42u8; 32];
+        let msg_hash = [0x99u8; 32];
+        assert_ne!(real_mask, &pseudo_mask);
+
+        let mut raw_rng = rand_chacha::ChaCha20Rng::from_seed([0xA5; 32]);
+        let (raw_proof, raw_key_image, raw_pseudo_out) = clsag::sign(
+            input_sk.expose(),
+            &ring,
+            real_index,
+            real_mask,
+            source.amount,
+            &pseudo_mask,
+            &msg_hash,
+            &mut raw_rng,
+        )
+        .expect("raw real-fixture sign");
+        assert_eq!(raw_key_image.to_bytes(), expected_key_image);
+
+        let capacity = ring.len() + 1;
+        let mut storage =
+            vec![0u8; curve25519_dalek::scratch::StrausScratch::storage_bytes(capacity)];
+        let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, capacity)
+            .expect("real-fixture scratch");
+        let mut checked_rng = rand_chacha::ChaCha20Rng::from_seed([0xA5; 32]);
+        let (checked_proof, checked_key_image, checked_pseudo_out) = clsag::sign_and_verify(
+            input_sk.expose(),
+            &ring,
+            real_index,
+            real_mask,
+            source.amount,
+            &pseudo_mask,
+            &msg_hash,
+            &expected_key_image,
+            &mut scratch,
+            &mut checked_rng,
+        )
+        .expect("checked real-fixture sign");
+        assert_eq!(checked_proof.to_bytes(), raw_proof.to_bytes());
+        assert_eq!(checked_key_image.to_bytes(), raw_key_image.to_bytes());
+        assert_eq!(checked_pseudo_out, raw_pseudo_out);
+        assert_eq!(checked_key_image.to_bytes(), expected_key_image);
+        clsag::verify_with_scratch(
+            &ring,
+            &expected_key_image,
+            &checked_pseudo_out,
+            &msg_hash,
+            checked_proof.to_bytes(),
+            &mut scratch,
+        )
+        .expect("verify checked real-fixture proof");
+        eprintln!(
+            "real_fixture input={} ring={} proof_len={} key_image={}",
+            input_index + 1,
+            ring.len(),
+            checked_proof.to_bytes().len(),
+            hex(&expected_key_image)
+        );
+    }
+}
+
+#[cfg(feature = "alloc-fallback")]
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(feature = "alloc-fallback")]
+#[test]
+fn real_fixture_1in_sign_and_verify() {
+    let encrypted = include_bytes!("fixtures/unsigned_txset_1in_fresh.bin");
+    let plain = shlosilo::chain::xmr::unsigned_txset::decrypt_unsigned_txset(
+        encrypted,
+        &xmr_fixture_keys::DEV_VIEW_SK,
+    )
+    .expect("decrypt 1-input fixture");
+    check_real_construction(
+        &plain,
+        &xmr_fixture_keys::DEV_SPEND_SK,
+        &xmr_fixture_keys::DEV_VIEW_SK,
+        1,
+    );
+}
+
+#[cfg(feature = "alloc-fallback")]
+#[test]
+fn real_fixture_2in_sign_and_verify() {
+    let encrypted = include_bytes!("fixtures/unsigned_txset_2in_dev.bin");
+    let plain = shlosilo::chain::xmr::unsigned_txset::decrypt_unsigned_txset(
+        encrypted,
+        &xmr_fixture_keys::DEV_VIEW_SK,
+    )
+    .expect("decrypt 2-input fixture");
+    check_real_construction(
+        &plain,
+        &xmr_fixture_keys::DEV_SPEND_SK,
+        &xmr_fixture_keys::DEV_VIEW_SK,
+        2,
+    );
+}
+
+#[cfg(feature = "alloc-fallback")]
+#[test]
+fn real_fixture_4in_sign_and_verify() {
+    let construction = include_bytes!("fixtures/xmr_construction_unsorted_1023.bin");
+    let mut wire = vec![0x02u8, 0x01u8];
+    wire.extend_from_slice(construction);
+    check_real_construction(
+        &wire,
+        &xmr_fixture_keys::TEST2_SPEND_SK,
+        &xmr_fixture_keys::TEST2_VIEW_SK,
+        4,
     );
 }
