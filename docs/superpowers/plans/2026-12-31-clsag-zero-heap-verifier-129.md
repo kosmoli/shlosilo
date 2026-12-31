@@ -30,6 +30,8 @@ related:
 
 ## Task 0：干净工作树与证据目录
 
+**Status:** ✅ 完成（worktree `~/works/shlosilo-poc4-clsag-verify-129`；计划提交 `c82cb51a`；基线 CLSAG 16/16）。
+
 **Objective:** 从批准基线建立独立工作树，复制本计划，保留主仓既有噪音不动。
 
 **Files:**
@@ -71,6 +73,8 @@ Expected: worktree clean；主仓 `main=d315aa18` 与既有噪音不变。
 ---
 
 ## Task 1：monero-ed25519 fallible hash-to-scalar
+
+**Status:** ✅ 完成（`a7a0adf3`；2 passed；规格/质量 PASS；patch SHA `9676da94…`）。
 
 **Objective:** 新增 `Scalar::try_hash`，让零 challenge 返回 `None`；现有 `hash` 行为保留。
 
