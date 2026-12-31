@@ -430,6 +430,8 @@ git commit -m "feat(xmr): add borrowed CLSAG verifier entry"
 
 ## Task 5：forms `sign_and_verify` 与 expected key image
 
+**Status:** ✅ 完成（`fa1ce994`；23 CLSAG tests；expected-KI 与公开 verifier 接线两组 mutation；规格/质量 PASS）。
+
 **Objective:** 签名后立即验证，绑定交易前缀 key image；失败返回 `CryptoEd25519SignFailed`，不返回部分 proof。
 
 **Files:**
