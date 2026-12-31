@@ -338,6 +338,8 @@ git commit -m "feat(clsag): add scratch-backed zero-heap verifier"
 
 ## Task 4：forms 字节切片 verifier 与分配型错误路径预防
 
+**Status:** ✅ 完成（`600d13b7`；default/no-default 各 6 passed；规格/质量 PASS）。
+
 **Objective:** 提供 `verify_with_scratch(..., proof_record: &[u8], ...)`，精确长度、前缀、canonical scalar 与 trailing byte 全部在分配前拒绝。
 
 **Files:**
