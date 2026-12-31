@@ -14,7 +14,20 @@
     "shlosilo_create_account_ffi"
   ],
   "entries_missing": [],
-  "functions": 2661,
+  "functions": 2680,
+  "functions_reachable": {
+    "shlosilo_entropy_source_open_ffi": 5,
+    "shlosilo_request_entropy_acquire_ffi": 12,
+    "shlosilo_review_open_ffi": 425,
+    "shlosilo_attempt_prepare_ffi": 190,
+    "shlosilo_sign_prepared_ffi": 603,
+    "shlosilo_pairing_attempt_id_ffi": 168,
+    "shlosilo_xmr_pairing_prepared_ffi": 261,
+    "shlosilo_ur_decode_uri_ffi": 179,
+    "shlosilo_export_readonly_ffi": 225,
+    "shlosilo_create_account_ffi": 170
+  },
+  "functions_reachable_total": 695,
   "allocator_symbols": [],
   "alloc_sites_linked": 0,
   "alloc_sites_reachable": 0,

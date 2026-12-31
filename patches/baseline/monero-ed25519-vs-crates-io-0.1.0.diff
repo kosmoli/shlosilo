@@ -1,6 +1,6 @@
 diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml	2006-07-24 09:21:28.000000000 +0800
-+++ b/Cargo.toml	2026-12-28 01:15:49.854770225 +0800
++++ b/Cargo.toml	2026-12-31 17:16:06.698771330 +0800
 @@ -75 +74,0 @@
 -    "alloc",
 @@ -104 +102,0 @@
@@ -57,10 +57,10 @@ diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksu
 \ 文件末尾没有换行符
 diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/src/scalar.rs b/src/scalar.rs
 --- a/src/scalar.rs	2006-07-24 09:21:28.000000000 +0800
-+++ b/src/scalar.rs	2026-12-28 03:10:00.029448683 +0800
++++ b/src/scalar.rs	2026-12-31 17:20:42.037174258 +0800
 @@ -4 +3,0 @@
 -use std_shims::prelude::*;
-@@ -107,3 +106,11 @@
+@@ -107,3 +106,29 @@
 -    let mut raw = Zeroizing::new([0; 64]);
 -    rng.fill_bytes(raw.deref_mut());
 -    Self(Zeroizing::new(curve25519_dalek::Scalar::from_bytes_mod_order_wide(&raw)).to_bytes())
@@ -75,3 +75,46 @@ diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksu
 +        return Self(*bytes);
 +      }
 +    }
++  }
++
++  /// Sample a scalar via hash function, returning `None` if the result is zero.
++  ///
++  /// The implementation of this is `keccak256(data) % l`, where `l` is the largest prime factor in
++  /// the amount of points on the Ed25519 elliptic curve. Notably, this is not a wide reduction.
++  pub fn try_hash(data: impl AsRef<[u8]>) -> Option<Self> {
++    Self::try_hash_from_bytes(Keccak256::digest(data.as_ref()).into())
++  }
++
++  /// Convert a hash output to a nonzero scalar.
++  pub(crate) fn try_hash_from_bytes(bytes: [u8; 32]) -> Option<Self> {
++    let scalar = curve25519_dalek::Scalar::from_bytes_mod_order(bytes);
++    if scalar == curve25519_dalek::Scalar::ZERO {
++      None
++    } else {
++      Some(Self::from(scalar))
++    }
+@@ -142,0 +168,24 @@
++  }
++}
++
++#[cfg(test)]
++mod tests {
++  use super::*;
++
++  #[test]
++  fn try_hash_rejects_zero_scalar() {
++    assert!(Scalar::try_hash_from_bytes([0; 32]).is_none());
++    // Nonzero canonical input equal to the group order reduces to zero.
++    const ORDER: [u8; 32] = [
++      0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
++      0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
++      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
++    ];
++    assert!(Scalar::try_hash_from_bytes(ORDER).is_none());
++  }
++
++  #[test]
++  fn try_hash_matches_hash_for_nonzero_input() {
++    let input = b"shlosilo clsag try_hash";
++    assert_eq!(Scalar::try_hash(input), Some(Scalar::hash(input)));

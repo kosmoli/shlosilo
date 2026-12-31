@@ -1,41 +1,21 @@
-diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml b/Cargo.toml
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml b/Cargo.toml
 --- a/Cargo.toml	2006-07-24 09:21:28.000000000 +0800
-+++ b/Cargo.toml	2026-09-28 14:46:36.745145761 +0800
-@@ -35,9 +35,13 @@
- 
- [features]
- compile-time-generators = ["curve25519-dalek/precomputed-tables"]
++++ b/Cargo.toml	2026-12-31 17:16:06.698467062 +0800
+@@ -37,0 +38,3 @@
 +# shlosilo: transitional alloc fallback (boxed error payloads, Vec cold
 +# paths). Zero-heap builds disable it and take the fixed-cap/cfg arms.
 +alloc-fallback = ["curve25519-dalek/alloc-fallback", "curve25519-dalek/alloc"]
- default = [
-     "std",
-     "compile-time-generators",
+@@ -40,0 +44 @@
 +    "alloc-fallback",
- ]
- multisig = [
-     "rand_chacha",
-@@ -66,7 +70,6 @@
- [dependencies.curve25519-dalek]
- version = "4"
- features = [
+@@ -69 +72,0 @@
 -    "alloc",
-     "zeroize",
- ]
- default-features = false
-@@ -105,6 +108,11 @@
- version = "0.6"
- default-features = false
- 
+@@ -105,0 +109,5 @@
++default-features = false
++
 +# shlosilo vendor patch (clsag 方案 A): fixed-capacity ring storage.
 +[dependencies.heapless]
 +version = "0.7"
-+default-features = false
-+
- [dependencies.std-shims]
- version = "0.1.5"
- default-features = false
-diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml.orig b/Cargo.toml.orig
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/Cargo.toml.orig b/Cargo.toml.orig
 --- a/Cargo.toml.orig	2006-07-24 09:21:28.000000000 +0800
 +++ b/Cargo.toml.orig	1970-01-01 08:00:00.000000000 +0800
 @@ -1,62 +0,0 @@
@@ -101,13 +81,10 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 -compile-time-generators = ["curve25519-dalek/precomputed-tables"]
 -multisig = ["rand_chacha", "transcript", "group", "dalek-ff-group", "frost", "std"]
 -default = ["std", "compile-time-generators"]
-diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/src/decoys.rs b/src/decoys.rs
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/src/decoys.rs b/src/decoys.rs
 --- a/src/decoys.rs	2006-07-24 09:21:28.000000000 +0800
-+++ b/src/decoys.rs	2026-09-27 23:03:10.871788956 +0800
-@@ -2,19 +2,55 @@
- use std_shims::prelude::*;
- use std_shims::io;
- 
++++ b/src/decoys.rs	2026-12-31 17:36:00.985307076 +0800
+@@ -4,0 +5,7 @@
 +// shlosilo vendor patch (clsag 方案 A, 2026-09-26): zero-semantic-change
 +// de-alloc. Ring-sized storage moves to fixed-capacity `heapless::Vec`
 +// (capacity RING_MAX); every over-capacity path is an EXPLICIT error
@@ -115,15 +92,10 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +// Crypto semantics (validation, wire format, transcripts) are untouched. */
 +use heapless::Vec as HVec;
 +
- #[rustfmt::skip]
- use subtle::{Choice, ConstantTimeEq as _, ConstantTimeLess as _, ConstantTimeGreater as _, ConditionallySelectable as _};
+@@ -7 +14 @@
 -use zeroize::{Zeroize, ZeroizeOnDrop};
 +use zeroize::Zeroize;
- 
- use monero_io::*;
- use monero_ed25519::*;
- 
- /// Decoy data, as used for producing a CLSAG.
+@@ -13 +20,6 @@
 -#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 +///
 +/// shlosilo vendor patch: ring storage is fixed-capacity (`HVec<_, RING_MAX>`);
@@ -131,10 +103,10 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +/// (block positions and public keys) — wiping them protects nothing, but the
 +/// trait is kept for `ZeroizeOnDrop` bound compatibility.
 +#[derive(Clone)]
- pub struct Decoys {
+@@ -15 +27 @@
 -  offsets: Vec<u64>,
 +  offsets: HVec<u64, RING_MAX>,
-   signer_index: u8,
+@@ -17 +29,25 @@
 -  ring: Vec<[Point; 2]>,
 +  ring: HVec<[Point; 2], RING_MAX>,
 +}
@@ -161,13 +133,7 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +  fn drop(&mut self) {
 +    self.zeroize();
 +  }
- }
- 
- impl core::fmt::Debug for Decoys {
-@@ -29,12 +65,19 @@
- }
- 
- /*
+@@ -32,4 +68,4 @@
 -  The max ring size the `monero-oxide` libraries are programmed to support creating.
 -
 -  This exceeds the current Monero protocol's ring size of `16`, with the next hard fork planned to
@@ -176,7 +142,7 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +  ring size is `16` (the next hard fork removes rings entirely); the upstream
 +  generality (u8::MAX) is traded for caller-free storage with an EXPLICIT
 +  over-capacity rejection (`new` returns `None`, decode returns `io::Error`).
- */
+@@ -37 +73,8 @@
 -pub(crate) const MAX_RING_SIZE: u8 = u8::MAX;
 +pub(crate) const MAX_RING_SIZE: u8 = 16;
 +
@@ -186,28 +152,13 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +/// Worst-case `Decoys` encoding size: 1 length varint + 16 offsets (10-byte
 +/// varints) + 1 signer byte + 16 ring pairs (64 bytes each) = 1187.
 +pub const SERIALIZE_MAX: usize = 1200;
- 
- #[allow(clippy::len_without_is_empty)]
- impl Decoys {
-@@ -57,7 +100,7 @@
-   ///
-   /// This function runs in time variable to the length of the ring and the validity of the
-   /// arguments.
+@@ -60 +103 @@
 -  pub fn new(offsets: Vec<u64>, signer_index: u8, ring: Vec<[Point; 2]>) -> Option<Self> {
 +  pub fn new(offsets: &[u64], signer_index: u8, ring: &[[Point; 2]]) -> Option<Self> {
-     // We check the low eight bits are equal, then check the remaining bits are zero,
-     // due to the lack of `usize::ct_gt`
-     #[allow(clippy::as_conversions, clippy::cast_possible_truncation)]
-@@ -82,13 +125,20 @@
-       }
-     }
- 
+@@ -85 +128 @@
 -    bool::from(
 +    if !bool::from(
-       ring_len_does_not_exceed_max &
-         signer_index_points_to_ring_member &
-         offsets_align_with_ring &
-         offsets_representable,
+@@ -90,2 +133,9 @@
 -    )
 -    .then_some(Decoys { offsets, signer_index, ring })
 +    ) {
@@ -219,29 +170,17 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +    let mut ring_buf = HVec::new();
 +    ring_buf.extend_from_slice(ring).ok().unwrap();
 +    Some(Decoys { offsets: offsets_buf, signer_index, ring: ring_buf })
-   }
- 
-   /// The length of the ring.
-@@ -107,11 +157,11 @@
-   /// The positions of the ring members within the Monero blockchain.
-   ///
-   /// This function is runs in time variable to the length of the ring.
+@@ -110,3 +160,3 @@
 -  pub fn positions(&self) -> Vec<u64> {
 -    let mut res = Vec::with_capacity(self.len());
 -    res.push(self.offsets[0]);
 +  pub fn positions(&self) -> HVec<u64, RING_MAX> {
 +    let mut res = HVec::new();
 +    res.push(self.offsets[0]).ok().unwrap();
-     for m in 1 .. self.len() {
+@@ -114 +164 @@
 -      res.push(res[m - 1] + self.offsets[m]);
 +      res.push(res[m - 1] + self.offsets[m]).ok().unwrap();
-     }
-     res
-   }
-@@ -156,14 +206,39 @@
-     )
-   }
- 
+@@ -159,8 +209,38 @@
 -  /// Serialize the Decoys to a `Vec<u8>`.
 -  ///
 -  /// This is not a Monero protocol defined struct, and this is accordingly not a Monero protocol
@@ -268,6 +207,11 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +        self.pos = end;
 +        Ok(data.len())
 +      }
++
++      #[cfg(feature = "std")]
++      fn flush(&mut self) -> io::Result<()> {
++        Ok(())
++      }
 +    }
 +    let mut w = SliceWriter { buf: out, pos: 0 };
 +    self.write(&mut w)?;
@@ -283,13 +227,7 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +      .expect("SERIALIZE_MAX covers the worst-case Decoys encoding");
 +    let mut res = HVec::new();
 +    res.extend_from_slice(&tmp[.. n]).ok().unwrap();
-     res
-   }
- 
-@@ -172,26 +247,32 @@
-   /// This is not a Monero protocol defined struct, and this is accordingly not a Monero protocol
-   /// defined serialization. This may run in time variable to its value.
-   pub fn read(r: &mut impl io::Read) -> io::Result<Decoys> {
+@@ -175,21 +255,27 @@
 -    let offsets = read_vec(VarInt::read, Some(usize::from(MAX_RING_SIZE)), r)?;
 -    let len = offsets.len();
 -    Decoys::new(
@@ -338,15 +276,10 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +        .unwrap();
 +    }
 +    Decoys::new(&offsets, signer_index, &ring).ok_or_else(|| io::Error::other("invalid Decoys"))
-   }
- }
-diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/src/lib.rs b/src/lib.rs
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs	2006-07-24 09:21:28.000000000 +0800
-+++ b/src/lib.rs	2026-09-29 17:37:43.565591256 +0800
-@@ -4,13 +4,27 @@
- #![allow(non_snake_case)]
- 
- use core::ops::Deref as _;
++++ b/src/lib.rs	2026-12-31 17:36:59.734767588 +0800
+@@ -7,5 +7,3 @@
 -use std_shims::{
 -  vec,
 -  vec::Vec,
@@ -355,8 +288,7 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +use std_shims::io::{self, Read, Write};
 +#[cfg(feature = "alloc-fallback")]
 +use std_shims::vec::Vec;
- 
- use rand_core::{RngCore, CryptoRng};
+@@ -13,0 +12,16 @@
 +// Z6 link-surface: `io::Error::other` boxes its payload. With alloc-fallback
 +// disabled (zero-heap builds) a ZST payload keeps the error KIND (Other) and
 +// the explicit-Err contract without a heap round-trip; messages stay in alloc
@@ -373,17 +305,12 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +  io::Error::other(SerErr)
 +}
 +
- 
- use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
- use subtle::{Choice, ConstantTimeEq as _, ConditionallySelectable as _};
-@@ -18,8 +32,15 @@
- use curve25519_dalek::{
-   constants::ED25519_BASEPOINT_POINT,
-   scalar::Scalar as DScalar,
+@@ -21,2 +35,10 @@
 -  traits::{IsIdentity as _, MultiscalarMul as _, VartimePrecomputedMultiscalarMul as _},
 -  edwards::{EdwardsPoint, VartimeEdwardsPrecomputation},
 +  traits::{IsIdentity as _, MultiscalarMul as _},
 +  edwards::EdwardsPoint,
++  scratch::{ScratchError, straus_optional_multiscalar_mul_scratch},
 +};
 +// Z6 link-surface: the verify-side precomputation machinery is
 +// alloc-fallback material (Vec table builds).
@@ -391,53 +318,33 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +use curve25519_dalek::{
 +  edwards::VartimeEdwardsPrecomputation,
 +  traits::VartimePrecomputedMultiscalarMul as _,
- };
- #[cfg(feature = "compile-time-generators")]
- use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
-@@ -30,7 +51,7 @@
- use monero_ed25519::*;
- 
- mod decoys;
+@@ -33 +55 @@
 -pub(crate) use decoys::MAX_RING_SIZE;
 +pub(crate) use decoys::{MAX_RING_SIZE, RING_MAX};
- pub use decoys::Decoys;
- 
- #[cfg(feature = "multisig")]
-@@ -41,17 +62,17 @@
- #[cfg(all(feature = "std", test))]
- mod tests;
- 
+@@ -44 +66 @@
 -#[cfg(feature = "std")]
 +#[cfg(all(feature = "std", feature = "alloc-fallback"))]
- static G_PRECOMP_CELL: std_shims::sync::LazyLock<VartimeEdwardsPrecomputation> =
-   std_shims::sync::LazyLock::new(|| VartimeEdwardsPrecomputation::new([ED25519_BASEPOINT_POINT]));
- /// A cached (if std) pre-computation of the Ed25519 generator, G.
+@@ -48 +70 @@
 -#[cfg(feature = "std")]
 +#[cfg(all(feature = "std", feature = "alloc-fallback"))]
- #[allow(non_snake_case)]
- fn G_PRECOMP() -> &'static VartimeEdwardsPrecomputation {
-   &G_PRECOMP_CELL
- }
- /// A cached (if std) pre-computation of the Ed25519 generator, G.
+@@ -54 +76 @@
 -#[cfg(not(feature = "std"))]
 +#[cfg(all(not(feature = "std"), feature = "alloc-fallback"))]
- #[allow(non_snake_case)]
- fn G_PRECOMP() -> VartimeEdwardsPrecomputation {
-   VartimeEdwardsPrecomputation::new([ED25519_BASEPOINT_POINT])
-@@ -63,6 +84,9 @@
-   /// The ring was invalid (such as being too small or too large).
-   #[error("invalid ring")]
-   InvalidRing,
+@@ -65,0 +88,3 @@
 +  /// The sign batch or its output slice exceeded `MAX_INPUTS` / its length.
 +  #[error("too many inputs for the sign batch/output capacity")]
 +  TooManyInputs,
-   /// The discrete logarithm of the key, scaling G, wasn't equivalent to the signing ring member.
-   #[error("invalid commitment")]
-   InvalidKey,
-@@ -83,6 +107,17 @@
-   InvalidC1,
- }
- 
+@@ -83,0 +109,9 @@
++  /// The caller-provided scratch was too small.
++  #[error("scratch too small")]
++  ScratchTooSmall,
++  /// The selected backend has no scratch path.
++  #[error("unsupported backend")]
++  UnsupportedBackend,
++  /// A Fiat-Shamir challenge was zero.
++  #[error("invalid challenge")]
++  InvalidChallenge,
+@@ -85,0 +120,11 @@
 +// shlosilo vendor patch (clsag 方案 A, 2026-09-26): zero-semantic-change
 +// de-alloc. Ring/inputs-sized scratch moves to fixed-capacity `heapless::Vec`
 +// (RING_MAX) or caller-provided output slices; over-capacity is always an
@@ -449,21 +356,30 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +/// explicit `ClsagError::TooManyInputs`.
 +pub const MAX_INPUTS: usize = 16;
 +
- /// Context on the input being signed for.
- #[derive(Clone, Zeroize, ZeroizeOnDrop)]
- pub struct ClsagContext {
-@@ -127,6 +162,7 @@
- ) -> ((EdwardsPoint, DScalar, DScalar), DScalar) {
-   let n = ring.len();
- 
+@@ -113 +158,10 @@
+-  Verify { c1: DScalar, D_serialized: CompressedPoint },
 +  #[cfg(feature = "alloc-fallback")]
-   let images_precomp = match A_c1 {
-     Mode::Sign { .. } => None,
-     Mode::Verify { .. } => Some(VartimeEdwardsPrecomputation::new([I, D_torsion_free])),
-@@ -142,33 +178,35 @@
-   const ROUND: &[u8]  =       b"round";
-   const PREFIX_AGG_0_LEN: usize = PREFIX.len() + AGG_0.len();
- 
++  VerifyAlloc { c1: DScalar, D_serialized: CompressedPoint },
++  VerifyScratch { c1: DScalar, D_serialized: CompressedPoint },
++}
++
++fn scratch_error(error: ScratchError) -> ClsagError {
++  match error {
++    ScratchError::TooSmall => ClsagError::ScratchTooSmall,
++    ScratchError::UnsupportedBackend => ClsagError::UnsupportedBackend,
++  }
+@@ -127 +181,2 @@
+-) -> ((EdwardsPoint, DScalar, DScalar), DScalar) {
++  mut verify_scratch: Option<&mut curve25519_dalek::scratch::StrausScratch>,
++) -> Result<((EdwardsPoint, DScalar, DScalar), DScalar), ClsagError> {
+@@ -129,0 +185 @@
++  #[cfg(feature = "alloc-fallback")]
+@@ -131,2 +187,2 @@
+-    Mode::Sign { .. } => None,
+-    Mode::Verify { .. } => Some(VartimeEdwardsPrecomputation::new([I, D_torsion_free])),
++    Mode::VerifyAlloc { .. } => Some(VartimeEdwardsPrecomputation::new([I, D_torsion_free])),
++    Mode::Sign { .. } | Mode::VerifyScratch { .. } => None,
+@@ -145,3 +201,5 @@
 -  let mut to_hash = Vec::with_capacity(((2 * n) + 5) * 32);
 -  to_hash.extend(PREFIX);
 -  to_hash.extend(AGG_0);
@@ -472,125 +388,122 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +  let mut to_hash = HVec::<u8, { ((2 * RING_MAX) + 5) * 32 }>::new();
 +  to_hash.extend(PREFIX.iter().copied());
 +  to_hash.extend(AGG_0.iter().copied());
-   to_hash.extend([0; 32 - PREFIX_AGG_0_LEN]);
- 
+@@ -150 +208 @@
 -  let mut P = Vec::with_capacity(n);
 +  let mut P = HVec::<_, RING_MAX>::new();
-   for member in ring {
+@@ -152,2 +210,2 @@
 -    P.push(member[0].into());
 -    to_hash.extend(member[0].compress().to_bytes());
 +    P.push(member[0].into()).ok().unwrap();
 +    to_hash.extend(member[0].compress().to_bytes().iter().copied());
-   }
- 
+@@ -156 +214 @@
 -  let mut C = Vec::with_capacity(n);
 +  let mut C = HVec::<_, RING_MAX>::new();
-   for member in ring {
+@@ -158,2 +216,2 @@
 -    C.push(member[1].into() - pseudo_out);
 -    to_hash.extend(member[1].compress().to_bytes());
 +    C.push(member[1].into() - pseudo_out).ok().unwrap();
 +    to_hash.extend(member[1].compress().to_bytes().iter().copied());
-   }
- 
+@@ -162 +220 @@
 -  to_hash.extend(I.compress().to_bytes());
 +  to_hash.extend(I.compress().to_bytes().iter().copied());
-   match A_c1 {
-     Mode::Sign { .. } => {
+@@ -165 +223 @@
 -      to_hash.extend(D_inv_eight.compress().to_bytes());
 +      to_hash.extend(D_inv_eight.compress().to_bytes().iter().copied());
-     }
-     Mode::Verify { D_serialized, .. } => {
+@@ -167,2 +225,6 @@
+-    Mode::Verify { D_serialized, .. } => {
 -      to_hash.extend(D_serialized.to_bytes());
++    Mode::VerifyScratch { D_serialized, .. } => {
 +      to_hash.extend(D_serialized.to_bytes().iter().copied());
-     }
-   }
++    }
++    #[cfg(feature = "alloc-fallback")]
++    Mode::VerifyAlloc { D_serialized, .. } => {
++      to_hash.extend(D_serialized.to_bytes().iter().copied());
+@@ -171 +233 @@
 -  to_hash.extend(pseudo_out.compress().to_bytes());
 +  to_hash.extend(pseudo_out.compress().to_bytes().iter().copied());
-   // mu_P with agg_0
-   let mu_P = Scalar::hash(&to_hash).into();
-   // mu_C with agg_1
-@@ -182,8 +220,8 @@
-   }
-   // Unfortunately, it's I D pseudo_out instead of pseudo_out I D, meaning this needs to be
-   // truncated just to add it back
+@@ -173 +235 @@
+-  let mu_P = Scalar::hash(&to_hash).into();
++  let mu_P = Scalar::try_hash(&to_hash).ok_or(ClsagError::InvalidChallenge)?.into();
+@@ -176 +238 @@
+-  let mu_C = Scalar::hash(&to_hash).into();
++  let mu_C = Scalar::try_hash(&to_hash).ok_or(ClsagError::InvalidChallenge)?.into();
+@@ -185,2 +247,2 @@
 -  to_hash.extend(pseudo_out.compress().to_bytes());
 -  to_hash.extend(msg_hash);
 +  to_hash.extend(pseudo_out.compress().to_bytes().iter().copied());
 +  to_hash.extend(msg_hash.iter().copied());
- 
-   // Configure the loop based on if we're signing or verifying
-   let start;
-@@ -196,8 +234,8 @@
-       start = signer_index + 1;
-       end = signer_index + n;
-       iter_end = 2 * n;
+@@ -199,3 +261,3 @@
 -      to_hash.extend(A.compress().to_bytes());
 -      to_hash.extend(AH.compress().to_bytes());
+-      c = Scalar::hash(&to_hash).into();
 +      to_hash.extend(A.compress().to_bytes().iter().copied());
 +      to_hash.extend(AH.compress().to_bytes().iter().copied());
-       c = Scalar::hash(&to_hash).into();
-     }
- 
-@@ -226,9 +264,14 @@
-         [s[i].into(), c_p, c_c],
-         [ED25519_BASEPOINT_POINT, P[i], C[i]],
-       ),
++      c = Scalar::try_hash(&to_hash).ok_or(ClsagError::InvalidChallenge)?.into();
+@@ -204 +266,8 @@
+-    Mode::Verify { c1, .. } => {
++    Mode::VerifyScratch { c1, .. } => {
++      start = 0;
++      end = n;
++      iter_end = n;
++      c = *c1;
++    }
++    #[cfg(feature = "alloc-fallback")]
++    Mode::VerifyAlloc { c1, .. } => {
+@@ -229 +298,2 @@
+-      Mode::Verify { .. } => {
 +      #[cfg(feature = "alloc-fallback")]
-       Mode::Verify { .. } => {
-         G_PRECOMP().vartime_mixed_multiscalar_mul([s[i].into()], [c_p, c_c], [P[i], C[i]])
-       }
-+      #[cfg(not(feature = "alloc-fallback"))]
-+      Mode::Verify { .. } => panic!(
-+        "shlosilo Z6: clsag verify requires alloc-fallback (precomputation Vecs)"
-+      ),
-     };
- 
-     let PH = Point::biased_hash(P[i].compress().0).into();
-@@ -238,15 +281,20 @@
-       Mode::Sign { .. } => {
-         EdwardsPoint::multiscalar_mul([c_p, c_c, s[i].into()], [I, D_torsion_free, &PH])
-       }
++      Mode::VerifyAlloc { .. } => {
+@@ -231,0 +302,10 @@
++      Mode::VerifyScratch { .. } => {
++        let scratch = verify_scratch.as_deref_mut().ok_or(ClsagError::ScratchTooSmall)?;
++        straus_optional_multiscalar_mul_scratch(
++          [s[i].into(), c_p, c_c],
++          [Some(ED25519_BASEPOINT_POINT), Some(P[i]), Some(C[i])],
++          scratch,
++        )
++        .map_err(scratch_error)?
++        .ok_or(ClsagError::InvalidRing)?
++      }
+@@ -241 +321,2 @@
+-      Mode::Verify { .. } => images_precomp
 +      #[cfg(feature = "alloc-fallback")]
-       Mode::Verify { .. } => images_precomp
-         .as_ref()
-         .expect("value populated when verifying wasn't populated")
-         .vartime_mixed_multiscalar_mul([c_p, c_c], [s[i].into()], [PH]),
-+      #[cfg(not(feature = "alloc-fallback"))]
-+      Mode::Verify { .. } => panic!(
-+        "shlosilo Z6: clsag verify requires alloc-fallback (precomputation Vecs)"
-+      ),
-     };
- 
-     to_hash.truncate(((2 * n) + 3) * 32);
++      Mode::VerifyAlloc { .. } => images_precomp
+@@ -243 +324 @@
+-        .expect("value populated when verifying wasn't populated")
++        .ok_or(ClsagError::InvalidRing)?
+@@ -244,0 +326,10 @@
++      Mode::VerifyScratch { .. } => {
++        let scratch = verify_scratch.as_deref_mut().ok_or(ClsagError::ScratchTooSmall)?;
++        straus_optional_multiscalar_mul_scratch(
++          [c_p, c_c, s[i].into()],
++          [Some(*I), Some(*D_torsion_free), Some(PH)],
++          scratch,
++        )
++        .map_err(scratch_error)?
++        .ok_or(ClsagError::InvalidRing)?
++      }
+@@ -248,3 +339,4 @@
 -    to_hash.extend(L.compress().to_bytes());
 -    to_hash.extend(R.compress().to_bytes());
+-    c.conditional_assign(&Scalar::hash(&to_hash).into(), in_range);
 +    to_hash.extend(L.compress().to_bytes().iter().copied());
 +    to_hash.extend(R.compress().to_bytes().iter().copied());
-     c.conditional_assign(&Scalar::hash(&to_hash).into(), in_range);
- 
-     c1.conditional_assign(&c, in_range & i.ct_eq(&(n - 1)));
-@@ -257,12 +305,15 @@
- }
- 
- /// The CLSAG signature, as used in Monero.
++    let next = Scalar::try_hash(&to_hash).ok_or(ClsagError::InvalidChallenge)?.into();
++    c.conditional_assign(&next, in_range);
+@@ -256 +348 @@
+-  ((D_inv_eight, c * mu_P, c * mu_C), c1)
++  Ok(((D_inv_eight, c * mu_P, c * mu_C), c1))
+@@ -260 +352,4 @@
 -#[derive(Clone, PartialEq, Eq, Debug, Zeroize)]
 +///
 +/// shlosilo vendor patch: `Zeroize` is manual (the `s` field is a fixed-capacity
 +/// `heapless::Vec`, wiped element-wise + cleared — `Vec::zeroize` parity).
 +#[derive(Clone, PartialEq, Eq, Debug)]
- pub struct Clsag {
-   /// The difference of the commitment randomnesses, scaling the key image generator.
-   pub D: CompressedPoint,
-   /// The responses for each ring member.
+@@ -265 +360 @@
 -  pub s: Vec<Scalar>,
 +  pub s: HVec<Scalar, RING_MAX>,
-   /// The first challenge in the ring.
-   pub c1: Scalar,
- }
-@@ -274,6 +325,17 @@
-   challenged_mask: DScalar,
- }
- 
+@@ -276,0 +372,11 @@
 +impl Zeroize for Clsag {
 +  fn zeroize(&mut self) {
 +    self.D.zeroize();
@@ -602,72 +515,84 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +  }
 +}
 +
- impl Clsag {
-   // Sign core is the extension of core as needed for signing, yet is shared between single signer
-   // and multisig, hence why it's still core
-@@ -293,9 +355,9 @@
- 
-     let H = Point::biased_hash(input.decoys.signer_ring_members()[0].compress().to_bytes()).into();
-     let D = H * mask_delta;
+@@ -280 +386 @@
+-  fn sign_core<R: RngCore + CryptoRng>(
++  fn sign_core_fallible<R: RngCore + CryptoRng>(
+@@ -288 +394 @@
+-  ) -> ClsagSignCore {
++  ) -> Result<ClsagSignCore, ClsagError> {
+@@ -296 +402 @@
 -    let mut s = Vec::with_capacity(input.decoys.ring().len());
 +    let mut s = HVec::new();
-     for _ in 0 .. input.decoys.ring().len() {
+@@ -298 +404 @@
 -      s.push(Scalar::random(rng));
 +      s.push(Scalar::random(rng)).ok().unwrap();
-     }
-     let ((D, c_p, c_c), c1) = core(
-       input.decoys.ring(),
-@@ -342,16 +404,26 @@
-   /// WARNING: This follows the Fiat-Shamir transcript format used by the Monero protocol, which
-   /// makes assumptions on what has already been transcripted and bound to within `msg_hash`. Do
-   /// not use this if you don't know what you're doing.
+@@ -308 +414,2 @@
+-    );
++      None,
++    )?;
+@@ -310 +417 @@
+-    ClsagSignCore {
++    Ok(ClsagSignCore {
+@@ -319 +426,18 @@
+-    }
++    })
++  }
++
++  // The multisig Algorithm trait's sign_share API cannot propagate errors. Keep its
++  // pre-existing panic-on-invalid-timeline contract while the production sign path below
++  // uses the fallible entry.
++  #[cfg(feature = "multisig")]
++  fn sign_core<R: RngCore + CryptoRng>(
++    rng: &mut R,
++    I: &EdwardsPoint,
++    input: &ClsagContext,
++    mask: DScalar,
++    msg_hash: &[u8; 32],
++    A: EdwardsPoint,
++    AH: EdwardsPoint,
++  ) -> ClsagSignCore {
++    Self::sign_core_fallible(rng, I, input, mask, msg_hash, A, AH)
++      .expect("CLSAG multisig sign core failed")
+@@ -344,0 +469,6 @@
 +  /// shlosilo vendor patch: `inputs` is a mutable borrow (the secrets are
 +  /// wiped in place at the same point the old consuming API zeroized them, and
 +  /// the `Zeroizing` drop is the caller's backstop), results are written into
 +  /// `out` (the caller owns the output memory), and the filled count is
 +  /// returned. Over-capacity (`inputs.len() > MAX_INPUTS` or
 +  /// `out.len() < inputs.len()`) is an EXPLICIT `ClsagError::TooManyInputs`.
-   pub fn sign<R: RngCore + CryptoRng>(
-     rng: &mut R,
+@@ -347 +477 @@
 -    mut inputs: Vec<(Zeroizing<Scalar>, ClsagContext)>,
 +    inputs: &mut [(Zeroizing<Scalar>, ClsagContext)],
-     sum_outputs: Scalar,
-     msg_hash: [u8; 32],
+@@ -350 +480,5 @@
 -  ) -> Result<Vec<(Clsag, Point)>, ClsagError> {
 +    out: &mut [MaybeUninit<(Clsag, Point)>],
 +  ) -> Result<usize, ClsagError> {
 +    if (inputs.len() > MAX_INPUTS) || (out.len() < inputs.len()) {
 +      Err(ClsagError::TooManyInputs)?;
 +    }
-     // Create the key images
+@@ -352,3 +486,3 @@
 -    let mut key_image_generators = vec![];
 -    let mut key_images = vec![];
 -    for input in &inputs {
 +    let mut key_image_generators = HVec::<_, MAX_INPUTS>::new();
 +    let mut key_images = HVec::<_, MAX_INPUTS>::new();
 +    for input in inputs.iter() {
-       let key = Zeroizing::new((*input.0.deref()).into());
-       let public_key = input.1.decoys.signer_ring_members()[0].into();
- 
-@@ -361,11 +433,11 @@
-       }
- 
-       let key_image_generator = Point::biased_hash(public_key.compress().0).into();
+@@ -364,2 +498,2 @@
 -      key_image_generators.push(key_image_generator);
 -      key_images.push(key_image_generator * key.deref());
 +      key_image_generators.push(key_image_generator).ok().unwrap();
 +      key_images.push(key_image_generator * key.deref()).ok().unwrap();
-     }
- 
+@@ -368 +502 @@
 -    let mut res = Vec::with_capacity(inputs.len());
 +    let mut filled = 0usize;
-     let mut sum_pseudo_outs = DScalar::ZERO;
-     for i in 0 .. inputs.len() {
-       let mask;
-@@ -411,19 +483,29 @@
-       inputs[i].0.zeroize();
-       nonce.zeroize();
- 
+@@ -382 +516 @@
+-        Clsag::sign_core(
++        Clsag::sign_core_fallible(
+@@ -390 +524 @@
+-        );
++        )?;
+@@ -414,8 +548,17 @@
 -      debug_assert!(clsag
 -        .verify(
 -          inputs[i].1.decoys.ring().iter().map(|r| [r[0].compress(), r[1].compress()]).collect(),
@@ -693,33 +618,83 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +          )
 +          .is_ok()
 +      });
- 
+@@ -423 +566,2 @@
 -      res.push((clsag, Point::from(pseudo_out)));
 +      out[i].write((clsag, Point::from(pseudo_out)));
 +      filled += 1;
-     }
- 
+@@ -426 +570 @@
 -    Ok(res)
 +    Ok(filled)
-   }
- 
-   /// Verify a CLSAG signature for the provided context.
-@@ -431,9 +513,10 @@
-   /// WARNING: This follows the Fiat-Shamir transcript format used by the Monero protocol, which
-   /// makes assumptions on what has already been transcripted and bound to within `msg_hash`. Do
-   /// not use this if you don't know what you're doing.
+@@ -433,0 +578 @@
 +#[cfg(feature = "alloc-fallback")]
-   pub fn verify(
-     &self,
+@@ -436 +581 @@
 -    ring: Vec<[CompressedPoint; 2]>,
 +    ring: &[[CompressedPoint; 2]],
-     I: &CompressedPoint,
-     pseudo_out: &CompressedPoint,
-     msg_hash: &[u8; 32],
-@@ -489,12 +572,47 @@
-     self.D.write(w)
-   }
- 
+@@ -477,2 +622,3 @@
+-      &Mode::Verify { c1: self.c1.into(), D_serialized: self.D },
+-    );
++      &Mode::VerifyAlloc { c1: self.c1.into(), D_serialized: self.D },
++      None,
++    )?;
+@@ -484,0 +631,57 @@
++  /// Verify a CLSAG signature using caller-owned scratch and no heap allocation.
++  ///
++  /// The ring, key image, pseudo-output, message, and signature are public data, so the
++  /// multi-scalar multiplications use the variable-time scratch path.
++  pub fn verify_with_scratch(
++    &self,
++    ring: &[(CompressedPoint, CompressedPoint)],
++    I: &CompressedPoint,
++    pseudo_out: &CompressedPoint,
++    msg_hash: &[u8; 32],
++    scratch: &mut curve25519_dalek::scratch::StrausScratch,
++  ) -> Result<(), ClsagError> {
++    if ring.is_empty() || ring.len() > RING_MAX {
++      return Err(ClsagError::InvalidRing);
++    }
++    if ring.len() != self.s.len() {
++      return Err(ClsagError::InvalidS);
++    }
++    if scratch.terms_cap() < 3 {
++      return Err(ClsagError::ScratchTooSmall);
++    }
++
++    let I = I.decompress().ok_or(ClsagError::InvalidImage)?;
++    let I = I.key_image().ok_or(ClsagError::InvalidImage)?;
++    let pseudo_out = pseudo_out.decompress().ok_or(ClsagError::InvalidCommitment)?;
++    let D = self.D.decompress().ok_or(ClsagError::InvalidD)?;
++    let D_torsion_free = D.into().mul_by_cofactor();
++    if D_torsion_free.is_identity() {
++      return Err(ClsagError::InvalidD);
++    }
++
++    let mut decompressed = HVec::<[Point; 2], RING_MAX>::new();
++    for (dest, commitment) in ring {
++      decompressed
++        .push([
++          dest.decompress().ok_or(ClsagError::InvalidRing)?,
++          commitment.decompress().ok_or(ClsagError::InvalidRing)?,
++        ])
++        .map_err(|_| ClsagError::InvalidRing)?;
++    }
++
++    let (_, c1) = core(
++      &decompressed,
++      &I,
++      &pseudo_out.into(),
++      msg_hash,
++      &D_torsion_free,
++      &self.s,
++      &Mode::VerifyScratch { c1: self.c1.into(), D_serialized: self.D },
++      Some(scratch),
++    )?;
++    if c1 != self.c1.into() {
++      return Err(ClsagError::InvalidC1);
++    }
++    Ok(())
++  }
++
+@@ -491,0 +695,35 @@
 +  /// shlosilo vendor patch (T-06): caller-buffer serialization — same bytes
 +  /// as `write`, over-capacity is an EXPLICIT `io::Error` (never truncates).
 +  pub fn serialize_into(&self, out: &mut [u8]) -> io::Result<usize> {
@@ -744,14 +719,18 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +      fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
 +        self.write(data).map(|_| ())
 +      }
++
++      #[cfg(feature = "std")]
++      fn flush(&mut self) -> io::Result<()> {
++        Ok(())
++      }
 +    }
 +    let mut w = SliceWriter { buf: out, pos: 0 };
 +    self.write(&mut w)?;
 +    Ok(w.pos)
 +  }
 +
-   /// Read a CLSAG.
-   pub fn read<R: Read>(decoys: usize, r: &mut R) -> io::Result<Clsag> {
+@@ -494,5 +732,10 @@
 -    Ok(Clsag {
 -      s: read_raw_vec(Scalar::read, decoys, r)?,
 -      c1: Scalar::read(r)?,
@@ -767,5 +746,9 @@ diff -ruN '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.j
 +      s.push(Scalar::read(r)?).ok().unwrap();
 +    }
 +    Ok(Clsag { s, c1: Scalar::read(r)?, D: CompressedPoint::read(r)? })
-   }
- }
+diff -rN -U0 '--exclude=target' '--exclude=Cargo.lock' '--exclude=.cargo-checksum.json' '--exclude=.cargo-ok' a/src/multisig.rs b/src/multisig.rs
+--- a/src/multisig.rs	2006-07-24 09:21:28.000000000 +0800
++++ b/src/multisig.rs	2026-12-31 17:34:08.236976622 +0800
+@@ -343 +343 @@
+-        self
++        &self
