@@ -439,10 +439,9 @@ pub fn verify_with_scratch(
         return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
     }
     let scalar_end = 32 + (ring.len() + 1) * 32;
-    for chunk in proof_record[32..scalar_end].chunks_exact(32) {
-        let mut bytes = [0u8; 32];
-        bytes.copy_from_slice(chunk);
-        if !bool::from(DScalar::from_canonical_bytes(bytes).is_some()) {
+    let (scalar_chunks, _) = proof_record[32..scalar_end].as_chunks::<32>();
+    for chunk in scalar_chunks {
+        if !bool::from(DScalar::from_canonical_bytes(*chunk).is_some()) {
             return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
         }
     }
