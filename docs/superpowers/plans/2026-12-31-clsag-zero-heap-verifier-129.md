@@ -501,6 +501,8 @@ git commit -m "feat(xmr): check CLSAG signatures before returning proofs"
 
 ## Task 6：提取 CLSAG KAT 并覆盖 alloc/scratch 一致性与 mutation
 
+**Status:** ✅ 完成（`2dbddbbc`；KAT 3/3、noalloc 13/13、CLSAG 23/23；规格/质量 PASS）。Task 4 lint follow-up 独立提交 `41870335`。
+
 **Objective:** 让外部 KAT、standalone verifier、alloc/scratch 对拍和错误路径测试共享同一组权威向量。
 
 **Files:**
