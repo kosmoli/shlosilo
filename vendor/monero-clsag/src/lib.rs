@@ -34,6 +34,7 @@ use curve25519_dalek::{
   scalar::Scalar as DScalar,
   traits::{IsIdentity as _, MultiscalarMul as _},
   edwards::EdwardsPoint,
+  scratch::{ScratchError, straus_optional_multiscalar_mul_scratch},
 };
 // Z6 link-surface: the verify-side precomputation machinery is
 // alloc-fallback material (Vec table builds).
@@ -105,6 +106,15 @@ pub enum ClsagError {
   /// The `c1` variable was invalid.
   #[error("invalid c1")]
   InvalidC1,
+  /// The caller-provided scratch was too small.
+  #[error("scratch too small")]
+  ScratchTooSmall,
+  /// The selected backend has no scratch path.
+  #[error("unsupported backend")]
+  UnsupportedBackend,
+  /// A Fiat-Shamir challenge was zero.
+  #[error("invalid challenge")]
+  InvalidChallenge,
 }
 
 // shlosilo vendor patch (clsag 方案 A, 2026-09-26): zero-semantic-change
@@ -145,7 +155,16 @@ impl ClsagContext {
 #[allow(clippy::large_enum_variant)]
 enum Mode {
   Sign { signer_index: u8, A: EdwardsPoint, AH: EdwardsPoint },
-  Verify { c1: DScalar, D_serialized: CompressedPoint },
+  #[cfg(feature = "alloc-fallback")]
+  VerifyAlloc { c1: DScalar, D_serialized: CompressedPoint },
+  VerifyScratch { c1: DScalar, D_serialized: CompressedPoint },
+}
+
+fn scratch_error(error: ScratchError) -> ClsagError {
+  match error {
+    ScratchError::TooSmall => ClsagError::ScratchTooSmall,
+    ScratchError::UnsupportedBackend => ClsagError::UnsupportedBackend,
+  }
 }
 
 // Core of the CLSAG algorithm, applicable to both sign and verify with minimal differences
@@ -159,13 +178,14 @@ fn core(
   D_torsion_free: &EdwardsPoint,
   s: &[Scalar],
   A_c1: &Mode,
-) -> ((EdwardsPoint, DScalar, DScalar), DScalar) {
+  mut verify_scratch: Option<&mut curve25519_dalek::scratch::StrausScratch>,
+) -> Result<((EdwardsPoint, DScalar, DScalar), DScalar), ClsagError> {
   let n = ring.len();
 
   #[cfg(feature = "alloc-fallback")]
   let images_precomp = match A_c1 {
-    Mode::Sign { .. } => None,
-    Mode::Verify { .. } => Some(VartimeEdwardsPrecomputation::new([I, D_torsion_free])),
+    Mode::VerifyAlloc { .. } => Some(VartimeEdwardsPrecomputation::new([I, D_torsion_free])),
+    Mode::Sign { .. } | Mode::VerifyScratch { .. } => None,
   };
   let D_inv_eight = D_torsion_free * Scalar::INV_EIGHT.into();
 
@@ -202,16 +222,20 @@ fn core(
     Mode::Sign { .. } => {
       to_hash.extend(D_inv_eight.compress().to_bytes().iter().copied());
     }
-    Mode::Verify { D_serialized, .. } => {
+    Mode::VerifyScratch { D_serialized, .. } => {
+      to_hash.extend(D_serialized.to_bytes().iter().copied());
+    }
+    #[cfg(feature = "alloc-fallback")]
+    Mode::VerifyAlloc { D_serialized, .. } => {
       to_hash.extend(D_serialized.to_bytes().iter().copied());
     }
   }
   to_hash.extend(pseudo_out.compress().to_bytes().iter().copied());
   // mu_P with agg_0
-  let mu_P = Scalar::hash(&to_hash).into();
+  let mu_P = Scalar::try_hash(&to_hash).ok_or(ClsagError::InvalidChallenge)?.into();
   // mu_C with agg_1
   to_hash[PREFIX_AGG_0_LEN - 1] = b'1';
-  let mu_C = Scalar::hash(&to_hash).into();
+  let mu_C = Scalar::try_hash(&to_hash).ok_or(ClsagError::InvalidChallenge)?.into();
 
   // Truncate it for the round transcript, altering the DST as needed
   to_hash.truncate(((2 * n) + 1) * 32);
@@ -236,10 +260,17 @@ fn core(
       iter_end = 2 * n;
       to_hash.extend(A.compress().to_bytes().iter().copied());
       to_hash.extend(AH.compress().to_bytes().iter().copied());
-      c = Scalar::hash(&to_hash).into();
+      c = Scalar::try_hash(&to_hash).ok_or(ClsagError::InvalidChallenge)?.into();
     }
 
-    Mode::Verify { c1, .. } => {
+    Mode::VerifyScratch { c1, .. } => {
+      start = 0;
+      end = n;
+      iter_end = n;
+      c = *c1;
+    }
+    #[cfg(feature = "alloc-fallback")]
+    Mode::VerifyAlloc { c1, .. } => {
       start = 0;
       end = n;
       iter_end = n;
@@ -265,13 +296,19 @@ fn core(
         [ED25519_BASEPOINT_POINT, P[i], C[i]],
       ),
       #[cfg(feature = "alloc-fallback")]
-      Mode::Verify { .. } => {
+      Mode::VerifyAlloc { .. } => {
         G_PRECOMP().vartime_mixed_multiscalar_mul([s[i].into()], [c_p, c_c], [P[i], C[i]])
       }
-      #[cfg(not(feature = "alloc-fallback"))]
-      Mode::Verify { .. } => panic!(
-        "shlosilo Z6: clsag verify requires alloc-fallback (precomputation Vecs)"
-      ),
+      Mode::VerifyScratch { .. } => {
+        let scratch = verify_scratch.as_deref_mut().ok_or(ClsagError::ScratchTooSmall)?;
+        straus_optional_multiscalar_mul_scratch(
+          [s[i].into(), c_p, c_c],
+          [Some(ED25519_BASEPOINT_POINT), Some(P[i]), Some(C[i])],
+          scratch,
+        )
+        .map_err(scratch_error)?
+        .ok_or(ClsagError::InvalidRing)?
+      }
     };
 
     let PH = Point::biased_hash(P[i].compress().0).into();
@@ -282,26 +319,33 @@ fn core(
         EdwardsPoint::multiscalar_mul([c_p, c_c, s[i].into()], [I, D_torsion_free, &PH])
       }
       #[cfg(feature = "alloc-fallback")]
-      Mode::Verify { .. } => images_precomp
+      Mode::VerifyAlloc { .. } => images_precomp
         .as_ref()
-        .expect("value populated when verifying wasn't populated")
+        .ok_or(ClsagError::InvalidRing)?
         .vartime_mixed_multiscalar_mul([c_p, c_c], [s[i].into()], [PH]),
-      #[cfg(not(feature = "alloc-fallback"))]
-      Mode::Verify { .. } => panic!(
-        "shlosilo Z6: clsag verify requires alloc-fallback (precomputation Vecs)"
-      ),
+      Mode::VerifyScratch { .. } => {
+        let scratch = verify_scratch.as_deref_mut().ok_or(ClsagError::ScratchTooSmall)?;
+        straus_optional_multiscalar_mul_scratch(
+          [c_p, c_c, s[i].into()],
+          [Some(*I), Some(*D_torsion_free), Some(PH)],
+          scratch,
+        )
+        .map_err(scratch_error)?
+        .ok_or(ClsagError::InvalidRing)?
+      }
     };
 
     to_hash.truncate(((2 * n) + 3) * 32);
     to_hash.extend(L.compress().to_bytes().iter().copied());
     to_hash.extend(R.compress().to_bytes().iter().copied());
-    c.conditional_assign(&Scalar::hash(&to_hash).into(), in_range);
+    let next = Scalar::try_hash(&to_hash).ok_or(ClsagError::InvalidChallenge)?.into();
+    c.conditional_assign(&next, in_range);
 
     c1.conditional_assign(&c, in_range & i.ct_eq(&(n - 1)));
   }
 
   // This first tuple is needed to continue signing, the latter is the c to be tested/worked with
-  ((D_inv_eight, c * mu_P, c * mu_C), c1)
+  Ok(((D_inv_eight, c * mu_P, c * mu_C), c1))
 }
 
 /// The CLSAG signature, as used in Monero.
@@ -339,7 +383,7 @@ impl Zeroize for Clsag {
 impl Clsag {
   // Sign core is the extension of core as needed for signing, yet is shared between single signer
   // and multisig, hence why it's still core
-  fn sign_core<R: RngCore + CryptoRng>(
+  fn sign_core_fallible<R: RngCore + CryptoRng>(
     rng: &mut R,
     I: &EdwardsPoint,
     input: &ClsagContext,
@@ -347,7 +391,7 @@ impl Clsag {
     msg_hash: &[u8; 32],
     A: EdwardsPoint,
     AH: EdwardsPoint,
-  ) -> ClsagSignCore {
+  ) -> Result<ClsagSignCore, ClsagError> {
     let signer_index = input.decoys.signer_index();
 
     let pseudo_out = Commitment::new(Scalar::from(mask), input.commitment.amount).commit().into();
@@ -367,9 +411,10 @@ impl Clsag {
       &D,
       &s,
       &Mode::Sign { signer_index, A, AH },
-    );
+      None,
+    )?;
 
-    ClsagSignCore {
+    Ok(ClsagSignCore {
       incomplete_clsag: Clsag {
         D: CompressedPoint::from(D.compress().to_bytes()),
         s,
@@ -378,7 +423,24 @@ impl Clsag {
       pseudo_out,
       key_challenge: c_p,
       challenged_mask: c_c * mask_delta,
-    }
+    })
+  }
+
+  // The multisig Algorithm trait's sign_share API cannot propagate errors. Keep its
+  // pre-existing panic-on-invalid-timeline contract while the production sign path below
+  // uses the fallible entry.
+  #[cfg(feature = "multisig")]
+  fn sign_core<R: RngCore + CryptoRng>(
+    rng: &mut R,
+    I: &EdwardsPoint,
+    input: &ClsagContext,
+    mask: DScalar,
+    msg_hash: &[u8; 32],
+    A: EdwardsPoint,
+    AH: EdwardsPoint,
+  ) -> ClsagSignCore {
+    Self::sign_core_fallible(rng, I, input, mask, msg_hash, A, AH)
+      .expect("CLSAG multisig sign core failed")
   }
 
   /// Sign CLSAG signatures for the provided inputs.
@@ -451,7 +513,7 @@ impl Clsag {
 
       let mut nonce = Zeroizing::new(Scalar::random(rng).into());
       let ClsagSignCore { mut incomplete_clsag, pseudo_out, key_challenge, challenged_mask } =
-        Clsag::sign_core(
+        Clsag::sign_core_fallible(
           rng,
           &key_images[i],
           &inputs[i].1,
@@ -459,7 +521,7 @@ impl Clsag {
           &msg_hash,
           nonce.deref() * ED25519_BASEPOINT_TABLE,
           nonce.deref() * key_image_generators[i],
-        );
+        )?;
       {
         // Effectively r - c x, except c x is (c_p x) + (c_c z), where z is the delta between the
         // ring member's commitment and our pseudo-out commitment (which will only have a known
@@ -557,10 +619,68 @@ impl Clsag {
       msg_hash,
       &D_torsion_free,
       &self.s,
-      &Mode::Verify { c1: self.c1.into(), D_serialized: self.D },
-    );
+      &Mode::VerifyAlloc { c1: self.c1.into(), D_serialized: self.D },
+      None,
+    )?;
     if c1 != self.c1.into() {
       Err(ClsagError::InvalidC1)?;
+    }
+    Ok(())
+  }
+
+  /// Verify a CLSAG signature using caller-owned scratch and no heap allocation.
+  ///
+  /// The ring, key image, pseudo-output, message, and signature are public data, so the
+  /// multi-scalar multiplications use the variable-time scratch path.
+  pub fn verify_with_scratch(
+    &self,
+    ring: &[(CompressedPoint, CompressedPoint)],
+    I: &CompressedPoint,
+    pseudo_out: &CompressedPoint,
+    msg_hash: &[u8; 32],
+    scratch: &mut curve25519_dalek::scratch::StrausScratch,
+  ) -> Result<(), ClsagError> {
+    if ring.is_empty() || ring.len() > RING_MAX {
+      return Err(ClsagError::InvalidRing);
+    }
+    if ring.len() != self.s.len() {
+      return Err(ClsagError::InvalidS);
+    }
+    if scratch.terms_cap() < 3 {
+      return Err(ClsagError::ScratchTooSmall);
+    }
+
+    let I = I.decompress().ok_or(ClsagError::InvalidImage)?;
+    let I = I.key_image().ok_or(ClsagError::InvalidImage)?;
+    let pseudo_out = pseudo_out.decompress().ok_or(ClsagError::InvalidCommitment)?;
+    let D = self.D.decompress().ok_or(ClsagError::InvalidD)?;
+    let D_torsion_free = D.into().mul_by_cofactor();
+    if D_torsion_free.is_identity() {
+      return Err(ClsagError::InvalidD);
+    }
+
+    let mut decompressed = HVec::<[Point; 2], RING_MAX>::new();
+    for (dest, commitment) in ring {
+      decompressed
+        .push([
+          dest.decompress().ok_or(ClsagError::InvalidRing)?,
+          commitment.decompress().ok_or(ClsagError::InvalidRing)?,
+        ])
+        .map_err(|_| ClsagError::InvalidRing)?;
+    }
+
+    let (_, c1) = core(
+      &decompressed,
+      &I,
+      &pseudo_out.into(),
+      msg_hash,
+      &D_torsion_free,
+      &self.s,
+      &Mode::VerifyScratch { c1: self.c1.into(), D_serialized: self.D },
+      Some(scratch),
+    )?;
+    if c1 != self.c1.into() {
+      return Err(ClsagError::InvalidC1);
     }
     Ok(())
   }
@@ -595,6 +715,11 @@ impl Clsag {
       // construction, so this is byte-equivalent.
       fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         self.write(data).map(|_| ())
+      }
+
+      #[cfg(feature = "std")]
+      fn flush(&mut self) -> io::Result<()> {
+        Ok(())
       }
     }
     let mut w = SliceWriter { buf: out, pos: 0 };

@@ -224,6 +224,11 @@ impl Decoys {
         self.pos = end;
         Ok(data.len())
       }
+
+      #[cfg(feature = "std")]
+      fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+      }
     }
     let mut w = SliceWriter { buf: out, pos: 0 };
     self.write(&mut w)?;

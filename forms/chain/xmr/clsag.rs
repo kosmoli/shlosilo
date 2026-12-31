@@ -366,6 +366,53 @@ mod tests {
         b
     }
 
+    fn fixed_clsag_fixture() -> (
+        Vec<(CompressedPoint, CompressedPoint)>,
+        [u8; 32],
+        [u8; 32],
+        [u8; 32],
+        [u8; 32],
+    ) {
+        let real_sk = [1u8; 32];
+        let decoy_sk = [2u8; 32];
+        let real_mask = [3u8; 32];
+        let decoy_mask = [4u8; 32];
+        let pseudo_mask = [5u8; 32];
+        let msg_hash = [6u8; 32];
+        let real_sk_dalek = crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(&real_sk);
+        let decoy_sk_dalek = crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(&decoy_sk);
+        let real_pub = CompressedPoint::from(
+            (ED25519_BASEPOINT_TABLE * &real_sk_dalek)
+                .compress()
+                .to_bytes(),
+        );
+        let decoy_pub = CompressedPoint::from(
+            (ED25519_BASEPOINT_TABLE * &decoy_sk_dalek)
+                .compress()
+                .to_bytes(),
+        );
+        let real_commit = MoneroCommitment::new(
+            Scalar::from(crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(
+                &real_mask,
+            )),
+            100,
+        );
+        let decoy_commit = MoneroCommitment::new(
+            Scalar::from(crate::chain::xmr::reduce_scalar::reduce_scalar_to_dalek(
+                &decoy_mask,
+            )),
+            200,
+        );
+        let ring = vec![
+            (real_pub, real_commit.commit().compress().to_bytes().into()),
+            (
+                decoy_pub,
+                decoy_commit.commit().compress().to_bytes().into(),
+            ),
+        ];
+        (ring, real_sk, real_mask, pseudo_mask, msg_hash)
+    }
+
     /// CLSAG end-to-end sign + verify roundtrip (minimal ring = 2)
     #[test]
     fn clsag_sign_verify_roundtrip() {
@@ -484,6 +531,93 @@ mod tests {
                 sign_err
             );
         }
+    }
+
+    #[test]
+    fn clsag_sign_bytes_unchanged_after_fallible_core() {
+        use rand_chacha::rand_core::SeedableRng;
+        use sha2::{Digest, Sha256};
+
+        let (ring, real_sk, real_mask, pseudo_mask, msg_hash) = fixed_clsag_fixture();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let (proof, key_image, pseudo_out) = sign(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &mut rng,
+        )
+        .expect("fixed CLSAG fixture must sign");
+        verify(
+            &ring,
+            &key_image.to_bytes(),
+            &pseudo_out,
+            &msg_hash,
+            proof.to_bytes(),
+        )
+        .expect("fixed CLSAG fixture must verify");
+
+        let proof_hash: [u8; 32] = Sha256::digest(proof.to_bytes()).into();
+        let key_image_hash: [u8; 32] = Sha256::digest(key_image.to_bytes()).into();
+        let pseudo_out_hash: [u8; 32] = Sha256::digest(pseudo_out).into();
+        assert_eq!(
+            proof_hash,
+            [
+                187, 63, 231, 225, 116, 252, 241, 130, 36, 16, 137, 71, 77, 67, 74, 185, 131, 55,
+                213, 131, 119, 44, 84, 251, 154, 80, 37, 139, 213, 162, 56, 205,
+            ]
+        );
+        assert_eq!(
+            key_image_hash,
+            [
+                98, 222, 82, 116, 247, 247, 97, 163, 99, 146, 24, 128, 195, 48, 241, 137, 232, 123,
+                173, 181, 116, 10, 253, 164, 201, 196, 243, 17, 105, 87, 72, 213,
+            ]
+        );
+        assert_eq!(
+            pseudo_out_hash,
+            [
+                193, 41, 130, 192, 28, 145, 212, 223, 230, 142, 163, 86, 45, 66, 123, 123, 127,
+                139, 113, 171, 137, 70, 130, 2, 94, 95, 180, 210, 121, 212, 203, 201,
+            ]
+        );
+    }
+
+    #[test]
+    fn clsag_vendor_verify_with_scratch_roundtrip() {
+        use rand_chacha::rand_core::SeedableRng;
+
+        let (ring, real_sk, real_mask, pseudo_mask, msg_hash) = fixed_clsag_fixture();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let (proof, key_image, pseudo_out) = sign(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &mut rng,
+        )
+        .expect("fixed CLSAG fixture must sign");
+        let mut body = proof.wire_body();
+        let clsag = Clsag::read(ring.len(), &mut body).expect("proof body must parse");
+        assert!(body.is_empty());
+        let mut storage = [0u8; 8512];
+        let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3)
+            .expect("scratch storage");
+        clsag
+            .verify_with_scratch(
+                &ring,
+                &CompressedPoint::from(key_image.to_bytes()),
+                &CompressedPoint::from(pseudo_out),
+                &msg_hash,
+                &mut scratch,
+            )
+            .expect("scratch verifier must accept its own signature");
     }
 
     #[test]

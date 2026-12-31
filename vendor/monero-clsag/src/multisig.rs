@@ -340,7 +340,7 @@ impl Algorithm<Ed25519> for ClsagMultisig {
     }
     if clsag
       .verify(
-        self
+        &self
           .context
           .decoys
           .ring()
