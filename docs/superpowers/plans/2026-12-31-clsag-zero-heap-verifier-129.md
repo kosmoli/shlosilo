@@ -3,7 +3,7 @@ title: 'shlosilo 实施计划 — #129 CLSAG 零堆 verifier'
 created: 2026-12-31
 updated: 2026-12-31
 type: 实施计划
-status: '已批准规格；待执行 Task 0；本计划不接生产、不 push'
+status: 'Task 0–11 已实现；Task 11.1 最终整合复审返工中；不设性能 cap、未 push'
 related:
   - '[[shlosilo-接口细节决定-129-CLSAG零堆verifier-2026-12-31]]'
   - '[[shlosilo-待决与待验池]]'
@@ -769,7 +769,7 @@ git commit -m "docs: record CLSAG verifier implementation evidence"
 
 ## Task 11：checked wrapper 接入生产 tx_signer（用户已批准，2026-12-31）
 
-**Status:** ✅ 完成（`954ffe19`；source-face 与两类 wiring mutation 通过；全量门禁 adapted-run 55/55 RC=0；不设性能 cap）。
+**Status:** ⚠️ 整合复审 gaps，返工中（`954ffe19` 已提交；source-face 与文档证据待加固）。
 
 **Objective:** 将 `clsag_mod::sign_and_verify` 接入唯一生产 CLSAG 调用点，复用 BP+ prove 刚结束的 `straus`，绑定 canonical vin 顺序的 expected key image；不设性能 cap。
 
@@ -791,3 +791,27 @@ git commit -m "docs: record CLSAG verifier implementation evidence"
 **Step 6:** 更新 Vault 与 repo 文档：生产接线完成、无性能 cap、未 push；#130 统一真机回归仍待执行。
 
 **Stop condition:** 不 push，不刷机；生产固件验收归 #130。
+
+---
+
+## Task 11.1：最终整合复审返工（2026-12-31）
+
+**Status:** ⏳ 进行中。
+
+**Objective:** 关闭最终整合复审的两条 Important：source-face 对 raw string/空白变体仍可假绿；文档与证据残留接线前状态。
+
+**Files:**
+- Modify: `forms/chain/xmr/tx_signer.rs` 内 `clsag_wiring_tests`
+- Docs/Evidence: repo 计划、Vault 实现记录/决定稿、`production-wiring/` 证据与 `validate_vault_129.py`
+
+**Step 1:** 加固 source-face：mask Rust raw string（任意 `#` 宽度）与 char literal；对 masked 源码移除空白后再统计 `clsag_mod::sign_and_verify(` 与 `clsag_mod::sign(`，提取真实调用并保持 10 个有序实参断言。
+
+**Step 2:** 新增第三个可编译 mutation：真实调用改为 `clsag_mod::sign (`（空白变体），并加入含精确 10 参的 raw-string 伪造 checked 调用；测试必须在唯一调用/raw-sign 断言处运行期红。恢复后 SHA 一致并复绿。
+
+**Step 3:** 修正文档与证据：实现记录结论改为已接生产；全量门禁与证据入口改指 `task11-gates/SUMMARY.md`；repo/Vault 计划 frontmatter、决定稿状态同步；刷新 `task11-final.sha256`/summary 或明确标历史并指向 harden 最终件。
+
+**Step 4:** 强化 `validate_vault_129.py`：扫描实现记录当前章节（排除已作废节）中的旧状态，断言 task11 门禁路径存在，并核对 draft/Vault frontmatter 与正文。
+
+**Step 5:** 重跑规格、质量、最终整合三审；最终源码变化后重跑完整门禁。
+
+**Stop condition:** 不 push，不刷机；#130 仍待执行。
