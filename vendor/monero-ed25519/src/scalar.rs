@@ -116,6 +116,24 @@ impl Scalar {
     }
   }
 
+  /// Sample a scalar via hash function, returning `None` if the result is zero.
+  ///
+  /// The implementation of this is `keccak256(data) % l`, where `l` is the largest prime factor in
+  /// the amount of points on the Ed25519 elliptic curve. Notably, this is not a wide reduction.
+  pub fn try_hash(data: impl AsRef<[u8]>) -> Option<Self> {
+    Self::try_hash_from_bytes(Keccak256::digest(data.as_ref()).into())
+  }
+
+  /// Convert a hash output to a nonzero scalar.
+  pub(crate) fn try_hash_from_bytes(bytes: [u8; 32]) -> Option<Self> {
+    let scalar = curve25519_dalek::Scalar::from_bytes_mod_order(bytes);
+    if scalar == curve25519_dalek::Scalar::ZERO {
+      None
+    } else {
+      Some(Self::from(scalar))
+    }
+  }
+
   /// Sample a scalar via hash function.
   ///
   /// The implementation of this is `keccak256(data) % l`, where `l` is the largest prime factor in
@@ -147,5 +165,29 @@ impl Scalar {
 impl From<Scalar> for [u8; 32] {
   fn from(scalar: Scalar) -> [u8; 32] {
     scalar.0
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn try_hash_rejects_zero_scalar() {
+    assert!(Scalar::try_hash_from_bytes([0; 32]).is_none());
+    // Nonzero canonical input equal to the group order reduces to zero.
+    const ORDER: [u8; 32] = [
+      0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
+      0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+    ];
+    assert!(Scalar::try_hash_from_bytes(ORDER).is_none());
+  }
+
+  #[test]
+  fn try_hash_matches_hash_for_nonzero_input() {
+    let input = b"shlosilo clsag try_hash";
+    assert_eq!(Scalar::try_hash(input), Some(Scalar::hash(input)));
   }
 }
