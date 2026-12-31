@@ -1323,7 +1323,7 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
         // ZeroizingMaskGuard in the collection loop; read-only borrow here (audit #7 Gate1 #4)
         let input_sk_bytes: &[u8; 32] = input_sks.get(i).ok_or_else(err)?;
         let real_output = u8::try_from(src.real_output).map_err(|_| err())?;
-        let (clsag_proof, _ki, pseudo_out_bytes) = clsag_mod::sign(
+        let (clsag_proof, _ki, pseudo_out_bytes) = clsag_mod::sign_and_verify(
             input_sk_bytes,
             ring,
             real_output,
@@ -1331,6 +1331,8 @@ pub fn sign_tx_from_construction_with_rngs_into<B: RngCore + CryptoRng, C: RngCo
             src.amount,
             pseudo_mask_bytes,
             &msg_hash,
+            &tx_inputs[i].key_image,
+            straus,
             clsag_rng,
         )?;
         // proof.bytes layout = pseudo_out(32) ‖ s[mixin+1] ‖ c1(32) ‖ D(32)
@@ -2971,6 +2973,183 @@ mod capacity_pins {
         assert!(
             text.contains("REQUEST TOO LARGE"),
             "BufferTooSmall must say 'REQUEST TOO LARGE', got: {text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod clsag_wiring_tests {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    fn mask_non_code(source: &str) -> String {
+        let bytes = source.as_bytes();
+        let mut masked = bytes.to_vec();
+        let mut index = 0usize;
+        while index < bytes.len() {
+            if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'/') {
+                masked[index] = b' ';
+                masked[index + 1] = b' ';
+                index += 2;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    masked[index] = b' ';
+                    index += 1;
+                }
+            } else if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+                let mut depth = 1usize;
+                masked[index] = b' ';
+                masked[index + 1] = b' ';
+                index += 2;
+                while index < bytes.len() && depth != 0 {
+                    if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+                        masked[index] = b' ';
+                        masked[index + 1] = b' ';
+                        depth += 1;
+                        index += 2;
+                    } else if bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                        masked[index] = b' ';
+                        masked[index + 1] = b' ';
+                        depth -= 1;
+                        index += 2;
+                    } else {
+                        if bytes[index] != b'\n' && bytes[index] != b'\r' {
+                            masked[index] = b' ';
+                        }
+                        index += 1;
+                    }
+                }
+                assert_eq!(depth, 0, "unterminated block comment in CLSAG source slice");
+            } else if bytes[index] == b'"' {
+                masked[index] = b' ';
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == b'\\' {
+                        masked[index] = b' ';
+                        index += 1;
+                        if index < bytes.len() {
+                            if bytes[index] != b'\n' && bytes[index] != b'\r' {
+                                masked[index] = b' ';
+                            }
+                            index += 1;
+                        }
+                    } else if bytes[index] == b'"' {
+                        masked[index] = b' ';
+                        index += 1;
+                        break;
+                    } else {
+                        if bytes[index] != b'\n' && bytes[index] != b'\r' {
+                            masked[index] = b' ';
+                        }
+                        index += 1;
+                    }
+                }
+            } else {
+                index += 1;
+            }
+        }
+        String::from_utf8(masked).expect("source masking preserves UTF-8")
+    }
+
+    fn checked_call_arguments(source: &str) -> &str {
+        let needle = "clsag_mod::sign_and_verify";
+        let call_start = source.find(needle).expect("checked wrapper call");
+        let open = call_start
+            + needle.len()
+            + source[call_start + needle.len()..]
+                .find('(')
+                .expect("checked wrapper argument list");
+        let bytes = source.as_bytes();
+        let mut depth = 0usize;
+        let mut index = open;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth = depth.checked_sub(1).expect("unbalanced call parentheses");
+                    if depth == 0 {
+                        return &source[open + 1..index];
+                    }
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        panic!("unterminated checked wrapper argument list");
+    }
+
+    fn split_top_level_arguments(source: &str) -> Vec<&str> {
+        let bytes = source.as_bytes();
+        let mut arguments = Vec::new();
+        let mut start = 0usize;
+        let mut paren_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut brace_depth = 0usize;
+        let mut index = 0usize;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'(' => paren_depth += 1,
+                b')' => paren_depth = paren_depth.checked_sub(1).expect("unbalanced parentheses"),
+                b'[' => bracket_depth += 1,
+                b']' => bracket_depth = bracket_depth.checked_sub(1).expect("unbalanced brackets"),
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth = brace_depth.checked_sub(1).expect("unbalanced braces"),
+                b',' if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                    arguments.push(source[start..index].trim());
+                    start = index + 1;
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        let tail = source[start..].trim();
+        if !tail.is_empty() || arguments.is_empty() {
+            arguments.push(tail);
+        }
+        arguments
+    }
+
+    #[test]
+    fn production_clsag_loop_uses_checked_wrapper() {
+        let source = include_str!("tx_signer.rs");
+        let start = source
+            .find("// ---- 9. CLSAG per input")
+            .expect("CLSAG loop marker");
+        let end = start
+            + source[start..]
+                .find("// Audit #6 re-review")
+                .expect("CLSAG loop end marker");
+        let loop_source = mask_non_code(&source[start..end]);
+        assert_eq!(
+            loop_source.matches("clsag_mod::sign_and_verify").count(),
+            1,
+            "masked CLSAG loop must contain exactly one checked wrapper call"
+        );
+        assert!(
+            !loop_source.contains("clsag_mod::sign("),
+            "masked CLSAG loop must not call raw sign"
+        );
+
+        let arguments = split_top_level_arguments(checked_call_arguments(&loop_source));
+        let expected = [
+            "input_sk_bytes",
+            "ring",
+            "real_output",
+            "real_mask_bytes",
+            "src.amount",
+            "pseudo_mask_bytes",
+            "&msg_hash",
+            "&tx_inputs[i].key_image",
+            "straus",
+            "clsag_rng",
+        ];
+        assert_eq!(
+            arguments.len(),
+            expected.len(),
+            "checked wrapper must receive exactly 10 arguments"
+        );
+        assert_eq!(
+            arguments, expected,
+            "checked wrapper arguments are out of order"
         );
     }
 }
