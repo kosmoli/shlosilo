@@ -1,10 +1,110 @@
 #![cfg(feature = "chain-xmr")]
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
 // Each integration target compiles this shared KAT module independently and
 // uses a different subset of its constants and helpers.
 #[allow(dead_code)]
 #[path = "support/clsag_kat.rs"]
 mod clsag_kat;
+
+struct CountingAllocator;
+
+static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_ZEROED: AtomicUsize = AtomicUsize::new(0);
+static REALLOCS: AtomicUsize = AtomicUsize::new(0);
+static DEALLOCS: AtomicUsize = AtomicUsize::new(0);
+static MEASURE_SERIAL: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = MEASURING.try_with(|measuring| {
+            if measuring.get() {
+                ALLOCS.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        System.alloc(layout)
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _ = MEASURING.try_with(|measuring| {
+            if measuring.get() {
+                ALLOC_ZEROED.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        System.alloc_zeroed(layout)
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _ = MEASURING.try_with(|measuring| {
+            if measuring.get() {
+                REALLOCS.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        System.realloc(ptr, layout, new_size)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let _ = MEASURING.try_with(|measuring| {
+            if measuring.get() {
+                DEALLOCS.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        System.dealloc(ptr, layout);
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+#[derive(Default, Debug)]
+struct AllocationCounts {
+    alloc: usize,
+    alloc_zeroed: usize,
+    realloc: usize,
+    dealloc: usize,
+}
+
+impl AllocationCounts {
+    fn is_zero(&self) -> bool {
+        self.alloc == 0 && self.alloc_zeroed == 0 && self.realloc == 0 && self.dealloc == 0
+    }
+}
+
+struct MeasuringGuard;
+
+impl Drop for MeasuringGuard {
+    fn drop(&mut self) {
+        let _ = MEASURING.try_with(|measuring| measuring.set(false));
+    }
+}
+
+fn measured<T>(f: impl FnOnce() -> T) -> (T, AllocationCounts) {
+    let _guard = MEASURE_SERIAL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    ALLOCS.store(0, Ordering::Relaxed);
+    ALLOC_ZEROED.store(0, Ordering::Relaxed);
+    REALLOCS.store(0, Ordering::Relaxed);
+    DEALLOCS.store(0, Ordering::Relaxed);
+    let _ = MEASURING.try_with(|measuring| measuring.set(true));
+    let _reset = MeasuringGuard;
+    let result = f();
+    let counts = AllocationCounts {
+        alloc: ALLOCS.load(Ordering::Relaxed),
+        alloc_zeroed: ALLOC_ZEROED.load(Ordering::Relaxed),
+        realloc: REALLOCS.load(Ordering::Relaxed),
+        dealloc: DEALLOCS.load(Ordering::Relaxed),
+    };
+    (result, counts)
+}
 
 use rand_chacha::rand_core::SeedableRng;
 use shlosilo::chain::xmr::{clsag, reduce_scalar};
@@ -409,4 +509,164 @@ fn identity_d_rejected() {
     let d_offset = fixture.proof.len() - 32;
     fixture.proof[d_offset..].copy_from_slice(&identity);
     assert_verifiers_reject(&fixture, "identity D");
+}
+
+#[test]
+fn probe_fixture_verifies() {
+    let fixture = include_bytes!("../probes/noalloc/fixtures/clsag_01.bin");
+    assert_eq!(fixture.len(), 1248);
+    let (ring_bytes, rest) = fixture.split_at(11 * 64);
+    let ring: Vec<(CompressedPoint, CompressedPoint)> = ring_bytes
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .map(|row| {
+            let dest: [u8; 32] = row[..32].try_into().unwrap();
+            let commitment: [u8; 32] = row[32..].try_into().unwrap();
+            (
+                CompressedPoint::from(dest),
+                CompressedPoint::from(commitment),
+            )
+        })
+        .collect();
+    assert_eq!(ring.len(), 11);
+    let key_image: &[u8; 32] = rest[..32].try_into().unwrap();
+    let pseudo_out: &[u8; 32] = rest[32..64].try_into().unwrap();
+    let msg_hash: &[u8; 32] = rest[64..96].try_into().unwrap();
+    let proof = &rest[96..];
+    assert_eq!(proof.len(), 448);
+    let mut storage = [0u8; curve25519_dalek::scratch::StrausScratch::storage_bytes(12)];
+    let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 12).unwrap();
+    clsag::verify_with_scratch(&ring, key_image, pseudo_out, msg_hash, proof, &mut scratch)
+        .expect("probe fixture must verify");
+}
+
+#[test]
+fn allocation_counter_observes_alloc() {
+    let (_, counts) = measured(|| {
+        let value = Box::new([0u8; 32]);
+        std::hint::black_box(value);
+    });
+    assert!(counts.alloc > 0, "alloc hook must fire: {counts:?}");
+    assert!(counts.dealloc > 0, "dealloc hook must fire: {counts:?}");
+}
+
+#[test]
+fn allocation_counter_observes_alloc_zeroed() {
+    let (_, counts) = measured(|| {
+        let value = vec![0u8; 32];
+        std::hint::black_box(value);
+    });
+    assert!(
+        counts.alloc_zeroed > 0,
+        "alloc_zeroed hook must fire: {counts:?}"
+    );
+    assert!(counts.dealloc > 0, "dealloc hook must fire: {counts:?}");
+}
+
+#[test]
+fn allocation_counter_observes_realloc() {
+    let (_, counts) = measured(|| {
+        let mut value = Vec::with_capacity(1);
+        value.push(0x5a);
+        value.reserve(4096);
+        std::hint::black_box(value);
+    });
+    assert!(counts.realloc > 0, "realloc hook must fire: {counts:?}");
+    assert!(counts.dealloc > 0, "dealloc hook must fire: {counts:?}");
+}
+
+#[test]
+fn valid_verify_zero_alloc() {
+    let fixture = fixture();
+    let mut storage = [0u8; 8512];
+    let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+    let (result, counts) = measured(|| verify(&fixture, &fixture.proof, &mut scratch));
+    result.expect("valid record must verify");
+    assert!(counts.is_zero(), "valid verify allocated: {counts:?}");
+}
+
+#[test]
+fn invalid_scalar_zero_alloc() {
+    let fixture = fixture();
+    let mut storage = [0u8; 8512];
+    let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+    let mut record = fixture.proof.clone();
+    record[32..64].copy_from_slice(&[
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
+    ]);
+    let (result, counts) = measured(|| verify(&fixture, &record, &mut scratch));
+    assert_eq!(
+        result.unwrap_err().kind,
+        ShlosiloErrorKind::EncodingInvalidFormat
+    );
+    assert!(
+        counts.is_zero(),
+        "invalid scalar path allocated: {counts:?}"
+    );
+}
+
+#[test]
+fn short_record_zero_alloc() {
+    let fixture = fixture();
+    let mut storage = [0u8; 8512];
+    let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+    let mut record = fixture.proof.clone();
+    record.pop();
+    let (result, counts) = measured(|| verify(&fixture, &record, &mut scratch));
+    assert_eq!(
+        result.unwrap_err().kind,
+        ShlosiloErrorKind::EncodingInvalidFormat
+    );
+    assert!(counts.is_zero(), "short-record path allocated: {counts:?}");
+}
+
+#[test]
+fn trailing_record_zero_alloc() {
+    let fixture = fixture();
+    let mut storage = [0u8; 8512];
+    let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+    let mut record = fixture.proof.clone();
+    record.push(0);
+    let (result, counts) = measured(|| verify(&fixture, &record, &mut scratch));
+    assert_eq!(
+        result.unwrap_err().kind,
+        ShlosiloErrorKind::EncodingInvalidFormat
+    );
+    assert!(
+        counts.is_zero(),
+        "trailing-record path allocated: {counts:?}"
+    );
+}
+
+#[test]
+fn wrong_key_image_zero_alloc() {
+    let mut fixture = fixture();
+    fixture.key_image = [0xAA; 32];
+    let mut storage = [0u8; 8512];
+    let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+    let (result, counts) = measured(|| verify(&fixture, &fixture.proof, &mut scratch));
+    assert_eq!(
+        result.unwrap_err().kind,
+        ShlosiloErrorKind::EncodingInvalidFormat
+    );
+    assert!(
+        counts.is_zero(),
+        "wrong-key-image path allocated: {counts:?}"
+    );
+}
+
+#[test]
+fn scratch_too_small_zero_alloc() {
+    let fixture = fixture();
+    let mut storage = [0u8; curve25519_dalek::scratch::StrausScratch::storage_bytes(2)];
+    let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 2).unwrap();
+    let (result, counts) = measured(|| verify(&fixture, &fixture.proof, &mut scratch));
+    assert_eq!(result.unwrap_err().kind, ShlosiloErrorKind::BufferTooSmall);
+    assert!(
+        counts.is_zero(),
+        "scratch-capacity path allocated: {counts:?}"
+    );
 }

@@ -1,0 +1,17 @@
+{
+  "elf": "z6_probe.elf",
+  "entry": "z6_clsag_verify_probe_run",
+  "entries": [
+    "z6_clsag_verify_probe_run"
+  ],
+  "entries_missing": [],
+  "functions": 320,
+  "functions_reachable": {
+    "z6_clsag_verify_probe_run": 93
+  },
+  "functions_reachable_total": 93,
+  "allocator_symbols": [],
+  "alloc_sites_linked": 0,
+  "alloc_sites_reachable": 0,
+  "sites": []
+}

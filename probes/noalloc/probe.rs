@@ -44,7 +44,10 @@ pub extern "C" fn z6_probe_run() {
         let r_bytes = zeroize::Zeroizing::new([0u8; 32]);
         let mut bp_rng = DummyRng;
         let mut clsag_rng = DummyRng;
-        static mut TERMS: [(shlosilo::curve25519_dalek::Scalar, shlosilo::curve25519_dalek::EdwardsPoint); 2050] = [(
+        static mut TERMS: [(
+            shlosilo::curve25519_dalek::Scalar,
+            shlosilo::curve25519_dalek::EdwardsPoint,
+        ); 2050] = [(
             shlosilo::curve25519_dalek::Scalar::ZERO,
             shlosilo::curve25519_dalek::constants::ED25519_BASEPOINT_POINT,
         ); 2050];
@@ -54,35 +57,37 @@ pub extern "C" fn z6_probe_run() {
         // A `static` cannot call `CompressedPoint::from`, so it is declared as raw bytes
         // and viewed as the ring row type: all-zero bytes ARE the zero point.
         static mut RINGS_BYTES: [u8; core::mem::size_of::<
-            [(shlosilo::monero_ed25519::CompressedPoint, shlosilo::monero_ed25519::CompressedPoint);
-                shlosilo::types::caps::RING_MAX]>()
-            * shlosilo::limits::XMR_INPUTS_MAX] = [0u8; core::mem::size_of::<
-            [(shlosilo::monero_ed25519::CompressedPoint, shlosilo::monero_ed25519::CompressedPoint);
-                shlosilo::types::caps::RING_MAX]>()
-            * shlosilo::limits::XMR_INPUTS_MAX];
+            [(
+                shlosilo::monero_ed25519::CompressedPoint,
+                shlosilo::monero_ed25519::CompressedPoint,
+            ); shlosilo::types::caps::RING_MAX],
+        >() * shlosilo::limits::XMR_INPUTS_MAX] = [0u8; core::mem::size_of::<
+            [(
+                shlosilo::monero_ed25519::CompressedPoint,
+                shlosilo::monero_ed25519::CompressedPoint,
+            ); shlosilo::types::caps::RING_MAX],
+        >() * shlosilo::limits::XMR_INPUTS_MAX];
         let rings: &mut [[(
             shlosilo::monero_ed25519::CompressedPoint,
             shlosilo::monero_ed25519::CompressedPoint,
-        ); shlosilo::types::caps::RING_MAX]; shlosilo::limits::XMR_INPUTS_MAX] =
-            core::slice::from_raw_parts_mut(
-                RINGS_BYTES.as_mut_ptr().cast(),
-                shlosilo::limits::XMR_INPUTS_MAX,
-            )
-            .try_into()
-            .expect("rings view");
+        ); shlosilo::types::caps::RING_MAX];
+                 shlosilo::limits::XMR_INPUTS_MAX] = core::slice::from_raw_parts_mut(
+            RINGS_BYTES.as_mut_ptr().cast(),
+            shlosilo::limits::XMR_INPUTS_MAX,
+        )
+        .try_into()
+        .expect("rings view");
         static mut TX_INPUTS: [shlosilo::chain::xmr::transaction::TxInput;
-            shlosilo::limits::XMR_INPUTS_MAX] = [shlosilo::chain::xmr::transaction::TxInput::EMPTY;
-            shlosilo::limits::XMR_INPUTS_MAX];
+            shlosilo::limits::XMR_INPUTS_MAX] =
+            [shlosilo::chain::xmr::transaction::TxInput::EMPTY; shlosilo::limits::XMR_INPUTS_MAX];
         static mut RING_LENS: [usize; shlosilo::limits::XMR_INPUTS_MAX] =
             [0usize; shlosilo::limits::XMR_INPUTS_MAX];
         static mut STRAUS_STORAGE: [u8; 5772864] = [0u8; 5772864];
         // 2050 * 960 = WipScratch::storage_bytes(2050)
         static mut WIP_STORAGE: [u8; 1968000] = [0u8; 1968000];
-        let mut straus = shlosilo::curve25519_dalek::scratch::StrausScratch::new(
-            &mut STRAUS_STORAGE,
-            2050,
-        )
-        .expect("static storage");
+        let mut straus =
+            shlosilo::curve25519_dalek::scratch::StrausScratch::new(&mut STRAUS_STORAGE, 2050)
+                .expect("static storage");
         let _ = shlosilo::chain::xmr::tx_signer::sign_tx_from_construction_with_rngs_into(
             txd,
             &spend,
@@ -101,6 +106,43 @@ pub extern "C" fn z6_probe_run() {
             &mut shlosilo::monero_bulletproofs::WipScratch::new(&mut WIP_STORAGE, 2050).unwrap(),
         );
     }
+}
+
+/// Independent link-reachability entry for the standalone CLSAG verifier.
+///
+/// # Safety
+///
+/// Link probe only; never executed. The function uses static scratch and must
+/// not be called concurrently.
+#[no_mangle]
+#[inline(never)]
+pub unsafe extern "C" fn z6_clsag_verify_probe_run() {
+    const FIXTURE: &[u8] = include_bytes!("fixtures/clsag_01.bin");
+    static mut SCRATCH_STORAGE: [u8; 49536] = [0u8; 49536];
+
+    let fixture = core::ptr::read_volatile(&FIXTURE);
+    let ring = core::slice::from_raw_parts(
+        fixture.as_ptr().cast::<(
+            shlosilo::monero_ed25519::CompressedPoint,
+            shlosilo::monero_ed25519::CompressedPoint,
+        )>(),
+        11,
+    );
+    let key_image: &[u8; 32] = fixture[704..736].try_into().expect("key image");
+    let pseudo_out: &[u8; 32] = fixture[736..768].try_into().expect("pseudo output");
+    let msg_hash: &[u8; 32] = fixture[768..800].try_into().expect("message hash");
+    let proof = &fixture[800..];
+    let storage: &mut [u8; 49536] = &mut *(&raw mut SCRATCH_STORAGE);
+    let mut scratch = shlosilo::curve25519_dalek::scratch::StrausScratch::new(storage, 12)
+        .expect("static verifier scratch");
+    let _ = shlosilo::chain::xmr::clsag::verify_with_scratch(
+        ring,
+        key_image,
+        pseudo_out,
+        msg_hash,
+        proof,
+        &mut scratch,
+    );
 }
 
 /// Non-cryptographic dummy RNG for link reachability only (never run).

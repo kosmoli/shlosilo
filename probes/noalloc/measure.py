@@ -7,8 +7,9 @@ split by reachability from the probe entry point.
 
 Two faces, two claims (see README.md):
   * REACHABLE face — the security claim: no code reachable from the
-    signing probe entry may call the allocator. Proven by disassembly
-    (this tool). A zero here is evidence; a nonzero here is a debt list.
+    signing or standalone-verifier probe entry may call the allocator.
+    Proven by disassembly (this tool). A zero here is evidence; a nonzero
+    here is a debt list.
   * GRAPH face — the stub-pull condition: the crate graph links `alloc`
     at all. Probed by scripts/z6_langitem_check.sh (rustc's
     "no global memory allocator found" error), NOT by this tool.
@@ -100,6 +101,12 @@ def main():
         "(every entry is measured; the verdict covers all of them)",
     )
     ap.add_argument("--json", dest="json_path")
+    ap.add_argument(
+        "--min-functions",
+        type=int,
+        default=0,
+        help="fail if any entry reaches fewer functions (non-vacuous probe guard)",
+    )
     args = ap.parse_args()
 
     disasm = disassemble(args.elf)
@@ -120,6 +127,15 @@ def main():
         r = reachable(calls, e)
         per_entry[e] = len(r)
         reach |= r
+
+    too_small = {e: count for e, count in per_entry.items() if count < args.min_functions}
+    if too_small:
+        print(
+            "entry function count below minimum "
+            f"{args.min_functions}: {too_small}",
+            file=sys.stderr,
+        )
+        return 1
 
     allocator_symbols = sorted({
         f for f in calls if alloc_kind(f) is not None
@@ -158,7 +174,7 @@ def main():
         for s in reach_debt:
             print(f"    {s['caller']} -> {s['target']}")
     else:
-        print("  verdict: REACHABLE-CLEAN — the signing face provably never")
+        print("  verdict: REACHABLE-CLEAN — the probe face provably never")
         print("           calls the allocator (disassembly, not runtime luck)")
     if real and not reach_debt:
         out = [s for s in real if not s["reachable"]]
@@ -176,6 +192,8 @@ def main():
                 "entries": entries,
                 "entries_missing": [],
                 "functions": len(calls),
+                "functions_reachable": {e: per_entry[e] for e in entries},
+                "functions_reachable_total": len(reach),
                 "allocator_symbols": allocator_symbols,
                 "alloc_sites_linked": len(real),
                 "alloc_sites_reachable": len(reach_debt),

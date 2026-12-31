@@ -5,7 +5,11 @@
     "z6_probe_run"
   ],
   "entries_missing": [],
-  "functions": 307,
+  "functions": 320,
+  "functions_reachable": {
+    "z6_probe_run": 265
+  },
+  "functions_reachable_total": 265,
   "allocator_symbols": [],
   "alloc_sites_linked": 0,
   "alloc_sites_reachable": 0,

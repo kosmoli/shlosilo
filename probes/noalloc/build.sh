@@ -21,3 +21,4 @@ arm-none-eabi-gcc -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -no
     -o z6_probe.elf probe.c "$LIB" -Wl,--gc-sections -Wl,-e,main
 
 python3 measure.py z6_probe.elf --entry z6_probe_run --json z6_report.json
+python3 measure.py z6_probe.elf --entry z6_clsag_verify_probe_run --min-functions 80 --json z6_clsag_verify_report.json
