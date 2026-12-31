@@ -604,12 +604,15 @@ git commit -m "test(xmr): prove CLSAG verifier allocation-free"
 
 ## Task 8：device target、noalloc 门禁与 vendor baseline
 
+**Status:** ✅ 完成（`f9cb7f4d`；pico2/forgebox noalloc PASS；vendor 13/13 replay==tree；规格/质量 PASS）。
+
 **Objective:** 证明设备面可编译、无分配器可达，并保持 vendor 基线可回放。
 
 **Files:**
 - Modify: `patches/baseline/monero-clsag-vs-crates-io-0.1.0.diff`
 - Modify: `patches/baseline/monero-ed25519-vs-crates-io-0.1.0.diff`
 - Modify: `vendor/BASELINE.md`
+- Regenerate: `probes/noalloc/pico2_sign_report.json`, `probes/noalloc/forgebox_report.json`
 
 **Step 1:** 运行设备编译与 noalloc 门禁。
 
