@@ -709,7 +709,7 @@ git commit -m "test(xmr): add CLSAG verifier benchmark matrix"
 
 ## Task 10：真实夹具 smoke、全量门禁与收口
 
-**Status:** ✅ 完成（最终 HEAD `6be01f6d`；真实夹具 3/3；全量门禁 55/55 RC=0；证据 manifest 待封存）。
+**Status:** ✅ 完成（门禁 HEAD `6be01f6d`；真实夹具 3/3；全量门禁 55/55 RC=0；证据 manifest 568 项校验通过）。
 
 **Objective:** 用真实 1/2/4-input 夹具验证 checked wrapper，不把 primitive benchmark 当产品验收。
 
