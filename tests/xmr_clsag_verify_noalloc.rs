@@ -547,9 +547,14 @@ fn probe_fixture_verifies() {
 
 #[test]
 fn allocation_counter_observes_alloc() {
-    let (_, counts) = measured(|| {
-        let value = Box::new([0u8; 32]);
-        std::hint::black_box(value);
+    let layout = Layout::from_size_align(32, 8).unwrap();
+    let (_, counts) = measured(|| unsafe {
+        let pointer = std::alloc::alloc(layout);
+        assert!(!pointer.is_null());
+        std::ptr::write_volatile(pointer, 0x5a);
+        assert_eq!(std::ptr::read_volatile(pointer), 0x5a);
+        std::hint::black_box(pointer);
+        std::alloc::dealloc(pointer, layout);
     });
     assert!(counts.alloc > 0, "alloc hook must fire: {counts:?}");
     assert!(counts.dealloc > 0, "dealloc hook must fire: {counts:?}");
@@ -557,9 +562,13 @@ fn allocation_counter_observes_alloc() {
 
 #[test]
 fn allocation_counter_observes_alloc_zeroed() {
-    let (_, counts) = measured(|| {
-        let value = vec![0u8; 32];
-        std::hint::black_box(value);
+    let layout = Layout::from_size_align(32, 8).unwrap();
+    let (_, counts) = measured(|| unsafe {
+        let pointer = std::alloc::alloc_zeroed(layout);
+        assert!(!pointer.is_null());
+        assert_eq!(std::ptr::read_volatile(pointer), 0);
+        std::hint::black_box(pointer);
+        std::alloc::dealloc(pointer, layout);
     });
     assert!(
         counts.alloc_zeroed > 0,
@@ -570,11 +579,16 @@ fn allocation_counter_observes_alloc_zeroed() {
 
 #[test]
 fn allocation_counter_observes_realloc() {
-    let (_, counts) = measured(|| {
-        let mut value = Vec::with_capacity(1);
-        value.push(0x5a);
-        value.reserve(4096);
-        std::hint::black_box(value);
+    let layout = Layout::from_size_align(32, 8).unwrap();
+    let (_, counts) = measured(|| unsafe {
+        let pointer = std::alloc::alloc(layout);
+        assert!(!pointer.is_null());
+        let pointer = std::alloc::realloc(pointer, layout, 4096);
+        assert!(!pointer.is_null());
+        std::ptr::write_volatile(pointer, 0x6b);
+        assert_eq!(std::ptr::read_volatile(pointer), 0x6b);
+        std::hint::black_box(pointer);
+        std::alloc::dealloc(pointer, Layout::from_size_align(4096, 8).unwrap());
     });
     assert!(counts.realloc > 0, "realloc hook must fire: {counts:?}");
     assert!(counts.dealloc > 0, "dealloc hook must fire: {counts:?}");

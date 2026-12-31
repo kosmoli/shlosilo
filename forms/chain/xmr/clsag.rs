@@ -511,13 +511,15 @@ mod tests {
         b
     }
 
-    fn fixed_clsag_fixture() -> (
+    type FixedClsagFixture = (
         Vec<(CompressedPoint, CompressedPoint)>,
         [u8; 32],
         [u8; 32],
         [u8; 32],
         [u8; 32],
-    ) {
+    );
+
+    fn fixed_clsag_fixture() -> FixedClsagFixture {
         let real_sk = [1u8; 32];
         let decoy_sk = [2u8; 32];
         let real_mask = [3u8; 32];
