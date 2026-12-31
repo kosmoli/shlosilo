@@ -240,6 +240,98 @@ pub fn sign<R: RngCore + CryptoRng>(
     ))
 }
 
+/// Sign and verify a CLSAG proof before returning it.
+///
+/// `expected_key_image` is the key image already committed to the transaction prefix. The signing
+/// layer must reproduce it exactly; verification uses the expected value.
+#[allow(clippy::too_many_arguments)] // protocol shape plus checked resources
+pub fn sign_and_verify<R: RngCore + CryptoRng>(
+    input_skey: &[u8; 32],
+    ring: &[(CompressedPoint, CompressedPoint)],
+    real_index: u8,
+    real_mask: &[u8; 32],
+    amount: u64,
+    pseudo_mask: &[u8; 32],
+    msg_hash: &[u8; 32],
+    expected_key_image: &[u8; KEY_IMAGE_LEN],
+    scratch: &mut curve25519_dalek::scratch::StrausScratch,
+    rng: &mut R,
+) -> Result<(ClsagProof, KeyImage, [u8; 32])> {
+    sign_and_verify_with(
+        input_skey,
+        ring,
+        real_index,
+        real_mask,
+        amount,
+        pseudo_mask,
+        msg_hash,
+        expected_key_image,
+        scratch,
+        rng,
+        |ring, key_image, pseudo_out, msg_hash, proof, scratch| {
+            verify_with_scratch(ring, key_image, pseudo_out, msg_hash, proof, scratch)
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // private monomorphized fault-injection seam
+fn sign_and_verify_with<R: RngCore + CryptoRng, F>(
+    input_skey: &[u8; 32],
+    ring: &[(CompressedPoint, CompressedPoint)],
+    real_index: u8,
+    real_mask: &[u8; 32],
+    amount: u64,
+    pseudo_mask: &[u8; 32],
+    msg_hash: &[u8; 32],
+    expected_key_image: &[u8; KEY_IMAGE_LEN],
+    scratch: &mut curve25519_dalek::scratch::StrausScratch,
+    rng: &mut R,
+    verify: F,
+) -> Result<(ClsagProof, KeyImage, [u8; 32])>
+where
+    F: FnOnce(
+        &[(CompressedPoint, CompressedPoint)],
+        &[u8; KEY_IMAGE_LEN],
+        &[u8; 32],
+        &[u8; 32],
+        &[u8],
+        &mut curve25519_dalek::scratch::StrausScratch,
+    ) -> Result<()>,
+{
+    let (proof, key_image, pseudo_out) = sign(
+        input_skey,
+        ring,
+        real_index,
+        real_mask,
+        amount,
+        pseudo_mask,
+        msg_hash,
+        rng,
+    )?;
+    if key_image.as_ref() != expected_key_image.as_slice() {
+        return Err(ShlosiloError::new(
+            ShlosiloErrorKind::CryptoEd25519SignFailed,
+        ));
+    }
+    match verify(
+        ring,
+        expected_key_image,
+        &pseudo_out,
+        msg_hash,
+        proof.to_bytes(),
+        scratch,
+    ) {
+        Ok(()) => {}
+        Err(error) if error.kind == ShlosiloErrorKind::EncodingInvalidFormat => {
+            return Err(ShlosiloError::new(
+                ShlosiloErrorKind::CryptoEd25519SignFailed,
+            ));
+        }
+        Err(error) => return Err(error),
+    }
+    Ok((proof, key_image, pseudo_out))
+}
+
 /// Standalone key image constructor (Phase 5 v9.5 Phase A)
 /// Lets the tx structure precompute the key image (before signing).
 ///
@@ -672,6 +764,187 @@ mod tests {
                 &mut scratch,
             )
             .expect("scratch verifier must accept its own signature");
+    }
+
+    #[test]
+    fn sign_and_verify_accepts_matching_key_image() {
+        use rand_chacha::rand_core::SeedableRng;
+
+        let (ring, real_sk, real_mask, pseudo_mask, msg_hash) = fixed_clsag_fixture();
+        let mut expected_rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let (_, expected_key_image, _) = sign(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &mut expected_rng,
+        )
+        .unwrap();
+        let mut storage = [0u8; 8512];
+        let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let (proof, key_image, pseudo_out) = sign_and_verify(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &expected_key_image.to_bytes(),
+            &mut scratch,
+            &mut rng,
+        )
+        .expect("matching key image must pass");
+        assert_eq!(key_image, expected_key_image);
+        verify_with_scratch(
+            &ring,
+            &key_image.to_bytes(),
+            &pseudo_out,
+            &msg_hash,
+            proof.to_bytes(),
+            &mut scratch,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn sign_and_verify_preserves_scratch_capacity_error() {
+        use rand_chacha::rand_core::SeedableRng;
+
+        let (ring, real_sk, real_mask, pseudo_mask, msg_hash) = fixed_clsag_fixture();
+        let mut expected_rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let (_, expected_key_image, _) = sign(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &mut expected_rng,
+        )
+        .unwrap();
+        let mut storage = [0u8; curve25519_dalek::scratch::StrausScratch::storage_bytes(2)];
+        let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 2).unwrap();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let error = sign_and_verify(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &expected_key_image.to_bytes(),
+            &mut scratch,
+            &mut rng,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ShlosiloErrorKind::BufferTooSmall);
+    }
+
+    #[test]
+    fn sign_and_verify_rejects_wrong_key_image() {
+        use rand_chacha::rand_core::SeedableRng;
+
+        let (ring, real_sk, real_mask, pseudo_mask, msg_hash) = fixed_clsag_fixture();
+        let mut storage = [0u8; 8512];
+        let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let error = sign_and_verify_with(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &[0xAA; 32],
+            &mut scratch,
+            &mut rng,
+            |_, _, _, _, _, _| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ShlosiloErrorKind::CryptoEd25519SignFailed);
+    }
+
+    #[test]
+    fn sign_and_verify_verify_failure_returns_sign_failed() {
+        use rand_chacha::rand_core::SeedableRng;
+
+        let (ring, real_sk, real_mask, pseudo_mask, msg_hash) = fixed_clsag_fixture();
+        let mut expected_rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let (_, expected_key_image, _) = sign(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &mut expected_rng,
+        )
+        .unwrap();
+        let mut storage = [0u8; 8512];
+        let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let error = sign_and_verify_with(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &expected_key_image.to_bytes(),
+            &mut scratch,
+            &mut rng,
+            |_, _, _, _, _, _| Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat)),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ShlosiloErrorKind::CryptoEd25519SignFailed);
+    }
+
+    #[test]
+    fn sign_and_verify_preserves_sign_bytes() {
+        use rand_chacha::rand_core::SeedableRng;
+
+        let (ring, real_sk, real_mask, pseudo_mask, msg_hash) = fixed_clsag_fixture();
+        let mut raw_rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let (raw_proof, raw_key_image, raw_pseudo_out) = sign(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &mut raw_rng,
+        )
+        .unwrap();
+        let mut storage = [0u8; 8512];
+        let mut scratch = curve25519_dalek::scratch::StrausScratch::new(&mut storage, 3).unwrap();
+        let mut checked_rng = rand_chacha::ChaCha20Rng::from_seed([0x42; 32]);
+        let (checked_proof, checked_key_image, checked_pseudo_out) = sign_and_verify(
+            &real_sk,
+            &ring,
+            0,
+            &real_mask,
+            100,
+            &pseudo_mask,
+            &msg_hash,
+            &raw_key_image.to_bytes(),
+            &mut scratch,
+            &mut checked_rng,
+        )
+        .unwrap();
+        assert_eq!(checked_proof.to_bytes(), raw_proof.to_bytes());
+        assert_eq!(checked_key_image, raw_key_image);
+        assert_eq!(checked_pseudo_out, raw_pseudo_out);
     }
 
     #[test]
