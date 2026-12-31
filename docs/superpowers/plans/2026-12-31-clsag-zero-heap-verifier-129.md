@@ -769,7 +769,7 @@ git commit -m "docs: record CLSAG verifier implementation evidence"
 
 ## Task 11：checked wrapper 接入生产 tx_signer（用户已批准，2026-12-31）
 
-**Status:** ⏳ 进行中。
+**Status:** ✅ 完成（`954ffe19`；source-face 与两类 wiring mutation 通过；全量门禁 adapted-run 55/55 RC=0；不设性能 cap）。
 
 **Objective:** 将 `clsag_mod::sign_and_verify` 接入唯一生产 CLSAG 调用点，复用 BP+ prove 刚结束的 `straus`，绑定 canonical vin 顺序的 expected key image；不设性能 cap。
 
