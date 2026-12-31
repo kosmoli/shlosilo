@@ -3,7 +3,7 @@ title: 'shlosilo 实施计划 — #129 CLSAG 零堆 verifier'
 created: 2026-12-31
 updated: 2026-12-31
 type: 实施计划
-status: 'Task 0–11.1 已完成；生产接线与最终门禁完成，不设性能 cap；已推送 origin/feat/clsag-zero-heap-verify-129，CI 未触发（仅 main/PR）；#130 统一真机回归待执行'
+status: 'Task 0–11.1 已完成；已合入 main，代码 CI 52983220313 5/5 success；不设性能 cap；#130 统一真机回归待执行'
 related:
   - '[[shlosilo-接口细节决定-129-CLSAG零堆verifier-2026-12-31]]'
   - '[[shlosilo-待决与待验池]]'
@@ -788,9 +788,9 @@ git commit -m "docs: record CLSAG verifier implementation evidence"
 
 **Step 5:** 运行完整门禁与 no-panic/clippy 检查，记录实际 HEAD、step 数与任何非零项。
 
-**Step 6:** 更新 Vault 与 repo 文档：生产接线完成、无性能 cap、已推送分支；CI 因 workflow 仅监听 `main`/PR 而未触发；#130 统一真机回归仍待执行。
+**Step 6:** 更新 Vault 与 repo 文档：生产接线完成、无性能 cap、已合入 main；代码 CI `52983220313` 5/5 success；#130 统一真机回归仍待执行。
 
-**Stop condition:** 分支已推送；不刷机；生产固件验收归 #130。
+**Stop condition:** 已合入 main；不刷机；生产固件验收归 #130。
 
 ---
 
