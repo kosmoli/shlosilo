@@ -659,6 +659,8 @@ git commit -m "docs: refresh CLSAG verifier vendor baselines"
 
 ## Task 9：host + LuckyFox verifier benchmark
 
+**Status:** ✅ 完成（`5284bac1`；host/ARM 各 9 格 RC=0；规格/质量 PASS）。报告：`~/works/shlosilo-acceptance/clsag-verify-129-20261231/bench/REPORT.md`。Stack HWM 未仪表化，报告不作该声明。
+
 **Objective:** 测量 ring 2/8/16 × input 1/2/4 的 verify-only 与 sign+verify 成本，不预设性能 cap。
 
 **Files:**
