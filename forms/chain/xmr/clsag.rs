@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
 use curve25519_dalek::traits::IsIdentity;
 use curve25519_dalek::Scalar as DScalar;
-use monero_clsag::{Clsag, ClsagContext, Decoys};
+use monero_clsag::{Clsag, ClsagContext, ClsagError, Decoys};
 use monero_ed25519::{Commitment as MoneroCommitment, CompressedPoint, Point, Scalar};
 use rand_core::{CryptoRng, RngCore};
 use zeroize::Zeroizing;
@@ -323,6 +323,60 @@ pub fn verify(
         .map_err(|_| ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat))?;
 
     Ok(())
+}
+
+/// Verify a CLSAG proof using caller-owned scratch and no heap allocation.
+///
+/// `proof_record` is the house record form `pseudo_out || s[ring] || c1 || D`.
+pub fn verify_with_scratch(
+    ring: &[(CompressedPoint, CompressedPoint)],
+    key_image: &[u8; KEY_IMAGE_LEN],
+    pseudo_out: &[u8; 32],
+    msg_hash: &[u8; 32],
+    proof_record: &[u8],
+    scratch: &mut curve25519_dalek::scratch::StrausScratch,
+) -> Result<()> {
+    if ring.is_empty() || ring.len() > crate::types::caps::RING_MAX {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+    let expected_len = 32 + ring.len() * 32 + 64;
+    if proof_record.len() != expected_len {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+    if &proof_record[..32] != pseudo_out {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+    let scalar_end = 32 + (ring.len() + 1) * 32;
+    for chunk in proof_record[32..scalar_end].chunks_exact(32) {
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(chunk);
+        if !bool::from(DScalar::from_canonical_bytes(bytes).is_some()) {
+            return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+        }
+    }
+    let mut body = &proof_record[32..];
+    let clsag = crate::error::map_io_err(
+        Clsag::read(ring.len(), &mut body),
+        ShlosiloErrorKind::EncodingInvalidFormat,
+    )?;
+    if !body.is_empty() {
+        return Err(ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat));
+    }
+    clsag
+        .verify_with_scratch(
+            ring,
+            &CompressedPoint::from(*key_image),
+            &CompressedPoint::from(*pseudo_out),
+            msg_hash,
+            scratch,
+        )
+        .map_err(|error| match error {
+            ClsagError::ScratchTooSmall => ShlosiloError::new(ShlosiloErrorKind::BufferTooSmall),
+            ClsagError::UnsupportedBackend => {
+                ShlosiloError::new(ShlosiloErrorKind::FeatureNotImplemented)
+            }
+            _ => ShlosiloError::new(ShlosiloErrorKind::EncodingInvalidFormat),
+        })
 }
 
 // ============================================================================
