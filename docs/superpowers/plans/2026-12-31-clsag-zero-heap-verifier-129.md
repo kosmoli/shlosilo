@@ -778,13 +778,13 @@ git commit -m "docs: record CLSAG verifier implementation evidence"
 - Test: `forms/chain/xmr/tx_signer.rs` 内 `#[cfg(test)] mod clsag_wiring_tests`
 - Docs: 本计划与 Vault 决定稿/实现记录/池/交接/索引
 
-**Step 1:** 先加 source-face 回归 `production_clsag_loop_uses_checked_wrapper`：截取 `// ---- 9. CLSAG per input` 到 `// Audit #6 re-review` 之间的生产代码，断言存在 `clsag_mod::sign_and_verify(`、`&tx_inputs[i].key_image` 与 `straus`，且不存在 `clsag_mod::sign(`。当前树必须运行期红。
+**Step 1:** 先加 source-face 回归 `production_clsag_loop_uses_checked_wrapper`：截取 `// ---- 9. CLSAG per input` 到 `// Audit #6 re-review` 之间的生产代码，遮蔽注释与字符串并保留 offset，提取真实 `clsag_mod::sign_and_verify(...)` 调用；断言唯一调用、raw `clsag_mod::sign(` 缺席，并按顺序断言 10 个实参（`&msg_hash` 在 `&tx_inputs[i].key_image` 前，`straus` 在 expected KI 后）。当前树必须运行期红。
 
 **Step 2:** 将生产调用从 `clsag_mod::sign` 切换为 `clsag_mod::sign_and_verify`，参数依次传 `input_sk_bytes`、`ring`、`real_output`、`real_mask_bytes`、`src.amount`、`pseudo_mask_bytes`、`&msg_hash`、`&tx_inputs[i].key_image`、`straus`、`clsag_rng`。保持其余复制与发布顺序不变。
 
 **Step 3:** 复跑同名测试到绿，并跑既有固定熵/复用 scratch 回归，确认签名字节不变。
 
-**Step 4:** 做 wiring mutation：临时把生产调用换回 raw `sign`（同步删去 expected KI 与 scratch 参数），要求 source-face 测试在具名断言处运行期红；恢复后 SHA 一致并复绿。
+**Step 4:** 做 wiring mutation：①对调 `&msg_hash` 与 `&tx_inputs[i].key_image`，要求 source-face 测试在有序实参断言处运行期红；②把真实调用换回 raw `sign` 并在注释中伪造 checked 调用，要求测试在唯一调用/raw-sign 断言处运行期红。变异必须可编译；恢复后 SHA 一致并复绿。
 
 **Step 5:** 运行完整门禁与 no-panic/clippy 检查，记录实际 HEAD、step 数与任何非零项。
 
