@@ -3,7 +3,7 @@ title: 'shlosilo 实施计划 — #129 CLSAG 零堆 verifier'
 created: 2026-12-31
 updated: 2026-12-31
 type: 实施计划
-status: 'Task 0–11 已实现；Task 11.1 最终整合复审返工中；不设性能 cap、未 push'
+status: 'Task 0–11.1 已完成；生产接线与最终门禁完成，不设性能 cap、未 push；#130 统一真机回归待执行'
 related:
   - '[[shlosilo-接口细节决定-129-CLSAG零堆verifier-2026-12-31]]'
   - '[[shlosilo-待决与待验池]]'
@@ -769,7 +769,7 @@ git commit -m "docs: record CLSAG verifier implementation evidence"
 
 ## Task 11：checked wrapper 接入生产 tx_signer（用户已批准，2026-12-31）
 
-**Status:** ⚠️ 整合复审 gaps，返工中（`954ffe19` 已提交；source-face 与文档证据待加固）。
+**Status:** ✅ 完成（生产接线 `954ffe19`，source-face 加固 `7db01c52`；三类 wiring mutation 通过；最终门禁 adapted-run 55/55 RC=0；不设性能 cap）。
 
 **Objective:** 将 `clsag_mod::sign_and_verify` 接入唯一生产 CLSAG 调用点，复用 BP+ prove 刚结束的 `straus`，绑定 canonical vin 顺序的 expected key image；不设性能 cap。
 
@@ -796,7 +796,7 @@ git commit -m "docs: record CLSAG verifier implementation evidence"
 
 ## Task 11.1：最终整合复审返工（2026-12-31）
 
-**Status:** ⏳ 进行中。
+**Status:** ✅ 完成（`7db01c52`；raw-string/char-literal/空白变异、文档证据一致性与 Vault 校验均通过；最终门禁 55/55 RC=0）。
 
 **Objective:** 关闭最终整合复审的两条 Important：source-face 对 raw string/空白变体仍可假绿；文档与证据残留接线前状态。
 
