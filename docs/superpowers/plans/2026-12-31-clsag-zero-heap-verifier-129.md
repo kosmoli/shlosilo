@@ -541,6 +541,8 @@ git commit -m "test(xmr): share CLSAG KAT across verifier faces"
 
 ## Task 7：host valid/invalid 零分配与独立 noalloc probe
 
+**Status:** ✅ 完成（`6ec81075`；host 23/23、no-default 16/16；allocator 四类自检与六条零分配路径；verifier probe 93 functions reachable / 0 alloc sites；规格/质量 PASS）。
+
 **Objective:** 同时证明 runtime alloc=0 与静态 reachable allocator sites=0。
 
 **Files:**
