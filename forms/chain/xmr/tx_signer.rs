@@ -2982,6 +2982,135 @@ mod clsag_wiring_tests {
     use alloc::string::String;
     use alloc::vec::Vec;
 
+    fn is_identifier_continue(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_'
+    }
+
+    fn raw_string_open(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+        let mut cursor = start;
+        if bytes.get(cursor) == Some(&b'b') && bytes.get(cursor + 1) == Some(&b'r') {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'r') {
+            return None;
+        }
+        if start > 0 && is_identifier_continue(bytes[start - 1]) {
+            return None;
+        }
+        cursor += 1;
+        let hash_start = cursor;
+        while bytes.get(cursor) == Some(&b'#') {
+            cursor += 1;
+        }
+        if bytes.get(cursor) == Some(&b'"') {
+            Some((cursor, cursor - hash_start))
+        } else {
+            None
+        }
+    }
+
+    fn mask_raw_string(
+        bytes: &[u8],
+        masked: &mut [u8],
+        start: usize,
+        quote: usize,
+        hashes: usize,
+    ) -> usize {
+        for byte in &mut masked[start..quote] {
+            if *byte != b'\n' && *byte != b'\r' {
+                *byte = b' ';
+            }
+        }
+        masked[quote] = b' ';
+        let mut index = quote + 1;
+        while index < bytes.len() {
+            if bytes[index] == b'"' {
+                let mut after = index + 1;
+                let mut count = 0usize;
+                while count < hashes && bytes.get(after) == Some(&b'#') {
+                    count += 1;
+                    after += 1;
+                }
+                if count == hashes {
+                    for byte in &mut masked[index..after] {
+                        if *byte != b'\n' && *byte != b'\r' {
+                            *byte = b' ';
+                        }
+                    }
+                    return after;
+                }
+            }
+            if bytes[index] != b'\n' && bytes[index] != b'\r' {
+                masked[index] = b' ';
+            }
+            index += 1;
+        }
+        panic!("unterminated raw string in CLSAG source slice");
+    }
+
+    fn is_hex_digit(byte: u8) -> bool {
+        byte.is_ascii_hexdigit()
+    }
+
+    fn char_literal_end(source: &str, start: usize) -> Option<usize> {
+        let bytes = source.as_bytes();
+        if bytes.get(start) != Some(&b'\'') {
+            return None;
+        }
+        let mut cursor = start + 1;
+        if cursor >= bytes.len() {
+            return None;
+        }
+        if bytes[cursor] == b'\\' {
+            cursor += 1;
+            let escape = *bytes.get(cursor)?;
+            cursor += 1;
+            match escape {
+                b'x' => {
+                    match bytes.get(cursor) {
+                        Some(byte) if is_hex_digit(*byte) => cursor += 1,
+                        _ => return None,
+                    }
+                    match bytes.get(cursor) {
+                        Some(byte) if is_hex_digit(*byte) => cursor += 1,
+                        _ => return None,
+                    }
+                }
+                b'u' => {
+                    if bytes.get(cursor) != Some(&b'{') {
+                        return None;
+                    }
+                    cursor += 1;
+                    let mut digits = 0usize;
+                    while let Some(byte) = bytes.get(cursor) {
+                        if *byte == b'}' {
+                            break;
+                        }
+                        if !is_hex_digit(*byte) {
+                            return None;
+                        }
+                        digits += 1;
+                        cursor += 1;
+                    }
+                    if digits == 0 || bytes.get(cursor) != Some(&b'}') {
+                        return None;
+                    }
+                    cursor += 1;
+                }
+                b'n' | b'r' | b't' | b'0' | b'\\' | b'\'' | b'"' => {}
+                _ => return None,
+            }
+        } else {
+            let character = source[cursor..].chars().next()?;
+            cursor += character.len_utf8();
+        }
+        if bytes.get(cursor) == Some(&b'\'') {
+            Some(cursor + 1)
+        } else {
+            None
+        }
+    }
+
     fn mask_non_code(source: &str) -> String {
         let bytes = source.as_bytes();
         let mut masked = bytes.to_vec();
@@ -3019,6 +3148,8 @@ mod clsag_wiring_tests {
                     }
                 }
                 assert_eq!(depth, 0, "unterminated block comment in CLSAG source slice");
+            } else if let Some((quote, hashes)) = raw_string_open(bytes, index) {
+                index = mask_raw_string(bytes, &mut masked, index, quote, hashes);
             } else if bytes[index] == b'"' {
                 masked[index] = b' ';
                 index += 1;
@@ -3043,6 +3174,17 @@ mod clsag_wiring_tests {
                         index += 1;
                     }
                 }
+            } else if bytes[index] == b'\'' {
+                if let Some(end) = char_literal_end(source, index) {
+                    for byte in &mut masked[index..end] {
+                        if *byte != b'\n' && *byte != b'\r' {
+                            *byte = b' ';
+                        }
+                    }
+                    index = end;
+                } else {
+                    index += 1;
+                }
             } else {
                 index += 1;
             }
@@ -3050,14 +3192,14 @@ mod clsag_wiring_tests {
         String::from_utf8(masked).expect("source masking preserves UTF-8")
     }
 
+    fn compact_source(source: &str) -> String {
+        source.split_whitespace().collect()
+    }
+
     fn checked_call_arguments(source: &str) -> &str {
-        let needle = "clsag_mod::sign_and_verify";
+        let needle = "clsag_mod::sign_and_verify(";
         let call_start = source.find(needle).expect("checked wrapper call");
-        let open = call_start
-            + needle.len()
-            + source[call_start + needle.len()..]
-                .find('(')
-                .expect("checked wrapper argument list");
+        let open = call_start + needle.len() - 1;
         let bytes = source.as_bytes();
         let mut depth = 0usize;
         let mut index = open;
@@ -3109,6 +3251,25 @@ mod clsag_wiring_tests {
     }
 
     #[test]
+    fn mask_non_code_hides_raw_strings_and_char_literals() {
+        let source = concat!(
+            "let _ = r#\"line1\nline2\"#;\n",
+            "let wide = r##\"raw\"#still\"##;\n",
+            "let ch = '\\''; let x = 'x'; let lifetime = 'a;\n",
+        );
+        let masked = mask_non_code(source);
+        assert_eq!(masked.len(), source.len());
+        assert_eq!(masked.matches('\n').count(), source.matches('\n').count());
+        assert!(!masked.contains("line1"));
+        assert!(!masked.contains("still"));
+        let char_source = masked.split("let ch = ").nth(1).expect("char source");
+        assert!(char_source.split(';').next().unwrap().trim().is_empty());
+        let x_source = masked.split("let x = ").nth(1).expect("char source");
+        assert!(x_source.split(';').next().unwrap().trim().is_empty());
+        assert!(masked.contains("let lifetime = 'a;"));
+    }
+
+    #[test]
     fn production_clsag_loop_uses_checked_wrapper() {
         let source = include_str!("tx_signer.rs");
         let start = source
@@ -3118,9 +3279,9 @@ mod clsag_wiring_tests {
             + source[start..]
                 .find("// Audit #6 re-review")
                 .expect("CLSAG loop end marker");
-        let loop_source = mask_non_code(&source[start..end]);
+        let loop_source = compact_source(&mask_non_code(&source[start..end]));
         assert_eq!(
-            loop_source.matches("clsag_mod::sign_and_verify").count(),
+            loop_source.matches("clsag_mod::sign_and_verify(").count(),
             1,
             "masked CLSAG loop must contain exactly one checked wrapper call"
         );
