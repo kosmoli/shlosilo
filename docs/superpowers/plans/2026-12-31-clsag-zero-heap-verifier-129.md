@@ -144,6 +144,8 @@ git commit -m "fix(ed25519): make hash-to-scalar fallible"
 
 ## Task 2：monero-clsag core 改为 fallible 并拆分验证模式
 
+**Status:** ✅ 完成（与 Task 3 合并提交 `cda15bc3`；18 CLSAG tests；规格/质量 PASS）。
+
 **Objective:** 保留签名语义，新增 `Mode::VerifyAlloc` / `Mode::VerifyScratch`，所有 hash-to-scalar 传播 `InvalidChallenge`。
 
 **Files:**
@@ -224,6 +226,10 @@ git commit -m "refactor(clsag): separate alloc and scratch verify modes"
 ---
 
 ## Task 3：vendor `Clsag::verify_with_scratch`
+
+**Status:** ✅ 完成（与 Task 2 合并提交 `cda15bc3`；scratch roundtrip 1/1、CLSAG 18/18、thumbv7em RC=0；规格/质量 PASS）。
+
+**Feature note:** `multisig` 调用点已迁移；root `--features monero-clsag/multisig` 检查仍被既有 `monero-bulletproofs` 三个 `flush` 缺失阻断，`monero-clsag` 本身无错误。
 
 **Objective:** 新增零堆 verifier，ring 直接解压进定容 buffer，L/R 顺序复用 3-term scratch。
 
